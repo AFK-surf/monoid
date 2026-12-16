@@ -818,7 +818,7 @@ fn image_layer(n : view::View, src : Source, vw : Viewer, stage : () -> (Double,
 pub fn Viewer::ground_ink(self : Viewer) -> Int64 {
   if self.dark() {
     0x000000FFL
-  } else if viewer_mbui_rendered(self) {
+  } else if viewer_widget_rendered(self) {
     sf::theme().p.bg
   } else if self.shown_kind() == Some(KPdf) {
     let t = sf::theme()
@@ -1825,7 +1825,7 @@ fn image_bar(h : view::View, src : Source, vw : Viewer, stage : () -> (Double, D
     }
   })
   let bar = sf::viewer_bar_node(h, fn() { vw.desk_back(src) }, fn() { vf_shown_title(vw) }, fn() { "" }, fn() {
-    if vw.shown_kind() == Some(KMbui) || is_mbui_viz(vw.file.name) {
+    if vw.shown_kind() == Some(KWidget) || is_widget_viz(vw.file.name) {
       ""
     } else if vw.shown_kind() == Some(KImage) {
       if vw.file.path.starts_with("draft:") || vw.file.path == "" {
@@ -2022,7 +2022,7 @@ fn image_tools(row : view::View, src : Source, vw : Viewer, ink : () -> sf::View
   row.show(fn() { vw.window_offered() }, fn(r) {
     watch_focus(sf::tool_node(r, fn() { sf::ToolSaid::{ icon: "external", label: sf::t("web-pages.screen.window"), on: false, disabled: false } }, ink, corner, fn() { vw.to_window() |> ignore }, tip=tips))
   })
-  let is_mini_app = fn() { vw.shown_kind() == Some(KMbui) || is_mbui_viz(vw.file.name) }
+  let is_mini_app = fn() { vw.shown_kind() == Some(KWidget) || is_widget_viz(vw.file.name) }
   // 分享 on a phone (shares_out): what is here handed to the system's share sheet; one told of, read whole first. Not
   // beside 预览 / 源码 (a table, a page) or for a `.mbui` mini-program: a phone's floating bar has no room for both with the name (words at 1.3)
   row.show(fn() { !is_mini_app() && shares_out() && !vw.coming() && !downloading(dl()) && (whole() || vw.told_of()) && !(whole() && vf_has_source(vw)) }, fn(r) {
@@ -2335,10 +2335,10 @@ fn viewer_hosted(n : view::View, src : Source, vw : Viewer, width : () -> Double
       }
     }))
     |> ignore
-    s.show(fn() { stage() == Hosted && viewer_mbui_rendered(vw) }, fn(m) {
-      viewer_mbui_node(m, src, vw, bars=true)
+    s.show(fn() { stage() == Hosted && viewer_widget_rendered(vw) }, fn(m) {
+      viewer_widget_node(m, src, vw, bars=true)
     }, loc="src/sfbase/viewer_tree.pion@stillfail")
-    s.show(fn() { stage() == Hosted && !viewer_mbui_rendered(vw) }, fn(h) { viewer_stage_node(h, src, vw, width) }, loc="src/sfbase/viewer_tree.pion@stillfail")
+    s.show(fn() { stage() == Hosted && !viewer_widget_rendered(vw) }, fn(h) { viewer_stage_node(h, src, vw, width) }, loc="src/sfbase/viewer_tree.pion@stillfail")
     s.show(fn() { stage() != Hosted }, fn(note) { viewer_note_node(note, src, vw, stage) }, loc="src/sfbase/viewer_tree.pion@stillfail")
   }, loc="src/sfbase/viewer_tree.pion@stillfail")
   |> ignore

@@ -1422,7 +1422,7 @@ test "Comma plugin, password and vault requests put their only refusal beside ap
           }
         }
       }
-      ui::Tester::new(fn(c) { view(c, made()) }, tree=fn(root) { app_tree(made())(root) }, w=1440.0, h=900.0, corners_held=false, env=[("MBUI_LOOK", "comma")], loc="src/sfapp/vault_cards_wbtest_test.pion:1417@stillfail")
+      ui::Tester::new(fn(c) { view(c, made()) }, tree=fn(root) { app_tree(made())(root) }, w=1440.0, h=900.0, corners_held=false, env=[("STILLFAIL_LOOK", "comma")], loc="src/sfapp/vault_cards_wbtest_test.pion:1417@stillfail")
     }
     t.run_for(ui::move_most_ms)
     let denials = t.all(.Button, label="拒绝")

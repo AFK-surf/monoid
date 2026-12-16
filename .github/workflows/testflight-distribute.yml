@@ -1,5 +1,5 @@
-name: mbui TestFlight distribute
-# After mbui-testflight.yml's upload. Apple's processing has no event to wait for and can outlast a job's five minutes:
+name: TestFlight distribute
+# After testflight.yml's upload. Apple's processing has no event to wait for and can outlast a job's five minutes:
 # a run waits what it may, then dispatches the next (scripts/testflight-distribute.sh).
 run-name: ${{ inputs.product || 'stillfail' }} TestFlight distribute ${{ inputs.version }} (${{ inputs.build }}), round ${{ inputs.round }}
 on:
@@ -33,7 +33,7 @@ on:
         type: boolean
 # Serialize each app's rounds, including first-time creation of its external group.
 concurrency:
-  group: mbui-testflight-distribute-${{ inputs.product || 'stillfail' }}
+  group: testflight-distribute-${{ inputs.product || 'stillfail' }}
   cancel-in-progress: false
 permissions:
   contents: read

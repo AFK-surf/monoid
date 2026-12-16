@@ -1160,6 +1160,8 @@ MAIN_IGNORED_SCRIPT_FILES: frozenset[str] = frozenset({
     "scripts/installers.ts",
     "scripts/l4es-image-put.ts",
     "scripts/l4es-image.sh",
+    "scripts/legacy-names.allow",
+    "scripts/legacy-names.ts",
     "scripts/mac-feeds.sh",
     "scripts/move-cloud.ts",
     "scripts/mq-cancel-stale.py",

@@ -98,5 +98,5 @@ a CA given in `EXTRA_CA_CERTS`.
 ## Apps
 
 The web app is served by the cloud and talks to the origin it is served from, so it needs nothing more. The native
-apps are built for one cloud (`MBUI_CLOUD`, `https://app.still.fail` by default) and have no setting to choose another
+apps are built for one cloud (`STILLFAIL_APP_CLOUD`, `https://app.still.fail` by default) and have no setting to choose another
 yet.

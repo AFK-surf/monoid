@@ -11,7 +11,7 @@ import { pionSqliteOwner } from "./pion-sqlite.ts";
 import { pionZstd } from "./pion-zstd.ts";
 import { WEB_METER } from "./wasm-sql.ts";
 import { WebStorage } from "./web-idb.ts";
-import { fetchWithProgress, retryBoot, retryUrl, type RetryBootOptions } from "../mbui/boot-fetch.ts";
+import { fetchWithProgress, retryBoot, retryUrl, type RetryBootOptions } from "../app/boot-fetch.ts";
 
 export type PickedFileEntry = readonly [number, Blob];
 

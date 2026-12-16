@@ -176,7 +176,7 @@ test("planned-out: a part the plan left alone, or one that failed (red already),
 });
 
 test("planned-out: an upstream build failed: it stands aside, as timing's step did", () => {
-  assert.equal(planned({ outputs: { api: "true" }, results: { api: "skipped", "mbui-web": "failure" } }), "skipped");
+  assert.equal(planned({ outputs: { api: "true" }, results: { api: "skipped", "app-web": "failure" } }), "skipped");
   assert.equal(planned({ outputs: { api: "true" }, results: { api: "skipped", "natives-build": "cancelled" } }), "skipped");
 });
 
@@ -186,10 +186,10 @@ test("planned-out: a branch or a failed plan never runs it; a cancelled run stil
   assert.equal(planned({ cancelled: true, outputs: { api: "true" }, results: { api: "skipped" } }), "failure");
 });
 
-test("planned-out: the web app planned (web_beta) and mbui-web skipped fails main's run; not planned, it passes", () => {
-  assert.equal(planned({ outputs: { static: "true", web_beta: "true" }, results: { "mbui-web": "skipped" } }), "failure");
-  assert.equal(planned({ outputs: { static: "true", web_beta: "true" }, results: { "mbui-web": "skipped", static: "skipped" } }), "failure");
-  assert.equal(planned({ outputs: { static: "true", web_beta: "false" }, results: { "mbui-web": "skipped" } }), "success");
+test("planned-out: the web app planned (web_beta) and app-web skipped fails main's run; not planned, it passes", () => {
+  assert.equal(planned({ outputs: { static: "true", web_beta: "true" }, results: { "app-web": "skipped" } }), "failure");
+  assert.equal(planned({ outputs: { static: "true", web_beta: "true" }, results: { "app-web": "skipped", static: "skipped" } }), "failure");
+  assert.equal(planned({ outputs: { static: "true", web_beta: "false" }, results: { "app-web": "skipped" } }), "success");
 });
 
 // --- each part's put ----------------------------------------------------------------------------------------------
@@ -860,7 +860,7 @@ test("pion-station-main: every Linux station-host job and pipeline's host compil
 });
 
 // --- the static sites without the web app -------------------------------------------------------------------------
-// The app's page (mbui-web) and the browser's iroh are the web app's alone: an admin, preview, site-beta or status
+// The app's page (app-web) and the browser's iroh are the web app's alone: an admin, preview, site-beta or status
 // deploy goes without them, but a planned web app never goes without its page (fail-closed).
 const stepsOf = (block: string) => block.split(/^(?=      - )/m).slice(1);
 
@@ -893,12 +893,12 @@ function stepRuns(cond: string | undefined, outputs: Record<string, string>, ste
   return truthy(evaluate(cond, { lookup, cancelled: false, needs: [] }).value);
 }
 const nativesSteps = (block: string) => stepsOf(block).filter((s) => s.includes("uses: ./.github/actions/natives"));
-const pageSteps = (block: string) => stepsOf(block).filter((s) => s.includes("name: \"mbui-web-${{ github.sha }}\""));
+const pageSteps = (block: string) => stepsOf(block).filter((s) => s.includes("name: \"app-web-${{ github.sha }}\""));
 
 const pionUi = readFileSync(new URL("../.github/workflows/pion-ui.yml", import.meta.url), "utf8");
 for (const [file, workflow, job, dir] of [
-  ["pipeline.yml", pipeline, "mbui-web", "web/public/mbui"],
-  ["stable.yml", stable, "mbui-web", "web/public/mbui"],
+  ["pipeline.yml", pipeline, "app-web", "web/public/mbui"],
+  ["stable.yml", stable, "app-web", "web/public/mbui"],
   ["pion-ui.yml", pionUi, "pion-app-web-build", "$RUNNER_TEMP/web"],
 ] as const) {
   test(`${file} / ${job} rejects either web Wasm file over 23 MiB`, () => {
@@ -918,21 +918,21 @@ for (const [file, workflow, job, dir] of [
   });
 }
 
-test("mbui-web runs on main only when the web app goes out (web_beta), not for any static part", () => {
-  assert.equal(evalJob("mbui-web", {}, { outputs: { static: "true", web_beta: "false" } }), false);
-  assert.equal(evalJob("mbui-web", {}, { outputs: { static: "true", web_beta: "true" } }), true);
-  assert.equal(evalJob("mbui-web", {}, { ...pr, outputs: { release_smoke: "true" } }), true, "a branch's release smoke");
+test("app-web runs on main only when the web app goes out (web_beta), not for any static part", () => {
+  assert.equal(evalJob("app-web", {}, { outputs: { static: "true", web_beta: "false" } }), false);
+  assert.equal(evalJob("app-web", {}, { outputs: { static: "true", web_beta: "true" } }), true);
+  assert.equal(evalJob("app-web", {}, { ...pr, outputs: { release_smoke: "true" } }), true, "a branch's release smoke");
 });
 
-test("static: without the web app it goes with mbui-web skipped; with it, only after mbui-web succeeded", () => {
+test("static: without the web app it goes with app-web skipped; with it, only after app-web succeeded", () => {
   const admin = { outputs: { static: "true", web_beta: "false" } };
   const web = { outputs: { static: "true", web_beta: "true" } };
-  assert.equal(evalJob("static", { "mbui-web": "skipped" }, admin), true);
+  assert.equal(evalJob("static", { "app-web": "skipped" }, admin), true);
   assert.equal(evalJob("static", {}, web), true);
-  for (const r of ["skipped", "failure", "cancelled"]) assert.equal(evalJob("static", { "mbui-web": r }, web), false, `web_beta, mbui-web ${r}`);
-  for (const r of ["failure", "cancelled"]) assert.equal(evalJob("static", { "mbui-web": r }, admin), false, `admin, mbui-web ${r}`);
+  for (const r of ["skipped", "failure", "cancelled"]) assert.equal(evalJob("static", { "app-web": r }, web), false, `web_beta, app-web ${r}`);
+  for (const r of ["failure", "cancelled"]) assert.equal(evalJob("static", { "app-web": r }, admin), false, `admin, app-web ${r}`);
   // a branch's release smoke builds the web app too: never without its page
-  assert.equal(evalJob("static", { "mbui-web": "skipped" }, { ...pr, outputs: { release_smoke: "true" } }), false);
+  assert.equal(evalJob("static", { "app-web": "skipped" }, { ...pr, outputs: { release_smoke: "true" } }), false);
   assert.equal(evalJob("static", {}, { ...pr, outputs: { release_smoke: "true" } }), true);
 });
 
@@ -1008,16 +1008,16 @@ test("check-station-pr runs only on pull_request when station_tests_pr=true and 
   assert.equal(evalJob("check-station-pr", { "natives-build-linux": "cancelled" }, { ...pr, outputs: { station_tests_pr: "true" } }), false, "cancelled natives skips check-station-pr");
 });
 
-test("deltas-web runs on main when web_beta=true and mbui-web succeeded, and never blocks done or static", () => {
+test("deltas-web runs on main when web_beta=true and app-web succeeded, and never blocks done or static", () => {
   const block = jobBlock(pipeline, "deltas-web");
-  assert.deepEqual(needsOf(block), ["plan", "mbui-web"]);
+  assert.deepEqual(needsOf(block), ["plan", "app-web"]);
   assert.match(block, /^    continue-on-error: true$/m);
   assert.match(block, /^    timeout-minutes: 5$/m);
   assert.ok(!needsOf(jobBlock(pipeline, "done")).includes("deltas-web"), "done must never wait for deltas-web");
   assert.ok(!needsOf(jobBlock(pipeline, "static")).includes("deltas-web"), "static must never wait for deltas-web");
   assert.equal(evalJob("deltas-web", {}, { outputs: { web_beta: "true" } }), true);
   assert.equal(evalJob("deltas-web", {}, { outputs: { web_beta: "false" } }), false);
-  assert.equal(evalJob("deltas-web", { "mbui-web": "skipped" }, { outputs: { web_beta: "true" } }), false);
+  assert.equal(evalJob("deltas-web", { "app-web": "skipped" }, { outputs: { web_beta: "true" } }), false);
   assert.equal(evalJob("deltas-web", {}, { ...pr, outputs: { web_beta: "true" } }), false);
   assert.equal(evalJob("deltas-web", {}, { ...queue, outputs: { web_beta: "true" } }), false);
 

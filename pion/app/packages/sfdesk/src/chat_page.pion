@@ -91,7 +91,7 @@ fn chat_page_reset() -> Unit {
 
 ///|
 /// The bar's summary of chat `r`'s services and jobs (whether it has any, none of them listed), which the bar holds,
-/// where the page reads it so (MBUI_SWR_VIEWS); None else.
+/// where the page reads it so (STILLFAIL_SWR_VIEWS); None else.
 fn jobs_summary(src : sfbase::Source, r : sfbase::ChatRef) -> Option[codec::Json] {
   if (src.swr_views)() {
     src.topic("chatJobs", sfbase::chat_jobs_summary_params(r)).get().value
@@ -102,7 +102,7 @@ fn jobs_summary(src : sfbase::Source, r : sfbase::ChatRef) -> Option[codec::Json
 
 ///|
 /// The chat's services' popover opened or closed by a press (its button, its keys). Opened, where the page asks so
-/// (MBUI_SWR_VIEWS), once what it lists is answered (sfbase's open_answered), the screen as it was meanwhile: never an
+/// (STILLFAIL_SWR_VIEWS), once what it lists is answered (sfbase's open_answered), the screen as it was meanwhile: never an
 /// empty list said to be none nor one growing as it comes; at once where the bar's summary says it has none, saying
 /// so; opened again, what was kept of it shows at once (@core.Client::show_kept). Pressed again while it waits, nothing
 /// opens.

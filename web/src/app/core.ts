@@ -1,6 +1,6 @@
 // still.fail's app (`pion/app`, the same one every device runs) in a browser: Invar's web host (invar's web/host.js)
 // draws it on a canvas, and the core it talks to is this page's, the web's own worker (src/core/worker.ts), given to it
-// as `globalThis.__mbcore` (mbui/core's js.mbt). What the app says is a message's JSON and maybe bytes beside it, as
+// as `globalThis.__mbcore` (core/js.mbt). What the app says is a message's JSON and maybe bytes beside it, as
 // on the native hosts (src/core/core_native.c there); what the worker says back goes to Invar's queue on the channel
 // "core" (the host's `post`), its bytes beside its JSON.
 import { BUILT_AT } from "../core/built.ts";
@@ -156,7 +156,7 @@ function toApp(data: unknown, from: PageWorker): void {
     reportClientError("core_fault", `${message.fault.name}: ${message.fault.message}`);
     return;
   }
-  // (`rejoin`: another tab's worker runs the core now; the app asks it again, mbui/core's core.mbt)
+  // (`rejoin`: another tab's worker runs the core now; the app asks it again, core/core.mbt)
   if (message.bytes instanceof Uint8Array) {
     const { bytes, ...rest } = message;
     host()?.post("core", JSON.stringify(rest), bytes as Uint8Array);
@@ -237,7 +237,7 @@ installWebReports();
   send,
   stop,
   // Signing in is the web's sign-in page (web/src/login, no core: `url`, the core's own way there, is not taken), which
-  // brings it back here (mbui/core's js.mbt `auth_return_to`) with the account for this page's core (handOver): to
+  // brings it back here (core/js.mbt `auth_return_to`) with the account for this page's core (handOver): to
   // the address whole, its fragment too (an invitation's token).
   signIn: (_url: string) => {
     location.assign(signInFrom(location));
@@ -370,7 +370,7 @@ function scheduleDeferredCarried(): void {
     setTimeout(onInteract, 1500);
   }
 }
-// mbui.html's mark while the app comes, taken away only while both the first frame and a live worker are ready (boot.ts)
+// app.html's mark while the app comes, taken away only while both the first frame and a live worker are ready (boot.ts)
 bootGoesWithFirstFrame(host() as never, () => {
   firstFrameDrawn = true;
   scheduleDeferredCarried();

@@ -245,7 +245,7 @@ pub fn register_fixture_reset() -> Unit {
 // moved to 00_init_order.pion: fixture_open
 
 ///|
-/// The new connect's step its fixture shows (MBUI_FIXTURE=settings-new-connect: team; -platform, -scan: Feishu's).
+/// The new connect's step its fixture shows (STILLFAIL_FIXTURE=settings-new-connect: team; -platform, -scan: Feishu's).
 // moved to 00_init_order.pion: fx_connect_step
 
 ///|
@@ -323,7 +323,7 @@ fn fx_colab_first_machine() -> codec::Json {
 // moved to 00_init_order.pion: fx_long_name
 
 ///|
-/// 连接 (MBUI_FIXTURE=settings-connects): a Slack app made and not connected yet over the connects, one connect with its
+/// 连接 (STILLFAIL_FIXTURE=settings-connects): a Slack app made and not connected yet over the connects, one connect with its
 /// own picture and one with its platform's mark.
 // moved to 00_init_order.pion: fx_connects_waiting
 
@@ -685,7 +685,7 @@ fn fx_mine_request(r : codec::Json) -> codec::Json {
 }
 
 ///|
-/// The Telegram pairing step's code used (MBUI_FIXTURE=settings-new-connect-telegram-pair-paired): the station lets it
+/// The Telegram pairing step's code used (STILLFAIL_FIXTURE=settings-new-connect-telegram-pair-paired): the station lets it
 /// go and tells of the account that paired, told to what follows its topics.
 pub fn fixture_telegram_paired() -> Unit {
   fx_telegram_paired.v = true
@@ -1001,7 +1001,7 @@ pub fn fixture_pair_answer() -> Result[codec::Json, codec::Json] {
 // moved to 00_init_order.pion: fixture_pair_retry
 
 ///|
-/// The bot being made by scanning (MBUI_FIXTURE=settings-new-connect-scan) made: the wizard done on its own, the
+/// The bot being made by scanning (STILLFAIL_FIXTURE=settings-new-connect-scan) made: the wizard done on its own, the
 /// connect added (`k1`), told to what follows its topics.
 pub fn fixture_scanned() -> Unit {
   fx_connect_step.v = "feishuScanned"
@@ -1075,7 +1075,7 @@ fn fx_remote_tabs(station : String) -> Array[codec::Json] {
 }
 
 ///|
-/// The workspace's stations as MCP 服务 is shown them (MBUI_FIXTURE=settings-mcp[-<case>]): eight, Willow and Oak up and
+/// The workspace's stations as MCP 服务 is shown them (STILLFAIL_FIXTURE=settings-mcp[-<case>]): eight, Willow and Oak up and
 /// hosting servers of every state (running, failing, stopped, connecting; shared and not), five up hosting none, Ash
 /// away. `-shared`: every server shared; `-empty`: none hosted anywhere (Ash away still); `-away`: every station away,
 /// none of their servers known; `-reading`: Pine up and not read yet beside Willow's and Oak's; `-willowaway`: Willow
@@ -1145,7 +1145,7 @@ fn fx_mcp_stations(mode : String) -> Array[codec::Json] {
 }
 
 ///|
-/// The page a fixture's mode opens (MBUI_FIXTURE=settings-<page>[-dark]), by the name route_of takes.
+/// The page a fixture's mode opens (STILLFAIL_FIXTURE=settings-<page>[-dark]), by the name route_of takes.
 pub fn fixture_page(mode : String) -> String {
   fixture_open.on_reset = fixture_reset
   let m = if mode.ends_with("-dark") {
@@ -2770,7 +2770,7 @@ fn fx_connect(id : String, name : String, presence : String, status : String, mo
 }
 
 ///|
-/// Connect k1 as one of another kind (MBUI_FIXTURE=settings-connect-comma, -feishu, -group): Comma's, reached in Comma
+/// Connect k1 as one of another kind (STILLFAIL_FIXTURE=settings-connect-comma, -feishu, -group): Comma's, reached in Comma
 /// and running a session a Task; Feishu's, its app on 飞书; Group's, a member of an IM server. No Slack workspace
 /// either, so no team.
 fn fx_connect_as(kind : String) -> codec::Json {
@@ -2819,13 +2819,13 @@ fn fx_connect_as(kind : String) -> codec::Json {
 }
 
 ///|
-/// A new connect on Comma's path at its model (MBUI_FIXTURE=settings-new-connect-comma): step 2 of 3, a model picked.
+/// A new connect on Comma's path at its model (STILLFAIL_FIXTURE=settings-new-connect-comma): step 2 of 3, a model picked.
 fn fx_comma_flow() -> codec::Json {
   obj([("step", str("commaBind")), ("title", str("绑定模型")), ("back", str("platform")), ("number", codec::Json::Number(2.0, Option::None)), ("total", codec::Json::Number(3.0, Option::None)), ("mobile", codec::Json::True), ("platforms", codec::Json::Array([str("slack"), str("feishu"), str("comma")])), ("platform", str("comma")), ("comma", obj([("line", str("")), ("ready", codec::Json::False), ("error", codec::Json::Null)])), ("mode", str("multi-session")), ("requireMention", codec::Json::True), ("threads", codec::Json::False), ("modeWords", fx_mode_words(false)), ("noProfile", codec::Json::False), ("canCreate", codec::Json::True), ("pick", fx_session_pick())])
 }
 
 ///|
-/// A new group connect (MBUI_FIXTURE=settings-new-connect-platform-group, settings-new-connect-group): Group picked
+/// A new group connect (STILLFAIL_FIXTURE=settings-new-connect-platform-group, settings-new-connect-group): Group picked
 /// among the platforms; its model and way; its server, step 3 of 3, as typed (settings-new-connect-group: filled in as
 /// someone pasted it); added.
 fn fx_group_flow(step : String, mode : String) -> codec::Json {
@@ -2841,7 +2841,7 @@ fn fx_group_flow(step : String, mode : String) -> codec::Json {
 }
 
 ///|
-/// A new Telegram connect (MBUI_FIXTURE=settings-new-connect-platform-telegram, -telegram, -telegram-pair): Telegram
+/// A new Telegram connect (STILLFAIL_FIXTURE=settings-new-connect-platform-telegram, -telegram, -telegram-pair): Telegram
 /// offered among the platforms; its bot's token checked; the pairing code under way with one account paired
 /// (-telegram-pair-expired: its time already gone; -telegram-pair-paired: its code used at 0.5 s).
 fn fx_telegram_flow(step : String) -> codec::Json {
@@ -4358,7 +4358,7 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
 /// take.
 ///|
 /// What the made-up core says of deleting the archived 整理上个月的发票 with the chats its agents opened
-/// (`fixture_cascade`, sffilm's MBUI_FIX_CASCADE): `loading` its preview never answered (`None`), `failed` refused,
+/// (`fixture_cascade`, sffilm's STILLFAIL_FIX_CASCADE): `loading` its preview never answered (`None`), `failed` refused,
 /// `choices` three to go (one on Elm, one running), `mixed` those with two that stay and two not archived, `none` none
 /// to go (two no longer led, one held), `kept` as `choices` with the delete keeping the chat. Deleted, it leaves the list.
 pub fn fixture_cascade_call(name : String, params : codec::Json) -> Option[Result[codec::Json, codec::Json]] {
@@ -5348,7 +5348,7 @@ fn personal_lock_approvers(code : Bool) -> codec::Json {
 }
 
 ///|
-/// The lock as a device not confirmed in it has it (MBUI_FIXTURE=lock-waiting, lock-finding, lock-code, lock-wrong,
+/// The lock as a device not confirmed in it has it (STILLFAIL_FIXTURE=lock-waiting, lock-finding, lock-code, lock-wrong,
 /// lock-wrong-gone, lock-checking, lock-confirming, lock-none, lock-failed, lock-nocode, lock-security, each also -dark: its waiting page
 /// asking, finding, the code being typed, typed wrong (or the device showing it gone), being checked (the device showing
 /// it asking its person there), no device found,
@@ -5479,7 +5479,7 @@ pub fn fixture_copies() -> Option[codec::Json] {
 }
 
 ///|
-/// What a fixture's mode puts up over the settings (MBUI_FIXTURE=settings-…), said once.
+/// What a fixture's mode puts up over the settings (STILLFAIL_FIXTURE=settings-…), said once.
 pub fn fixture_desk() -> String {
   let d = fixture_open.desk
   fixture_open.desk = ""
@@ -5689,7 +5689,7 @@ fn fx_profile_flow(hermes? : Bool, colab? : Bool, acp? : Bool) -> codec::Json {
 // moved to 00_init_order.pion: fx_memory_texts
 
 ///|
-/// Whether a save of the memory is refused as made after an agent's change (MBUI_FIXTURE=settings-memory-conflict).
+/// Whether a save of the memory is refused as made after an agent's change (STILLFAIL_FIXTURE=settings-memory-conflict).
 // moved to 00_init_order.pion: fx_memory_conflict
 
 ///|
@@ -5709,7 +5709,7 @@ fn fx_memory_text(path : String) -> String {
 }
 
 ///|
-/// Whether many chats are kept (MBUI_FIXTURE=settings-kept-many): 200 more after the three, each with a few KB.
+/// Whether many chats are kept (STILLFAIL_FIXTURE=settings-kept-many): 200 more after the three, each with a few KB.
 // moved to 00_init_order.pion: fx_many_kept
 
 ///|
@@ -5745,7 +5745,7 @@ fn fx_session_pick() -> codec::Json {
 }
 
 ///|
-/// A new connect on Feishu's path (MBUI_FIXTURE=settings-new-connect-platform, -scan): the platform picked (飞书), or
+/// A new connect on Feishu's path (STILLFAIL_FIXTURE=settings-new-connect-platform, -scan): the platform picked (飞书), or
 /// the bot being made by scanning, its QR code waiting.
 fn fx_feishu_flow(step : String) -> codec::Json {
   let scanned = step == "feishuScanned"
@@ -5824,7 +5824,7 @@ fn fx_resources() -> codec::Json {
 }
 
 ///|
-/// 共享调试 as a fixture's mode has it (MBUI_FIXTURE=settings-adb-<off|unpaired|pairing|connected|failed|chats|idle|desk>;
+/// 共享调试 as a fixture's mode has it (STILLFAIL_FIXTURE=settings-adb-<off|unpaired|pairing|connected|failed|chats|idle|desk>;
 /// "" not lent).
 // moved to 00_init_order.pion: fx_adb
 
@@ -5935,7 +5935,7 @@ fn fx_adb_share() -> codec::Json {
 }
 
 ///|
-/// MBUI_FIXTURE=newchat-machine: the sessions Willow's machine kept (as the core gives them: the parts of each line
+/// STILLFAIL_FIXTURE=newchat-machine: the sessions Willow's machine kept (as the core gives them: the parts of each line
 /// apart too), their list open over the new chat: two runtimes, a few folders, still.fail's own among them, one of them
 /// already going on in a chat.
 pub fn fixture_machine_sessions(core : Core) -> Unit {

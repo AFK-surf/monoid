@@ -358,7 +358,7 @@ test "station_peek_card_node renders singular English Relay badge (never plural 
       |> ignore
     }, loc="src/sfpages/peek_cards_node_wbtest.mbt:138:7-145:9@stillfail")
     |> ignore
-  }, w=1280.0, h=800.0, platform=0, env=[("MBUI_LOCALE", "en")], loc="src/sfpages/peek_cards_node_wbtest.mbt:125:11-151:4@stillfail")
+  }, w=1280.0, h=800.0, platform=0, env=[("STILLFAIL_LOCALE", "en")], loc="src/sfpages/peek_cards_node_wbtest.mbt:125:11-151:4@stillfail")
   peek_rest_on(t, "")
   let drawn = collections::arr_map(collections::arr_filter(t.words(), fn(w) { w.5 > 0.0 || w.3 > 0.0 }), fn(w) { w.0 })
   if !drawn.contains("Relay 38 ms") { panic("expected singular Relay 38 ms in English: \{repr_array(drawn)}") }

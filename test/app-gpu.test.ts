@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { bootText, browserOf, chineseFor, guideFor, hasGraphics, hasSupportedGraphics, hasWebgl2, hasWebgl2Api, hasWebgpu, langFor, splitBold, wantsWebgpu, type Lang } from "../web/src/mbui/gpu.ts";
+import { bootText, browserOf, chineseFor, guideFor, hasGraphics, hasSupportedGraphics, hasWebgl2, hasWebgl2Api, hasWebgpu, langFor, splitBold, wantsWebgpu, type Lang } from "../web/src/app/gpu.ts";
 
 const LANGS: Lang[] = ["zh", "zh-TW", "en", "ja", "ko"];
 /** The word each language's Retry button says (common.json's, web-login.json's), which every way ends on. */

@@ -159,16 +159,16 @@ fn emit_wait(ms : Double) -> Unit {
 }
 
 ///|
-/// A page as MBUI_OPEN_PAGE names it (src/stillfail/main.mbt).
+/// A page as STILLFAIL_OPEN_PAGE names it (src/stillfail/main.mbt).
 fn page_name(page : sfbase::Page) -> String {
   match page {
     sfbase::Page::Files => "files"
-    _ => halt::saying("flow: no MBUI_OPEN_PAGE for this page", loc="src/sfreplay/emit.mbt:161:10-161:63@stillfail")
+    _ => halt::saying("flow: no STILLFAIL_OPEN_PAGE for this page", loc="src/sfreplay/emit.mbt:161:10-161:63@stillfail")
   }
 }
 
 ///|
-/// While Flow::open_page opens its page: what that page asks as it opens is the run's start's (`#env MBUI_OPEN_PAGE`:
+/// While Flow::open_page opens its page: what that page asks as it opens is the run's start's (`#env STILLFAIL_OPEN_PAGE`:
 /// made before its first frame), no step of the script, so no `answered` line is written for it.
 // kept across runs: set and put back by Flow::open_page
 // moved to 00_init_order.pion: page_opening

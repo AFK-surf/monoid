@@ -113,7 +113,7 @@ globalThis.__mbhost = new Proxy(H, {
 globalThis.location = { origin: "https://app.example", pathname: "/", search: "", href: "https://app.example/" };
 
 // ---- the page's core: the real one, as the web's worker runs it, its every message posted to the app on "core" as
-// web/src/mbui/core.ts does ----
+// web/src/app/core.ts does ----
 globalThis.indexedDB = memoryIndexedDB();
 // (the worker fetches its core's Wasm by URL: the bundle's, from its directory)
 const coreWasm = pathToFileURL(join(bundle, "core.wasm")).href;

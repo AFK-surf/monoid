@@ -376,7 +376,7 @@ done
 
 # Delete unavailable simulator devices and PosterBoard wallpaper caches on Shutdown devices (state == 1).
 # Skip without waiting if an iOS test holds ~/.mbui-ios-sim.lock.
-lock=${MBUI_IOS_LOCK:-$HOME/.mbui-ios-sim.lock}
+lock=${STILLFAIL_IOS_LOCK:-$HOME/.mbui-ios-sim.lock}
 if [ "${UPKEEP_SKIP_SIMCTL:-0}" != 1 ] && mkdir "$lock" 2>/dev/null; then
   (
     trap 'rm -rf "$lock" 2>/dev/null || true' EXIT INT TERM

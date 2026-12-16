@@ -734,7 +734,7 @@ fn peek_first_tester(titles : Array[Array[String]]) -> ui::Tester {
       }
     }
   }
-  let t = ui::Tester::new(fn(c) { sfapp::view(c, made()) }, tree=fn(root) { sfapp::app_tree(made())(root) }, w=390.0, h=844.0, platform=2, env=[("MBUI_LOCALE", "zh")], loc="src/sfapp_pages_test/station_peek_test.mbt:641:11-643:5@stillfail")
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, made()) }, tree=fn(root) { sfapp::app_tree(made())(root) }, w=390.0, h=844.0, platform=2, env=[("STILLFAIL_LOCALE", "zh")], loc="src/sfapp_pages_test/station_peek_test.mbt:641:11-643:5@stillfail")
   t.each_frame(Some(fn() { titles.push(collections::arr_map(collections::arr_filter(t.words(), fn(w) { w.5 > 0.0 && w.4 >= 20.0 && (w.0 == "st1" || w.0 == "Willow") }), fn(w) { w.0 })) }))
   t
 }
@@ -766,7 +766,7 @@ fn peek_core_later_tester(here : signals::Signal[Bool]) -> (ui::Tester, sfbase::
   }, tree=fn(root) {
     sf::set_words(sfbase::fill)
     sf::presented_nodes(root, loc="src/sfapp_pages_test/station_peek_test.mbt:678:7-678:32@stillfail")
-  }, w=390.0, h=844.0, platform=2, env=[("MBUI_LOCALE", "zh")], loc="src/sfapp_pages_test/station_peek_test.mbt:667:11-684:4@stillfail")
+  }, w=390.0, h=844.0, platform=2, env=[("STILLFAIL_LOCALE", "zh")], loc="src/sfapp_pages_test/station_peek_test.mbt:667:11-684:4@stillfail")
   (t, src)
 }
 
@@ -919,7 +919,7 @@ test "a station's card on a phone and wide popover while stations has not answer
               let tw = ui::Tester::new(fn(_c) { () }, tree=fn(root) {
                 sf::set_words(sfbase::fill)
                 sf::presented_nodes(root, loc="src/sfapp_pages_test/station_peek_test.mbt:862:7-862:32@stillfail")
-              }, w=1280.0, h=800.0, platform=0, env=[("MBUI_LOCALE", "zh")], loc="src/sfapp_pages_test/station_peek_test.mbt:858:12-868:4@stillfail")
+              }, w=1280.0, h=800.0, platform=0, env=[("STILLFAIL_LOCALE", "zh")], loc="src/sfapp_pages_test/station_peek_test.mbt:858:12-868:4@stillfail")
               settings::panels_frame(delayed, w.id)
               tw.frame()
               settings::open_station_peek("ws1/st1", from=.At(500.0, 30.0, 80.0, 24.0))

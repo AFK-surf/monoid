@@ -92,7 +92,7 @@ test "Comma workspace switcher keeps both text anchors aligned across the moving
     if kept.is_empty() { kept.push(fixture_app("home")) }
     kept[0]
   }
-  let t = ui::Tester::new(fn(c) { view(c, made()) }, tree=fn(root) { app_tree(made())(root) }, w=390.0, h=844.0, platform=2, corners_held=false, words_over_held=true, env=[("MBUI_LOOK", "comma"), ("MBUI_LOCALE", "zh")])
+  let t = ui::Tester::new(fn(c) { view(c, made()) }, tree=fn(root) { app_tree(made())(root) }, w=390.0, h=844.0, platform=2, corners_held=false, words_over_held=true, env=[("STILLFAIL_LOOK", "comma"), ("STILLFAIL_LOCALE", "zh")])
   t.run_for(squeeze_opening)
   t.frame()
   let tree = collections::opt_unwrap(ui::view_tree())

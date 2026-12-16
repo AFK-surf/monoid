@@ -1,9 +1,9 @@
 // The page shown in place of the app where the browser gives no WebGL 2 (gpu.ts says why): still.fail's ground and a
 // card on it, how to turn graphics acceleration on in this browser, an address to copy where it has one, and 重试.
 // Drawn by the page itself, the app never fetched: its colours are web/ui/src/palette.ts's, written out (the design
-// system's CSS is the web pages' bundle, which this page does not load), light or dark as mbui.html's first script set
+// system's CSS is the web pages' bundle, which this page does not load), light or dark as app.html's first script set
 // the root (`data-theme`, else the system's); motion reduced as it set `data-reduced-motion`; the safe area by its vars
-// (--safe-top …), which mbui.html sets.
+// (--safe-top …), which app.html sets.
 import interLatin from "@fontsource-variable/inter/files/inter-latin-wght-normal.woff2?url";
 import { productOf } from "../../../client/i18n/brand.ts";
 import { browserOf, type Guide, guideFor, jspiGuideFor, type Lang, langFor, type Words } from "./gpu.ts";

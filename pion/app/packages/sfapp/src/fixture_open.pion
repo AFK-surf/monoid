@@ -86,7 +86,7 @@ pub fn open_cards_fixture(mode : String) -> Unit {
   }
 }
 
-// ── Markdown's tables and code (MBUI_FIXTURE=chat-md) ───────────────────
+// ── Markdown's tables and code (STILLFAIL_FIXTURE=chat-md) ───────────────────
 
 ///|
 /// What a fixture mode of this slice opens over Home (sffix's main, as the app starts).
@@ -239,7 +239,7 @@ fn open_decide_panels(mode : String, src : sfbase::Source) -> Unit {
 }
 
 ///|
-/// The fixture's drive pages opened as MBUI_FIXTURE says (see the top of this file).
+/// The fixture's drive pages opened as STILLFAIL_FIXTURE says (see the top of this file).
 pub fn open_drive_fixture(mode : String) -> Unit {
   // (Willow's 文档, the made-up core's: asked only by the modes that open them)
   let docs = fn() -> sfbase::DriveAt { sfbase::DriveAt::{ station: "ws1/st1", root: Some(sfbase::made().docs), path: "" } }
@@ -1055,7 +1055,7 @@ pub fn open_mode(mode : String) -> Unit {
 }
 
 ///|
-/// MBUI_FIXTURE=player-…: the made-up drive's film (the made-up core's: play_fixture) played over its folder's pages,
+/// STILLFAIL_FIXTURE=player-…: the made-up drive's film (the made-up core's: play_fixture) played over its folder's pages,
 /// where its player stands.
 fn open_play_fixture(mode : String) -> Unit {
   guard mode.starts_with("player-") && (sfbase::made().play)(mode) is Some((at, pin)) else { return }
@@ -1071,7 +1071,7 @@ fn open_play_fixture(mode : String) -> Unit {
 }
 
 ///|
-/// MBUI_FIXTURE=service…: the first row's chat, its service's page over it.
+/// STILLFAIL_FIXTURE=service…: the first row's chat, its service's page over it.
 fn open_service_fixture(mode : String) -> Unit {
   match mode {
     "service" | "service-sized" | "service-restart" | "service-stopped" | "service-marks" | "service-marks-dark" => {
@@ -1101,7 +1101,7 @@ fn open_service_fixture(mode : String) -> Unit {
 }
 
 ///|
-/// MBUI_FIXTURE=share-in…: the sheet raised over Home.
+/// STILLFAIL_FIXTURE=share-in…: the sheet raised over Home.
 fn open_share_fixture(mode : String) -> Unit {
   match mode {
     // (`-over`: over another app, as the browser extension's window and Android's share sheet show it)
@@ -1229,8 +1229,8 @@ pub fn fixture_corner_modes() -> Array[String] {
 }
 
 ///|
-/// MBUI_FIXTURE=webpage: the first row's chat, a page of the open web over it in the app's browser (its 在新窗口打开
-/// pressed by a film's drive, MBUI_FILM_WINDOWS=1: its place saying where it is, sfbase's window_held_node).
+/// STILLFAIL_FIXTURE=webpage: the first row's chat, a page of the open web over it in the app's browser (its 在新窗口打开
+/// pressed by a film's drive, STILLFAIL_FILM_WINDOWS=1: its place saying where it is, sfbase's window_held_node).
 fn open_web_fixture(mode : String) -> Unit {
   guard mode == "webpage" else { return }
   let at = sfbase::web_page_new_at("https://example.com/docs/getting-started", sfbase::account_principal_now())

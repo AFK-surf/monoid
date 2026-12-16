@@ -32,19 +32,19 @@ test("rule 1: only CORETRACE and TEXTREC lines are kept, the text answers after 
 test("rule 2: tokens at any depth, and the start's account and sign-in callback, are put as -", () => {
   const account = JSON.stringify({ sub: "alice", access: "eyJ.real", refresh: "r-1", accessExpires: 1 });
   const log = [
-    `CORETRACE ${JSON.stringify({ env: { MBUI_CLOUD: "http://127.0.0.1:1", MBUI_CORE_ACCOUNT: account, MBUI_AUTH_COMPLETE: "code=abc" } })}`,
+    `CORETRACE ${JSON.stringify({ env: { STILLFAIL_APP_CLOUD: "http://127.0.0.1:1", STILLFAIL_CORE_ACCOUNT: account, STILLFAIL_AUTH_COMPLETE: "code=abc" } })}`,
     'CORETRACE {"in":{"id":3,"value":{"accounts":[{"sub":"alice","Token":"t0","idToken":"i0","nested":{"password":"p","code_verifier":"v","secret":"s"}}]}}}',
     'CORETRACE {"in":{"id":4,"value":{"token":7}}}',
   ].join("\n");
   const [env, acc, num] = makeLines(log).map((l) => JSON.parse(l));
-  assert.deepEqual(JSON.parse(env.env.MBUI_CORE_ACCOUNT), { sub: "alice", access: "-", refresh: "-", accessExpires: 1 });
-  assert.equal(env.env.MBUI_AUTH_COMPLETE, "-");
-  assert.equal(env.env.MBUI_CLOUD, "http://127.0.0.1:1");
+  assert.deepEqual(JSON.parse(env.env.STILLFAIL_CORE_ACCOUNT), { sub: "alice", access: "-", refresh: "-", accessExpires: 1 });
+  assert.equal(env.env.STILLFAIL_AUTH_COMPLETE, "-");
+  assert.equal(env.env.STILLFAIL_APP_CLOUD, "http://127.0.0.1:1");
   assert.deepEqual(acc.in.value.accounts[0], { sub: "alice", Token: "-", idToken: "-", nested: { password: "-", code_verifier: "-", secret: "-" } });
   // (only strings: a count named so is no token)
   assert.equal(num.in.value.token, 7);
-  const bad = makeLines('CORETRACE {"env":{"MBUI_CORE_ACCOUNT":"not json"}}').map((l) => JSON.parse(l));
-  assert.equal(bad[0].env.MBUI_CORE_ACCOUNT, "-");
+  const bad = makeLines('CORETRACE {"env":{"STILLFAIL_CORE_ACCOUNT":"not json"}}').map((l) => JSON.parse(l));
+  assert.equal(bad[0].env.STILLFAIL_CORE_ACCOUNT, "-");
 });
 
 test("rule 3: bytes over MAX_BYTES are kept as their length; a frame kept whole stays", () => {

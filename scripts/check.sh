@@ -371,6 +371,10 @@ if part ts; then
   fi
   # The agents' rules name only what is there (AGENTS.md: These files are kept true): any change may move what one names.
   step "AGENTS.md paths and sizes" node scripts/agents-paths.ts
+  step "the retired MoonBit app's name only where scripts/legacy-names.allow keeps it" node scripts/legacy-names.ts
+  if [ $tests_ran = 0 ] && touches '^(scripts/legacy-names\.(ts|allow)|test/legacy-names\.test\.ts)$'; then
+    step "the retired name's guard test" node --test test/legacy-names.test.ts
+  fi
   # Every production native Rust TLS/QUIC endpoint uses official rustls aws-lc-rs with prefer-post-quantum (X25519MLKEM768).
   if touches '\.rs$|Cargo\.toml$|^scripts/pq-tls-guard\.ts$|^test/pq-tls-guard\.test\.ts$'; then
     step "pq-tls: no classical-only TLS/QUIC constructors or features in native Rust" node scripts/pq-tls-guard.ts
@@ -559,7 +563,7 @@ if part ts; then
     fi
   fi
   # The app's variants and carried files read with no MoonBit (win.sh variant(), mac-app.sh load_variant, scripts/assets).
-  if [ $tests_ran = 0 ] && touches '^pion/app/(mbui\.json|scripts/(win\.sh|mac-app\.sh|assets))$|^test/app-nomoon-fallbacks\.test\.ts$'; then
+  if [ $tests_ran = 0 ] && touches '^pion/app/(variants\.json|scripts/(win\.sh|mac-app\.sh|assets))$|^test/app-nomoon-fallbacks\.test\.ts$'; then
     step "the app's variants and carried files with no MoonBit" node --test test/app-nomoon-fallbacks.test.ts
   fi
   # The UIs never make a request of a station or still.fail cloud themselves: they name what they want done

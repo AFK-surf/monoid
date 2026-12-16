@@ -2,7 +2,7 @@
 // (pion/app/scripts/ios-product-test.sh).
 #import "share_said.h"
 
-// Whether `text` already says the link `url` whole (web/src/mbui/share.ts linkSaid): followed by its end, a sentence's
+// Whether `text` already says the link `url` whole (web/src/app/share.ts linkSaid): followed by its end, a sentence's
 // stops or closing marks then a character no link has, and not just after what goes on a link before it (an opening
 // bracket or quote may be): never part of a longer link (`https://example.org/a` is not said by
 // `https://example.org/abc`, nor by `https://web.archive.org/web/2026/https://example.org/a`).

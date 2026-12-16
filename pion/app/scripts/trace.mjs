@@ -22,7 +22,7 @@
 //   1. only the app's CORETRACE and TEXTREC lines, the TEXTREC ones after the rest; first, where it was recorded
 //      ({"recorded":{host, load, cores, window}}: RERECORD_RECORDED, the window the app's last settings), which no
 //      replay reads;
-//   2. a sign-in's tokens (SECRET_KEYS, any depth) and the start's MBUI_CORE_ACCOUNT tokens and MBUI_AUTH_COMPLETE as "-";
+//   2. a sign-in's tokens (SECRET_KEYS, any depth) and the start's STILLFAIL_CORE_ACCOUNT tokens and STILLFAIL_AUTH_COMPLETE as "-";
 //   3. bytes beside a message over MAX_BYTES (16384) kept as their length alone ("bn": a replay gives that many zeros);
 //   4. a step naming the run's own log as {LOG};
 //   5. this machine's paths (the checkout, E2E_WORK, E2E_STATION, HOME and every spelling of them through a symlink)
@@ -144,15 +144,15 @@ export function scrub(v) {
 function startKept(ev) {
   if (!isObj(ev) || !isObj(ev.env)) return ev;
   const env = { ...ev.env };
-  if (Object.hasOwn(env, "MBUI_CORE_ACCOUNT")) {
-    const a = env.MBUI_CORE_ACCOUNT;
+  if (Object.hasOwn(env, "STILLFAIL_CORE_ACCOUNT")) {
+    const a = env.STILLFAIL_CORE_ACCOUNT;
     let kept = "-";
     if (typeof a === "string") {
       try { kept = stringify(scrub(parse(a))); } catch { kept = "-"; }
     }
-    env.MBUI_CORE_ACCOUNT = kept;
+    env.STILLFAIL_CORE_ACCOUNT = kept;
   }
-  if (Object.hasOwn(env, "MBUI_AUTH_COMPLETE")) env.MBUI_AUTH_COMPLETE = "-";
+  if (Object.hasOwn(env, "STILLFAIL_AUTH_COMPLETE")) env.STILLFAIL_AUTH_COMPLETE = "-";
   return { ...ev, env };
 }
 

@@ -3,7 +3,7 @@
 // Startup sequence:
 //   1. `host_web::install()` installs the browser host (`invar/web/host.js` + `pion_host_bridge.mjs`).
 //   2. `sf`'s icons and palettes are registered, and `sf_assets_web` takes the files the page fetches beside the app
-//      (`web/src/mbui/core.ts`'s `__mbassets`: JetBrains Mono, the formulas' outlines, the share card's faces), each
+//      (`web/src/app/core.ts`'s `__mbassets`: JetBrains Mono, the formulas' outlines, the share card's faces), each
 //      posted by `pion/app/web/pion_mbcore_bridge.mjs` on Invar's queue channel `asset:<name>` as it arrives and the
 //      page drawn again (Inter's WOFF2 through `sfbase::register_inter_face_raw`, given to the host's UI face).
 //   3. `stillfail::run_app()` starts the core through `core`'s wasm32 bridge (`globalThis.__mbcore`, whose answers

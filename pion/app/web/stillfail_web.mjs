@@ -1,5 +1,5 @@
 // Boots the pure-Pion still.fail app (`pion/app/packages/stillfail_web`) in a page that has Invar's browser host
-// (`host.js`, `globalThis.__mbhost`) and, when it is still.fail's own page (`web/src/mbui/core.ts`), the core
+// (`host.js`, `globalThis.__mbhost`) and, when it is still.fail's own page (`web/src/app/core.ts`), the core
 // (`globalThis.__mbcore`) and its carried files (`globalThis.__mbassets`).
 import { createPionRuntime } from "./pion_wasm_rt_web.mjs";
 import { attachHostBridge } from "./pion_host_bridge.mjs";

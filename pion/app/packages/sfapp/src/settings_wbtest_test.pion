@@ -15,7 +15,7 @@ import "view"
 
 ///|
 /// The app over the settings' fixture, a page of them open (by its name, @settings.route_of); `shows`: a fixture mode
-/// of the settings' (MBUI_FIXTURE=settings-…) whose page this is, as it sets its fixture up (a step of a flow).
+/// of the settings' (STILLFAIL_FIXTURE=settings-…) whose page this is, as it sets its fixture up (a step of a flow).
 fn settings_tester(page : String, mode? : String, shows? : String, platform? : Int, w? : Double, h? : Double) -> ui::Tester {
   let mode = match mode { Some(v) => v, None => "settings" }
   let shows = match shows { Some(v) => v, None => "" }

@@ -4,25 +4,25 @@
 # linux-arm64, each with its Node and its native parts (prebuilt for that platform: scripts/native.ts); and win32-x64 and
 # win32-arm64, each a zip, which install.ps1 gets (cloud/src/install-windows.ts), its Node nodejs.org's zip.
 # The apps too, for their updaters: `desktop` (the Mac app: pion/app's in the Electron app's place, scripts/beta.sh mac
-# MBUI_VARIANT=stable: its zip in desktop/, its feeds mac/latest.json and stillfail-mac.yml, below),
+# STILLFAIL_VARIANT=stable: its zip in desktop/, its feeds mac/latest.json and stillfail-mac.yml, below),
 # `desktop-win` (the Windows app: pion/app's in the Electron app's place, built on Windows, scripts/win.sh
-# MBUI_VARIANT=stable: its installer stillfail-<version>-x64-win.exe in desktop/, not code-signed yet, its feeds
+# STILLFAIL_VARIANT=stable: its installer stillfail-<version>-x64-win.exe in desktop/, not code-signed yet, its feeds
 # win/latest.json and stillfail.yml, below), `desktop-win-arm64` (the same app for Windows on ARM64, built on x64
-# Windows for it: MBUI_WIN_ARCH=arm64, its installer stillfail-<version>-arm64-win.exe, its feed win-arm64/latest.json
+# Windows for it: STILLFAIL_WIN_ARCH=arm64, its installer stillfail-<version>-arm64-win.exe, its feed win-arm64/latest.json
 # alone: no Electron app was made for that machine, so no .yml moves one over) and
-# `android` (the Android app: pion/app's in the Kotlin one's place, scripts/beta.sh build, MBUI_VARIANT=stable or
+# `android` (the Android app: pion/app's in the Kotlin one's place, scripts/beta.sh build, STILLFAIL_VARIANT=stable or
 # beta: its APK and latest.json, in android/; still.fail's with its native library's symbols, symbols/android/). Their
 # version is the commits in the history, so a release is made from a new commit; the latest is put last, once its files
 # are there.
 #   release.sh [--beta] [PLATFORM…]   (default: the station's five; desktop, desktop-win(-arm64) and android only when named)
 #   release.sh promote [station]
 # --beta: to the test channel instead (cloud/src/install.ts): the station's tarballs in beta/ and station-beta.json; the
-# beta apps, apps of their own beside the released ones (fail.still.desktop.beta: pion/app's MBUI_VARIANT=beta, its
+# beta apps, apps of their own beside the released ones (fail.still.desktop.beta: pion/app's STILLFAIL_VARIANT=beta, its
 # stillfail-beta-<version> zip, its feeds mac/beta/latest.json and desktop/stillfail-beta-mac.yml, electron-updater's
-# channel stillfail-beta; the Windows one MBUI_VARIANT=beta, win/beta/latest.json and desktop/stillfail-beta.yml (ARM64's
+# channel stillfail-beta; the Windows one STILLFAIL_VARIANT=beta, win/beta/latest.json and desktop/stillfail-beta.yml (ARM64's
 # win-arm64/beta/latest.json);
 # fail.still.android.beta: pion/app's,
-# MBUI_VARIANT=beta, android/stillfail-beta-<n>.apk and android/beta/latest.json).
+# STILLFAIL_VARIANT=beta, android/stillfail-beta-<n>.apk and android/beta/latest.json).
 # promote: the test channel's station release becomes the stable one: its tarballs and station.json copied to the
 # stable names, nothing built (the signed words name no channel: they hold for both). (The beta apps are other apps: a released app is released by release.sh desktop/android.
 # The web app is promoted by cloud/deploy.py promote-web.)
@@ -244,10 +244,10 @@ for platform in $platforms; do
       variant=${variant:-stable}
       # (monoid's: build.monoid.desktop, .beta, its own name and links; no Electron app of its own to move over)
       [ "$product" = stillfail ] || variant=$product${beta:+-beta}
-      mbui_cache=${MBUI_MAC_CACHE:-${MBUI_CACHE:-$HOME/stillfail-ci/mbui-mac-$variant}}
-      MBUI_CACHE=$mbui_cache MBUI_VARIANT=$variant RELEASE_DIR="$out/mbui" \
+      app_cache=${STILLFAIL_MAC_CACHE:-${STILLFAIL_CACHE:-$HOME/stillfail-ci/mbui-mac-$variant}}
+      STILLFAIL_CACHE=$app_cache STILLFAIL_VARIANT=$variant RELEASE_DIR="$out/app" \
         bash "$root/pion/app/scripts/beta.sh" mac
-      app_zip="$out/mbui/mac/app-$variant.zip"
+      app_zip="$out/app/mac/app-$variant.zip"
       id=fail.still.desktop${beta:+.beta}
       [ "$product" = stillfail ] || id=build.$product.desktop${beta:+.beta}
       # what is in it checked before anything is uploaded: the app it replaces (its id), signed by still.fail's team
@@ -277,7 +277,7 @@ for platform in $platforms; do
       fi
       put "$app_zip" "desktop/$zip" application/zip
       [ ! -f "$app_zip.sig" ] || put "$app_zip.sig" "desktop/$zip.sig" application/json
-      app_dmg="$out/mbui/mac/app-$variant.dmg"
+      app_dmg="$out/app/mac/app-$variant.dmg"
       dmg=""
       if [ -f "$app_dmg" ]; then
         # (tried again as mac-dmg.sh's: diskimagesiod answers EAGAIN now and then, two images verified at once on one Mac)
@@ -298,7 +298,7 @@ for platform in $platforms; do
         put "$app_dmg" "desktop/$dmg" application/x-apple-diskimage
       fi
       if [ -z "${RELEASE_DIR:-}" ]; then
-        macout=${MBUI_MAC_OUT:-$root/pion/app/out/mac}
+        macout=${STILLFAIL_MAC_OUT:-$root/pion/app/out/mac}
         sh "$root/scripts/release-put.sh" --clean-uploaded "desktop/$zip" "${macout%/}/$product${beta:+-beta}-$build-arm64-mac.zip"
         [ -z "$dmg" ] || sh "$root/scripts/release-put.sh" --clean-uploaded "desktop/$dmg" "${macout%/}/$product${beta:+-beta}-$build-arm64-mac.dmg"
       fi
@@ -327,19 +327,19 @@ for platform in $platforms; do
         variant=monoid${beta:+-beta} id=build.monoid.desktop${beta:+.beta} program=monoid
         [ -z "$beta" ] || program=monoid.zone
       fi
-      # (Windows on ARM64's: the same app for that machine, MBUI_WIN_ARCH=arm64, on its own feed, win-arm64/; its
+      # (Windows on ARM64's: the same app for that machine, STILLFAIL_WIN_ARCH=arm64, on its own feed, win-arm64/; its
       # installer named so, its build's own directory, pion/app/scripts/win.sh)
       arch=x64 feed=win
       [ "$platform" = desktop-win ] || arch=arm64 feed=win-arm64
       exe="$product${beta:+-beta}-0.1.$build-$arch-win.exe"
-      # (MBUI_WIN_BUILT, <variant>:<build>: the app built so already, the shell and ghostty-vt.dll put beside it
+      # (STILLFAIL_WIN_BUILT, <variant>:<build>: the app built so already, the shell and ghostty-vt.dll put beside it
       # (CI's desktop-win, its build begun in the background before this): not built again)
-      [ "${MBUI_WIN_BUILT:-}" = "$variant:$build" ] || MBUI_WIN_ARCH=$arch MBUI_VARIANT=$variant MBUI_BUILD=$build bash "$root/pion/app/scripts/win.sh" build
+      [ "${STILLFAIL_WIN_BUILT:-}" = "$variant:$build" ] || STILLFAIL_WIN_ARCH=$arch STILLFAIL_VARIANT=$variant MBUI_BUILD=$build bash "$root/pion/app/scripts/win.sh" build
       setup_out=$root/pion/app/out/setup
       [ "$arch" = x64 ] || setup_out=$root/pion/app/out/setup-$arch
-      # (its raw form written as it is packed, from the files as read: win.sh setup's MBUI_SETUP_RAW; setup takes
+      # (its raw form written as it is packed, from the files as read: win.sh setup's STILLFAIL_SETUP_RAW; setup takes
       # out/setup away first, so no raw form of before is left there)
-      MBUI_WIN_ARCH=$arch MBUI_SETUP_OUT=$setup_out MBUI_VARIANT=$variant MBUI_BUILD=$build MBUI_SETUP_NAME=$exe MBUI_SETUP_RAW="$setup_out/$exe.raw" bash "$root/pion/app/scripts/win.sh" setup
+      STILLFAIL_WIN_ARCH=$arch STILLFAIL_SETUP_OUT=$setup_out STILLFAIL_VARIANT=$variant MBUI_BUILD=$build STILLFAIL_SETUP_NAME=$exe STILLFAIL_SETUP_RAW="$setup_out/$exe.raw" bash "$root/pion/app/scripts/win.sh" setup
       # what is in it checked before anything is uploaded: the app it replaces (its id, its program), its build
       grep -qx "APP_ID=$id" "$setup_out/setup.env" && grep -qx "EXE=$program" "$setup_out/setup.env" &&
         grep -qx "VERSION=0.1.$build" "$setup_out/setup.env" || { echo "release.sh: $exe is not $id 0.1.$build: not released" >&2; cat "$setup_out/setup.env" >&2; exit 1; }
@@ -375,19 +375,19 @@ for platform in $platforms; do
       variant=${variant:-stable}
       # (monoid's: build.monoid.android, .beta, the same key)
       [ "$product" = stillfail ] || variant=$product${beta:+-beta}
-      mbui_cache=${MBUI_CACHE:-$HOME/stillfail-ci/mbui-beta}
+      app_cache=${STILLFAIL_CACHE:-$HOME/stillfail-ci/mbui-beta}
       # (one build in the cache at a time: still.fail's and monoid's Android apps are built on the same machine, often
       # at once, and wrote each other's C over in its work/out (2026-11-04, "mbc: cannot write"); lockf's lock goes with
       # the build that holds it, however it ends)
-      mkdir -p "$mbui_cache"
-      lockf -k "$mbui_cache/.build.lock" env MBUI_CACHE="$mbui_cache" MBUI_VARIANT="$variant" RELEASE_DIR="$out/mbui" \
+      mkdir -p "$app_cache"
+      lockf -k "$app_cache/.build.lock" env STILLFAIL_CACHE="$app_cache" STILLFAIL_VARIANT="$variant" RELEASE_DIR="$out/app" \
         root="$root" sh -c '
           set -e
           bash "$root/pion/app/scripts/beta.sh" tools
           node "$root/scripts/native.ts" fetch shell android-arm64 > /dev/null
           bash "$root/pion/app/scripts/beta.sh" build
         '
-      apk="$out/mbui/android/app-$variant.apk"
+      apk="$out/app/android/app-$variant.apk"
       # its signature verified before anything is uploaded: one that does not verify is not released (it was, printed
       # and passed over, until 2026-10-20)
       apksigner="${ANDROID_HOME:-$HOME/Library/Android/sdk}/build-tools/36.0.0/apksigner"
@@ -407,7 +407,7 @@ for platform in $platforms; do
       # frames of its crash reports (scripts/crash-symbols.ts), kept 30 days (scripts/release-prune.ts; the owner,
       # 2026-11-11) and never served (cloud/src/install.ts releaseType). Put after the feed, and never a reason to fail
       # or hold back the release: a warning. still.fail's own app's only (monoid's: none made).
-      syms="$out/mbui/android/app-$variant.syms.xz"
+      syms="$out/app/android/app-$variant.syms.xz"
       if [ "$product" = stillfail ]; then
         if [ ! -s "$syms" ]; then echo "release.sh: warning: no symbols of $name (beta.sh build made none)" >&2
         elif ! put "$syms" "symbols/android/${name%.apk}.syms.xz" application/x-xz; then

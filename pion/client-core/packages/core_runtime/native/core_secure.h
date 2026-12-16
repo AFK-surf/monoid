@@ -265,9 +265,9 @@ void pion_core_secure_free(void *p, int64_t len) {
   free(p);
 }
 
-// MBUI_SECURE_TEST=1: the core round-trips secure.* once as it starts (src/secure.pion `secure_self_test`).
+// STILLFAIL_SECURE_TEST=1: the core round-trips secure.* once as it starts (src/secure.pion `secure_self_test`).
 int32_t pion_core_secure_test_asked(void) {
-  const char *v = getenv("MBUI_SECURE_TEST");
+  const char *v = getenv("STILLFAIL_SECURE_TEST");
   return v && strcmp(v, "1") == 0;
 }
 

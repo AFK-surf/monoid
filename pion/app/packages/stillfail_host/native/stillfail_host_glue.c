@@ -32,6 +32,8 @@
 #endif
 
 #include "pion_core_engine.h"
+/* (the environment's old names carried to their new ones as the host starts) */
+#include "../../../../client-core/packages/core_runtime/native/env_renamed.h"
 
 /* Exported by `libpionrt.a` (`runtime/pion_rt.h`). */
 extern void pion_enter_mt(void);
@@ -208,7 +210,7 @@ static void host_mkdir_p(const char *path) {
 }
 
 /* Linux and other POSIX desktops: where `host/linux_core.c` keeps the TypeScript core's files
- * (`$MBUI_CORE_DATA`, else `<user data dir>/fail.still.mbui/core`: `core_data_dir.h`), so this core opens the accounts,
+ * (`$STILLFAIL_CORE_DATA`, else `<user data dir>/fail.still.mbui/core`: `core_data_dir.h`), so this core opens the accounts,
  * databases and keyring items the app kept. */
 static const char *host_posix_data_dir(void) {
     static char *cached = NULL;
@@ -247,14 +249,14 @@ static void host_posix_init_env(void) {
         }
         tag[n] = '\0';
         if (n > 0) {
-            (void)setenv("MBUI_LOCALE", tag, 0);
+            (void)setenv("STILLFAIL_LOCALE", tag, 0);
         }
     }
     char host[256];
     if (gethostname(host, sizeof(host)) == 0) {
         host[sizeof(host) - 1] = '\0';
         if (host[0] != '\0') {
-            (void)setenv("MBUI_DEVICE_NAME", host, 0);
+            (void)setenv("STILLFAIL_DEVICE_NAME", host, 0);
         }
     }
 }
@@ -311,7 +313,7 @@ static const char *host_win_data_dir(void) {
     if (cached != NULL) {
         return cached;
     }
-    char *core_data = host_win_utf8(_wgetenv(L"MBUI_CORE_DATA"));
+    char *core_data = host_win_utf8(_wgetenv(L"STILLFAIL_CORE_DATA"));
     char *own = host_win_utf8(mb_win_env(L"MBUI_OWN"));
     char *name = host_win_utf8(mb_win_app_name());
     char *id = host_win_utf8(mb_win_app_id());
@@ -350,9 +352,9 @@ static const char *host_win_data_dir(void) {
 static void host_win_init_env(void) {
     WCHAR name[256];
     DWORD n = 256;
-    if (!_wgetenv(L"MBUI_DEVICE_NAME") &&
+    if (!_wgetenv(L"STILLFAIL_DEVICE_NAME") &&
         GetComputerNameExW(ComputerNamePhysicalDnsHostname, name, &n) && n > 0) {
-        (void)_wputenv_s(L"MBUI_DEVICE_NAME", name);
+        (void)_wputenv_s(L"STILLFAIL_DEVICE_NAME", name);
     }
 }
 #endif
@@ -371,10 +373,12 @@ static const char *stillfail_host_data_dir(void) {
 
 #if defined(__GNUC__) || defined(__clang__)
 /* Run before `main()` (single-threaded, before any `pion_pkg_*_init_consts()` or `host::install()`):
- * populate default `MBUI_LOCALE` / `MBUI_DEVICE_NAME` / `MBUI_DEVICE_MODEL` with zero `setenv` race.
- * Startup `MBUI_READONLY` / `MBUI_CALL_LOG` / `MBUI_CORE_DUMP` reads are handled natively by
+ * carry the environment's old names to their new ones (`env_renamed.h`), then populate default `STILLFAIL_LOCALE` /
+ * `STILLFAIL_DEVICE_NAME` / `STILLFAIL_DEVICE_MODEL` with zero `setenv` race.
+ * Startup `STILLFAIL_READONLY` / `STILLFAIL_CALL_LOG` / `MBUI_CORE_DUMP` reads are handled natively by
  * `invar/packages/hostapi` (`startup_default_host()` -> `halt::get_env`). */
 __attribute__((constructor)) static void stillfail_host_pre_init(void) {
+    pion_env_renamed_carry();
 #if defined(__APPLE__)
     stillfail_host_apple_init_env();
 #elif defined(_WIN32)
@@ -408,6 +412,7 @@ void pion_stillfail_host_attach(void) {
 #if !defined(__GNUC__) && !defined(__clang__)
     /* Plain MSVC lacks `__attribute__((constructor))`: fallback init before the core is started. */
 #if defined(_WIN32)
+    pion_env_renamed_carry();
     host_win_init_env();
 #endif
 #endif

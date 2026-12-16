@@ -1,6 +1,6 @@
 #!/bin/bash
 # scripts/download-artifact.sh against a server of its own on 127.0.0.1 (GitHub's API and the blob it redirects to): an
-# artifact downloaded whole is unzipped into DEST; one cut midway is taken on by Range (mbui-size 43955196994's idle,
+# artifact downloaded whole is unzipped into DEST; one cut midway is taken on by Range (the size workflow's 43955196994 idle,
 # 2026-11-16: Azure's stream cut at 49%, download-artifact out with 0 and half a zip); one whose bytes are not its digest
 # is downloaded again; one never whole, or never listed, leaves no DEST, exits 1, or 0 with --optional.
 set -u

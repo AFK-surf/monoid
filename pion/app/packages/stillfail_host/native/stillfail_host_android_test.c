@@ -1,6 +1,6 @@
 /* Fake-JavaVM unit tests for stillfail_host_android.c:
  * exercises CoreHost lookup, pion_core_secure_android_use binding, sf_shell_init_android DNS init,
- * CoreHost.dataDir() (including UTF-8 and MBUI_CORE_DATA override), exception hygiene, local-ref
+ * CoreHost.dataDir() (including UTF-8 and STILLFAIL_CORE_DATA override), exception hygiene, local-ref
  * cleanup, worker-thread attach/detach, and fail-closed paths without an Android device; and the core started
  * alone (CoreHost.startAlone / stopAlone / running), the app taking it (stillfail_host_android_core_start / stop),
  * what it says routed to AdbCore.says or the app, AdbCore.send / bound, and Pion's constants set once whichever of
@@ -669,7 +669,7 @@ static void reset_all(void) {
   g_shell_init_calls = 0;
   g_shell_init_vm = NULL;
   g_fake_shell_lookup_fn = fake_shell_init_android;
-  unsetenv("MBUI_CORE_DATA");
+  unsetenv("STILLFAIL_CORE_DATA");
   g_adb_missing = 0;
   g_adb_no_bound = 0;
   g_adb_bound_val = JNI_FALSE;
@@ -814,12 +814,12 @@ int main(void) {
   assert(d1_again == d1);
   assert(g_data_dir_calls == 1);
 
-  /* 2. MBUI_CORE_DATA overrides CoreHost.dataDir() and works even without a JVM. */
+  /* 2. STILLFAIL_CORE_DATA overrides CoreHost.dataDir() and works even without a JVM. */
   reset_all();
   g_vm_present = 0;
   char dir2[512];
   snprintf(dir2, sizeof(dir2), "%s/env-override/core", base);
-  assert(setenv("MBUI_CORE_DATA", dir2, 1) == 0);
+  assert(setenv("STILLFAIL_CORE_DATA", dir2, 1) == 0);
   const char *d2 = stillfail_host_android_data_dir();
   assert(d2 != NULL && strcmp(d2, dir2) == 0);
   assert(dir_exists(dir2));

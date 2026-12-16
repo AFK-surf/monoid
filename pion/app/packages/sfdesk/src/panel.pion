@@ -453,7 +453,7 @@ pub fn side_toggle(src : sfbase::Source, r : sfbase::ChatRef, tab : String) -> U
 ///|
 /// Tab `tab` beside chat `r` opened in front by a press (its mark in the bar, the chat's info, its jobs' mark): once
 /// what it first shows is answered, the panel as it was meanwhile, so it slides in whole: an agent's history its
-/// transcript's place (history_side_open); where what opens waits for what it shows (gates_opens, MBUI_OPEN_WHOLE) the
+/// transcript's place (history_side_open); where what opens waits for what it shows (gates_opens, STILLFAIL_OPEN_WHOLE) the
 /// others what they read as they are first drawn (side_tab_asks), through press_wait (sfbase's open_answered:
 /// open_hold_ms at most, given up as the chat is left); one there already, brought to the front at once.
 pub fn side_tab_open(src : sfbase::Source, r : sfbase::ChatRef, tab : String) -> Unit {
@@ -743,8 +743,8 @@ fn side_tab_names(src : sfbase::Source, r : sfbase::ChatRef, v : Option[sfbase::
   // a file in the viewer: a `.mbui` / `.wasm` mini-program by its resolved app title, else by its file's name
   match sfbase::view_tab_file(tab) {
     Some(f) => {
-      let label = if sfbase::is_mbui_viz(f.file.name) {
-        sfbase::tab_mbui_meta(src, tabs_key(r), tab, f, r.station).0
+      let label = if sfbase::is_widget_viz(f.file.name) {
+        sfbase::tab_widget_meta(src, tabs_key(r), tab, f, r.station).0
       } else {
         f.file.name
       }

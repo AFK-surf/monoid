@@ -583,7 +583,7 @@ fn system_said(json : String) -> Unit {
     }
     // (iOS, short of memory: what is on screen goes on)
     if collections::ordered_map_get_mapkey(m, "memory_warning") is Some(codec::Json::True) {
-      viz_mbui_release_idle(false)
+      viz_widget_release_idle(false)
     }
   }
   let said = hostapi::system_said(json)

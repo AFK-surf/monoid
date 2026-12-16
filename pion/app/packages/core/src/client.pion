@@ -10,7 +10,7 @@ import "utf16"
 // `{id, unsubscribe, keep}`, answered `{id, v}`, and asked again with `{id, subscribe, have}`, answered `{id, same}` where
 // its value is still the one kept, `{id, delta, kept}` what changed from it where it is not (client/core-ts protocol.ts). Each subscription keeps its topic's current value, deltas applied (delta.mbt), and a version that
 // changes with every message for it, so a view can tell what changed since its last frame without comparing values;
-// and a signal of its changes (mbui/signals) set as each comes, and as it ends: what reads the topic in a computed
+// and a signal of its changes (Invar's signals) set as each comes, and as it ends: what reads the topic in a computed
 // follows it from here, the core's change pushed on to it, not looked for as it is read.
 // The client is the UI thread's: messages come to `receive` in order on it (native.mbt drains the engine's queue).
 

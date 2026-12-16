@@ -181,7 +181,7 @@ test("a branch pipeline hands an R2 chunk to its readers by a receipt", async ()
       { ref: mainRef, event_name: "workflow_dispatch", workflow_ref: retired },
       { ref: mainRef, event_name: "push", workflow_ref: retired, job_workflow_ref: retired },
       { ref: ref, event_name: "push", workflow_ref: `o/r/.github/workflows/mbui-check.yml@${ref}` },
-      { ref: mainRef, event_name: "workflow_dispatch", workflow_ref: `o/r/.github/workflows/mbui-testflight.yml@${mainRef}`, job_workflow_ref: retired },
+      { ref: mainRef, event_name: "workflow_dispatch", workflow_ref: `o/r/.github/workflows/testflight.yml@${mainRef}`, job_workflow_ref: retired },
       { ref: mainRef, event_name: "push", workflow_ref: `o/r/.github/workflows/pipeline.yml@${mainRef}`, job_workflow_ref: retired },
     ]) {
       assert.equal((await put(wrongMain)).status, 401, JSON.stringify(wrongMain));

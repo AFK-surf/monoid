@@ -1179,13 +1179,13 @@ static int32_t sf_set_last_workspace(NSUserDefaults *d, NSString *ws) {
   if (!ws || ws.length == 0) {
     if ([d objectForKey:SF_LAST_WORKSPACE_KEY] != nil) [d removeObjectForKey:SF_LAST_WORKSPACE_KEY];
 #ifndef SF_REPORTS_PURE
-    unsetenv("MBUI_LAST_WORKSPACE");
+    unsetenv("STILLFAIL_LAST_WORKSPACE");
 #endif
     return 1;
   }
   if (![[d stringForKey:SF_LAST_WORKSPACE_KEY] isEqualToString:ws]) [d setObject:ws forKey:SF_LAST_WORKSPACE_KEY];
 #ifndef SF_REPORTS_PURE
-  setenv("MBUI_LAST_WORKSPACE", ws.UTF8String, 1);
+  setenv("STILLFAIL_LAST_WORKSPACE", ws.UTF8String, 1);
 #endif
   return 1;
 }
@@ -1194,13 +1194,13 @@ static int32_t sf_set_last_list_query(NSUserDefaults *d, NSString *q) {
   if (!q || q.length == 0) {
     if ([d objectForKey:SF_LAST_LIST_QUERY_KEY] != nil) [d removeObjectForKey:SF_LAST_LIST_QUERY_KEY];
 #ifndef SF_REPORTS_PURE
-    unsetenv("MBUI_LAST_LIST_QUERY");
+    unsetenv("STILLFAIL_LAST_LIST_QUERY");
 #endif
     return 1;
   }
   if (![[d stringForKey:SF_LAST_LIST_QUERY_KEY] isEqualToString:q]) [d setObject:q forKey:SF_LAST_LIST_QUERY_KEY];
 #ifndef SF_REPORTS_PURE
-  setenv("MBUI_LAST_LIST_QUERY", q.UTF8String, 1);
+  setenv("STILLFAIL_LAST_LIST_QUERY", q.UTF8String, 1);
 #endif
   return 1;
 }
@@ -1572,23 +1572,23 @@ static int32_t sf_thermal_status_said(BOOL known, NSProcessInfoThermalState st) 
 }
 
 #ifndef SF_REPORTS_PURE
-/// Restores the persisted last workspace into `MBUI_LAST_WORKSPACE` before MoonBit starts (app-side so `libs/ui`
+/// Restores the persisted last workspace into `STILLFAIL_LAST_WORKSPACE` before MoonBit starts (app-side so `libs/ui`
 /// stays app-agnostic; does not overwrite an explicit env override).
 __attribute__((constructor)) static void sf_restore_last_workspace(void) {
   @autoreleasepool {
-    if (getenv("MBUI_LAST_WORKSPACE") != NULL) return;
+    if (getenv("STILLFAIL_LAST_WORKSPACE") != NULL) return;
     NSString *lastWs = [NSUserDefaults.standardUserDefaults stringForKey:SF_LAST_WORKSPACE_KEY];
-    if (lastWs.length > 0) setenv("MBUI_LAST_WORKSPACE", lastWs.UTF8String, 0);
+    if (lastWs.length > 0) setenv("STILLFAIL_LAST_WORKSPACE", lastWs.UTF8String, 0);
   }
 }
 
-/// Restores the persisted active chat list query into `MBUI_LAST_LIST_QUERY` before MoonBit starts (does not overwrite
+/// Restores the persisted active chat list query into `STILLFAIL_LAST_LIST_QUERY` before MoonBit starts (does not overwrite
 /// an explicit env override).
 __attribute__((constructor)) static void sf_restore_last_list_query(void) {
   @autoreleasepool {
-    if (getenv("MBUI_LAST_LIST_QUERY") != NULL) return;
+    if (getenv("STILLFAIL_LAST_LIST_QUERY") != NULL) return;
     NSString *lastQuery = [NSUserDefaults.standardUserDefaults stringForKey:SF_LAST_LIST_QUERY_KEY];
-    if (lastQuery.length > 0) setenv("MBUI_LAST_LIST_QUERY", lastQuery.UTF8String, 0);
+    if (lastQuery.length > 0) setenv("STILLFAIL_LAST_LIST_QUERY", lastQuery.UTF8String, 0);
   }
 }
 #import <MetricKit/MetricKit.h>

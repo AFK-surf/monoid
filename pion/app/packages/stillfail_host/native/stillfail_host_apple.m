@@ -1,4 +1,4 @@
-// Apple (macOS + iOS) environment, data-directory, iOS `MBUIEnvironment` / App Store receipt
+// Apple (macOS + iOS) environment, data-directory, iOS `StillfailEnvironment` / App Store receipt
 // detection, and iOS `ASWebAuthenticationSession` hooks for pure-Pion `stillfail_host` (the local
 // station is `stillfail_station_apple.m`, crash/hang/preference reporting `stillfail_reports_apple.m`)
 // (mirrors `sfcore/apple_engine.m` + `stillfail/core_engine.m`,
@@ -27,7 +27,7 @@ const char *stillfail_host_apple_data_dir(void) {
     return dir;
   }
   @autoreleasepool {
-    const char *env = getenv("MBUI_CORE_DATA");
+    const char *env = getenv("STILLFAIL_CORE_DATA");
     NSString *path = (env && *env) ? @(env) : nil;
     if (!path) {
       NSURL *support = [NSFileManager.defaultManager
@@ -58,16 +58,16 @@ void stillfail_host_apple_init_env(void) {
   @autoreleasepool {
     NSString *lang = NSLocale.preferredLanguages.firstObject;
     if (lang.length > 0) {
-      setenv("MBUI_LOCALE", lang.UTF8String, 0);
+      setenv("STILLFAIL_LOCALE", lang.UTF8String, 0);
     }
 #if TARGET_OS_IPHONE
-    sf_product_environment(NSBundle.mainBundle.infoDictionary[@"MBUIEnvironment"]);
+    sf_product_environment(NSBundle.mainBundle.infoDictionary[@"StillfailEnvironment"]);
     const char *sim = getenv("SIMULATOR_MODEL_IDENTIFIER");
     struct utsname u;
     if (sim != NULL) {
-      setenv("MBUI_DEVICE_MODEL", sim, 0);
+      setenv("STILLFAIL_DEVICE_MODEL", sim, 0);
     } else if (uname(&u) == 0) {
-      setenv("MBUI_DEVICE_MODEL", u.machine, 0);
+      setenv("STILLFAIL_DEVICE_MODEL", u.machine, 0);
     }
 #if !TARGET_OS_SIMULATOR
 #pragma clang diagnostic push
@@ -75,7 +75,7 @@ void stillfail_host_apple_init_env(void) {
     NSURL *receipt = NSBundle.mainBundle.appStoreReceiptURL;
 #pragma clang diagnostic pop
     if (receipt && ![receipt.lastPathComponent isEqualToString:@"sandboxReceipt"]) {
-      setenv("MBUI_STORE", "appstore", 0);
+      setenv("STILLFAIL_STORE", "appstore", 0);
     }
 #endif
 #else
@@ -83,7 +83,7 @@ void stillfail_host_apple_init_env(void) {
     if (name != NULL) {
       char utf8[256];
       if (CFStringGetCString(name, utf8, sizeof(utf8), kCFStringEncodingUTF8) && utf8[0] != '\0') {
-        setenv("MBUI_DEVICE_NAME", utf8, 0);
+        setenv("STILLFAIL_DEVICE_NAME", utf8, 0);
       }
       CFRelease(name);
     }
@@ -159,7 +159,7 @@ void stillfail_host_apple_web_auth(
       g_pion_auth_anchor = [SFPionAuthAnchor new];
     }
     session.presentationContextProvider = g_pion_auth_anchor;
-    const char *dry = getenv("MBUI_AUTH_DRY");
+    const char *dry = getenv("STILLFAIL_AUTH_DRY");
     if (dry && *dry && strcmp(dry, "0") != 0) {
       NSString *line = [NSString
           stringWithFormat:@"dry run: would open %@://%@%@ (callback scheme %@, can start: %@)",

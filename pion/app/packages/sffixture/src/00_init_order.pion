@@ -249,19 +249,19 @@ pub let viz_answer : String =
 #|```
 
 // origin: chat_fixture.mbt:2790:5:1:1
-pub let mbui_viz_answer : String =
+pub let widget_viz_answer : String =
 #|把内联 HTML 预览换成了原生 mbui 组件，零 WebView 开销，首帧直接算好高度：
 #|
 #|[发布与性能看板](release.mbui)
 
 // origin: chat_fixture.mbt:2823:5:1:1
-pub let memory_mbui_viz_answer : String =
+pub let memory_widget_viz_answer : String =
 #|整理了设置里「记忆」页的 3 种设计方案对比，可直接切换方案或展开规则行查看：
 #|
 #|[记忆页方案对比](memory-schemes.mbui)
 
 // origin: chat_fixture.mbt:2829:5:1:1
-pub let fixture_viz_memory_mbui : String =
+pub let fixture_viz_memory_widget : String =
 #|{
 #|  "title": "设置 › 记忆",
 #|  "subtitle": "点击切换 3 种方案预览（各行均可点击展开）",
@@ -440,7 +440,7 @@ pub let fixture_viz_html : String =
 #|<button onclick="openai.setWidgetState({seen:true})">看过了</button></div>
 
 // origin: chat_fixture.mbt:3187:5:1:1
-pub let fixture_viz_mbui : String =
+pub let fixture_viz_widget : String =
 #|{
 #|  "title": "0.25.0 发布与性能看板",
 #|  "wasm": "AGFzbQEAAAABFQRgA39/fwF/YAN/f38AYAAAYAABfwIrAgRtYnVpDXN0YXRlX2dldF9pMzIAAARtYnVpDXN0YXRlX3NldF9pMzIAAQMDAgIDBQMBAAEHHAILbWJ1aV91cGRhdGUAAgpiZW5jaF9zdGVwAAMKSAIZAEEQQQtBAEELQQAQAAR/QQoFQeQACxABCywBAX9BIEEEQQEQAEEBaiEAQSBBBCAAEAFBMEEJQdwAIABBAmxqIgAQASAACws4BABBAAsLY2FuYXJ5X29ubHkAQRALC3JvbGxvdXRfcGN0AEEgCwRydW5zAEEwCwlnYXRlX3Bhc3M=",
@@ -937,7 +937,7 @@ pub let fix_srt : String =
 pub let preview_coming : signals::Ref[Option[(String, Option[codec::Json])]] = signals::ref_new(Option::None)
 
 ///|
-/// The picture past big_file (MBUI_FIXTURE=chat-preview-big), its station answering its preview where it is asked for one.
+/// The picture past big_file (STILLFAIL_FIXTURE=chat-preview-big), its station answering its preview where it is asked for one.
 pub let preview_big : String = "全景原图.png"
 
 // origin: preview_fixture.mbt:53:5:41:60

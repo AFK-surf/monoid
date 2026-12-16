@@ -1,5 +1,5 @@
 // What cloud/deploy.py builds for each static part (static_build_commands), and cloud/build-static.ts's halves: an
-// admin, preview or site deploy builds no web app, so it needs neither the app's page (mbui-web) nor the browser's iroh.
+// admin, preview or site deploy builds no web app, so it needs neither the app's page (app-web) nor the browser's iroh.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";

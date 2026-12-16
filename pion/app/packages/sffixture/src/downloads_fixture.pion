@@ -5,7 +5,7 @@ import "sf"
 
 // The core's downloads made up (sfbase/downloads.mbt, client/core-ts views/downloads.ts): one asked comes in a
 // twentieth at a time, `fix_download_step_ms` apart, then waits to be taken; taken, it is being saved; done or called
-// off, it leaves the list. A drive's file or folder the same (its root and path; a folder zipped first). MBUI_FIXTURE=
+// off, it leaves the list. A drive's file or folder the same (its root and path; a folder zipped first). STILLFAIL_FIXTURE=
 // chat-download: the chat with 发布包.zip and a recording from its agent last (scripts/motion/download.drive films one
 // asked from the preview, on as the preview closes, on its card); drive-download: a file and a folder of the drive
 // downloading (drive_fixture.mbt).
@@ -202,7 +202,7 @@ pub fn fix_fill_prefs_set(params : codec::Json) -> Unit {
 }
 
 ///|
-/// MBUI_FIXTURE=chat-keeping: the chat-download's message, both its files opened and let go, being brought (the
+/// STILLFAIL_FIXTURE=chat-keeping: the chat-download's message, both its files opened and let go, being brought (the
 /// package coming, the recording after it).
 pub fn fix_keeping_message(station : String, key : String) -> Unit {
   let mb = 1024.0 * 1024.0
@@ -211,7 +211,7 @@ pub fn fix_keeping_message(station : String, key : String) -> Unit {
 }
 
 ///|
-/// MBUI_FIXTURE=transfers, home-transfers, settings-kept-fill: what comes to this device in every way at once, as the transfers' list shows
+/// STILLFAIL_FIXTURE=transfers, home-transfers, settings-kept-fill: what comes to this device in every way at once, as the transfers' list shows
 /// it: a chat's file downloading, a video and a recording opened and let go being brought (the video coming, the
 /// recording after it, 已暂停), a drive's video waiting for its station; the download and the video saying how fast.
 pub fn fix_every_transfer(station : String, key : String, root : String) -> Unit {
@@ -439,7 +439,7 @@ pub fn fixture_download_read(params : codec::Json, done : (Result[(codec::Json, 
 }
 
 ///|
-/// MBUI_FIXTURE=drive-download: a file of the drive downloading (40% here), a folder of it being zipped for it.
+/// STILLFAIL_FIXTURE=drive-download: a file of the drive downloading (40% here), a folder of it being zipped for it.
 pub fn fix_drive_downloads(station : String, root : String) -> Unit {
   // (done by the made-up station now and told, as the core tells a change: what read the downloads before they came, a
   // page made as it was put on, reads them anew: fix_now)
@@ -460,7 +460,7 @@ pub fn fix_drive_downloads(station : String, root : String) -> Unit {
 }
 
 ///|
-/// MBUI_FIXTURE=chat-download: the chat with its agent's 发布包.zip and a recording last, to be downloaded.
+/// STILLFAIL_FIXTURE=chat-download: the chat with its agent's 发布包.zip and a recording last, to be downloaded.
 pub fn with_download_message(v : codec::Json) -> codec::Json {
   match v {
     codec::Json::Object(m) => {
@@ -478,7 +478,7 @@ pub fn with_download_message(v : codec::Json) -> codec::Json {
 }
 
 ///|
-/// MBUI_FIXTURE=chat-files-sent: the chat with its agent's code, table and recording last, each opened in the preview
+/// STILLFAIL_FIXTURE=chat-files-sent: the chat with its agent's code, table and recording last, each opened in the preview
 /// from its message (preview_fixture.mbt's files: list.ts, 数据.csv, 演示录屏.mp4), flying in from where it is and back.
 pub fn with_sent_files(v : codec::Json) -> codec::Json {
   match v {
@@ -497,7 +497,7 @@ pub fn with_sent_files(v : codec::Json) -> codec::Json {
 }
 
 ///|
-/// MBUI_FIXTURE=chat-download-on: chat-download's, its agent's long reply after the recording (the recording scrolled
+/// STILLFAIL_FIXTURE=chat-download-on: chat-download's, its agent's long reply after the recording (the recording scrolled
 /// up under the chat's bar: flight_under_bar_wbtest.mbt).
 pub fn with_reply_after(v : codec::Json) -> codec::Json {
   match v {

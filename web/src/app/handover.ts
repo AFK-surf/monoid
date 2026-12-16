@@ -1,5 +1,5 @@
 // The accounts signed in on the sign-in page since, handed to the app's core (its `migrate`) before the app asks who
-// is signed in (src/mbui/core.ts). They stay where the sign-in page left them (login/handed.ts `handedOn`) until the
+// is signed in (src/app/core.ts). They stay where the sign-in page left them (login/handed.ts `handedOn`) until the
 // core answers that it kept them, so a worker that fails or ends first leaves them for the next worker or page; and
 // the page's wait for the answer ends with the worker, never outlasting it.
 import { type Handed, handedOn, kept } from "../login/handed.ts";

@@ -3,8 +3,8 @@ import "collections"
 import "plugin_proto" as proto
 import "sf"
 
-// What an `.mbui` tree may say and this app draws (viz_mbui_node.pion's viz_render_node): the one vocabulary a widget
-// and a workspace plugin's view (`views.sidebar_applet`, its API this app speaks: viz_mbui_api) are promised, and how
+// What an `.mbui` tree may say and this app draws (viz_widget_node.pion's viz_render_node): the one vocabulary a widget
+// and a workspace plugin's view (`views.sidebar_applet`, its API this app speaks: viz_widget_api) are promised, and how
 // a node this app cannot draw as asked is let down gently, never failing the tree around it.
 //
 // A node may say what it needs: `minApi` (the least API version it is drawn under, as `plugin_proto` spells one),
@@ -28,7 +28,7 @@ pub fn plugin_view_capabilities() -> Array[String] {
 ///|
 /// The API version this app's renderer is: the newest of `views.sidebar_applet` it speaks, what a node's `minApi` is
 /// held to.
-pub fn viz_mbui_api() -> proto::SurfaceApiVersion {
+pub fn viz_widget_api() -> proto::SurfaceApiVersion {
   match proto::api_host_version(proto::api_supports_of("views.sidebar_applet"), Option::None) {
     Some(v) => v
     Option::None => proto::api_default_of("views.sidebar_applet")
@@ -37,11 +37,11 @@ pub fn viz_mbui_api() -> proto::SurfaceApiVersion {
 
 ///|
 /// The vocabulary `views.sidebar_applet` v1alpha1 is promised: each node type (its name, then its other names) and the
-/// keys it reads (`a[].b`: key `b` of each item of `a`), beside the ones every node reads (viz_mbui_common_keys). It
-/// is what viz_render_node dispatches by (viz_mbui_canonical: each arm is a type's name): a type added there is added
+/// keys it reads (`a[].b`: key `b` of each item of `a`), beside the ones every node reads (viz_widget_common_keys). It
+/// is what viz_render_node dispatches by (viz_widget_canonical: each arm is a type's name): a type added there is added
 /// here, and one is never taken away while its API version is spoken. A button's keys are those of an action
 /// (viz_run_action_map).
-pub fn viz_mbui_vocabulary() -> Array[(String, Array[String])] {
+pub fn viz_widget_vocabulary() -> Array[(String, Array[String])] {
   let text = ["bold", "color", "label", "mono", "muted", "size", "small", "text", "tone", "value", "weight"]
   let action = [
     "action", "args", "bind", "by", "call", "event", "followUp", "follow_up", "icon", "id", "inc", "into", "key", "label",
@@ -97,21 +97,21 @@ pub fn viz_mbui_vocabulary() -> Array[(String, Array[String])] {
 ///|
 /// The name viz_render_node draws `kind` (lower case) as: its type's first name, else `kind` as it is (no type of
 /// this app's: its children drawn, else nothing).
-pub fn viz_mbui_canonical(kind : String) -> String {
-  match viz_mbui_names.get(kind) {
+pub fn viz_widget_canonical(kind : String) -> String {
+  match viz_widget_names.get(kind) {
     Some(n) => n
     Option::None => kind
   }
 }
 
 ///|
-// Each name of viz_mbui_vocabulary's types, to its type's first: made once, read for every node drawn.
-let viz_mbui_names : Map[String, String] = viz_mbui_names_of()
+// Each name of viz_widget_vocabulary's types, to its type's first: made once, read for every node drawn.
+let viz_widget_names : Map[String, String] = viz_widget_names_of()
 
 ///|
-fn viz_mbui_names_of() -> Map[String, String] {
+fn viz_widget_names_of() -> Map[String, String] {
   let out : Map[String, String] = Map([])
-  for t in viz_mbui_vocabulary() {
+  for t in viz_widget_vocabulary() {
     let names = t.0.split("|")
     for n in names {
       out.set(n, names[0])
@@ -122,7 +122,7 @@ fn viz_mbui_names_of() -> Map[String, String] {
 
 ///|
 /// The keys every node reads, whatever its type.
-pub fn viz_mbui_common_keys() -> Array[String] {
+pub fn viz_widget_common_keys() -> Array[String] {
   ["type", "kind", "when", "if", "children", "body", "items", "options", "minApi", "requires", "fallback"]
 }
 
@@ -152,12 +152,12 @@ pub fn viz_has_when(n : codec::Json) -> Bool {
 
 ///|
 /// Whether this app draws a node of type `kind` (lower case) as its own.
-pub fn viz_mbui_known_type(kind : String) -> Bool {
-  viz_mbui_names.get(kind) is Some(_)
+pub fn viz_widget_known_type(kind : String) -> Bool {
+  viz_widget_names.get(kind) is Some(_)
 }
 
 ///|
-/// Whether this app can draw node `o` as it asks: its `minApi` at most viz_mbui_api, each of its `requires` one of
+/// Whether this app can draw node `o` as it asks: its `minApi` at most viz_widget_api, each of its `requires` one of
 /// plugin_view_capabilities, and its `type` (where it names one) a known one. Also whether only its type is unknown.
 fn viz_node_met(o : collections::OrderedMap[String, codec::Json], api : proto::SurfaceApiVersion) -> (Bool, Bool) {
   let api_ok = match collections::ordered_map_get_mapkey(o, "minApi") {
@@ -184,7 +184,7 @@ fn viz_node_met(o : collections::OrderedMap[String, codec::Json], api : proto::S
     }
   }
   let type_ok = match kind {
-    Some(t) => viz_mbui_known_type(sf::lower(t))
+    Some(t) => viz_widget_known_type(sf::lower(t))
     Option::None => true
   }
   (api_ok && req_ok && type_ok, api_ok && req_ok)
@@ -193,7 +193,7 @@ fn viz_node_met(o : collections::OrderedMap[String, codec::Json], api : proto::S
 ///|
 /// What is drawn for `node`: itself, its fallback (a node of its own, judged again), or nothing (None).
 pub fn viz_node_admitted(node : codec::Json) -> Option[codec::Json] {
-  viz_node_admitted_at(node, viz_mbui_api())
+  viz_node_admitted_at(node, viz_widget_api())
 }
 
 ///|

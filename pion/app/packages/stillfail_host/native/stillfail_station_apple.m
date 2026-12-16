@@ -31,7 +31,7 @@ static NSString *local_doing = nil;
 static NSString *local_failed = nil;
 static int local_percent = -1;   // how far the installer's download is (local_heard, below), -1 not said
 static NSString *local_said = nil; // the last step the installer said
-// (another product's app, its station's own: MBUI_STATION_ID's directory, MBUI_STATION_LABEL's service; cloud/src/
+// (another product's app, its station's own: STILLFAIL_STATION_ID's directory, STILLFAIL_STATION_LABEL's service; cloud/src/
 // install.ts names them so, monoid's ~/.monoid and build.monoid.station beside still.fail's; when a monoid app has no
 // ~/.monoid station yet but legacy ~/.stillfail is present, fall back to managing ~/.stillfail together with its
 // fail.still.station service and stillfail CLI link.)
@@ -52,8 +52,8 @@ static BOOL local_dir_has_station(NSString *data, NSArray<NSString *> *labels) {
   return local_service_in(labels) != nil;
 }
 static station_target local_target(void) {
-  const char *cid = getenv("MBUI_STATION_ID");
-  const char *clabel = getenv("MBUI_STATION_LABEL");
+  const char *cid = getenv("STILLFAIL_STATION_ID");
+  const char *clabel = getenv("STILLFAIL_STATION_LABEL");
   if (cid && strcmp(cid, "monoid") == 0) {
     NSString *own_dir = [NSHomeDirectory() stringByAppendingPathComponent:@".monoid"];
     NSString *own_label = (clabel && *clabel) ? @(clabel) : @"build.monoid.station";
@@ -157,7 +157,7 @@ static void local_probe(station_probe *out) {
 // begun on its own thread) and what is being done to it now.
 static NSString *sf_station_said(void) {
   // An isolated end-to-end run must not inspect the person's installed station.
-  if (getenv("MBUI_ISOLATED_STATION")) return @"";
+  if (getenv("STILLFAIL_ISOLATED_STATION")) return @"";
   char *body = NULL;
   size_t len = 0;
   int present = 0;
@@ -469,7 +469,7 @@ static NSString *local_uninstall(NSString *data, station_target t) {
 }
 
 static void sf_station_act(NSString *a) {
-  if (getenv("MBUI_ISOLATED_STATION")) return;
+  if (getenv("STILLFAIL_ISOLATED_STATION")) return;
   station_target target = local_target();
   NSString *data = local_data_for(target);
   // `install {…}`, `update {…}`: the installer (local_install), off the main thread, as the others
@@ -627,6 +627,6 @@ void stillfail_host_station_apple_init(void) {
   sf_app_calls_use();
   // (looked at once on a thread of its own as the app starts: kept before its first frame asks)
   station_snap_use(local_probe, station_changed);
-  if (!getenv("MBUI_ISOLATED_STATION")) station_snap_kick();
+  if (!getenv("STILLFAIL_ISOLATED_STATION")) station_snap_kick();
 }
 #endif

@@ -770,7 +770,7 @@ test "attention_inbox: resting, the phone top bar's key is a struck bell and its
     for sz in [(320.0, 568.0), (390.0, 844.0)] {
       new_run()
       let src = fixture_app("triage-place")
-      let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=sz.0, h=sz.1, platform=2, corners_held=false, env=[("MBUI_LOCALE", lang.0), ("MBUI_REDUCE_MOTION", "1")], loc="src/sfapp/attention_inbox_wbtest_test.pion@stillfail")
+      let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=sz.0, h=sz.1, platform=2, corners_held=false, env=[("STILLFAIL_LOCALE", lang.0), ("MBUI_REDUCE_MOTION", "1")], loc="src/sfapp/attention_inbox_wbtest_test.pion@stillfail")
       t.run_for(ui::move_most_ms)
       let at = lang.0 + " " + sz.0.to_string()
       guard t.query(.Button, label=lang.1) is Some(key) else { panic("missing the rest key at " + at) }

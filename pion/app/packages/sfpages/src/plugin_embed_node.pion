@@ -238,12 +238,12 @@ fn plugin_embed_file_node(parent : view::View, src : sfbase::Source, ws : String
             sf::markdown_node(sc, fn() { text }, chat_agents=fn(h) { sfbase::refs_live_agents(src, h) }, size=fn() { 13.0 }, ink=fn() { sf::theme().p.text }, document=true, loc="src/sfpages/plugin_embed_node.pion@stillfail") |> ignore
           }) |> ignore
         } else if low.ends_with(".mbui") {
-          match sfbase::viz_mbui_parse(path, text) {
+          match sfbase::viz_widget_parse(path, text) {
             Some(widget) =>
             body.scrolls(view::Scroll::list(), slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), fn(sc) {
-              sfbase::viz_mbui_node(sc, "viewer/plugin-file/" + ws + "/" + station_target + "/" + root + "/" + path + "/" + cur.to_string(), widget, fn() { codec::Json::Null }, sfbase::VizHears::{ keep: Option::None, failed: Option::None, follow_up: Option::None })
+              sfbase::viz_widget_node(sc, "viewer/plugin-file/" + ws + "/" + station_target + "/" + root + "/" + path + "/" + cur.to_string(), widget, fn() { codec::Json::Null }, sfbase::VizHears::{ keep: Option::None, failed: Option::None, follow_up: Option::None })
             }) |> ignore
-            Option::None => sf::read_words_node(body, fn() { sf::t("web-pages.plugins.view.embedInvalidMbui") }, fn() { sf::body.then(sf::bad) }, loc="src/sfpages/plugin_embed_node.pion@stillfail") |> ignore
+            Option::None => sf::read_words_node(body, fn() { sf::t("web-pages.plugins.view.embedInvalidWidget") }, fn() { sf::body.then(sf::bad) }, loc="src/sfpages/plugin_embed_node.pion@stillfail") |> ignore
           }
         }
       }

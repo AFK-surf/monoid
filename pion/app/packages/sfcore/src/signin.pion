@@ -17,17 +17,17 @@ import "utf16"
 // ColorOS's, was seen leaving the browser's way back to a backgrounded app unanswered.)
 //
 // The environment's say, read once at `start`:
-// - MBUI_CORE_SIGNIN=1 presses 登录 once the accounts are read (scripted runs; with MBUI_AUTH_DRY=1 the browser
+// - STILLFAIL_CORE_SIGNIN=1 presses 登录 once the accounts are read (scripted runs; with STILLFAIL_AUTH_DRY=1 the browser
 //   session is made but not opened).
 // - MBUI_AUTH_BEGIN=1 prints the login page's URL (AUTH_URL …), whose end is a loopback address that page on another
 //   device (the person's phone, this Mac's screen being locked) can't open: the person sends back the address it shows,
-//   and MBUI_AUTH_COMPLETE=<that URL> finishes the sign-in (AUTH_DONE … or AUTH_FAILED …). Both runs on the same
-//   MBUI_CORE_DATA: the core keeps the sign-in it began there.
-// - MBUI_CLOUD=<origin>: still.fail cloud elsewhere than https://app.still.fail (a local one, scripts/e2e-local.sh).
-// - MBUI_CORE_ACCOUNT=<JSON> (or MBUI_CORE_ACCOUNT_B64, base64): signed out, that account taken as signed in (the
+//   and STILLFAIL_AUTH_COMPLETE=<that URL> finishes the sign-in (AUTH_DONE … or AUTH_FAILED …). Both runs on the same
+//   STILLFAIL_CORE_DATA: the core keeps the sign-in it began there.
+// - STILLFAIL_APP_CLOUD=<origin>: still.fail cloud elsewhere than https://app.still.fail (a local one, scripts/e2e-local.sh).
+// - STILLFAIL_CORE_ACCOUNT=<JSON> (or STILLFAIL_CORE_ACCOUNT_B64, base64): signed out, that account taken as signed in (the
 //   core's `migrate`: an account as a page kept it, {sub, email, name, picture, access, refresh, accessExpires}), as a
-//   local cloud's mock login hands it out (/__dev/account?user=alice). Only with MBUI_CLOUD: never on the real cloud.
-// - MBUI_AUTH_LOGIN=1 (`scripts/mac.sh login`) signs in as a login command: the app listens on 127.0.0.1, hands the
+//   local cloud's mock login hands it out (/__dev/account?user=alice). Only with STILLFAIL_APP_CLOUD: never on the real cloud.
+// - STILLFAIL_AUTH_LOGIN=1 (`scripts/mac.sh login`) signs in as a login command: the app listens on 127.0.0.1, hands the
 //   login page to $BROWSER (else `open`), and exits 0 once the browser has come back and the sign-in is done (1 when
 //   it failed). A station's remote login runs it as its login command.
 
@@ -109,10 +109,10 @@ pub fn start() -> Bool {
   // (a topic already shown waits while a finger drags, taken whole as it stops: core's drag_defer.pion. Not in
   // `listen`: a replay takes every message as it comes)
   core::set_drag_flush_scheduler(Some(fn(ms, run) { ui::runtime().after(ms, run, who="core: drag flush") }))
-  let cloud = ui::env("MBUI_CLOUD")
-  // (a core on the test channel says so, Host::beta: its build's env MBUI_BETA=1, youdid.wtf's and still.fail preview's,
+  let cloud = ui::env("STILLFAIL_APP_CLOUD")
+  // (a core on the test channel says so, Host::beta: its build's env STILLFAIL_APP_BETA=1, youdid.wtf's and still.fail preview's,
   // each a build of every commit; still.fail cloud gives it the test channel's changelog and what is out there)
-  let beta = ui::env("MBUI_BETA") == "1"
+  let beta = ui::env("STILLFAIL_APP_BETA") == "1"
   let started = if cloud != "" {
     hostapi::log("still.fail cloud at " + cloud)
     core::start(cloud=cloud, beta=beta)
@@ -129,25 +129,25 @@ pub fn start() -> Bool {
 
 ///|
 /// What follows the core's start, its engine's or a replay's (src/sfreplay): the device told (`client.device`), and
-/// what the environment asks of signing in read (`started_by`): a local cloud's run's account (MBUI_CORE_ACCOUNT)
+/// what the environment asks of signing in read (`started_by`): a local cloud's run's account (STILLFAIL_CORE_ACCOUNT)
 /// taken in as signed in (`migrate`) once the accounts are read.
 pub fn begin() -> Unit {
-  state.account = if ui::env("MBUI_CLOUD") != "" { env_text("MBUI_CORE_ACCOUNT") } else { "" }
+  state.account = if ui::env("STILLFAIL_APP_CLOUD") != "" { env_text("STILLFAIL_CORE_ACCOUNT") } else { "" }
   tell_device()
-  state.auto = ui::env("MBUI_CORE_SIGNIN") == "1"
+  state.auto = ui::env("STILLFAIL_CORE_SIGNIN") == "1"
   state.web_auto = ui::platform() == 4
-  state.login = ui::env("MBUI_AUTH_LOGIN") == "1"
+  state.login = ui::env("STILLFAIL_AUTH_LOGIN") == "1"
   state.by_hand = if ui::env("MBUI_AUTH_BEGIN") == "1" {
     "begin"
   } else {
-    ui::env("MBUI_AUTH_COMPLETE")
+    ui::env("STILLFAIL_AUTH_COMPLETE")
   }
 }
 
 ///|
 /// What the device is, to the core (`client.device`, as still.fail's apps tell it). The per-commit build keeps its
 /// historical client identity for its channel and update feed; the core names its device still.fail. Where its host
-/// says the machine's own name (MBUI_DEVICE_NAME: the Mac's, the computer's, the phone's as its settings say), that
+/// says the machine's own name (STILLFAIL_DEVICE_NAME: the Mac's, the computer's, the phone's as its settings say), that
 /// takes the place of the model or system, so people can tell their devices apart.
 fn tell_device() -> Unit {
   let facts : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
@@ -157,7 +157,7 @@ fn tell_device() -> Unit {
   match ui::platform() {
     2 => {
       facts.set("app", codec::Json::String("android"))
-      facts.set("model", codec::Json::String(ui::env("MBUI_DEVICE_MODEL")))
+      facts.set("model", codec::Json::String(ui::env("STILLFAIL_DEVICE_MODEL")))
     }
     0 => {
       facts.set("app", codec::Json::String("desktop"))
@@ -165,7 +165,7 @@ fn tell_device() -> Unit {
     }
     1 => {
       facts.set("app", codec::Json::String("ios"))
-      facts.set("model", codec::Json::String(ui::env("MBUI_DEVICE_MODEL")))
+      facts.set("model", codec::Json::String(ui::env("STILLFAIL_DEVICE_MODEL")))
     }
     3 => {
       facts.set("app", codec::Json::String("desktop"))
@@ -180,7 +180,7 @@ fn tell_device() -> Unit {
     _ => return
   }
   // (none said where a host does not: a replay's, a scripted run's, scripts/rerecord.sh)
-  let machine = ui::env("MBUI_DEVICE_NAME")
+  let machine = ui::env("STILLFAIL_DEVICE_NAME")
   if machine != "" {
     facts.set("machine", codec::Json::String(machine))
   }
@@ -188,15 +188,15 @@ fn tell_device() -> Unit {
   if version > 0 {
     facts.set("build", codec::Json::String("0.1." + version.to_string()))
   }
-  let built_at = ui::env("MBUI_BUILT_AT")
+  let built_at = ui::env("STILLFAIL_BUILT_AT")
   if built_at != "" {
     let parsed = match codec::parse_json(built_at) { Ok(v) => Some(v), Err(_) => None }
     if parsed is Some(.Number(n, _)) && n > 0.0 {
       facts.set("builtAt", codec::Json::Number(n, Option::None))
     }
   }
-  // the device's language (its host's MBUI_LOCALE, a BCP 47 tag): the core's `lang` when none is chosen (prefs.ts)
-  let locale = ui::env("MBUI_LOCALE")
+  // the device's language (its host's STILLFAIL_LOCALE, a BCP 47 tag): the core's `lang` when none is chosen (prefs.ts)
+  let locale = ui::env("STILLFAIL_LOCALE")
   if locale != "" {
     facts.set("locale", codec::Json::String(locale))
   }
@@ -255,7 +255,7 @@ pub fn frame(accounts : core::Sub) -> Unit {
 ///|
 /// The accounts said: one signed in or out since they were last, nothing kept of what the one before was shown is
 /// shown to the next (@core.Client::forget_kept), as the source keeps none of what it last said (sfbase's
-/// read_topic_state). A replay of a run from before MBUI_SWR_VIEWS forgets nothing, as its run's app did not.
+/// read_topic_state). A replay of a run from before STILLFAIL_SWR_VIEWS forgets nothing, as its run's app did not.
 fn accounts_told(list : codec::Json) -> Unit {
   let subs : Array[String] = match list {
     codec::Json::Array(items) =>
@@ -298,10 +298,10 @@ fn web_sign_in_needed(list : codec::Json) -> Bool {
 }
 
 ///|
-/// MBUI_CORE_ACCOUNT: the account taken in as signed in (`migrate`).
+/// STILLFAIL_CORE_ACCOUNT: the account taken in as signed in (`migrate`).
 fn take_account(account : String) -> Unit {
   let parsed = match codec::parse_json(account) { Ok(v) => v, Err(_) => {
-    hostapi::log("MBUI_CORE_ACCOUNT is not JSON")
+    hostapi::log("STILLFAIL_CORE_ACCOUNT is not JSON")
     return
   } }
   let params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("accounts", codec::Json::Array([parsed]))])
@@ -478,7 +478,7 @@ fn login_back() -> Unit {
 }
 
 ///|
-/// MBUI_AUTH_LOGIN: the sign-in as a login command. What it prints is for whoever runs it (a station's login reads the
+/// STILLFAIL_AUTH_LOGIN: the sign-in as a login command. What it prints is for whoever runs it (a station's login reads the
 /// page's address from $BROWSER, or from here); its exit code says how it went.
 fn login_command() -> Unit {
   state.status = "正在等浏览器登录…"

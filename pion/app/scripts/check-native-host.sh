@@ -12,7 +12,7 @@
 #   PIONC          pionc (as build-stillfail.sh)
 #   PION_RT_SRC    pion_rt.c to build the target's libpionrt from (default: <pionc>/../share/pion/runtime/pion_rt.c)
 #   android: ANDROID_NDK_HOME / ANDROID_NDK_LATEST_HOME / ANDROID_NDK_ROOT (or an NDK under ~/Library/Android/sdk/ndk)
-#   windows: MBUI_WIN_ARCH x64 (default) or arm64; CC / CXX clang for x86_64-pc-windows-msvc, or aarch64-pc-windows-msvc
+#   windows: STILLFAIL_WIN_ARCH x64 (default) or arm64; CC / CXX clang for x86_64-pc-windows-msvc, or aarch64-pc-windows-msvc
 #            for arm64 (Windows SDK + MSVC headers and that machine's libraries; default clang / clang++)
 set -eu
 
@@ -204,10 +204,10 @@ case "$PLATFORM" in
   windows)
     export CC="${CC:-clang}"
     export CXX="${CXX:-clang++}"
-    case "${MBUI_WIN_ARCH:-x64}" in
+    case "${STILLFAIL_WIN_ARCH:-x64}" in
       x64) WIN_ARCH=x64 WIN_TRIPLE=x86_64 ;;
       arm64) WIN_ARCH=arm64 WIN_TRIPLE=aarch64 ;;
-      *) echo "check-native-host.sh: MBUI_WIN_ARCH is x64 or arm64, not $MBUI_WIN_ARCH" >&2; exit 2 ;;
+      *) echo "check-native-host.sh: STILLFAIL_WIN_ARCH is x64 or arm64, not $STILLFAIL_WIN_ARCH" >&2; exit 2 ;;
     esac
     case "$("$CC" -dumpmachine | tr -d '\r')" in
       "$WIN_TRIPLE"-*-windows-msvc) ;;

@@ -754,7 +754,7 @@ test "大屏: in a chat's window of its own, narrow (520×740) and wide (960×78
 test "大屏 in Comma's look: a narrow chat window's panel a drawer in the look's corner, its close concentric in it, no corner fault" {
   let calls : Array[Made] = []
   let made : signals::Ref[Option[sfbase::Source]] = signals::ref_new(Option::None)
-  let t = wide_tester(calls, mode="chat-working", w=1440.0, h=900.0, window_inset=true, env=[("MBUI_LOOK", "comma")], before=fn(s) { made.v = Some(s) }, windows_beside=true)
+  let t = wide_tester(calls, mode="chat-working", w=1440.0, h=900.0, window_inset=true, env=[("STILLFAIL_LOOK", "comma")], before=fn(s) { made.v = Some(s) }, windows_beside=true)
   t.set_window_beside_size(1, 520.0, 740.0)
   t.run_for(ui::move_most_ms)
   let src = collections::opt_unwrap(made.v)

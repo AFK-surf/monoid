@@ -279,7 +279,7 @@ fn publish_viz_todo() -> Array[(String, String)] {
     let rk = publish_row_key(i, m.seq)
     for a in m.attachments {
       let k = file_k(m.seq, a)
-      if k != "" && !collections::ordered_map_contains_mapkey(publishing.viz_failed, k) && m.placed.contains(a.name) && is_viz(a.name) && !sfbase::is_mbui_viz(a.name) {
+      if k != "" && !collections::ordered_map_contains_mapkey(publishing.viz_failed, k) && m.placed.contains(a.name) && is_viz(a.name) && !sfbase::is_widget_viz(a.name) {
         todo.push((k, rk))
       }
     }
@@ -1186,10 +1186,10 @@ fn publish_viz_node(parent : view::View, r : sfbase::ChatRef, ts : String, a : s
   if k == "" {
     return card(parent)
   }
-  let mbui = sfbase::is_mbui_viz(a.name)
+  let widget = sfbase::is_widget_viz(a.name)
   if taking {
     match collections::ordered_map_get_mapkey(publishing.stills, k) {
-      _ if mbui => publish_viz_live(parent, r, k, a, card, true)
+      _ if widget => publish_viz_live(parent, r, k, a, card, true)
       Some((image, w, h)) =>
       parent.box(fn(b) {
         sf::style_node(b, fn() { sfbase::viz_file_box }, loc="src/sfpages/publish.pion@stillfail")
@@ -1211,7 +1211,7 @@ fn publish_viz_node(parent : view::View, r : sfbase::ChatRef, ts : String, a : s
     return
   }
   let live = fn() {
-    !publishing.off.contains(k) && !publish_message_left_out(seq) && (mbui || ui::platform() != 4)
+    !publishing.off.contains(k) && !publish_message_left_out(seq) && (widget || ui::platform() != 4)
   }
   parent.pick(live, fn(p, on) { if on { publish_viz_live(p, r, k, a, card, false) } else { card(p) } }, loc="src/sfpages/publish.pion@stillfail")
 }
@@ -1244,13 +1244,13 @@ fn publish_viz_live(parent : view::View, r : sfbase::ChatRef, k : String, a : sf
       (2, Some(Ok((html, state)))) => {
         let place = sfbase::display_prefix("publish") + r.station + ":" + r.session + "/" + k
         let hears : sfbase::VizHears = sfbase::VizHears::{ keep: Option::None, failed: Option::None, follow_up: Option::None }
-        match sfbase::viz_mbui_parse(a.name, html) {
+        match sfbase::viz_widget_parse(a.name, html) {
           Some(widget) =>
           ticked(p, fn(b) {
             sf::style_node(b, fn() { sfbase::viz_file_box }, loc="src/sfpages/publish.pion@stillfail")
-            sfbase::viz_mbui_node(b, place, widget, fn() { state.unwrap_or(codec::Json::Null) }, hears)
+            sfbase::viz_widget_node(b, place, widget, fn() { state.unwrap_or(codec::Json::Null) }, hears)
           })
-          Option::None if sfbase::is_mbui_viz(a.name) || taking => {
+          Option::None if sfbase::is_widget_viz(a.name) || taking => {
             publishing.viz_failed.set(k, true)
             publishing.viz_made.set(publishing.viz_made.untracked() + 1)
             card(p)

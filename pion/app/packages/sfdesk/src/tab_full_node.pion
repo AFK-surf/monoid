@@ -315,7 +315,7 @@ fn tab_full_node(n : view::View, src : sfbase::Source, f : sfbase::TabFull, app_
   let room = fn() { sf::viewer_room_of(n) }
   let width = fn() { n.window_w() }
   let mini = match sfbase::view_tab_file(tab) {
-    Some(f) => sfbase::is_mbui_viz(f.file.name)
+    Some(f) => sfbase::is_widget_viz(f.file.name)
     Option::None => false
   }
   let web_tab = sfbase::view_tab_file(tab) is Option::None && (tab_service(tab) is Some(_) || tab_file(tab) is Some(_))
@@ -564,7 +564,7 @@ fn tab_window_body_node(n : view::View, src : sfbase::Source, f : sfbase::TabFul
   let tips = sf::TipLayer::new(fn() { tips_at.v })
   let width = fn() { n.window_w() }
   let mini = match sfbase::view_tab_file(tab) {
-    Some(v) => sfbase::is_mbui_viz(v.file.name)
+    Some(v) => sfbase::is_widget_viz(v.file.name)
     Option::None => false
   }
   // the tab's name, its bar's and the window's own as it comes (a service's job named as the core answers): the window's

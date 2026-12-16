@@ -860,8 +860,8 @@ test "right-click open link in browser on beta desktop rewrites still.fail servi
   ])
   let words = "打开 [集群监控](\{svc_url}) 或 [目标对话](\{chat_url})"
   let cases : Array[(String, Array[(String, String)], Bool, String, String, String)] = [
-    ("youdid.wtf", [("MBUI_OWN", "1"), ("MBUI_BETA", "1")], true, "still.fail", "https://app.youdid.wtf/o/ws1/st1/s-c1?service=j-web&web=1", "https://app.youdid.wtf/o/ws1/st1/s-c2?web=1"),
-    ("monoid.zone", [("MBUI_OWN", "1"), ("MBUI_BETA", "1"), ("MBUI_CLOUD", "https://app.monoid.build"), ("MBUI_PRODUCT", "monoid")], true, "monoid", "https://app.monoid.zone/o/ws1/st1/s-c1?service=j-web&web=1", "https://app.monoid.zone/o/ws1/st1/s-c2?web=1"),
+    ("youdid.wtf", [("MBUI_OWN", "1"), ("STILLFAIL_APP_BETA", "1")], true, "still.fail", "https://app.youdid.wtf/o/ws1/st1/s-c1?service=j-web&web=1", "https://app.youdid.wtf/o/ws1/st1/s-c2?web=1"),
+    ("monoid.zone", [("MBUI_OWN", "1"), ("STILLFAIL_APP_BETA", "1"), ("STILLFAIL_APP_CLOUD", "https://app.monoid.build"), ("STILLFAIL_PRODUCT", "monoid")], true, "monoid", "https://app.monoid.zone/o/ws1/st1/s-c1?service=j-web&web=1", "https://app.monoid.zone/o/ws1/st1/s-c2?web=1"),
     ("still.fail", [("MBUI_OWN", "1")], false, "still.fail", "https://app.still.fail/o/ws1/st1/s-c1?service=j-web&web=1", "https://app.still.fail/o/ws1/st1/s-c2?web=1"),
   ]
   for c in cases {

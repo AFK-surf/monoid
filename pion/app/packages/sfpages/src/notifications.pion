@@ -484,7 +484,7 @@ fn notify_preview_node(b : view::View, core : settings::Core, here : () -> setti
 fn app_icon_name() -> String {
   if ui::env("MBUI_OWN") != "1" {
     "launcher_icon"
-  } else if ui::env("MBUI_BETA") == "1" {
+  } else if ui::env("STILLFAIL_APP_BETA") == "1" {
     "launcher_icon_beta"
   } else {
     "launcher_icon_stable"

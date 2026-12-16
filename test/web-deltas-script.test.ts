@@ -37,8 +37,8 @@ test("web-deltas.ts generates bases, SFDELTA1 patches across v1 -> v2 -> v3, is 
   const root = mkdtempSync(join(tmpdir(), "sf-web-deltas-e2e-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const storeDir = join(root, "store");
-  const mbuiDir = join(root, "mbui");
-  mkdirSync(mbuiDir, { recursive: true });
+  const appDir = join(root, "app");
+  mkdirSync(appDir, { recursive: true });
 
   const appV1 = makePseudoWasm(1);
   const appV2 = makePseudoWasm(2);
@@ -48,7 +48,7 @@ test("web-deltas.ts generates bases, SFDELTA1 patches across v1 -> v2 -> v3, is 
   const coreV3 = makePseudoWasm(13);
 
   const runCli = (extra: string[] = []) => {
-    const res = spawnSync(process.execPath, [SCRIPT, mbuiDir, "--local-store", storeDir, ...extra], {
+    const res = spawnSync(process.execPath, [SCRIPT, appDir, "--local-store", storeDir, ...extra], {
       encoding: "utf8",
       timeout: 30_000,
     });
@@ -57,8 +57,8 @@ test("web-deltas.ts generates bases, SFDELTA1 patches across v1 -> v2 -> v3, is 
   };
 
   // v1: seeds bases.json and bases/*.wasm.zst (no deltas yet)
-  writeFileSync(join(mbuiDir, "stillfail_web.wasm"), appV1);
-  writeFileSync(join(mbuiDir, "core.wasm"), coreV1);
+  writeFileSync(join(appDir, "stillfail_web.wasm"), appV1);
+  writeFileSync(join(appDir, "core.wasm"), coreV1);
   runCli();
 
   const hApp1 = sha256(appV1).slice(0, 16);
@@ -75,15 +75,15 @@ test("web-deltas.ts generates bases, SFDELTA1 patches across v1 -> v2 -> v3, is 
   assert.deepEqual(zstdDecompressSync(readFileSync(join(storeDir, `web-deltas/bases/stillfail_web-${hApp1}.wasm.zst`))), appV1);
 
   // v2: produces v1 -> v2 deltas
-  writeFileSync(join(mbuiDir, "stillfail_web.wasm"), appV2);
-  writeFileSync(join(mbuiDir, "core.wasm"), coreV2);
+  writeFileSync(join(appDir, "stillfail_web.wasm"), appV2);
+  writeFileSync(join(appDir, "core.wasm"), coreV2);
   runCli();
   assert.equal(existsSync(join(storeDir, `web-deltas/stillfail_web-${hApp1}-to-${hApp2}.delta`)), true);
   assert.equal(existsSync(join(storeDir, `web-deltas/core-${hCore1}-to-${hCore2}.delta`)), true);
 
   // v3: produces v2 -> v3 AND v1 -> v3 deltas
-  writeFileSync(join(mbuiDir, "stillfail_web.wasm"), appV3);
-  writeFileSync(join(mbuiDir, "core.wasm"), coreV3);
+  writeFileSync(join(appDir, "stillfail_web.wasm"), appV3);
+  writeFileSync(join(appDir, "core.wasm"), coreV3);
   runCli();
   const v1ToV3Key = `web-deltas/stillfail_web-${hApp1}-to-${hApp3}.delta`;
   assert.equal(existsSync(join(storeDir, v1ToV3Key)), true);
@@ -104,7 +104,7 @@ test("web-deltas.ts generates bases, SFDELTA1 patches across v1 -> v2 -> v3, is 
       await baseStore.put(k, body, type);
     },
   };
-  const rerun = await runWebDeltas({ mbuiDir, store: spyStore });
+  const rerun = await runWebDeltas({ appDir, store: spyStore });
   assert.deepEqual(rerun.uploaded, []);
   assert.deepEqual(rerun.uploadedBases, []);
   assert.equal(rerun.skippedExisting.length, 4);
@@ -168,18 +168,18 @@ test("web-deltas.ts enforces KEPT_BELOW (0.8) gate and skips uncompressible rand
   const root = mkdtempSync(join(tmpdir(), "sf-web-deltas-gate-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const storeDir = join(root, "store");
-  const mbuiDir = join(root, "mbui");
-  mkdirSync(mbuiDir, { recursive: true });
+  const appDir = join(root, "app");
+  mkdirSync(appDir, { recursive: true });
   const store = createLocalStore(storeDir);
 
-  writeFileSync(join(mbuiDir, "stillfail_web.wasm"), randomBytes(32 * 1024));
-  writeFileSync(join(mbuiDir, "core.wasm"), randomBytes(32 * 1024));
-  await runWebDeltas({ mbuiDir, store, log: () => {}, warn: () => {} });
+  writeFileSync(join(appDir, "stillfail_web.wasm"), randomBytes(32 * 1024));
+  writeFileSync(join(appDir, "core.wasm"), randomBytes(32 * 1024));
+  await runWebDeltas({ appDir, store, log: () => {}, warn: () => {} });
 
   // Second release is completely unrelated random bytes: delta >= 80% of br-10, so no delta is uploaded.
-  writeFileSync(join(mbuiDir, "stillfail_web.wasm"), randomBytes(32 * 1024));
-  writeFileSync(join(mbuiDir, "core.wasm"), randomBytes(32 * 1024));
-  const res = await runWebDeltas({ mbuiDir, store, log: () => {}, warn: () => {} });
+  writeFileSync(join(appDir, "stillfail_web.wasm"), randomBytes(32 * 1024));
+  writeFileSync(join(appDir, "core.wasm"), randomBytes(32 * 1024));
+  const res = await runWebDeltas({ appDir, store, log: () => {}, warn: () => {} });
   assert.deepEqual(res.uploaded, []);
   assert.equal(res.skippedTooLarge.length, 2);
 });
@@ -188,8 +188,8 @@ test("web-deltas.ts never overwrites corrupt/unreadable bases.json, uploads base
   const root = mkdtempSync(join(tmpdir(), "sf-web-deltas-safety-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const storeDir = join(root, "store");
-  const mbuiDir = join(root, "mbui");
-  mkdirSync(mbuiDir, { recursive: true });
+  const appDir = join(root, "app");
+  mkdirSync(appDir, { recursive: true });
   const local = createLocalStore(storeDir);
 
   const appV1 = makePseudoWasm(101);
@@ -201,9 +201,9 @@ test("web-deltas.ts never overwrites corrupt/unreadable bases.json, uploads base
 
   // 1) Corrupt/incomplete bases.json (`{}` missing arrays) must never be overwritten, while current bases still upload
   await local.put("web-deltas/bases.json", "{}", "application/json");
-  writeFileSync(join(mbuiDir, "stillfail_web.wasm"), appV1);
-  writeFileSync(join(mbuiDir, "core.wasm"), coreV1);
-  const corruptRes = await runWebDeltas({ mbuiDir, store: local, log: () => {}, warn: () => {} });
+  writeFileSync(join(appDir, "stillfail_web.wasm"), appV1);
+  writeFileSync(join(appDir, "core.wasm"), coreV1);
+  const corruptRes = await runWebDeltas({ appDir, store: local, log: () => {}, warn: () => {} });
   assert.equal(corruptRes.basesUpdated, false);
   assert.equal(corruptRes.uploadedBases.length, 2);
   assert.equal((await local.get("web-deltas/bases.json"))!.toString("utf8"), "{}");
@@ -214,9 +214,9 @@ test("web-deltas.ts never overwrites corrupt/unreadable bases.json, uploads base
   await local.put("web-deltas/bases.json", JSON.stringify({ stillfail_web: [hApp1], core: [hCore1] }), "application/json");
   await local.put("web.json", JSON.stringify({ version: "0.1.1", wasmHashes: { "stillfail_web.wasm": sha256(appV1), "core.wasm": sha256(coreV1) } }), "application/json");
 
-  writeFileSync(join(mbuiDir, "stillfail_web.wasm"), appV2);
-  writeFileSync(join(mbuiDir, "core.wasm"), coreV2);
-  await runWebDeltas({ mbuiDir, store: local, bases: 2, log: () => {}, warn: () => {} });
+  writeFileSync(join(appDir, "stillfail_web.wasm"), appV2);
+  writeFileSync(join(appDir, "core.wasm"), coreV2);
+  await runWebDeltas({ appDir, store: local, bases: 2, log: () => {}, warn: () => {} });
 
   // Publish v3 with --bases 2 and jobs: 1: record put order to verify current bases + bases.json come before strictly interleaved historical deltas
   const putOrder: string[] = [];
@@ -228,9 +228,9 @@ test("web-deltas.ts never overwrites corrupt/unreadable bases.json, uploads base
       await local.put(k, body, type);
     },
   };
-  writeFileSync(join(mbuiDir, "stillfail_web.wasm"), appV3);
-  writeFileSync(join(mbuiDir, "core.wasm"), coreV3);
-  const v3Res = await runWebDeltas({ mbuiDir, store: spyStore, bases: 2, jobs: 1, log: () => {}, warn: () => {} });
+  writeFileSync(join(appDir, "stillfail_web.wasm"), appV3);
+  writeFileSync(join(appDir, "core.wasm"), coreV3);
+  const v3Res = await runWebDeltas({ appDir, store: spyStore, bases: 2, jobs: 1, log: () => {}, warn: () => {} });
   assert.equal(v3Res.basesUpdated, true);
   // First two puts: current base snapshots; third put: bases.json; then interleaved deltas (stillfail_web[0], core[0], stillfail_web[1], core[1])
   assert.ok(putOrder[0]!.startsWith("web-deltas/bases/stillfail_web-"));
@@ -256,9 +256,9 @@ test("web-deltas.ts never overwrites corrupt/unreadable bases.json, uploads base
   };
   const appV3b = makePseudoWasm(109);
   const coreV3b = makePseudoWasm(209);
-  writeFileSync(join(mbuiDir, "stillfail_web.wasm"), appV3b);
-  writeFileSync(join(mbuiDir, "core.wasm"), coreV3b);
-  const v3bRes = await runWebDeltas({ mbuiDir, store: parallelSpyStore, bases: 2, log: () => {}, warn: () => {} });
+  writeFileSync(join(appDir, "stillfail_web.wasm"), appV3b);
+  writeFileSync(join(appDir, "core.wasm"), coreV3b);
+  const v3bRes = await runWebDeltas({ appDir, store: parallelSpyStore, bases: 2, log: () => {}, warn: () => {} });
   assert.equal(v3bRes.basesUpdated, true);
   assert.equal(parallelPutOrder.length, 7);
   assert.equal(parallelPutOrder.slice(0, 2).every((k) => k.startsWith("web-deltas/bases/")), true);
@@ -272,16 +272,16 @@ test("web-deltas.ts never overwrites corrupt/unreadable bases.json, uploads base
   // 3) updateBaseList appends pinStable without overwriting current when under maxBases
   assert.deepEqual(updateBaseList([], "bbbbbbbbbbbbbbbb", 10, "aaaaaaaaaaaaaaaa"), ["bbbbbbbbbbbbbbbb", "aaaaaaaaaaaaaaaa"]);
   assert.deepEqual(updateBaseList(["cccccccccccccccc"], "bbbbbbbbbbbbbbbb", 2, "aaaaaaaaaaaaaaaa"), ["bbbbbbbbbbbbbbbb", "aaaaaaaaaaaaaaaa"]);
-  assert.equal(parseArgs([mbuiDir, "--no-manifest-write"]).writeManifest, false);
+  assert.equal(parseArgs([appDir, "--no-manifest-write"]).writeManifest, false);
 
   // 4) writeManifest: false (--no-manifest-write) uploads base + deltas without overwriting bases.json, and caps priorBases at maxBases
   const appV4 = makePseudoWasm(104);
   const coreV4 = makePseudoWasm(204);
   const beforeManifest = (await local.get("web-deltas/bases.json"))!.toString("utf8");
-  writeFileSync(join(mbuiDir, "stillfail_web.wasm"), appV4);
-  writeFileSync(join(mbuiDir, "core.wasm"), coreV4);
+  writeFileSync(join(appDir, "stillfail_web.wasm"), appV4);
+  writeFileSync(join(appDir, "core.wasm"), coreV4);
   const noManifestRes = await runWebDeltas({
-    mbuiDir,
+    appDir,
     store: local,
     bases: 2,
     writeManifest: false,
@@ -299,17 +299,17 @@ test("web-deltas.ts never overwrites corrupt/unreadable bases.json, uploads base
   const stableB = makePseudoWasm(302);
   const hStableA = sha256(stableA).slice(0, 16);
   const hStableB = sha256(stableB).slice(0, 16);
-  const parsedExtra = parseArgs([mbuiDir, "--no-manifest-write", "--extra-base", `stillfail_web:${hStableA}`]);
+  const parsedExtra = parseArgs([appDir, "--no-manifest-write", "--extra-base", `stillfail_web:${hStableA}`]);
   assert.deepEqual(parsedExtra.extraBases, { stillfail_web: [hStableA] });
-  assert.throws(() => parseArgs([mbuiDir, "--extra-base", "other:0123456789abcdef"]), /Invalid --extra-base/);
-  writeFileSync(join(mbuiDir, "stillfail_web.wasm"), stableA);
-  writeFileSync(join(mbuiDir, "core.wasm"), coreV4);
-  await runWebDeltas({ mbuiDir, store: local, writeManifest: false, log: () => {}, warn: () => {} });
+  assert.throws(() => parseArgs([appDir, "--extra-base", "other:0123456789abcdef"]), /Invalid --extra-base/);
+  writeFileSync(join(appDir, "stillfail_web.wasm"), stableA);
+  writeFileSync(join(appDir, "core.wasm"), coreV4);
+  await runWebDeltas({ appDir, store: local, writeManifest: false, log: () => {}, warn: () => {} });
   // Simulate web.json already overwritten to B before B's deltas-web runs
   await local.put("web.json", JSON.stringify({ version: "0.1.2", wasmHashes: { "stillfail_web.wasm": sha256(stableB) } }), "application/json");
-  writeFileSync(join(mbuiDir, "stillfail_web.wasm"), stableB);
+  writeFileSync(join(appDir, "stillfail_web.wasm"), stableB);
   const stableRes = await runWebDeltas({
-    mbuiDir,
+    appDir,
     store: local,
     bases: 2,
     writeManifest: false,
@@ -328,15 +328,15 @@ test("web-deltas.ts parses --jobs, runs concurrent workers (>1 in flight) with b
   const root = mkdtempSync(join(tmpdir(), "sf-web-deltas-parallel-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const storeDir = join(root, "store");
-  const mbuiDir = join(root, "mbui");
-  mkdirSync(mbuiDir, { recursive: true });
+  const appDir = join(root, "app");
+  mkdirSync(appDir, { recursive: true });
 
   // 1) parseArgs --jobs validation
-  assert.equal(parseArgs([mbuiDir, "--jobs", "3"]).jobs, 3);
-  assert.equal(parseArgs([mbuiDir, "--jobs=2"]).jobs, 2);
-  assert.ok(Number.isInteger(parseArgs([mbuiDir]).jobs) && parseArgs([mbuiDir]).jobs >= 1);
+  assert.equal(parseArgs([appDir, "--jobs", "3"]).jobs, 3);
+  assert.equal(parseArgs([appDir, "--jobs=2"]).jobs, 2);
+  assert.ok(Number.isInteger(parseArgs([appDir]).jobs) && parseArgs([appDir]).jobs >= 1);
   for (const bad of [["--jobs", "0"], ["--jobs", "-1"], ["--jobs=1.5"], ["--jobs=abc"], ["--jobs"]]) {
-    assert.throws(() => parseArgs([mbuiDir, ...bad]), /Invalid --jobs/);
+    assert.throws(() => parseArgs([appDir, ...bad]), /Invalid --jobs/);
   }
 
   // 2) Seed 2 historical bases for each target, then run v3 with jobs: 4 and observe >1 concurrent base fetches
@@ -344,9 +344,9 @@ test("web-deltas.ts parses --jobs, runs concurrent workers (>1 in flight) with b
   const appVersions = [makePseudoWasm(401), makePseudoWasm(402), makePseudoWasm(403)];
   const coreVersions = [makePseudoWasm(501), makePseudoWasm(502), makePseudoWasm(503)];
   for (let i = 0; i < 2; i++) {
-    writeFileSync(join(mbuiDir, "stillfail_web.wasm"), appVersions[i]!);
-    writeFileSync(join(mbuiDir, "core.wasm"), coreVersions[i]!);
-    await runWebDeltas({ mbuiDir, store: local, bases: 4, jobs: 1, log: () => {}, warn: () => {} });
+    writeFileSync(join(appDir, "stillfail_web.wasm"), appVersions[i]!);
+    writeFileSync(join(appDir, "core.wasm"), coreVersions[i]!);
+    await runWebDeltas({ appDir, store: local, bases: 4, jobs: 1, log: () => {}, warn: () => {} });
   }
 
   let inFlight = 0;
@@ -381,9 +381,9 @@ test("web-deltas.ts parses --jobs, runs concurrent workers (>1 in flight) with b
     put: (k, body, type) => local.put(k, body, type),
   };
 
-  writeFileSync(join(mbuiDir, "stillfail_web.wasm"), appVersions[2]!);
-  writeFileSync(join(mbuiDir, "core.wasm"), coreVersions[2]!);
-  const parRes = await runWebDeltas({ mbuiDir, store: concurrentStore, bases: 4, jobs: 4, log: () => {}, warn: () => {} });
+  writeFileSync(join(appDir, "stillfail_web.wasm"), appVersions[2]!);
+  writeFileSync(join(appDir, "core.wasm"), coreVersions[2]!);
+  const parRes = await runWebDeltas({ appDir, store: concurrentStore, bases: 4, jobs: 4, log: () => {}, warn: () => {} });
   assert.equal(parRes.uploaded.length, 4);
   assert.ok(maxInFlight > 1, `expected >1 concurrent workers in flight, got ${maxInFlight}`);
 
@@ -406,8 +406,8 @@ test("web-deltas.ts parses --jobs, runs concurrent workers (>1 in flight) with b
   // 3) Deadline expiry under jobs: 4 skips remaining deltas cleanly and warns exactly once
   const appV4 = makePseudoWasm(404);
   const coreV4 = makePseudoWasm(504);
-  writeFileSync(join(mbuiDir, "stillfail_web.wasm"), appV4);
-  writeFileSync(join(mbuiDir, "core.wasm"), coreV4);
+  writeFileSync(join(appDir, "stillfail_web.wasm"), appV4);
+  writeFileSync(join(appDir, "core.wasm"), coreV4);
   let clock = 0;
   const warnings: string[] = [];
   const deadlineStore: DeltaStore = {
@@ -419,7 +419,7 @@ test("web-deltas.ts parses --jobs, runs concurrent workers (>1 in flight) with b
     put: (k, body, type) => local.put(k, body, type),
   };
   const dlRes = await runWebDeltas({
-    mbuiDir,
+    appDir,
     store: deadlineStore,
     bases: 4,
     jobs: 4,

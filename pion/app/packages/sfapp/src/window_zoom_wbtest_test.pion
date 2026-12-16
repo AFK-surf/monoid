@@ -298,7 +298,7 @@ test "sharing controls keep clear of each different bottom corner" {
       }
     }
   }
-  let t = ui::Tester::new(fn(c) { view(c, made()) }, tree=fn(root) { app_tree(made())(root) }, w=390.0, h=844.0, platform=1, window_corners=FixedArray::from_array([0.0, 0.0, 8.0, 59.0]), env=[("MBUI_LOCALE", "zh"), ("MBUI_REDUCE_MOTION", "1")], corners_held=false, loc="src/sfapp/window_zoom_wbtest.mbt:291:11-300:4@stillfail")
+  let t = ui::Tester::new(fn(c) { view(c, made()) }, tree=fn(root) { app_tree(made())(root) }, w=390.0, h=844.0, platform=1, window_corners=FixedArray::from_array([0.0, 0.0, 8.0, 59.0]), env=[("STILLFAIL_LOCALE", "zh"), ("MBUI_REDUCE_MOTION", "1")], corners_held=false, loc="src/sfapp/window_zoom_wbtest.mbt:291:11-300:4@stillfail")
   t.run_for(squeeze_opening)
   match t.query(.Button, label="取消") {
     Some(cancel) => {

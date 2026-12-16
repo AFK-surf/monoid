@@ -18,7 +18,7 @@
 ///|     apk fetch PATH SHA256         a file of the Maven repositories (its path in one), checked, kept: its local path
 ///|
 ///| APP.json (paths relative to it): "namespace" (its Java package, R's), "applicationId", "minSdk", "targetSdk",
-///| "compileSdk", "manifest" (optional or "@mbui" for the app's default manifest), "java" [dirs], "res" [dirs],
+///| "compileSdk", "manifest" (optional or "@app" for the app's default manifest), "java" [dirs], "res" [dirs],
 ///| "assets" [dirs], "jniLibs" [dirs], "rules" [R8 files], "lock" (the dependencies' file), "merged" [group:artifact
 ///| prefixes: libraries whose manifests' components the app's manifest has merged by hand], optional declarative
 ///| manifest fields (at top-level and/or inside a variant): "label", "edgeToEdge" (bool), "ground" (string), "env"

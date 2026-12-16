@@ -71,20 +71,20 @@ static void test_env_and_launch_skip(void) {
   check(!sf_move_should_skip_launch(1, fake_getenv), "ppid == 1 (LaunchServices) prompts");
   check(sf_move_should_skip_launch(4242, fake_getenv), "ppid != 1 (terminal/CI/script) skips");
 
-  g_fake_env = @{@"MBUI_FORCE_MOVE_PROMPT" : @"1"};
-  check(!sf_move_should_skip_launch(4242, fake_getenv), "MBUI_FORCE_MOVE_PROMPT=1 allows terminal testing");
+  g_fake_env = @{@"STILLFAIL_FORCE_MOVE_PROMPT" : @"1"};
+  check(!sf_move_should_skip_launch(4242, fake_getenv), "STILLFAIL_FORCE_MOVE_PROMPT=1 allows terminal testing");
 
-  g_fake_env = @{@"MBUI_NO_MOVE_PROMPT" : @"0"};
-  check(!sf_move_should_skip_env(fake_getenv), "MBUI_NO_MOVE_PROMPT=0 does not skip");
+  g_fake_env = @{@"STILLFAIL_NO_MOVE_PROMPT" : @"0"};
+  check(!sf_move_should_skip_env(fake_getenv), "STILLFAIL_NO_MOVE_PROMPT=0 does not skip");
 
-  g_fake_env = @{@"MBUI_NO_MOVE_PROMPT" : @"1"};
-  check(sf_move_should_skip_env(fake_getenv), "MBUI_NO_MOVE_PROMPT=1 skips");
-  check(sf_move_should_skip_launch(1, fake_getenv), "MBUI_NO_MOVE_PROMPT=1 skips even with ppid == 1");
+  g_fake_env = @{@"STILLFAIL_NO_MOVE_PROMPT" : @"1"};
+  check(sf_move_should_skip_env(fake_getenv), "STILLFAIL_NO_MOVE_PROMPT=1 skips");
+  check(sf_move_should_skip_launch(1, fake_getenv), "STILLFAIL_NO_MOVE_PROMPT=1 skips even with ppid == 1");
 
   NSArray<NSString *> *vars = @[
-    @"MBUI_PROBE", @"MBUI_FILM", @"MBUI_SCRIPT", @"MBUI_RECORD", @"MBUI_LATENCY",
+    @"MBUI_PROBE", @"STILLFAIL_FILM", @"MBUI_SCRIPT", @"MBUI_RECORD", @"MBUI_LATENCY",
     @"MBUI_WINDOW", @"MBUI_TEST_FPS", @"MBUI_A11Y_SELFCHECK", @"MBUI_CORE_TRACE",
-    @"MBUI_CORE_DATA", @"MBUI_AUTH_DRY", @"MBUI_HEADLESS", @"MBUI_DRIVE", @"MBUI_DRIVE_B64",
+    @"STILLFAIL_CORE_DATA", @"STILLFAIL_AUTH_DRY", @"STILLFAIL_HEADLESS", @"MBUI_DRIVE", @"MBUI_DRIVE_B64",
     @"MBUI_SHOT_DIR", @"MBUI_BENCH", @"MBUI_SAFE", @"STILLFAIL_UPDATER_NONCE",
     @"CI", @"GITHUB_ACTIONS",
   ];

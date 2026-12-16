@@ -157,7 +157,7 @@ fn detached_picture(pick : Bool) -> Unit {
 
 ///|
 fn detached_viz(which : String, width : Double) -> Unit {
-  let pair = detached_chat(match which { "link" => "chat-file-links", "mbui" => "chat-mbui", _ => "chat-viz" }, width=width)
+  let pair = detached_chat(match which { "link" => "chat-file-links", "widget" => "chat-widget", _ => "chat-viz" }, width=width)
   let t = pair.t
   if which == "link" {
     t.in_window(pair.wid, fn() { t.tap_run("发布节奏") })
@@ -183,7 +183,7 @@ fn detached_viz(which : String, width : Double) -> Unit {
   }
   pair.settle()
   t.in_window(pair.wid, fn() {
-    if which == "mbui" {
+    if which == "widget" {
       if !sfbase::preview_open() || t.find("首帧布局耗时") is None { panic("widget missing") }
     } else if !sfbase::viz_full_open() || t.find("release.html") is None ||
     !collections::arr_any(t.holes(), fn(h) { h.3 > 400.0 }) { panic("full HTML page missing") }
@@ -196,8 +196,8 @@ test "detached chat keeps full screen HTML local beside a wide window" { detache
 test "detached chat keeps full screen HTML local beside a narrow window" { detached_viz("full", 430.0) }
 test "detached chat follows its HTML link locally beside a narrow window" { detached_viz("link", 430.0) }
 test "detached chat follows its HTML link locally" { detached_viz("link", 1440.0) }
-test "detached chat opens the widget full screen beside a wide window" { detached_viz("mbui", 1440.0) }
-test "detached chat opens the widget full screen beside a narrow window" { detached_viz("mbui", 430.0) }
+test "detached chat opens the widget full screen beside a wide window" { detached_viz("widget", 1440.0) }
+test "detached chat opens the widget full screen beside a narrow window" { detached_viz("widget", 430.0) }
 
 ///|
 test "detached chat Escape leaves a menu open in the first window" {

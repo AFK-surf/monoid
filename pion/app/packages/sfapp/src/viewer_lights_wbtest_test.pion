@@ -38,7 +38,7 @@ fn lights_tester(mode : String, w : Double, platform : Int, comma : Bool, full_s
     made() |> ignore
     sfbase::open_chat(side_tab_chat)
   }
-  let env = if comma { [("MBUI_LOOK", "comma")] } else { [] }
+  let env = if comma { [("STILLFAIL_LOOK", "comma")] } else { [] }
   let t = ui::Tester::new(fn(c) { view(c, made()) }, tree=fn(root) { app_tree(made())(root) }, w=w, h=800.0, platform=platform, window_corner=if full_screen { 0.0 } else if platform == 0 { 16.0 } else { 8.0 }, window_inset=!full_screen, corners_held=false, env=env, loc="src/sfapp/viewer_lights_wbtest_test.pion:34@stillfail")
   t.run_for(3000.0)
   // (filling the screen before what it opens is: the host says so as its buttons leave the top row, and what reads

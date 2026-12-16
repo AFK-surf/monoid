@@ -7,7 +7,7 @@ import "ui"
 import "view"
 
 // What is asked of the core from a button, for both frames (the web's AppState.act, useAct, doing.ts): under way on
-// its button until the core answers, said in a toast when done or when it could not be; nothing with MBUI_READONLY=1.
+// its button until the core answers, said in a toast when done or when it could not be; nothing with STILLFAIL_READONLY=1.
 
 ///|
 /// What was set going and is not answered yet (AppState.isDoing), by its key; what failed a moment ago (the core's
@@ -146,7 +146,7 @@ pub fn toast_words() -> String {
 /// when it did (with a button of `done_action`'s words doing `done_run`, "" none), why not said when it could not
 /// (`failed` told then); `at_once`: `done` said as it is asked, where the core has it done on the device at once (its
 /// rows: an archive), the station's answer said only when it is a no. What `done` says is felt as something done, a
-/// no as something refused. Nothing with MBUI_READONLY=1.
+/// no as something refused. Nothing with STILLFAIL_READONLY=1.
 pub fn act(src : Source, what : String, key : String, call : String, params : codec::Json, done? : String, done_action? : String, done_run? : () -> Unit, at_once? : Bool, ok? : (codec::Json) -> Unit, failed? : () -> Unit, current? : () -> Bool) -> Unit {
   let done = match done { Some(x) => x, None => "" }
   let done_action = match done_action { Some(x) => x, None => "" }

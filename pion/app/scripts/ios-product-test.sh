@@ -11,7 +11,7 @@ cp "$D/../ios/Share-Info.plist" "$T/MBUI.app/PlugIns/Share.appex/Info.plist"
 (
   cd "$T"
   . "$D/ios-bundle.sh"
-  APPDIR=$T/MBUI.app MBUI_IOS_PRODUCT=monoid app_bundle
+  APPDIR=$T/MBUI.app STILLFAIL_IOS_PRODUCT=monoid app_bundle
 )
 # (nothing of Hermes: no bytecode, no framework)
 [ ! -e "$T/MBUI.app/core.hbc" ]

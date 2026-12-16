@@ -1097,7 +1097,7 @@ test "in Comma's look on Windows' tape the window's buttons keep their room at t
       }
       kept[0]
     }
-    let t = ui::Tester::new(fn(c) { view(c, made()) }, tree=fn(root) { app_tree(made())(root) }, w=w, h=800.0, platform=3, window_corner=8.0, window_inset=true, corners_held=false, env=[("MBUI_LOOK", "comma")], loc="src/sfapp/window_keys_wbtest_test.pion:700@stillfail")
+    let t = ui::Tester::new(fn(c) { view(c, made()) }, tree=fn(root) { app_tree(made())(root) }, w=w, h=800.0, platform=3, window_corner=8.0, window_inset=true, corners_held=false, env=[("STILLFAIL_LOOK", "comma")], loc="src/sfapp/window_keys_wbtest_test.pion:700@stillfail")
     t.run_for(ui::move_most_ms)
     // (on the tape the page in use, its bar's keys at the window's right edge under the window's buttons)
     let tape = sfdesk::wide.tape.get()
@@ -1146,7 +1146,7 @@ test "in Comma's look the side panel's first tab stands as far in from the panel
       if kept.length() == 0 { kept.push(fixture_app("chat-jobs-side")) }
       kept[0]
     }
-    let t = ui::Tester::new(fn(c) { view(c, made()) }, tree=fn(root) { app_tree(made())(root) }, w=1280.0, h=800.0, platform=pf, window_corner=if pf == 0 { 16.0 } else { 8.0 }, window_inset=true, corners_held=false, env=[("MBUI_LOOK", "comma")], loc="src/sfapp/window_keys_wbtest_test.pion:1100@stillfail")
+    let t = ui::Tester::new(fn(c) { view(c, made()) }, tree=fn(root) { app_tree(made())(root) }, w=1280.0, h=800.0, platform=pf, window_corner=if pf == 0 { 16.0 } else { 8.0 }, window_inset=true, corners_held=false, env=[("STILLFAIL_LOOK", "comma")], loc="src/sfapp/window_keys_wbtest_test.pion:1100@stillfail")
     t.run_for(3000.0)
     if !sf::comma_look_now() { fails.push("pf \{pf}: not in Comma's look") }
     let boxes = t.boxes_held()
@@ -1177,7 +1177,7 @@ test "in Comma's look a viewer's floating bar's keys are a bar's keys: 28, radiu
         if kept.length() == 0 { kept.push(fixture_app(mode)) }
         kept[0]
       }
-      let t = ui::Tester::new(fn(c) { view(c, made()) }, tree=fn(root) { app_tree(made())(root) }, w=1280.0, h=800.0, platform=pf, window_corner=if pf == 0 { 16.0 } else { 8.0 }, window_inset=true, corners_held=false, env=[("MBUI_LOOK", "comma")], loc="src/sfapp/window_keys_wbtest_test.pion:1140@stillfail")
+      let t = ui::Tester::new(fn(c) { view(c, made()) }, tree=fn(root) { app_tree(made())(root) }, w=1280.0, h=800.0, platform=pf, window_corner=if pf == 0 { 16.0 } else { 8.0 }, window_inset=true, corners_held=false, env=[("STILLFAIL_LOOK", "comma")], loc="src/sfapp/window_keys_wbtest_test.pion:1140@stillfail")
       t.run_for(3000.0)
       let at = "\{mode} pf \{pf}"
       let line = sf::bar_keys_top() + sf::bar_key_side() / 2.0
@@ -1224,7 +1224,7 @@ test "in Comma's look on Windows laid out Small the window's buttons stand as fa
     kept[0]
   }
   let w = 480.0
-  let t = ui::Tester::new(fn(c) { view(c, made()) }, tree=fn(root) { app_tree(made())(root) }, w=w, h=800.0, platform=3, window_corner=8.0, window_inset=true, corners_held=false, env=[("MBUI_LOOK", "comma")], loc="src/sfapp/window_keys_wbtest_test.pion:1200@stillfail")
+  let t = ui::Tester::new(fn(c) { view(c, made()) }, tree=fn(root) { app_tree(made())(root) }, w=w, h=800.0, platform=3, window_corner=8.0, window_inset=true, corners_held=false, env=[("STILLFAIL_LOOK", "comma")], loc="src/sfapp/window_keys_wbtest_test.pion:1200@stillfail")
   t.run_for(3000.0)
   if !sf::comma_look_now() { fails.push("not in Comma's look") }
   match named_at(t, "关闭窗口") {

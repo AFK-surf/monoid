@@ -1,0 +1,113 @@
+# Where the retired MoonBit app's name stays (scripts/legacy-names.ts, run by scripts/check.sh). Each rule says why.
+# A rule that keeps an old name beside its new one for a while names the day it may go.
+
+# What installed apps, released files, URLs and attached widgets read
+token (?i:\.mbui\b)    # the widget file's extension (`release.mbui`), in chats people attached them to
+token \bmbui(\||\))    # the widget extension in a list of extensions a regular expression takes
+token "mbui"    # the Wasm import module attached mini-programs import from; a widget file's extension and the iOS app's URL scheme as strings
+token `mbui`    # the Wasm import module, as the skill and comments name it
+token \(import\s"mbui"    # the Wasm import module in a module's text
+token \bmbui\.(set_tree|set_state|follow_up|input_copy|log|fd_write)\b    # the Wasm import module's functions, as a mini-program calls them
+token \bmbui_(init|event|update|render|alloc|state|tree_ptr|tree_len|set_tree|set_state|log|follow_up|input_len|input_copy|state_[gs]et_[a-z0-9]+)\b    # what a mini-program exports or imports by name
+token \bfail\.still\.mbui\b    # the preview app's id: installed apps, their data directories and keychain items
+token \bdev[./]mbui\b    # the Android app's Java package: its activities' names installed apps and their launchers' shortcuts open, the delta's repacker
+token \bJava_dev_mbui_    # the JNI names of that package's native methods
+token \blibmbui\.so\b    # the library older Android releases' tombstones name
+token (?i:/mbui\b)    # the web app's URL path (Service Worker caches, Wasm delta patches, deployed pages) and its build's directory
+token \bpublic/mbui\b    # the web app's build directory, served as /mbui/
+token "mbui/    # files of the web app's build directory, as tests lay it out
+token \b(android|mac|win|linux|win-arm64|linux-arm64)/mbui\b    # the preview channel's update feeds and release keys installed preview apps read
+token \b(android|mac|win|linux|win-arm64|linux-arm64|arm64)-mbui\b    # the preview channel's download links and release channel names
+token \bstillfail-mbui    # the preview channel's release files and its Windows install directory
+token \bstill\.fail-mbui\b    # the folder inside the Linux preview tarball, which its deltas and installers expect
+token \bmbui-(win|mac|preview)-updater-v2\b    # the updaters' cache keys the release jobs share
+token \bmbui-win-setup-bare\b    # the bare installer's cache key the release jobs share
+token \bstill\.fail\smbui\b    # the name the MoonBit app gave its devices, kept in people's device lists and locks
+token \bMBUI\.app\b    # the iOS app bundle's directory, which its executable and crash reports are named after
+token \bmbui_notice\b    # the Android colour resource Invar's host reads by name
+token (?i:mbui\.(theme_pref|last_workspace|last_list_query|comma_look)\b)    # the Mac app's saved defaults, read where installed apps saved them
+token mbui-render    # a self-hosted runner pool's label
+token \bstillfail-ci/mbui[-a-z$]*    # host build caches self-hosted runners and dedicated stations keep (to be renamed in its own change after 2026-12-23)
+token "stillfail-ci",\s"mbui"    # the same host cache, as tests lay it out
+token \bmbui_dir\b    # the same host cache, as the Pion station's upkeep names it
+token mbuiDir    # the same host cache, as the Node station's upkeep names it
+token \.cache/mbui-apk    # the APK tool's download cache on build machines
+token Local\\\\mbui-setup-    # the Windows installer's mutex, shared with installers already out
+token \bmbui_core\b    # the MoonBit app's core library a check refuses to find in an APK
+
+# Read beside the new name for a while (each old name may go after 2026-12-23)
+token \bMBUI_(BETA|CORE_ACCOUNT|CORE_ACCOUNT_B64|CORE_DATA|LOCALE|UPDATE_FEED)\b    # carried to its STILLFAIL_ name as a host starts (env_renamed.h)
+token \bMBUI_(CACHE|TOOLS|VARIANT|SKIP_DMG|MAC_FROM|WIN_ARCH|FRESH)\b    # stable.yml says it beside its new name for a release checked out from before
+line .github/workflows/stable.yml MBUI_    # the same
+line pion/client-core/packages/core_runtime/native/core_secure_posix_test.c MBUI_    # the old names' carry tested
+
+# Invar's names until the invar pin moves to its rename (AFK-surf/invar#1687): this change's next commit takes these out
+token \bMBUI_(A11Y_SELFCHECK|APP_ID|APP_NAME|AUTH_BEGIN|BENCH|BUILD|CORE_DUMP|CORE_TRACE|DONE_DIR|DOWNLOADS_DIR|DRAW_LOG|DRIVE|DRIVE_B64|ENV|FACES|GLASS|IOS_SHARE_PLIST|LATENCY|MACHINE|MOTION_LOG|NO_SINGLE_INSTANCE|OWN|PICK_FILES|PLATFORM|POINTING|PROBE|RECORD|REDUCE_MOTION|SAFE|SCHEMES|SCRIPT|SHARE_FILES|SHARE_TEXT|SHOT_DIR|TEST_FPS|TEST_MOTION|TEXT_RECORD|UPDATER_BIN|URL_SCHEMES|WEB_BACKEND|WIN|WINDOW|WINDOW_OF)\b    # read by Invar under this name until the pin moves
+token \bMBUI_ENV\b    # the Windows resource Invar reads until the pin moves
+token \bMBUI(Edge|Ground|ShellThread|AppGroup|ShareTaken|UpdaterHelper)\b    # Info.plist keys Invar reads until the pin moves
+token \bmbuiHost\b    # the page bridge Invar's hosts inject until the pin moves
+token MBUI_(APP_ID|APP_NAME|BUILD)=    # the stub resource's names Invar reads until the pin moves
+# Names whose old spelling is the point of the line
+line pion/app/ios/Info.plist <string>mbui</string>    # the iOS app's executable, which crash reports and the bundle name it
+line pion/app/scripts/android-pion.sh loadLibrary\("mbui"\)\S*    # the MoonBit app's library load, rewritten and refused
+line pion/app/scripts/android-pion.sh libmbui    # the same
+line pion/app/scripts/beta.sh \$part/mbui/latest\.json    # the preview channel's feeds
+line pion/app/scripts/beta.sh \$part-mbui    # the preview channel's download links
+line pion/app/scripts/check-zero-hermes.sh libmbui_core    # the MoonBit app's core library a check refuses to find
+line scripts/crash-symbols.ts libmbui    # the library older Android releases' tombstones name
+line station/src/ops/host-caches.ts mbui    # the host build cache (to be renamed in its own change after 2026-12-23)
+line pion/station-main/packages/station_jobs/src/upkeep_caches.pion mbui    # the same
+line pion/station-host/host_upkeep/src/patrol_dedicated_test.pion mbui    # the same, tested
+line pion/station-host/host_connects/tests/src/reclaim_storage_parity_e2e.pion mbui    # the same, tested
+line pion/station-main/packages/station_jobs/src/station_jobs_test.pion mbui    # the same, tested
+line station/src/ops/AGENTS.md mbui    # the same, its rule
+line pion/client-core/packages/core_runtime/native/env_renamed.h MBUI_    # the old names it carries
+line pion/app/packages/stillfail_host/native/stillfail_host_win_dir_test.c fail\.still\.mbui's    # the preview app's id
+line pion/client-core/packages/sync/src/cc_lock_brands.pion an\smbui\sone's    # the MoonBit app's device names, read as still.fail's
+line pion/app/scripts/mac-app.sh VARIANT"\s=\smbui    # the name an installed MoonBit preview bundle has on disk
+file pion/app/scripts/mac-icon.swift    # its bytes' hash names the drawn icons (AppIcon-<hash>), redrawn only on a Mac: the variant's name, and comments of before
+line scripts/release-prune.ts mbui-    # the preview channel's release files
+line pion/app/packages/sfbase/src/web_page.pion Info\.plist's\smbui    # the iOS app's URL scheme
+line .github/workflows/preview.yml name\smbui    # says the preview channel's feeds and app id keep the name
+line cloud/src/releases.ts name\smbui    # the same
+line docs/operations.md 还叫\smbui    # the same
+line cloud/test/status.test.ts mbui-check\.yml    # the retired workflow whose tokens the cloud refuses now
+line cloud/test/status.test.ts mbui-testflight\.yml    # the same test's calling workflow, as such a token named it
+line .github/actions/setup-mac/upkeep.sh 'mbui-[a-z-]+\.\*'    # files the MoonBit app's runs left on self-hosted Macs, swept by name
+line .github/actions/setup-mac/upkeep.sh \.mbui-ios-sim\.lock    # the simulator lock older checkouts take on the self-hosted Macs
+line pion/app/scripts/ios.sh \.mbui-ios-sim\.lock    # the same lock
+
+# History
+file docs/releases/**    # release notes as they were
+line AGENTS.md apps/mbui    # the root's paragraph on the retired MoonBit app's sources
+line scripts/changelog.ts apps/mbui    # changelog parts of commits from before, by their paths
+line test/changelog-entries.test.ts apps/mbui    # the same, tested
+line pion/station/scripts/test_ci_plan_pion_station.py apps/mbui    # a path from before the planner tests
+path pion/app/android/app/src/main/java/dev/mbui/**    # the Android app's Java package
+path pion/app/android/delta/dev/mbui/**    # the delta repacker's class, which installed apps carry
+file pion/app/android/delta/dev/mbui/Delta.java    # Invar's Delta.java byte for byte but its package, which android-pion.sh checks
+file pion/tools/apptools/packages/chk/src/cache_prune*.pion    # caches GitHub keeps from the MoonBit app's CI, which the pruner still finds and lets go
+
+# Recorded sample text (fixtures, replays, kept answers, goldens): what the app draws and the traces record
+file pion/app/e2e/**    # recorded flows (the app id, the chat text typed and seen)
+file pion/app/packages/sfkept/**    # kept core answers the replays read
+file pion/app/packages/sffixture/**    # the made-up core's sample chats
+file pion/app/packages/sfstorybook/src/00_init_order.pion    # the storybook's sample markdown
+file pion/app/packages/sfrealsize/**    # recorded real-size answers
+line pion/app/packages/settings/src/fixture.pion 审\smbui    # a sample chat's title
+line pion/app/packages/sfapp/src/activity_glyph_wbtest_test.pion mbui    # the sample text the fixtures draw, looked for
+line pion/app/packages/sfapp/src/agent_work_wbtest_test.pion mbui    # the sample text the fixtures draw, looked for
+line pion/app/packages/sfapp/src/side_tabs_nodes_wbtest_test.pion mbui    # the sample text the fixtures draw, looked for
+line pion/app/packages/sfapp/src/wide_panel_wbtest_test.pion mbui    # the sample text the fixtures draw, looked for
+line pion/app/packages/sfapp/src/viz_widget_wbtest_test.pion mbui    # the sample text the fixtures draw, looked for
+line pion/app/packages/sfapp_pages_test/src/adb_test.pion mbui    # the same
+line pion/app/packages/sfpages/src/plan_node_wbtest_test.pion mbui    # the same
+line pion/app/packages/sfreplay_flows/src/*.pion mbui    # the text the recorded flows typed
+line pion/ui/packages/sf/src/00_init_order_test.pion mbui    # a kept answer's sample table
+line pion/ui/packages/sf/src/table_copy_wbtest_test.pion mbui    # the same table, copied
+file pion/ui/packages/sf_assets_data/src/math_glyphs.pion    # base64 glyph outlines, where the letters fall by chance
+
+# This guard
+file scripts/legacy-names.ts    # names what it looks for
+file scripts/legacy-names.allow    # this list
+file test/legacy-names.test.ts    # its test

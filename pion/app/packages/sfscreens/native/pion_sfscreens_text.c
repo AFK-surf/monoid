@@ -78,7 +78,7 @@ static char *pion_sfscr_last_sep(char *s) {
 }
 
 void *pion_sfscreens_read_text_mac(void) {
-  const char *mod = getenv("MBUI_APP_MOD");
+  const char *mod = getenv("STILLFAIL_APP_MOD");
   if (mod && *mod) {
     char *b = pion_sfscr_under(mod);
     if (b) return b;

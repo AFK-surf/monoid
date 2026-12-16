@@ -1,4 +1,4 @@
-// Web boot handoff (`pion/app/web/app.js`, `pion/app/web/stillfail_web.mjs`, `web/src/mbui/core.ts`):
+// Web boot handoff (`pion/app/web/app.js`, `pion/app/web/stillfail_web.mjs`, `web/src/app/core.ts`):
 // async Wasm module load/boot errors must reject to the host page's `bootFailed()` reload UI and must never
 // let `core.ts` continue to register the Service Worker `stillfailShowing` handler on a dead page.
 import assert from "node:assert/strict";
@@ -9,14 +9,14 @@ import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { pathToFileURL } from "node:url";
 import vm from "node:vm";
-import { isNoise, thrownText, WEB_FATAL } from "../web/src/mbui/client-error.ts";
-import { CoreWorker } from "../web/src/mbui/core-worker.ts";
+import { isNoise, thrownText, WEB_FATAL } from "../web/src/app/client-error.ts";
+import { CoreWorker } from "../web/src/app/core-worker.ts";
 
 const APP_JS = readFileSync(new URL("../pion/app/web/app.js", import.meta.url), "utf8");
-const CORE_TS = readFileSync(new URL("../web/src/mbui/core.ts", import.meta.url), "utf8");
+const CORE_TS = readFileSync(new URL("../web/src/app/core.ts", import.meta.url), "utf8");
 
 test("web boot skips an optional asset whose download fails after successful headers", async (t) => {
-  const { fetchOptionalAsset } = await import("../web/src/mbui/boot.ts");
+  const { fetchOptionalAsset } = await import("../web/src/app/boot.ts");
   const body = new ReadableStream<Uint8Array>({
     start(controller) {
       controller.enqueue(Uint8Array.of(1, 2));
@@ -28,7 +28,7 @@ test("web boot skips an optional asset whose download fails after successful hea
 });
 
 test("web boot gives complete assets their bytes and skips missing assets", async (t) => {
-  const { fetchOptionalAsset } = await import("../web/src/mbui/boot.ts");
+  const { fetchOptionalAsset } = await import("../web/src/app/boot.ts");
   const bytes = Uint8Array.of(1, 2, 3);
   t.mock.method(globalThis, "fetch", async (url: string) => url === "/font.woff2"
     ? new Response(bytes)
@@ -117,7 +117,7 @@ test("pion/app/web/app.js standalone mode catches boot failure without unhandled
   }
 });
 
-test("web/src/mbui/core.ts gates Service Worker stillfailShowing on firstFrameDrawn after appBoot", () => {
+test("web/src/app/core.ts gates Service Worker stillfailShowing on firstFrameDrawn after appBoot", () => {
   const bootAwaitIdx = CORE_TS.indexOf("await appBoot;");
   const swListenIdx = CORE_TS.indexOf("if (data?.stillfailShowing)");
   const frameGuardIdx = CORE_TS.indexOf("if (!firstFrameDrawn) return;");
@@ -125,8 +125,8 @@ test("web/src/mbui/core.ts gates Service Worker stillfailShowing on firstFrameDr
   assert.ok(frameGuardIdx > bootAwaitIdx && frameGuardIdx < swListenIdx, "SW listener must stay silent until firstFrameDrawn");
 });
 
-test("web/src/mbui/navigate.ts accepts only same-window same-origin stillfailNavigate and core.ts wires it + page origin", async () => {
-  const { stillfailWindowNavigateTarget } = await import("../web/src/mbui/navigate.ts");
+test("web/src/app/navigate.ts accepts only same-window same-origin stillfailNavigate and core.ts wires it + page origin", async () => {
+  const { stillfailWindowNavigateTarget } = await import("../web/src/app/navigate.ts");
   const selfWin = {};
   const otherWin = {};
   assert.equal(
@@ -154,7 +154,7 @@ test("web/src/mbui/navigate.ts accepts only same-window same-origin stillfailNav
 });
 
 test("web boot keeps the ground until the host presents its first frame", async (t) => {
-  const { bootGoesWithFirstFrame } = await import("../web/src/mbui/boot.ts");
+  const { bootGoesWithFirstFrame } = await import("../web/src/app/boot.ts");
   const calls: string[] = [];
   const frames: (() => void)[] = [];
   const notify: (() => void)[] = [];
@@ -209,7 +209,7 @@ test("web boot keeps the ground until the host presents its first frame", async 
 });
 
 test("host-backend tracker seeds default WebGL 2 from H.ready, lets invar:backend override it, and fails boot on invar:fatal", async () => {
-  const { createHostBackendTracker } = await import("../web/src/mbui/host-backend.ts");
+  const { createHostBackendTracker } = await import("../web/src/app/host-backend.ts");
   const updates: { backend: string; fallbackReason: string | null; gen: number | null; fromEvent: boolean }[] = [];
   const tracker = createHostBackendTracker((state, fromEvent) => {
     updates.push({ ...state, fromEvent });
@@ -283,7 +283,7 @@ test("host-backend tracker seeds default WebGL 2 from H.ready, lets invar:backen
 });
 
 test("bootFailed() recreates #boot overlay on document.body when called after first frame removed #boot", async (t) => {
-  const { bootFailed } = await import("../web/src/mbui/boot.ts");
+  const { bootFailed } = await import("../web/src/app/boot.ts");
   const globals = globalThis as Record<string, unknown>;
   for (const name of ["document", "window", "location", "navigator"]) {
     const prev = Object.getOwnPropertyDescriptor(globalThis, name);
@@ -352,7 +352,7 @@ test("bootFailed() recreates #boot overlay on document.body when called after fi
 });
 
 test("bootFailed() survives stale first-frame groundOff rAF and 160ms fade removal timer", async (t) => {
-  const { createHostBackendTracker } = await import("../web/src/mbui/host-backend.ts");
+  const { createHostBackendTracker } = await import("../web/src/app/host-backend.ts");
   const globals = globalThis as Record<string, unknown>;
   for (const name of ["document", "window", "location", "navigator", "requestAnimationFrame", "setTimeout", "clearTimeout"]) {
     const prev = Object.getOwnPropertyDescriptor(globalThis, name);
@@ -377,7 +377,7 @@ test("bootFailed() survives stale first-frame groundOff rAF and 160ms fade remov
   }
 
   for (const phase of ["before-raf", "during-fade"] as const) {
-    const { bootFailed, bootGoesWithFirstFrame } = await import(`../web/src/mbui/boot.ts?race=${phase}`) as typeof import("../web/src/mbui/boot.ts");
+    const { bootFailed, bootGoesWithFirstFrame } = await import(`../web/src/app/boot.ts?race=${phase}`) as typeof import("../web/src/app/boot.ts");
     let bootEl: RaceEl | null = null;
     let firstPresented: (() => void) | null = null;
     let queuedRaf: (() => void) | null = null;
@@ -458,8 +458,8 @@ test("bootFailed() survives stale first-frame groundOff rAF and 160ms fade remov
   }
 });
 
-test("web/src/mbui/boot.ts upgrades slow-load notice and restores mark opacity on terminal bootFailed()", async () => {
-  const { bootWaits, bootFailed, bootMarkOut, bootGoesWithFirstFrame } = await import("../web/src/mbui/boot.ts");
+test("web/src/app/boot.ts upgrades slow-load notice and restores mark opacity on terminal bootFailed()", async () => {
+  const { bootWaits, bootFailed, bootMarkOut, bootGoesWithFirstFrame } = await import("../web/src/app/boot.ts");
   const classes = new Set<string>();
   const mark = { style: {} as Record<string, string>, classList: { contains: (k: string) => classes.has(k), add: (k: string) => { classes.add(k); } } };
   let deadline: (() => void) | null = null;
@@ -531,10 +531,10 @@ test("web/src/mbui/boot.ts upgrades slow-load notice and restores mark opacity o
 });
 
 test("only the app path hints all critical boot files and never waits for a link event", async (t) => {
-  Object.assign(globalThis, { __MBUI_VERSION__: "abc" });
-  t.after(() => { Reflect.deleteProperty(globalThis, "__MBUI_VERSION__"); });
-  const { preloadApp, appFile } = await import("../web/src/mbui/boot.ts");
-  const start = readFileSync(new URL("../web/src/mbui/start.ts", import.meta.url), "utf8");
+  Object.assign(globalThis, { __APP_VERSION__: "abc" });
+  t.after(() => { Reflect.deleteProperty(globalThis, "__APP_VERSION__"); });
+  const { preloadApp, appFile } = await import("../web/src/app/boot.ts");
+  const start = readFileSync(new URL("../web/src/app/start.ts", import.meta.url), "utf8");
   assert.equal(start.match(/preloadApp\(/g)?.length, 1);
   assert.match(start, /function app\(\)[^}]*preloadApp\(\);\s*retryBoot\(\(\) => import\("\.\/core.ts"\)/);
   assert.equal(appFile("app.js"), "/mbui/app.js?b=abc");
@@ -770,7 +770,7 @@ test("bootGoesWithFirstFrame keeps #boot and 15s stall recovery alive while work
   });
   Object.defineProperty(globalThis, "navigator", { value: { language: "en" }, configurable: true });
 
-  const mod = await import("../web/src/mbui/boot.ts") as typeof import("../web/src/mbui/boot.ts");
+  const mod = await import("../web/src/app/boot.ts") as typeof import("../web/src/app/boot.ts");
   t.after(() => {
     mod.bootHide();
     Object.assign(globalThis, { document: prevDoc, window: prevWin, requestAnimationFrame: prevRaf, location: prevLoc });
@@ -845,7 +845,7 @@ test("groundOff re-arms 15s stall recovery if the live worker dies during the 16
   });
   Object.defineProperty(globalThis, "navigator", { value: { language: "en" }, configurable: true });
 
-  const mod = await import("../web/src/mbui/boot.ts") as typeof import("../web/src/mbui/boot.ts");
+  const mod = await import("../web/src/app/boot.ts") as typeof import("../web/src/app/boot.ts");
   t.after(() => {
     mod.bootHide();
     Object.assign(globalThis, { document: prevDoc, window: prevWin, requestAnimationFrame: prevRaf, location: prevLoc });
@@ -919,7 +919,7 @@ test("groundOff re-arms 15s stall recovery when first frame + bootMarkOut cleare
   });
   Object.defineProperty(globalThis, "navigator", { value: { language: "en" }, configurable: true });
 
-  const mod = await import("../web/src/mbui/boot.ts") as typeof import("../web/src/mbui/boot.ts");
+  const mod = await import("../web/src/app/boot.ts") as typeof import("../web/src/app/boot.ts");
   t.after(() => {
     mod.bootHide();
     Object.assign(globalThis, { document: prevDoc, window: prevWin, requestAnimationFrame: prevRaf, location: prevLoc });
@@ -987,7 +987,7 @@ test("bootGuidePending blocks trailing bootFailed() during cold-start import, re
   });
   Object.defineProperty(globalThis, "navigator", { value: { language: "en" }, configurable: true });
 
-  const mod = await import("../web/src/mbui/boot.ts") as typeof import("../web/src/mbui/boot.ts");
+  const mod = await import("../web/src/app/boot.ts") as typeof import("../web/src/app/boot.ts");
   t.after(() => {
     mod.bootHide();
     Object.assign(globalThis, { document: prevDoc, window: prevWin, location: prevLoc });
@@ -1039,8 +1039,8 @@ test("core.ts defers non-critical carried assets with carryAssets getter/setter,
   assert.ok(CORE_TS.includes('detail?.backend === "none" || !hasWebgl2('), "invar:fatal must probe real WebGL2 when backend is omitted");
   assert.ok(CORE_TS.includes("stop();") && CORE_TS.includes("bootGuidePending();") && CORE_TS.includes(".catch(() => bootFailed({ force: true }))"), "invar:fatal must call stop(), bootGuidePending(), and catch sync showGpuGuide throws");
   assert.ok(!CORE_TS.includes("name in assets"), "must not use `name in assets` which is always true under carryAssets()");
-  const mbuiHtml = readFileSync(new URL("../web/mbui.html", import.meta.url), "utf8");
-  assert.match(mbuiHtml, /<textarea[^>]*id="ime"[^>]*aria-label=/, "#ime textarea must have an accessible label");
+  const appHtml = readFileSync(new URL("../web/app.html", import.meta.url), "utf8");
+  assert.match(appHtml, /<textarea[^>]*id="ime"[^>]*aria-label=/, "#ime textarea must have an accessible label");
   const robots = readFileSync(new URL("../web/public/robots.txt", import.meta.url), "utf8");
   assert.match(robots, /^User-agent:\s*\*\nAllow:\s*\/\s*$/m, "web/public/robots.txt must allow crawling on prod");
 
@@ -1058,7 +1058,7 @@ test("core.ts defers non-critical carried assets with carryAssets getter/setter,
   assert.equal("math_glyphs.gz" in assets, true);
 
   const start = CORE_TS.indexOf("const DEFERRED_CARRIED =");
-  const end = CORE_TS.indexOf("// mbui.html's mark while the app comes", start);
+  const end = CORE_TS.indexOf("// app.html's mark while the app comes", start);
   assert.ok(start > 0 && end > start);
   const fetched: string[] = [];
   let mathPending = Promise.withResolvers<boolean>();
@@ -1217,7 +1217,7 @@ test("fetchOptionalAsset aborts and returns null on explicit 15s timeout, leaves
     init?.signal?.addEventListener("abort", () => reject(new Error("aborted")));
   })) as unknown as typeof fetch;
 
-  const { fetchOptionalAsset } = await import("../web/src/mbui/boot.ts");
+  const { fetchOptionalAsset } = await import("../web/src/app/boot.ts");
   const timed = fetchOptionalAsset("/mbui/assets/math_glyphs.gz", 15_000);
   const untimed = fetchOptionalAsset("/mbui/assets/inter.woff2");
   t.mock.timers.tick(15_000);
@@ -1287,7 +1287,7 @@ class BootElement extends EventTarget {
 }
 
 async function bootOverlay(t: TestContext, sizes?: Record<string, number>) {
-  const api = await import("../web/src/mbui/boot.ts");
+  const api = await import("../web/src/app/boot.ts");
   t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000 });
   const body = new BootElement(), root = new BootElement(), mark = new BootElement();
   mark.className = "mark";
@@ -1312,8 +1312,8 @@ async function bootOverlay(t: TestContext, sizes?: Record<string, number>) {
     location: { hostname: "app.still.fail" },
     getComputedStyle: () => ({ opacity: "1" }),
     BroadcastChannel: ProgressChannel,
-    __MBUI_WASM_SIZES__: sizes,
-    __MBUI_VERSION__: "current",
+    __APP_WASM_SIZES__: sizes,
+    __APP_VERSION__: "current",
   };
   const previous = new Map(Object.keys(globals).map((name) => [name, Object.getOwnPropertyDescriptor(globalThis, name)]));
   for (const [name, value] of Object.entries(globals)) Object.defineProperty(globalThis, name, { configurable: true, value });
@@ -1528,7 +1528,7 @@ test("CoreWorker releases its readiness wait when a worker fails before ready", 
 });
 
 test("boot-fetch retryBoot retries transient TypeError/503, never retries 404, and recovers from stream stalls", async (t) => {
-  const { BootHttpError, fetchWithProgress, retryBoot } = await import("../web/src/mbui/boot-fetch.ts");
+  const { BootHttpError, fetchWithProgress, retryBoot } = await import("../web/src/app/boot-fetch.ts");
   let attempts = 0;
   const ok = await retryBoot(async (attempt) => {
     attempts++;
@@ -1819,7 +1819,7 @@ test("pion-worker loadPionCoreArtifacts retries core.wasm fetch drop and rtUrl i
 });
 
 test("createRetryableLoader shares concurrent loads, clears cache on terminal failure, and recovers on next call", async () => {
-  const { createRetryableLoader } = await import("../web/src/mbui/boot-fetch.ts");
+  const { createRetryableLoader } = await import("../web/src/app/boot-fetch.ts");
   let phase = 0;
   let calls = 0;
   const loader = createRetryableLoader(async () => {
@@ -1849,21 +1849,21 @@ test("WASM SHA-256 hashes flow from appFile/preloadApp into app.js wasmUrl and c
   const appHash = "a".repeat(64);
   const coreHash = "b".repeat(64);
   const globals = globalThis as Record<string, unknown>;
-  const prevVer = globals.__MBUI_VERSION__;
-  const prevHashes = globals.__MBUI_WASM_HASHES__;
+  const prevVer = globals.__APP_VERSION__;
+  const prevHashes = globals.__APP_WASM_HASHES__;
   const prevWasmHash = globals.__mbWasmHash;
   t.after(() => {
-    if (prevVer === undefined) delete globals.__MBUI_VERSION__;
-    else globals.__MBUI_VERSION__ = prevVer;
-    if (prevHashes === undefined) delete globals.__MBUI_WASM_HASHES__;
-    else globals.__MBUI_WASM_HASHES__ = prevHashes;
+    if (prevVer === undefined) delete globals.__APP_VERSION__;
+    else globals.__APP_VERSION__ = prevVer;
+    if (prevHashes === undefined) delete globals.__APP_WASM_HASHES__;
+    else globals.__APP_WASM_HASHES__ = prevHashes;
     if (prevWasmHash === undefined) delete globals.__mbWasmHash;
     else globals.__mbWasmHash = prevWasmHash;
   });
-  globals.__MBUI_VERSION__ = "ver42";
-  globals.__MBUI_WASM_HASHES__ = { "stillfail_web.wasm": appHash, "core.wasm": coreHash };
+  globals.__APP_VERSION__ = "ver42";
+  globals.__APP_WASM_HASHES__ = { "stillfail_web.wasm": appHash, "core.wasm": coreHash };
 
-  const { appFile, appWasmHash, preloadApp } = await import("../web/src/mbui/boot.ts");
+  const { appFile, appWasmHash, preloadApp } = await import("../web/src/app/boot.ts");
   assert.equal(appWasmHash("stillfail_web.wasm"), appHash);
   assert.equal(appWasmHash("core.wasm"), coreHash);
   assert.equal(appWasmHash("app.js"), null);
@@ -1942,7 +1942,7 @@ test("WASM SHA-256 hashes flow from appFile/preloadApp into app.js wasmUrl and c
 
 test("fetchWithProgress extends header stall timer on stillfail-boot-progress broadcasts and aborts when stalled", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
-  const { fetchWithProgress } = await import("../web/src/mbui/boot-fetch.ts");
+  const { fetchWithProgress } = await import("../web/src/app/boot-fetch.ts");
   const prevBc = (globalThis as Record<string, unknown>).BroadcastChannel;
   const listeners = new Set<(event: { data: unknown }) => void>();
   class FakeBroadcastChannel {

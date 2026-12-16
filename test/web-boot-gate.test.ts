@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import test, { mock } from "node:test";
-import { type IdbFactory, parseStoredAccounts, probeAuth } from "../web/src/mbui/auth-probe.ts";
-import { type BootPorts, decideBootAction, TAB_WORKSPACE_KEY, TAB_WORKSPACE_LINK_KEY, isPageRevisit, isSharePopup, stayedRoute, stayInWeb, webStep } from "../web/src/mbui/boot-gate.ts";
-import { browserOf, handoffWords, hasWasmJspi, jspiGuideFor, type Lang } from "../web/src/mbui/gpu.ts";
-import { LINK_OPENS_APP, LINK_OPENS_KEY, STAY_IN_WEB_KEY } from "../web/src/mbui/link-handoff.ts";
-import { PENDING } from "../web/src/mbui/referral.ts";
+import { type IdbFactory, parseStoredAccounts, probeAuth } from "../web/src/app/auth-probe.ts";
+import { type BootPorts, decideBootAction, TAB_WORKSPACE_KEY, TAB_WORKSPACE_LINK_KEY, isPageRevisit, isSharePopup, stayedRoute, stayInWeb, webStep } from "../web/src/app/boot-gate.ts";
+import { browserOf, handoffWords, hasWasmJspi, jspiGuideFor, type Lang } from "../web/src/app/gpu.ts";
+import { LINK_OPENS_APP, LINK_OPENS_KEY, STAY_IN_WEB_KEY } from "../web/src/app/link-handoff.ts";
+import { PENDING } from "../web/src/app/referral.ts";
 
 const DESKTOP_UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/130.0.0.0 Safari/537.36";
 const PHONE_UA = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Version/17.0 Mobile/15E148 Safari/604.1";

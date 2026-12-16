@@ -314,7 +314,7 @@ pub fn viz_theme_tell(f : VizFrame, dark : Bool, ground : Int64) -> Unit {
     scheme +
     "\",sheets:" +
     codec::Json::Array(collections::arr_map(viz_sheets(), fn(h) { codec::Json::String(h) })).stringify().replace("<", "\\u003c") +
-    "},\"*\");var g=document.getElementById(\"mbui-ground\");if(g)g.textContent=\":root:root{background:" +
+    "},\"*\");var g=document.getElementById(\"viz-ground\");if(g)g.textContent=\":root:root{background:" +
     g +
     "}\"")
 }
@@ -525,7 +525,7 @@ pub fn viz_open(name : String, station : String, key : String, path : String, se
   let linked = match linked { Some(v) => v, None => false }
 
   let full = full.unwrap_or(full_asked())
-  if is_mbui_viz(name) || is_mbui_viz(path) {
+  if is_widget_viz(name) || is_widget_viz(path) {
     let a : Attachment = Attachment::{
       name: if name != "" { name } else { base_name(path) },
       path: path,
@@ -730,11 +730,11 @@ fn viz_full_shown(n : view::View, src : Source, full : VizFull, html : String, s
         let (left, right) = sides()
         viz_full_page.then(ui::style(pl=sf::room_of(ui::Space::px(.S3) + left), pr=sf::room_of(ui::Space::px(.S3) + sf::dmax(right, sf::native_clear()))))
       }, loc="src/sfbase/viz_page.pion@stillfail")
-      match viz_mbui_parse(full.name, html) {
+      match viz_widget_parse(full.name, html) {
         Some(widget) =>
         body.box(fn(b) {
-          sf::style_node(b, fn() { viz_full_mbui_box() }, loc="src/sfbase/viz_page.pion@stillfail")
-          viz_mbui_node(b, place, widget, fn() { viz_state_of(full.station, full.key, full.path).unwrap_or(state.unwrap_or(codec::Json::Null)) }, hears)
+          sf::style_node(b, fn() { viz_full_widget_box() }, loc="src/sfbase/viz_page.pion@stillfail")
+          viz_widget_node(b, place, widget, fn() { viz_state_of(full.station, full.key, full.path).unwrap_or(state.unwrap_or(codec::Json::Null)) }, hears)
         }, loc="src/sfbase/viz_page.pion@stillfail")
         |> ignore
         Option::None => viz_page_fill_node(body, place, html, state, hears)
@@ -817,7 +817,7 @@ fn viz_page_fill_node(parent : view::View, place : String, html : String, state 
 
 ///|
 // kept across runs: a value (no field of it changes)
-// moved to 00_init_order.pion: viz_full_mbui_box
+// moved to 00_init_order.pion: viz_full_widget_box
 
 ///|
 // kept across runs: a value (no field of it changes)
@@ -831,7 +831,7 @@ pub fn viz_pages_reset() -> Unit {
   viz_left_chats.clear()
   viz_heights.clear()
   viz_osc.clear()
-  viz_mbui_states_clear()
+  viz_widget_states_clear()
   viz_full.set(Option::None)
   mermaid_charts.clear()
   mermaid_used.clear()

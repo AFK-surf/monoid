@@ -51,7 +51,7 @@ static void json_put(GString *out, const char *s) {
   }
 }
 
-// (another product's app, its station's own: MBUI_STATION_ID's directory and service, cloud/src/install.ts's names;
+// (another product's app, its station's own: STILLFAIL_STATION_ID's directory and service, cloud/src/install.ts's names;
 // when a monoid app has no ~/.monoid station yet but legacy ~/.stillfail is present, fall back to managing ~/.stillfail
 // together with stillfail-station.service and the stillfail CLI link.)
 static char *local_data_of(const char *id) {
@@ -87,7 +87,7 @@ static int local_dir_has_station(const char *data, const char *unit_name) {
 }
 
 static station_target local_target(void) {
-  const char *cid = getenv("MBUI_STATION_ID");
+  const char *cid = getenv("STILLFAIL_STATION_ID");
   if (cid && strcmp(cid, "monoid") == 0) {
     char *own_dir = local_data_of("monoid");
     int own_present = local_dir_has_station(own_dir, "monoid-station.service");
@@ -229,7 +229,7 @@ static void local_probe(station_probe *out) {
 // `local_station`, on the window's thread: what the last look found (station_snap.h: never looked at here, at most a
 // look begun on its own thread) and what is being done to it now.
 static void sf_station_said_utf8(invar_utf8_sink_fn reply, void *reply_ctx) {
-  if (getenv("MBUI_ISOLATED_STATION")) return;
+  if (getenv("STILLFAIL_ISOLATED_STATION")) return;
   char *body = NULL;
   size_t len = 0;
   int present = 0;
@@ -424,7 +424,7 @@ static const char *local_uninstall_sh =
     "[ ! -d \"$1\" ] || : > \"$1/uninstalled\"\n";
 
 static void sf_station_act_utf8(const char *arg, size_t arg_len) {
-  if (getenv("MBUI_ISOLATED_STATION")) return;
+  if (getenv("STILLFAIL_ISOLATED_STATION")) return;
   station_target t = local_target();
   // (borrowed and not NUL-terminated: copied by its length into a string of this file's own)
   char *a = g_strndup(arg ? arg : "", arg ? arg_len : 0), *data = local_data_of(t.id);
@@ -506,5 +506,5 @@ void stillfail_host_station_linux_init(void) {
   sf_app_calls_use();
   // (looked at once on a thread of its own as the app starts: kept before its first frame asks)
   station_snap_use(local_probe, station_changed);
-  if (!getenv("MBUI_ISOLATED_STATION")) station_snap_kick();
+  if (!getenv("STILLFAIL_ISOLATED_STATION")) station_snap_kick();
 }

@@ -256,12 +256,12 @@ test "wire payloads: presetId, proposal entryN+accept->accepted, project_update_
 test "settings Projects and Project detail UI audit across widths and en locale" {
   for cfg in [(390.0, 2, "zh"), (1024.0, 0, "zh"), (390.0, 2, "en-US")] {
     let (w, platform, loc) = cfg
-    let t = setting_tester(.Projects, w, platform=platform, ready=fn() { sffixture::fx_projects_on.v = true }, env=[("MBUI_LOCALE", loc)])
+    let t = setting_tester(.Projects, w, platform=platform, ready=fn() { sffixture::fx_projects_on.v = true }, env=[("STILLFAIL_LOCALE", loc)])
     let warns = t.audit()
     if !(warns.length() == 0) { panic("assert_eq failed at projects_wbtest.mbt:360: Projects audit failed at w=\{dmath::format_double_shortest(w)} loc=\{loc}: " + warns.join("; ")) }
     if !(t.find("monoid") is Some(_)) { panic("assertion failed at projects_wbtest.mbt:361: Projects list should render monoid at w=\{dmath::format_double_shortest(w)} loc=\{loc}") }
 
-    let td = setting_tester(.Project("monoid"), w, platform=platform, ready=fn() { sffixture::fx_projects_on.v = true }, env=[("MBUI_LOCALE", loc)])
+    let td = setting_tester(.Project("monoid"), w, platform=platform, ready=fn() { sffixture::fx_projects_on.v = true }, env=[("STILLFAIL_LOCALE", loc)])
     let dwarns = td.audit()
     if !(dwarns.length() == 0) { panic("assert_eq failed at projects_wbtest.mbt:371: Project detail audit failed at w=\{dmath::format_double_shortest(w)} loc=\{loc}: " + dwarns.join("; ")) }
   }

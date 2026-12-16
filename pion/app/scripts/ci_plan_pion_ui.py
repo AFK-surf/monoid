@@ -14,7 +14,7 @@ lines for `GITHUB_OUTPUT`; `--main` plans a push to `main` (below):
   host_win             pion-app-host-windows + pion-app-host-windows-arm64 (stillfail_host's x64 and ARM64 links)
   web_build            pion-app-web-build (`build-stillfail.sh web`: stillfail_web.wasm over pion/ui and pion/app, core.wasm
                        over the client core's production sources, then test-stillfail-web.mjs; merge_group packs it for
-                       pipeline.yml's mbui-web, `ci_mq_artifact.py`'s `web`)
+                       pipeline.yml's app-web, `ci_mq_artifact.py`'s `web`)
   client_core_test     pion-client-core-test (pion/client-core, its budgets, perf and math-font checks)
   rules_sched          pion-rules-sched (pion/rules and pion/sched, amd64 and arm64)
   client_core_contract pion-client-core-contract (live contract against cloud/src and station/src; view-work, pc-scale and replay audit;
@@ -895,6 +895,8 @@ _MAIN_IGNORED_SCRIPT_FILES = frozenset({
     "scripts/installers.ts",
     "scripts/l4es-image-put.ts",
     "scripts/l4es-image.sh",
+    "scripts/legacy-names.allow",
+    "scripts/legacy-names.ts",
     "scripts/mac-feeds.sh",
     "scripts/mesh-base.ts",
     "scripts/move-cloud.ts",

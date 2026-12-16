@@ -16,7 +16,7 @@ test "a chat down as this device is off the network says so at its foot, offerin
     for win in [(1280.0, 800.0), (466.0, 678.0), (320.0, 568.0)] {
       let (w, h) = win
       for lang in ["en", "ko", "zh", "zh-TW", "ja"] {
-        let env = if comma { [("MBUI_LOCALE", lang), ("MBUI_LOOK", "comma")] } else { [("MBUI_LOCALE", lang)] }
+        let env = if comma { [("STILLFAIL_LOCALE", lang), ("STILLFAIL_LOOK", "comma")] } else { [("STILLFAIL_LOCALE", lang)] }
         let src = sffixture::fixture("chat-handoff-network")
         let t = ui::Tester::new(fn(c) { view(c, src) }, tree=fn(root) {
           new_run()

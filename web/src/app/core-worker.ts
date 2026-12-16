@@ -1,4 +1,4 @@
-// The page's core worker (src/core/worker.ts) as the app's page keeps it (src/mbui/core.ts): one at a time, handed the
+// The page's core worker (src/core/worker.ts) as the app's page keeps it (src/app/core.ts): one at a time, handed the
 // accounts the sign-in page left (handover.ts) as it starts. One that ends (its `fatal`, or it fails to load or run)
 // is let go of at once, whether or not the host was there yet to hear it, so the app's next `start` makes another
 // (handed the accounts again) rather than talking to one that is gone; and the handover's wait ends with it. A core

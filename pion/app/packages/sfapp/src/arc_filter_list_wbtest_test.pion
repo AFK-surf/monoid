@@ -43,7 +43,7 @@ test "Arc filter on a phone opens only the chosen picker and clears only list fi
   new_run()
   let subs : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
   let made = arc_filter_source(["Aurora", "Breeze", "Orbit", "Luna", "Mosaic", "旅行计划", "Seven"], ["art", "dev", "design", "docs", "plan", "home", "later"], subs)
-  let t = ui::Tester::new(fn(c) { view(c, made()) }, tree=fn(root) { app_tree(made())(root) }, w=360.0, h=800.0, platform=2, pointing=.Finger, native=.Finger, scale=3.0, env=[("MBUI_LOOK", "comma")], loc="src/sfapp/arc_filter_list_wbtest_test.pion:29@stillfail")
+  let t = ui::Tester::new(fn(c) { view(c, made()) }, tree=fn(root) { app_tree(made())(root) }, w=360.0, h=800.0, platform=2, pointing=.Finger, native=.Finger, scale=3.0, env=[("STILLFAIL_LOOK", "comma")], loc="src/sfapp/arc_filter_list_wbtest_test.pion:29@stillfail")
   t.run_for(first_page_ms + ui::move_most_ms)
   if !sf::comma_look_now() { panic("expected Comma") }
   t.click(.Button, label="筛选会话：全部")
@@ -177,7 +177,7 @@ test "Arc filter values keep the full accessible name on a dark narrow phone at 
   let subs : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
   let long_name = utf16::str_repeat("LongName", 10)
   let made = arc_filter_source([long_name, "Breeze"], [long_name, "dev"], subs)
-  let t = ui::Tester::new(fn(c) { view(c, made()) }, tree=fn(root) { app_tree(made())(root) }, w=320.0, h=640.0, platform=2, pointing=.Finger, native=.Finger, dark=true, env=[("MBUI_DARK", "1"), ("MBUI_LOOK", "comma")], loc="src/sfapp/arc_filter_list_wbtest_test.pion:180@stillfail")
+  let t = ui::Tester::new(fn(c) { view(c, made()) }, tree=fn(root) { app_tree(made())(root) }, w=320.0, h=640.0, platform=2, pointing=.Finger, native=.Finger, dark=true, env=[("STILLFAIL_DARK", "1"), ("STILLFAIL_LOOK", "comma")], loc="src/sfapp/arc_filter_list_wbtest_test.pion:180@stillfail")
   t.set_font_scale(1.3)
   t.run_for(first_page_ms + ui::move_most_ms)
   t.click(.Button, label="筛选会话：全部")

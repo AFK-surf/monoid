@@ -210,11 +210,11 @@ run_flow() {
   # (a phone's window unless the flow says otherwise; no machine's name or locale, UTC: what the app tells the core
   # the same wherever it is recorded)
   # shellcheck disable=SC2086 # extra: the flow's own K=V words
-  env TZ=UTC MBUI_WIN=390x844 MBUI_DEVICE_NAME= MBUI_LOCALE=zh-CN LANG=C.UTF-8 $extra MBUI_ISOLATED_STATION=1 \
-    MBUI_CLOUD="$MBUI_CLOUD" MBUI_CORE_ACCOUNT_B64="$ACCOUNT" MBUI_CORE_DATA="$CORE" MBUI_KEYS_IN_FILES=1 \
+  env TZ=UTC MBUI_WIN=390x844 STILLFAIL_DEVICE_NAME= STILLFAIL_LOCALE=zh-CN LANG=C.UTF-8 $extra STILLFAIL_ISOLATED_STATION=1 \
+    STILLFAIL_APP_CLOUD="$STILLFAIL_APP_CLOUD" STILLFAIL_CORE_ACCOUNT_B64="$ACCOUNT" STILLFAIL_CORE_DATA="$CORE" STILLFAIL_KEYS_IN_FILES=1 \
     MBUI_SHOT_DIR="$out" MBUI_DONE_DIR="$out/done" MBUI_DRIVE_B64="$(base64 < "$script" | tr -d '\n')" \
-    MBUI_PICK_FILES="$FILES/e2e-photo.jpg|$FILES/e2e-data.bin" MBUI_CALL_LOG=1 MBUI_MOTION_LOG=1 \
-    MBUI_DOWNLOADS_DIR="$out/downloads" MBUI_CORE_TRACE=1 MBUI_CORE_TRACE_BYTES="$MAX_BYTES" MBUI_TEXT_RECORD=1 \
+    MBUI_PICK_FILES="$FILES/e2e-photo.jpg|$FILES/e2e-data.bin" STILLFAIL_CALL_LOG=1 MBUI_MOTION_LOG=1 \
+    MBUI_DOWNLOADS_DIR="$out/downloads" MBUI_CORE_TRACE=1 STILLFAIL_CORE_TRACE_BYTES="$MAX_BYTES" MBUI_TEXT_RECORD=1 \
     LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe \
     xvfb-run -a -s "-screen 0 1600x1000x24 -nolisten tcp" timeout "${E2E_FLOW_TIMEOUT:-300}" "$EXE" < /dev/null 2>&1 | {
     while IFS= read -r line; do
@@ -247,7 +247,7 @@ record() {
   CORE=$E2E_WORK/core-rerecord
   rm -rf "$CORE" && mkdir -p "$CORE"
   # (the mock account, fresh: a refresh token goes once)
-  ACCOUNT=$(curl -sf "$MBUI_CLOUD/__dev/account?user=alice" | base64 | tr -d '\n')
+  ACCOUNT=$(curl -sf "$STILLFAIL_APP_CLOUD/__dev/account?user=alice" | base64 | tr -d '\n')
   [ -n "$ACCOUNT" ] || die "the local cloud gave no account"
   run_flow 00-signin e2e/flows/01-signin.drive || { grep -a 'DRIVE FAIL' "$TMP/00-signin.log" | head -3; die "the sign-in did not pass ($TMP/00-signin.log)"; }
   local t b

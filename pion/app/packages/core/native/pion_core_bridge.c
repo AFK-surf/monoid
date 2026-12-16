@@ -163,7 +163,7 @@ static void on_auth_failed(void *ctx) {
     int n = snprintf(
         buf,
         sizeof buf,
-        "{\"mbui_auth\":%" PRId64 ",\"error\":\"out of memory\"}",
+        "{\"app_auth\":%" PRId64 ",\"error\":\"out of memory\"}",
         (int64_t)(intptr_t)ctx);
     if (n > 0 && (size_t)n < sizeof buf) {
         push_json(buf, (size_t)n);
@@ -185,7 +185,7 @@ static void on_auth_done(const char *url, const char *error, void *ctx) {
     int hdr = snprintf(
         buf,
         64,
-        "{\"mbui_auth\":%" PRId64 ",\"%s\":\"",
+        "{\"app_auth\":%" PRId64 ",\"%s\":\"",
         (int64_t)(intptr_t)ctx,
         url ? "url" : "error");
     if (hdr < 0 || (size_t)hdr >= 64) {

@@ -163,7 +163,7 @@ fn pages_shell(src : sfbase::Source, wide : Bool, window_width : Double, now : (
       sfpages::chat_reads_behind()
       // (a phone's alone: a desktop's window is not visible while covered or minimized too, its mini-programs in use)
       if ui::platform() == 1 || ui::platform() == 2 {
-        sfbase::viz_mbui_release_idle(true)
+        sfbase::viz_widget_release_idle(true)
       }
     },
     open: fn(p) { open_where(src, wide, p) },
@@ -2797,7 +2797,7 @@ fn splash_begin(owner : view::View, at : Double, animate_intro? : Bool) -> Unit 
 /// Whether the core has answered (a value or why not) for what page `p` of workspace `w` shows as it opens (App.kt
 /// opening): a chat (or said its messages wait on a station: its page shows them to come), an agent's history, Home
 /// (all it opens on: home_opens, what a workspace switched waits for too); where what opens waits for what it shows
-/// (gates_opens, MBUI_OPEN_WHOLE) every other page what it reads as it is first drawn (sfbase's page_reads), else none.
+/// (gates_opens, STILLFAIL_OPEN_WHOLE) every other page what it reads as it is first drawn (sfbase's page_reads), else none.
 fn page_ready(src : sfbase::Source, w : sfbase::Workspace, p : sfbase::Page) -> Bool {
   // When the splash reaches its deadline, let the page it waited for show its loading state.
   if first_expired.get() && first_top.v == Some((p, sfbase::app.nav.top_stay())) {

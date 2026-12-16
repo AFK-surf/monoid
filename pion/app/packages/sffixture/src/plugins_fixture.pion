@@ -50,7 +50,7 @@ fn fix_plugins_of(mode : String) -> Array[FixPlugin] {
     let w = fn(zh : String, en : String) { if sf::language() == "en" { en } else { zh } }
     collections::arr_insert(all, 0, FixPlugin::{ id: fix_view_plugin, name: w("计数视图", "Counter view"), version: "0.1.0", tier: "Tier1PureWorkspace", enabled: true, state: "ready", summary: w("在侧边条里数按了几下。", "A sidebar view that counts presses of its own button."), why: "", grants: [("ui.view", ["sidebar_applet", "Counter"], "Tier1PureWorkspace")], traps: 0, views: ["counter"] })
   }
-  // (MBUI_FILM_SPEECH_PLUGINS=1: two speech-to-text providers among them, 实验性功能's `plugins` on: the pictures of
+  // (STILLFAIL_FILM_SPEECH_PLUGINS=1: two speech-to-text providers among them, 实验性功能's `plugins` on: the pictures of
   // 设置 › 插件 and a speech-to-text plugin's voice input)
   if fix_speech_plugins() {
     let w = fn(zh : String, en : String) { if sf::language() == "en" { en } else { zh } }
@@ -67,9 +67,9 @@ fn fix_plugins_of(mode : String) -> Array[FixPlugin] {
 }
 
 ///|
-/// Whether the pictures ask for speech-to-text plugins (`MBUI_FILM_SPEECH_PLUGINS=1`), read as a fixture is drawn.
+/// Whether the pictures ask for speech-to-text plugins (`STILLFAIL_FILM_SPEECH_PLUGINS=1`), read as a fixture is drawn.
 pub fn fix_speech_plugins() -> Bool {
-  ui::env("MBUI_FILM_SPEECH_PLUGINS") == "1"
+  ui::env("STILLFAIL_FILM_SPEECH_PLUGINS") == "1"
 }
 
 ///|

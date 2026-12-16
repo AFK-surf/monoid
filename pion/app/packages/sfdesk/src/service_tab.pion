@@ -283,7 +283,7 @@ fn beside_follow(v : view::View, src : sfbase::Source) -> Unit {
         tab_beside(src, station, session, "service:" + job, now, full=sfbase::page_full_taken(p))
       }, _ => panic("unreachable") }
       Some((p, _, now, _)) if (match p { .PreviewFile(station, key, path, name) => true, _ => false }) => match p { .PreviewFile(station, key, path, name) => {
-        let tab = if sfbase::is_mbui_viz(name) || sfbase::is_mbui_viz(path) {
+        let tab = if sfbase::is_widget_viz(name) || sfbase::is_widget_viz(path) {
           let a : sfbase::Attachment = sfbase::Attachment::{
             name: if name != "" { name } else { sfbase::viz_base_name(path) },
             path: path,

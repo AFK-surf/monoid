@@ -30,7 +30,7 @@ pub fn tab_file(tab : String) -> Option[(String, String, String)] {
   guard tab.starts_with("file:") else { return Option::None }
   guard codec::parse_json(utf16::exact_view(tab, start=utf16::len("file:"))) is Ok(.Array(xs)) && xs.length() == 3 else { return Option::None }
   match (xs[0], xs[1], xs[2]) {
-    (.String(session), .String(path), .String(name)) if !sfbase::is_mbui_viz(name) && !sfbase::is_mbui_viz(path) => Some((session, path, name))
+    (.String(session), .String(path), .String(name)) if !sfbase::is_widget_viz(name) && !sfbase::is_widget_viz(path) => Some((session, path, name))
     _ => Option::None
   }
 }

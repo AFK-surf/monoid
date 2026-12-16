@@ -1390,7 +1390,7 @@ test "安全: mixed-brand card shows on still.fail with guide button and on mono
     t.run_for(ui::move_most_ms)
 
     // monoid client: warning card preserves literal "still.fail" (not replaced by branded()), no guide button
-    let m = setting_tester(.Security, w, platform=platform, mode="settings-security-mixed", env=[("MBUI_PRODUCT", "monoid")])
+    let m = setting_tester(.Security, w, platform=platform, mode="settings-security-mixed", env=[("STILLFAIL_PRODUCT", "monoid")])
     m.run_for(ui::move_most_ms)
     if !(drawn_whole(m, "检测到混用 still.fail 与 monoid")) { panic("assertion failed at security_wbtest.mbt:1467: " + at + " monoid") }
     if !(m.find("建议在下方移除旧的 still.fail 设备。") is Some(_)) { panic("assertion failed at security_wbtest.mbt:1468: " + at + " monoid") }

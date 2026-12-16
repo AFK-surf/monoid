@@ -619,7 +619,7 @@ export const STAND_IN_FILES: Record<string, string> = {
   "/web/web.html": "<title>still.fail · web</title>",
   "/web/assets/app.js": "// the web app",
   "/web/sw.js": "// the notifications' worker",
-  "/web/mbui/app.js": "// the app, as mbui-web built it",
+  "/web/mbui/app.js": "// the app, as app-web built it",
   "/web/mbui/host.js": "// the app's web host",
   "/admin/index.html": "<title>still.fail 管理后台</title>",
   "/admin/assets/console.js": "// the console",

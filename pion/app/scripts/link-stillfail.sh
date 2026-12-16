@@ -38,7 +38,7 @@
 #   PION_RT_CFLAGS     more flags for that pion_rt.c (android-pion.sh's: its allocator, PION_RT_MALLOC and the rest,
 #                      whose object then goes among the core link args)
 #   MACOSX_DEPLOYMENT_TARGET  macOS: the oldest macOS the program runs on (the UI and the runtime are built for it too)
-#   MBUI_WIN_ARCH      windows: x64 (default) or arm64
+#   STILLFAIL_WIN_ARCH      windows: x64 (default) or arm64
 #   CC / CXX           linux: the C compiler (default cc); windows: clang / clang++ for x86_64-pc-windows-msvc, or
 #                      aarch64-pc-windows-msvc for arm64 (lld-link)
 #   ANDROID_NDK_HOME   android: the NDK (else ANDROID_NDK_LATEST_HOME, ANDROID_NDK_ROOT, or the newest under the SDK);
@@ -120,12 +120,12 @@ case "$PLATFORM" in
     NM=nm
     ;;
   windows)
-    # MBUI_WIN_ARCH: x64 (default) or arm64, each with a clang that targets that machine's MSVC ABI by itself (the
+    # STILLFAIL_WIN_ARCH: x64 (default) or arm64, each with a clang that targets that machine's MSVC ABI by itself (the
     # library's own C is compiled by pionc with CC and CXX as they are: build-stillfail.sh)
-    case "${MBUI_WIN_ARCH:-x64}" in
+    case "${STILLFAIL_WIN_ARCH:-x64}" in
       x64) WIN_ARCH=x64 WIN_TRIPLE=x86_64 TARGET=amd64_win ;;
       arm64) WIN_ARCH=arm64 WIN_TRIPLE=aarch64 TARGET=arm64_win ;;
-      *) echo "link-stillfail.sh: MBUI_WIN_ARCH is x64 or arm64, not $MBUI_WIN_ARCH" >&2; exit 2 ;;
+      *) echo "link-stillfail.sh: STILLFAIL_WIN_ARCH is x64 or arm64, not $STILLFAIL_WIN_ARCH" >&2; exit 2 ;;
     esac
     OS=windows
     export CC="${CC:-clang}" CXX="${CXX:-clang++}"
@@ -136,7 +136,7 @@ case "$PLATFORM" in
       tool_machine="$("$tool_cmd" -dumpmachine 2>/dev/null | tr -d '\r' || true)"
       case "$tool_machine" in
         "$WIN_TRIPLE"-*-windows-msvc) ;;
-        *) echo "link-stillfail.sh: MBUI_WIN_ARCH=$WIN_ARCH links with a clang for $WIN_TRIPLE-pc-windows-msvc, not $tool=$tool_cmd (${tool_machine:-no -dumpmachine})" >&2; exit 2 ;;
+        *) echo "link-stillfail.sh: STILLFAIL_WIN_ARCH=$WIN_ARCH links with a clang for $WIN_TRIPLE-pc-windows-msvc, not $tool=$tool_cmd (${tool_machine:-no -dumpmachine})" >&2; exit 2 ;;
       esac
     done
     CC_CMD="$CC"

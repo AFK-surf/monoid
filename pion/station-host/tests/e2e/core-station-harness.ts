@@ -98,7 +98,7 @@ export class Core {
   /// Why the core ended, once it did: every wait is told at once, never left to the test's deadline.
   ended: Error | null = null;
   constructor(bin: string, dataDir: string, origin: string, env: Record<string, string> = {}) {
-    this.proc = spawn(bin, [dataDir, origin], { stdio: ["pipe", "pipe", "pipe"], env: { ...process.env, MBUI_KEYS_IN_FILES: "1", ...env } });
+    this.proc = spawn(bin, [dataDir, origin], { stdio: ["pipe", "pipe", "pipe"], env: { ...process.env, STILLFAIL_KEYS_IN_FILES: "1", ...env } });
     children.push(this.proc);
     // (decoded as a stream: a character split across two reads is kept whole)
     this.proc.stdout!.setEncoding("utf8");

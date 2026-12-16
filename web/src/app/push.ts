@@ -1,4 +1,4 @@
-// This browser's push subscription, given to the app as its push token (src/mbui/core.ts subscribePush): once the
+// This browser's push subscription, given to the app as its push token (src/app/core.ts subscribePush): once the
 // browser lets the page notify, subscribed to the cloud's key. One that failed on the way (the key not fetched, the
 // push service not reached) is kept waiting and tried again with bounded backoff while online, as well as when the
 // browser comes back online (`online`) or the page becomes visible again (`onVisible`), so the app still gets its token
@@ -7,7 +7,7 @@
 /** Bounded automatic retry delays (ms) while the browser stays online after a transient failure. */
 export const PUSH_RETRY_DELAYS_MS = [5_000, 15_000, 60_000, 300_000] as const;
 
-/** What subscribing takes of the browser and the page (src/mbui/core.ts gives the real ones). */
+/** What subscribing takes of the browser and the page (src/app/core.ts gives the real ones). */
 export interface PushWays {
   /** Whether the page may notify (and the browser has pushes at all). */
   allowed(): boolean;

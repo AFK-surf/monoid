@@ -11,7 +11,7 @@ inputs:
     description: Install Linux station cross compilers
     default: 'false'
   pnpm:
-    description: pnpm and its store (false for a job that installs no packages, as mbui's Apple jobs when the core's bytecode is kept)
+    description: pnpm and its store (false for a job that installs no packages, as the app's Apple jobs when the core's bytecode is kept)
     default: 'true'
   pnpm-save:
     description: Save pnpm store cache on miss (false on tight-budget release builds that must not spend 15-30 s in Post Run saving 140 MB)
@@ -83,7 +83,7 @@ runs:
     # Other jobs share a store across all three lockfiles. The lockfiles are named,
     # not found by '**/': a walk of the whole checkout races a job's own build writing into it (Windows' app build runs
     # in the background from before this step, and hashFiles failed on a file it removed, 39538551764). A new
-    # lockfile is added here. (Not for a job without pnpm: mbui's mac job spent 6-22 s restoring its ~58 MB for packages
+    # lockfile is added here. (Not for a job without pnpm: the app's mac job spent 6-22 s restoring its ~58 MB for packages
     # it did not install, 2026-10-24, 40076678382.)
     - if: inputs.pnpm == 'true' && inputs.pnpm-save == 'true' && steps.pnpm.outputs.scope == ''
       uses: actions/cache@v6

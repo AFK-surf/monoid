@@ -89,9 +89,9 @@ test "stale build prompt on iOS (no update source) opens TestFlight via itms-bet
 }
 
 ///|
-/// The App Store's build (MBUI_STORE=appstore, apple_engine.m) with the same over-7-day prefs: no prompt, no TestFlight.
+/// The App Store's build (STILLFAIL_STORE=appstore, apple_engine.m) with the same over-7-day prefs: no prompt, no TestFlight.
 test "stale build prompt on iOS from the App Store: none shown, TestFlight never opened" {
-  let t = wide_tester([], mode="home-stale-build", w=390.0, h=844.0, platform=1, env=[("MBUI_STORE", "appstore")], before=fn(_) {
+  let t = wide_tester([], mode="home-stale-build", w=390.0, h=844.0, platform=1, env=[("STILLFAIL_STORE", "appstore")], before=fn(_) {
     sfbase::set_update_source(Option::None)
     sfbase::update_version.v = 0
   })
@@ -149,13 +149,13 @@ test "monoid migration hint card appears on Small and Large with zero new audit 
     (390.0, 844.0, 2, "home-monoid-hint-stable", [], "下载 monoid", "https://app.monoid.build/releases/latest/android"),
     (1280.0, 800.0, 0, "home-monoid-hint-stable", [], "下载 monoid", "https://app.monoid.build/releases/latest/mac"),
     (1280.0, 800.0, 3, "home-monoid-hint-stable", [], "下载 monoid", "https://app.monoid.build/releases/latest/win"),
-    (1280.0, 800.0, 3, "home-monoid-hint-stable", [("MBUI_UPDATE_FEED", "win-arm64")], "下载 monoid", "https://app.monoid.build/releases/latest/win-arm64"),
+    (1280.0, 800.0, 3, "home-monoid-hint-stable", [("STILLFAIL_UPDATE_FEED", "win-arm64")], "下载 monoid", "https://app.monoid.build/releases/latest/win-arm64"),
     (1280.0, 800.0, 4, "home-monoid-hint-stable", [], "打开 app.monoid.build", "https://app.monoid.build"),
     (390.0, 844.0, 1, "home-monoid-hint-stable", [], "前往 monoid.build", "https://monoid.build/"),
     (390.0, 844.0, 2, "home-monoid-hint", [], "下载 monoid.zone", "https://app.monoid.build/releases/latest/android-beta"),
     (1280.0, 800.0, 0, "home-monoid-hint", [], "下载 monoid.zone", "https://app.monoid.build/releases/latest/mac-beta"),
     (1280.0, 800.0, 3, "home-monoid-hint", [], "下载 monoid.zone", "https://app.monoid.build/releases/latest/win-beta"),
-    (1280.0, 800.0, 3, "home-monoid-hint", [("MBUI_UPDATE_FEED", "win-arm64")], "下载 monoid.zone", "https://app.monoid.build/releases/latest/win-arm64-beta"),
+    (1280.0, 800.0, 3, "home-monoid-hint", [("STILLFAIL_UPDATE_FEED", "win-arm64")], "下载 monoid.zone", "https://app.monoid.build/releases/latest/win-arm64-beta"),
     (1280.0, 800.0, 4, "home-monoid-hint", [], "打开 app.monoid.zone", "https://app.monoid.zone"),
     (390.0, 844.0, 1, "home-monoid-hint", [], "前往 monoid.zone", "https://monoid.zone/"),
   ] {
@@ -235,7 +235,7 @@ test "monoid mixed-brand hint card dismisses for good on still.fail and is suppr
     if !(kept.query(.Button, label="请勿混用两个客户端") is Option::None) { panic("mixed hint stays gone by prefs: " + at) }
 
     // Never shown on monoid builds
-    let on_monoid = wide_tester([], mode="home-monoid-mixed", w=w, h=h, platform=platform, env=[("MBUI_PRODUCT", "monoid")])
+    let on_monoid = wide_tester([], mode="home-monoid-mixed", w=w, h=h, platform=platform, env=[("STILLFAIL_PRODUCT", "monoid")])
     on_monoid.run_for(ui::move_most_ms)
     if !(on_monoid.query(.Button, label="请勿混用两个客户端") is Option::None) { panic("assertion failed at stale_build_wbtest.mbt:213: " + at + ": suppressed on monoid") }
     if !(on_monoid.query(.Button, label="迁移至 monoid") is Option::None) { panic("assertion failed at stale_build_wbtest.mbt:214: " + at + ": suppressed on monoid") }

@@ -149,15 +149,15 @@ final class Push {
         }
     }
 
-    /** still.fail cloud, as the app's core is given it (sfcore start: MBUI_CLOUD, else still.fail's own). */
+    /** still.fail cloud, as the app's core is given it (sfcore start: STILLFAIL_APP_CLOUD, else still.fail's own). */
     static String cloud(Context c) {
-        String v = env(c, "MBUI_CLOUD");
+        String v = env(c, "STILLFAIL_APP_CLOUD");
         return v.isEmpty() ? "https://app.still.fail" : v;
     }
 
-    /** Whether the app's core is a beta's (sfcore start: MBUI_BETA=1, the beta app's build and still.fail preview's). */
+    /** Whether the app's core is a beta's (sfcore start: STILLFAIL_APP_BETA=1, the beta app's build and still.fail preview's). */
     static boolean beta(Context c) {
-        return env(c, "MBUI_BETA").equals("1");
+        return env(c, "STILLFAIL_APP_BETA").equals("1");
     }
 
     /**

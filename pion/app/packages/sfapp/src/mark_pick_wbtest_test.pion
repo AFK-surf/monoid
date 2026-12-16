@@ -54,7 +54,7 @@ fn mark_open(platform? : Int, wide? : Bool, name? : String, emoji? : String, ico
       }
     }
   }
-  let t = ui::Tester::new(fn(c) { view(c, made()) }, tree=fn(root) { app_tree(made())(root) }, w=390.0, h=844.0, platform=platform, finish=finish, env=if comma { [("MBUI_LOOK", "comma")] } else { [] }, loc="src/sfapp/mark_pick_wbtest.mbt:34:11-34:108@stillfail")
+  let t = ui::Tester::new(fn(c) { view(c, made()) }, tree=fn(root) { app_tree(made())(root) }, w=390.0, h=844.0, platform=platform, finish=finish, env=if comma { [("STILLFAIL_LOOK", "comma")] } else { [] }, loc="src/sfapp/mark_pick_wbtest.mbt:34:11-34:108@stillfail")
   if wide {
     t.resize(1200.0, 800.0)
   }

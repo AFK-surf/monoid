@@ -70,7 +70,7 @@ function openFromPopup(s: Shared, url: string): void {
   }
 }
 
-/// What the page says to Invar's web host (mbui/src/host/host_js.mbt `shared_in`, `over_done`): what was shared,
+/// What the page says to Invar's web host (libs/ui's host/host_js.mbt `shared_in`, `over_done`): what was shared,
 /// taken once (the address then the app's own, `/`), and the app over another done.
 interface ShareHook { take(): string; done(openApp: boolean): void }
 

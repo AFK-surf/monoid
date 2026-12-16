@@ -5,7 +5,7 @@
 # shortcut; then run again over what it put there (an update); then the uninstaller's copy
 # taking it all away (--uninstall-from, as the uninstaller in the folder starts it from the temporary folder). Says what
 # it checked in out/setup/result.txt; fails on the first that does not hold.
-#   pion/app/e2e/win/setup.sh SETUP.exe      (MBUI_VARIANT's words: the preview variant's by default)
+#   pion/app/e2e/win/setup.sh SETUP.exe      (STILLFAIL_VARIANT's words: the preview variant's by default)
 set -u
 # (its switches given as written: Git Bash takes /S for a path, S:/, and the installer, hearing none, showed its window,
 # opened the app and its uninstaller asked whether to go on, a question nobody answers here)
@@ -38,7 +38,7 @@ menu=$("${ps_cmd[@]}" "
   [Environment]::GetFolderPath('Programs')" | tr -d '\r')
 echo "setup: Programs folder in $((SECONDS - started)) s"
 
-# its raw form as --pack wrote it beside it (win.sh setup's MBUI_SETUP_RAW, which the release takes), the same bytes as
+# its raw form as --pack wrote it beside it (win.sh setup's STILLFAIL_SETUP_RAW, which the release takes), the same bytes as
 # --raw writes from the installer: the deltas are made from the one and applied to what the other makes
 if [ -f "$SETUP.raw" ]; then
   "$SETUP" --raw "$(w "$OUT/again.raw")" > "$OUT/raw.log" 2>&1
@@ -150,7 +150,7 @@ rm -f "$RUNNER_TEMP/setup-holding" "$RUNNER_TEMP/setup-waits" || exit 1
 started=$SECONDS
 "${ps_cmd[@]}" "
   \$ErrorActionPreference = 'Stop'
-  \$e = New-Object Threading.EventWaitHandle(\$false, 'AutoReset', 'mbui-setup-held')
+  \$e = New-Object Threading.EventWaitHandle(\$false, 'AutoReset', 'stillfail-setup-held')
   \$until = [DateTime]::Now.AddSeconds(30)
   \$f = \$null
   'Opening $held'
@@ -181,7 +181,7 @@ node "$(w "$D/../../scripts/waitfor.mjs")" --deadline 60 --what "the installer's
   --exists "$(w "$RUNNER_TEMP/setup-waits")" > /dev/null
 mark_rc=$?
 started=$SECONDS
-"${ps_cmd[@]}" "([Threading.EventWaitHandle]::OpenExisting('mbui-setup-held')).Set()" > /dev/null 2>&1
+"${ps_cmd[@]}" "([Threading.EventWaitHandle]::OpenExisting('stillfail-setup-held')).Set()" > /dev/null 2>&1
 echo "setup: release signal in $((SECONDS - started)) s"
 wait "$setup_run"
 setup_rc=$?
@@ -370,8 +370,8 @@ mkdir -p "$PION_DATA"
 PION_LOG="$OUT/pion-smoke.log"
 : > "$PION_LOG"
 PION_PID=$(
-  unset STILLFAIL_CORE_RUNTIME MBUI_BETA
-  MBUI_NO_SINGLE_INSTANCE=1 MBUI_CORE_DATA="$(w "$PION_DATA")" \
+  unset STILLFAIL_CORE_RUNTIME STILLFAIL_APP_BETA
+  MBUI_NO_SINGLE_INSTANCE=1 STILLFAIL_CORE_DATA="$(w "$PION_DATA")" \
     node -e '
       const fs = require("node:fs");
       const { spawn } = require("node:child_process");

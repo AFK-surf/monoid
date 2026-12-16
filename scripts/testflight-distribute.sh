@@ -1,5 +1,5 @@
 #!/bin/bash
-# After the release's upload (mbui-testflight-distribute.yml): waits for Apple to process the build (it has no event to
+# After the release's upload (testflight-distribute.yml): waits for Apple to process the build (it has no event to
 # wait for), then adds it to the internal group, whose testers have it at once. With RELEASE_EXTERNAL=true also adds it to
 # the external group and submits it to Beta App Review; its testers have it once Apple approves, which is not waited for.
 # A job has five minutes: a run waits four, then dispatches the next round, ten rounds in all.
@@ -20,7 +20,7 @@ INTERNAL_GROUP='Internal Testers'
 EXTERNAL_GROUP='external default'
 [[ $IOS_ASC_APP_ID =~ ^[1-9][0-9]+$ ]] || fail 'configure the product App Store Connect app ID'
 APP=$IOS_ASC_APP_ID
-T=$(mktemp -d "${RUNNER_TEMP:-/tmp}/mbui-testflight-distribute.XXXXXX")
+T=$(mktemp -d "${RUNNER_TEMP:-/tmp}/testflight-distribute.XXXXXX")
 trap 'rm -rf "$T"' EXIT
 umask 077
 export API_PRIVATE_KEYS_DIR=$T/private_keys
@@ -36,7 +36,7 @@ jq -e --arg app "$APP" --arg bid "$IOS_BUNDLE_ID" '.data.type == "apps" and .dat
 # What is not done yet is left to the next round, ten in all.
 next_round() {
   [ "$RELEASE_ROUND" -lt 10 ] || fail "build $RELEASE_BUILD $1 after ten rounds; add it by hand once it can be"
-  gh workflow run mbui-testflight-distribute.yml --repo "$GITHUB_REPOSITORY" --ref main \
+  gh workflow run testflight-distribute.yml --repo "$GITHUB_REPOSITORY" --ref main \
     -f product="$RELEASE_PRODUCT" -f version="$RELEASE_VERSION" -f build="$RELEASE_BUILD" -f external="$RELEASE_EXTERNAL" -f round=$((RELEASE_ROUND + 1))
   summary "Build $RELEASE_BUILD $1: round $((RELEASE_ROUND + 1)) dispatched."
   exit 0

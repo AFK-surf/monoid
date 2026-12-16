@@ -34,7 +34,7 @@ public final class StillfailApp extends Application {
         // asked off the main thread: Firebase's set-up (its options read from resources, FirebaseApp and its components
         // made, FirebaseMessaging's instance) kept the activity from being made. Push.init is synchronized, so Push.Service
         // setting it up at the same time finds it made.
-        Thread push = new Thread(() -> Push.start(this), "mbui-push-init");
+        Thread push = new Thread(() -> Push.start(this), "stillfail-push-init");
         push.setDaemon(true);
         push.start();
     }

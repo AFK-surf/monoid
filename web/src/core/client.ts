@@ -4,7 +4,7 @@
 // core and the others' relay to it (worker.ts).
 import { BUILT_AT } from "./built.ts";
 import { workerPage } from "./worker-page.ts";
-import { pageLife } from "../mbui/page-life.ts";
+import { pageLife } from "../app/page-life.ts";
 import { BETA } from "../channel.ts";
 import { applyDelta, type DeltaOp } from "./delta.ts";
 import { t } from "../i18n.ts";

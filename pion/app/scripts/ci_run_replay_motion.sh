@@ -13,7 +13,7 @@ if [ "${1:-}" = "--with-normal" ]; then
   with_normal=1
   shift
 fi
-export MBUI_APP_MOD="$PWD/pion/app"
+export STILLFAIL_APP_MOD="$PWD/pion/app"
 start=$(date +%s)
 motion_files="
   bar_going_down_test.pion

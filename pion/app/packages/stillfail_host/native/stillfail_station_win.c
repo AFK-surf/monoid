@@ -65,7 +65,7 @@ static size_t json_put(char *out, size_t o, size_t cap, const WCHAR *s, int n) {
 #pragma comment(lib, "taskschd.lib")
 #pragma comment(lib, "oleaut32.lib")
 
-// (another product's app, its station's own: MBUI_STATION_ID's directory, MBUI_STATION_NAME's task; cloud/src/
+// (another product's app, its station's own: STILLFAIL_STATION_ID's directory, STILLFAIL_STATION_NAME's task; cloud/src/
 // install-windows.ts names them so, monoid's ~\.monoid and 「monoid station」 beside still.fail's; when a monoid app
 // has no ~\.monoid station yet but legacy ~\.stillfail is present, fall back to managing ~\.stillfail and its
 // still.fail station task.)
@@ -229,14 +229,14 @@ static void local_resolve_target(ITaskService **svc, WCHAR *data_out, size_t dat
   const WCHAR *home = _wgetenv(L"USERPROFILE");
   if (!home) home = L"";
   char cid[64], cname[64];
-  station_env8(L"MBUI_STATION_ID", cid, sizeof cid);
-  station_env8(L"MBUI_STATION_NAME", cname, sizeof cname);
+  station_env8(L"STILLFAIL_STATION_ID", cid, sizeof cid);
+  station_env8(L"STILLFAIL_STATION_NAME", cname, sizeof cname);
   int own_present = 0, legacy_present = 0;
   if (strcmp(cid, "monoid") == 0) {
     WCHAR own_dir[MAX_PATH], legacy_dir[MAX_PATH], own_task[128];
     _snwprintf(own_dir, MAX_PATH, L"%ls\\.monoid", home);
     own_dir[MAX_PATH - 1] = 0;
-    _snwprintf(own_task, 128, L"%ls station", station_env(L"MBUI_STATION_NAME", L"monoid"));
+    _snwprintf(own_task, 128, L"%ls station", station_env(L"STILLFAIL_STATION_NAME", L"monoid"));
     own_task[127] = 0;
     own_present = local_dir_has_station(svc, own_dir, own_task);
     if (!own_present) {
@@ -482,7 +482,7 @@ static void local_target_kept(local_kept *k) {
 // `local_station`, on the window's thread: what the last look found (station_snap.h: never looked at here, at most a
 // look begun on its own thread) and what is being done to it now.
 static void sf_station_said_utf8(invar_utf8_sink_fn reply, void *reply_ctx) {
-  if (_wgetenv(L"MBUI_ISOLATED_STATION")) return;
+  if (_wgetenv(L"STILLFAIL_ISOLATED_STATION")) return;
   char *body = NULL;
   size_t len = 0;
   int present = 0;
@@ -717,7 +717,7 @@ static void local_begin(const char *verb, WCHAR *command, const WCHAR *channel, 
 }
 
 static void sf_station_act_utf8(const char *arg, size_t arg_len) {
-  if (_wgetenv(L"MBUI_ISOLATED_STATION")) return;
+  if (_wgetenv(L"STILLFAIL_ISOLATED_STATION")) return;
   // (borrowed and not NUL-terminated: converted by its length into wide words of this file's own)
   if (arg_len > (size_t)INT_MAX) return;
   int n = arg && arg_len ? MultiByteToWideChar(CP_UTF8, 0, arg, (int)arg_len, NULL, 0) : 0;
@@ -801,5 +801,5 @@ void stillfail_host_station_win_init(void) {
   sf_app_calls_use();
   // (looked at once on a thread of its own as the app starts: kept before its first frame asks)
   station_snap_use(local_probe, station_changed);
-  if (!_wgetenv(L"MBUI_ISOLATED_STATION")) station_snap_kick();
+  if (!_wgetenv(L"STILLFAIL_ISOLATED_STATION")) station_snap_kick();
 }

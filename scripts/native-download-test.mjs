@@ -41,13 +41,13 @@ const counts = new Map();
 const count = (k) => { const n = (counts.get(k) ?? 0) + 1; counts.set(k, n); return n; };
 const PRUNE_PAGES = {
   1: [
-    { id: 101, name: "mbui-film-darwin-arm64-aaaaaaaaaaaaaaaaaaaaaaaa.tar.gz", created_at: "2026-11-20T00:00:00Z" },
-    { id: 102, name: "mbui-film-darwin-arm64-bbbbbbbbbbbbbbbbbbbbbbbb.tar.gz", created_at: "2026-11-21T00:00:00Z" },
+    { id: 101, name: "app-film-darwin-arm64-aaaaaaaaaaaaaaaaaaaaaaaa.tar.gz", created_at: "2026-11-20T00:00:00Z" },
+    { id: 102, name: "app-film-darwin-arm64-bbbbbbbbbbbbbbbbbbbbbbbb.tar.gz", created_at: "2026-11-21T00:00:00Z" },
   ],
   2: [
-    { id: 102, name: "mbui-film-darwin-arm64-bbbbbbbbbbbbbbbbbbbbbbbb.tar.gz", created_at: "2026-11-21T00:00:00Z" }, // duplicate across page boundary
-    { id: 103, name: "mbui-film-darwin-arm64-cccccccccccccccccccccccc.tar.gz", created_at: "2026-11-22T00:00:00Z" },
-    { id: 104, name: "mbui-film-darwin-arm64-dddddddddddddddddddddddd.tar.gz", created_at: "2026-11-23T00:00:00Z" },
+    { id: 102, name: "app-film-darwin-arm64-bbbbbbbbbbbbbbbbbbbbbbbb.tar.gz", created_at: "2026-11-21T00:00:00Z" }, // duplicate across page boundary
+    { id: 103, name: "app-film-darwin-arm64-cccccccccccccccccccccccc.tar.gz", created_at: "2026-11-22T00:00:00Z" },
+    { id: 104, name: "app-film-darwin-arm64-dddddddddddddddddddddddd.tar.gz", created_at: "2026-11-23T00:00:00Z" },
   ],
 };
 const server = http.createServer((req, res) => {
@@ -246,7 +246,7 @@ process.exit(1);
   const mk = (id, group, day) => ({ id, name: `${group}-${String(id).padStart(24, "0")}.tar.gz`, created_at: `2026-11-${String(day).padStart(2, "0")}T00:00:00Z` });
   const assets = [
     mk(1, "reader-linux-x64", 1), mk(2, "reader-linux-x64", 2), mk(3, "reader-linux-x64", 3), mk(3, "reader-linux-x64", 3),
-    mk(10, "mbui-film-darwin-arm64", 1), mk(11, "mbui-film-darwin-arm64", 2), mk(12, "mbui-film-darwin-arm64", 3), mk(13, "mbui-film-darwin-arm64", 4),
+    mk(10, "app-film-darwin-arm64", 1), mk(11, "app-film-darwin-arm64", 2), mk(12, "app-film-darwin-arm64", 3), mk(13, "app-film-darwin-arm64", 4),
   ];
   const scoped = selectPruneTargets(assets, 2, new Set(["reader-linux-x64"]), 100).map((a) => a.id).sort((a, b) => a - b);
   check("selectPruneTargets", scoped.join(",") === "1", `under-cap scoped deleted [${scoped.join(",")}], expected [1]`, { err: "" });

@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { SpeechInput } from "../web/src/mbui/speech.ts";
+import { SpeechInput } from "../web/src/app/speech.ts";
 
-// The web's voice input (`web/src/mbui/speech.ts`) on a stood-in browser: a microphone whose audio context begins
+// The web's voice input (`web/src/app/speech.ts`) on a stood-in browser: a microphone whose audio context begins
 // suspended is resumed before it says it started, and the page says it runs no plugin on this device.
 
 test("a suspended audio context is resumed before the microphone is said started; no plugin on this device", async () => {

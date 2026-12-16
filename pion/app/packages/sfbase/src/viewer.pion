@@ -66,7 +66,7 @@ pub enum PKind {
   KMarkdown
   KCsv
   KHtml
-  KMbui
+  KWidget
   KCode
   KText
 }
@@ -111,8 +111,8 @@ pub fn preview_kind(name : String) -> (Option[PKind], String, String) {
     "csv" => Some((.KCsv, "text/csv"))
     "tsv" => Some((.KCsv, "text/tab-separated-values"))
     "html" | "htm" => Some((.KHtml, "text/html"))
-    "mbui" => Some((.KMbui, "application/json"))
-    "wasm" => Some((.KMbui, "application/wasm"))
+    "mbui" => Some((.KWidget, "application/json"))
+    "wasm" => Some((.KWidget, "application/wasm"))
     _ => Option::None
   }
   match media {
@@ -2712,7 +2712,7 @@ pub fn Viewer::bars_locked(self : Viewer) -> Bool {
   marks_said()
   marking.on ||
   self.image_loading() ||
-  ((self.shown_kind() == Some(KHtml) || self.shown_kind() == Some(KMbui)) && !self.source) ||
+  ((self.shown_kind() == Some(KHtml) || self.shown_kind() == Some(KWidget)) && !self.source) ||
   ui::screen_reader_on() ||
   ((self.shown_kind() != Some(KImage) || !self.manual_hidden) && self.near_bar) ||
   self.menu_open ||
