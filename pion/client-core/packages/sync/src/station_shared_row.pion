@@ -532,7 +532,7 @@ fn StationEvents::upsert_chat_shared_in_burst(self : StationEvents, b : sql::Bur
   let hot = if hot { Some(self.rd.hot_chats) } else { None }
   // Some old fixtures and stations send viewer-shaped rows under the shared event name.
   if !is_shared_chat_row(payload) {
-    return upsert_chat_change_in_burst(b, self.station, payload, self.kept_docs, known~, need_counts=self.old_columns(), hot~)
+    return upsert_chat_change_in_burst(b, self.station, payload, self.kept_docs, known~, need_counts=self.old_columns(), hot~, texts=Some(self.rd.hot_chats.texts))
   }
   let cid = j_str(payload, "id")
   let named = shared_field(payload, "named")
@@ -576,7 +576,7 @@ fn StationEvents::upsert_chat_shared_in_burst(self : StationEvents, b : sql::Bur
     })
   }
   let projected = project_shared_marks(row, said, me, selves, mark, hidden_known, muted_known)
-  upsert_chat_change_in_burst(b, self.station, projected, self.kept_docs, place=shared_row_place(row), known~, need_counts=self.old_columns(), hot~)
+  upsert_chat_change_in_burst(b, self.station, projected, self.kept_docs, place=shared_row_place(row), known~, need_counts=self.old_columns(), hot~, texts=Some(self.rd.hot_chats.texts))
 }
 
 /// A station's viewer, its aliases and what it knows of hidden and muted chats (`shared_meta`), read together.

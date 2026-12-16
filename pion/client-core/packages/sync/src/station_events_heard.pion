@@ -137,9 +137,18 @@ fn StationEvents::mirror_in_tx[T](
   f : (sql::Burst) -> sql::SqlResult[T],
   released : Option[() -> sql::SqlResult[Unit]] = None,
 ) -> sql::SqlResult[T] {
+  let marks_before = self.db.table_generation("shared_mark")
+  let any_before = self.db.table_generation(ANY_TABLE)
+  let losses = self.db.soon_rollback_count()
   let res = self.mirror_in_tx_held(f, released)
   // (what a live burst held across bursts let go of with what failed: nothing held of what was rolled back)
   if res is sql::SqlResult::Err(_) { self.rd.clear_hot() }
+  // (its station's marks written by it alone, as every statement of it naming `shared_mark` names this station's:
+  // what the others hold of theirs stands)
+  let marks_after = self.db.table_generation("shared_mark")
+  if res is sql::SqlResult::Ok(_) && marks_after > marks_before && any_before == self.db.table_generation(ANY_TABLE) && losses == self.db.soon_rollback_count() {
+    (self.rd.on_written_alone)(self.station, "shared_mark", marks_before, marks_after)
+  }
   res
 }
 

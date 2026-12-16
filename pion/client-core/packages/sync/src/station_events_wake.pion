@@ -242,7 +242,7 @@ fn StationEvents::parse_sse_event_for_ws(self : StationEvents, ev : wire::Event)
   if ev.data.length() == 0 { return None }
   // Count frames decoded, including an overview assembled from kept values and parsed slices.
   self.woke.sse_json_parses += 1
-  let sliced = if ev.name == "overview" { self.ots_read(ev.data) } else { None }
+  let sliced = if ev.name == "overview" { self.ots_read(ev.data) } else if ev.name == "chat-shared" { chat_shared_read(self.rd.hot_chats.texts, ev.data) } else { None }
   let parsed = match sliced {
     Some(j) => base_codec::JsonParseResult::Ok(j)
     None => base_codec::json_parse(ev.data)
