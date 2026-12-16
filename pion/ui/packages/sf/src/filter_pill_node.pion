@@ -1,3 +1,4 @@
+import "comma_ui"
 import "collections"
 import "headless"
 import "motion"
@@ -301,28 +302,51 @@ pub fn filter_toggle_chip_node(parent : view::View, label : () -> String, on : (
       .min_width(.Is(Some(0.0)), loc="src/controls/filter_pill_node.pion@ui")
       .min_height(.Is(Some(30.0)), loc="src/controls/filter_pill_node.pion@ui")
       .padding(.Is((10.0, 4.0, 10.0, 4.0)), loc="src/controls/filter_pill_node.pion@ui")
-      .radius(.By(fn() { if comma_look() { comma_menu_row_corner } else { ui::tree_theme().corner(.Full) } }), loc="src/controls/filter_pill_node.pion@ui")
-      .edge(.By(fn() {
-        let t = theme()
-        let on_e = if comma_look() { t.p.line_strong } else { alpha(t.p.accent, 0.35) }
-        let p = on_w.shown(pill)
-        let c = if p <= 0.0 { t.p.line } else if p >= 1.0 { on_e } else { mix_seen(on_e, p, t.p.line) }
-        (control_edge_now(), c)
-      }), loc="src/controls/filter_pill_node.pion@ui")
-      .ground(.By(fn() {
-        let t = theme()
-        let on_bg = if comma_look() { t.p.selected } else { alpha(t.p.accent, if t.dark { 0.18 } else { 0.11 }) }
-        let off_bg = if comma_look() { t.p.raised } else { ui::tree_theme().color(.Tint) }
-        let p = on_w.shown(pill)
-        if p <= 0.0 {
-          off_bg
-        } else if p >= 1.0 {
-          on_bg
-        } else {
-          mix_seen(on_bg, p, off_bg)
-        }
-      }), loc="src/controls/filter_pill_node.pion@ui")
       |> ignore
+      let decorate = fn(comma : Bool) {
+        if comma {
+          comma_ui::filter_chip_decorate(
+            pill,
+            fn() { on_w.shown(pill) },
+            ground=fn() { theme().p.raised },
+            selected_ground=fn() { theme().p.selected },
+            edge_color=fn() { theme().p.line },
+            selected_edge=fn() { theme().p.line_strong },
+            edge_w=comma_control_edge_w,
+            radius=comma_menu_row_corner,
+          ) |> ignore
+        } else {
+          pill
+          .radius(.By(fn() { if comma_look() { comma_menu_row_corner } else { ui::tree_theme().corner(.Full) } }), loc="src/controls/filter_pill_node.pion@ui")
+          .edge(.By(fn() {
+            let t = theme()
+            let on_e = if comma_look() { t.p.line_strong } else { alpha(t.p.accent, 0.35) }
+            let p = on_w.shown(pill)
+            let c = if p <= 0.0 { t.p.line } else if p >= 1.0 { on_e } else { mix_seen(on_e, p, t.p.line) }
+            (control_edge_now(), c)
+          }), loc="src/controls/filter_pill_node.pion@ui")
+          .ground(.By(fn() {
+            let t = theme()
+            let on_bg = if comma_look() { t.p.selected } else { alpha(t.p.accent, if t.dark { 0.18 } else { 0.11 }) }
+            let off_bg = if comma_look() { t.p.raised } else { ui::tree_theme().color(.Tint) }
+            let p = on_w.shown(pill)
+            if p <= 0.0 {
+              off_bg
+            } else if p >= 1.0 {
+              on_bg
+            } else {
+              mix_seen(on_bg, p, off_bg)
+            }
+          }), loc="src/controls/filter_pill_node.pion@ui")
+          |> ignore
+        }
+      }
+      // Comma fixes the radius and edge width at mount. Replace them when the look changes.
+      if comma_look_set.untracked() {
+        pill.reacts(comma_look, decorate)
+      } else {
+        decorate(false)
+      }
       hover_ground_node(pill, on=fn() { !on() }, lit=Some(fn() { b.open() || b.hovered() || b.pressed() || b.focus_shown() }))
       motion::press_feel(chip, hovers=false, loc="src/controls/filter_pill_node.pion@ui") |> ignore
       words_node(pill, label, fn() { if on() { toggle_chip_words_on } else { count_chip_words } }, loc="src/controls/filter_pill_node.pion@ui")

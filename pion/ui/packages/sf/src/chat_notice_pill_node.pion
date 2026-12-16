@@ -1,3 +1,4 @@
+import "comma_ui"
 import "headless"
 import "text"
 import "ui"
@@ -191,12 +192,7 @@ pub fn notice_pill_node(parent : view::View, label : () -> String, open : () -> 
     p.clips(.Is(true), loc="src/controls/chat_notice_pill_node.pion@ui") |> ignore
     if comma_look_set.untracked() {
       p.edge(.By(fn() {
-        if comma_look() && open() {
-          let t = theme().p
-          (1.0, if failed() { alpha(t.red, 0.28) } else { t.line })
-        } else {
-          (0.0, 0L)
-        }
+        comma_ui::outlined_notice_edge(fn() { comma_look() && open() }, failed, edge_color=fn() { theme().p.line }, failed_edge=fn() { alpha(theme().p.red, 0.28) })
       }), loc="src/controls/chat_notice_pill_node.pion@ui")
       |> ignore
     }

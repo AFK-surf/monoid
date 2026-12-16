@@ -121,9 +121,10 @@ fn search_input_body(parent : view::View, field : ui::Field, placeholder_by : ()
           // A panel supplies its own elevation and uses the raised ground at night.
           comma_ui::search_field_decorate(
             g,
+            shadow=false,
             radius=fn() { if in_small_panel_node(g) { comma_menu_row_corner } else { comma_control_corner } },
             edge_color=fn() { let p = theme().p; if hot() { p.line_strong } else { p.line } },
-          ).ground(.By(fn() { theme().p.raised })).shadow(.Is((0.0, 0.0, 0L))) |> ignore
+          ).ground(.By(fn() { theme().p.raised })) |> ignore
         } else {
           g.ground(.By(fn() {
             let t = ui::tree_theme()
@@ -232,7 +233,7 @@ pub fn search_field_ground() -> ui::Style {
 pub fn search_field_rim(v : view::View) -> Unit {
   // (bound only where the field is made in Comma's look, as the look's other rims are: still.fail's pays no binding)
   if comma_look_set.untracked() {
-    comma_ui::search_field_decorate(v, radius=fn() { comma_control_corner }, edge_color=fn() { theme().p.line }).shadow_outside(.Is(false)) |> ignore
+    comma_ui::search_field_decorate(v, radius=fn() { comma_control_corner }, edge_color=fn() { theme().p.line }, shadow_outside=false) |> ignore
   }
 }
 

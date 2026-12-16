@@ -236,6 +236,7 @@ fn field_frame(parent : view::View, field : ui::Field, disabled : () -> Bool, in
         writing,
         disabled=disabled,
         invalid=bad,
+        active=comma_look,
         radius=fn() {
           match corner {
             Some(k) => look_corner(k)
@@ -250,8 +251,6 @@ fn field_frame(parent : view::View, field : ui::Field, disabled : () -> Bool, in
           }
         },
       ) |> ignore
-      // Keep the outer shadow, but stop casting it when a mounted field switches looks.
-      f.shadow(.By(control_shadow)) |> ignore
     } else {
       let hot = fn() {
         v.focused() ||

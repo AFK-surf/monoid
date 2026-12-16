@@ -222,17 +222,11 @@ fn button_by(parent : view::View, label : () -> String, press : (view::View) -> 
     |> ignore
     let chrome = comma_made && !on_night && !glass_pill
     let active = fn() { comma_look() && live() }
-    if chrome && solid {
-      comma_ui::button_chrome_decorate(v, .Lit, live=active, pressed=pressed, edge_color=fn() { if comma_look() { looks().1 } else { 0L } }, radius=comma_control_corner).shadow_outside(.Is(false)) |> ignore
+    if chrome && (solid || tone == Tone::Plain || tone == Tone::Danger) {
+      let surface = if solid { comma_ui::Surface::Lit } else { comma_ui::Surface::Flat }
+      comma_ui::button_chrome_decorate(v, surface, live=active, pressed=pressed, edge_color=fn() { if comma_look() { looks().1 } else { 0L } }, radius=comma_control_corner, shadow_outside=false) |> ignore
     } else {
       v.radius(.Is(if comma_made { comma_control_corner } else if wrap { row_corner } else { height / 2.0 }), loc="src/controls/button_node.pion@ui") |> ignore
-      // Flat buttons keep their inset. Bare buttons have no sheen.
-      if chrome && (tone == Tone::Plain || tone == Tone::Danger) {
-        v.inset_shadows(.By(fn() { if active() { comma_ui::surface_insets(.Flat, pressed() > 0.0, theme().dark) } else { [] } }))
-        .edge(.By(fn() { if comma_look() { (comma_control_edge_w, looks().1) } else { (0.0, 0L) } }))
-        .shadow(.By(fn() { if active() { comma_shadow_xs() } else { (0.0, 0.0, 0L) } }))
-        |> ignore
-      }
     }
     if glass_pill {
       glass_capsule_node(v, min_height=Some(height), radius=Some(height / 2.0), sharing=true, interactive=true) |> ignore
