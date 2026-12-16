@@ -193,7 +193,8 @@ test "builders-search windows: real-SQLite chat, message and job results with co
     (builders_search::thread_members_sql("?, ?"), p2, ["SEARCH ts USING INDEX sqlite_autoindex_thread_sessions_1 (thread=?)", "SEARCH s USING INDEX sqlite_autoindex_sessions_1 (key=?)"]),
     (builders_search::thread_first_texts_sql("?, ?"), p2, ["SEARCH t USING INTEGER PRIMARY KEY (rowid=?)", "SEARCH m USING INDEX sqlite_autoindex_entries_1 (thread=? AND n=?)"]),
     (builders_search::jobs_window_chats_sql("?, ?"), s2, ["SEARCH ts USING INDEX thread_sessions_session (session=?)", "SEARCH t USING INTEGER PRIMARY KEY (rowid=?)"]),
-    ("SELECT * FROM sessions WHERE key IN (?, ?)", s2, ["SEARCH sessions USING INDEX sqlite_autoindex_sessions_1 (key=?)"]),
+    (builders_search::job_session_sql(), [s2[0]], ["SEARCH sessions USING INDEX sqlite_autoindex_sessions_1 (key=?)"]),
+    (builders_search::jobs_window_sessions_sql("?, ?"), s2, ["SEARCH sessions USING INDEX sqlite_autoindex_sessions_1 (key=?)"]),
   ]
   for x in seeks {
     let (sql, params, wants) = x
@@ -223,11 +224,11 @@ test "builders-search windows: real-SQLite chat, message and job results with co
   db.set_query_observer(
     Some(fn(sql : String, _p : Array[base_codec::Json], _r : Int, _vm : Int) -> Unit {
       if sql == "SELECT * FROM threads WHERE id = ?" { bump("thread_one") }
-      if sql == "SELECT * FROM sessions WHERE key = ?" { bump("session_one") }
+      if sql == builders_search::job_session_sql() { bump("session_one") }
       if sql.contains("SELECT conv FROM sessions") { bump("conv") }
       if sql.contains("MAX(n) AS n FROM entries WHERE thread = ?") { bump("end_one") }
-      if sql.starts_with("SELECT * FROM threads WHERE id IN (") { bump("window") }
-      if sql.starts_with("SELECT * FROM threads WHERE id IN (") || sql.contains("FROM thread_sessions ts CROSS JOIN sessions s") || sql.contains("FROM thread_state t JOIN merged m") || sql.contains("(SELECT MAX(e.n) FROM entries e WHERE e.thread = t.id)") {
+      if sql.starts_with("SELECT id, surface, channel, title, auto_title, created_at, home, hidden_at FROM threads WHERE id IN (") { bump("window") }
+      if sql.starts_with("SELECT id, surface, channel, title, auto_title, created_at, home, hidden_at FROM threads WHERE id IN (") || sql.contains("FROM thread_sessions ts CROSS JOIN sessions s") || sql.contains("FROM thread_state t JOIN merged m") || sql.contains("(SELECT MAX(e.n) FROM entries e WHERE e.thread = t.id)") {
         bump("meta")
       }
     }),
@@ -287,8 +288,8 @@ test "builders-search windows: real-SQLite chat, message and job results with co
     Some(fn(sql : String, _p : Array[base_codec::Json], _r : Int, _vm : Int) -> Unit {
       if sql.contains("SELECT 1 AS x FROM jobs") { jbump("has_job") }
       if sql.contains("MAX(rowid) AS n FROM jobs INDEXED BY jobs_by_session WHERE session_key = ?") { jbump("end_one") }
-      if sql == "SELECT * FROM sessions WHERE key = ?" { jbump("recheck") }
-      if sql.contains("MAX(rowid) AS n FROM jobs INDEXED BY jobs_by_session WHERE session_key IN (") || sql.starts_with("SELECT * FROM sessions WHERE key IN (") || sql.starts_with("SELECT ts.session AS _sk, t.id, ts.joined_at, ts.rowid FROM thread_sessions ts") {
+      if sql == builders_search::job_session_sql() { jbump("recheck") }
+      if sql.contains("MAX(rowid) AS n FROM jobs INDEXED BY jobs_by_session WHERE session_key IN (") || sql.starts_with("SELECT key, ws, conv FROM sessions WHERE key IN (") || sql.starts_with("SELECT ts.session AS _sk, t.id, ts.joined_at, ts.rowid FROM thread_sessions ts") {
         jbump("window")
       }
     }),
@@ -385,13 +386,15 @@ test "builders-search windows: member order, home, runtime and latest job chat" 
   host_native::release_shell()
 }
 
-test "builders-search windows: old sessions without ws or conv use the home workspace and session key" {
+test "builders-search windows: old threads and sessions use the home workspace and session key" {
   let dir = spd_tmp("bsw-old")
   debug_assert(host_native::acquire_shell(dir), "acquire_shell")
   let db = spd_open_mem()
   debug_assert(db.exec(
     "INSERT INTO threads(id,surface,channel,thread_ts,title,created_at) VALUES(1,'slack','c','1','topic',1);" +
     "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'old','slack',1);" +
+    "INSERT INTO jobs(id,session_key,name,command,cwd,token,state,started_at,log) VALUES('legacy','old','needle','echo','/w','legacy','exited',1,'');" +
+    "CREATE TEMP TABLE threads AS SELECT id,surface,channel,title,created_at FROM main.threads;" +
     "CREATE TEMP TABLE sessions(key TEXT PRIMARY KEY, archived_at INTEGER, title TEXT, model TEXT, runtime TEXT);" +
     "INSERT INTO sessions VALUES('old',NULL,'needle','model','codex');"
   ).is_ok(), "old sessions")
@@ -400,6 +403,45 @@ test "builders-search windows: old sessions without ws or conv use the home work
   match bsw_hit(hits, "c:1") {
     Some(h) => debug_assert(bsw_field(h, "chat") == "\"old\"", spd_groups_json(hits))
     None => panic("old session missing")
+  }
+  let jobs = spd_run_reading(db, dir, Some(["job"]), home, false, ["needle"], 20, 0)
+  match bsw_hit(jobs, "j:legacy") {
+    Some(h) => debug_assert(bsw_field(h, "chat") == "\"old\"", spd_groups_json(jobs))
+    None => panic("old job missing")
+  }
+  db.close()
+  host_native::release_shell()
+}
+
+test "builders-search windows: numeric channel, blank titles, empty conversation and nonfinite hidden timestamps" {
+  let dir = spd_tmp("bsw-types")
+  debug_assert(host_native::acquire_shell(dir), "acquire_shell")
+  let db = spd_open_mem()
+  bsw_session(db, "s", "W", Some(""), Some("needle"))
+  debug_assert(db.exec(
+    "INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'chat','c','1',1);" +
+    "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s','chat',1);" +
+    "INSERT INTO jobs(id,session_key,name,command,cwd,token,state,started_at,log) VALUES('empty','s','needle','echo','/w','empty','exited',1,'');" +
+    "CREATE TEMP TABLE threads(id INTEGER PRIMARY KEY,surface,channel,title,auto_title,created_at,home,hidden_at INTEGER);" +
+    "INSERT INTO threads VALUES(1,'chat',17,'  ','',1,NULL,0),(2,'chat',18,'',' needle ',2,NULL,1e999)," +
+    "(3,'chat',19,42,'needle',3,NULL,-1e999),(4,'chat',20,'needle',' ',4,NULL,NULL);"
+  ).is_ok(), "mixed thread values")
+  let home = builders_search::Asker::{ workspace: "W", home: true, scopes: ["write"] }
+  let hits = spd_run_reading(db, dir, Some(["chat", "job"]), home, false, ["needle"], 20, 0)
+  let raw = spd_groups_json(hits)
+  for i in 1..<5 {
+    match bsw_hit(hits, "c:" + i.to_string()) {
+      Some(h) => {
+        debug_assert(bsw_field(h, "channel") == (16 + i).to_string(), raw)
+        debug_assert(bsw_field(h, "archived") == (if i == 1 { "true" } else { "false" }), raw)
+        debug_assert(bsw_field(h, "title") == (if i == 1 { "\"\"" } else { "\"needle\"" }), raw)
+      }
+      None => panic(raw)
+    }
+  }
+  match bsw_hit(hits, "j:empty") {
+    Some(h) => debug_assert(bsw_field(h, "chat") == "\"s\"", raw)
+    None => panic(raw)
   }
   db.close()
   host_native::release_shell()

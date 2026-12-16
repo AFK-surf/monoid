@@ -825,12 +825,21 @@ test "a full message bucket counts ties and skips their lookups but propagates e
 }
 
 test "title_of leaves an untitled own chat or a Slack DM with no first line empty: the client words its placeholder" {
-  let row = fn(pairs : Array[(String, String)]) -> Map[String, base_codec::Json] {
+  let row = fn(pairs : Array[(String, String)]) -> ThreadRow {
     let m : Map[String, base_codec::Json] = Map::new()
     for i in 0..<pairs.length() {
       m.set(pairs[i].0, base_codec::json_str(pairs[i].1))
     }
-    m
+    ThreadRow::{
+      id: base_codec::json_int(1),
+      surface: row_field(m, "surface"),
+      channel: row_field(m, "channel"),
+      title: json_text_of(row_field(m, "title")),
+      auto_title: json_text_of(row_field(m, "auto_title")),
+      created_at: None,
+      home: base_codec::json_null(),
+      hidden_at_is_null: true,
+    }
   }
   expect_bs(title_of(row([("surface", "chat")]), None) == "", "an untitled own chat is empty")
   expect_bs(title_of(row([("surface", "ember"), ("auto_title", " ")]), Some("hi")) == "", "a blank auto title is none")
@@ -846,4 +855,11 @@ test "an empty title is matched by its body alone and never ranks as titled" {
   expect_bs(title_body_match("", "opus-x", terms("opus")) == Some(false), "an untitled chat found by its model is not titled")
   expect_bs(title_body_match("新对话", "opus-x", terms("新对话")) == Some(true), "a chat named 新对话 by hand is found by it, titled")
   expect_bs(title_body_match("Deploy", "opus-x", terms("opus")) == Some(false), "found by its body alone, not titled")
+}
+
+test "search windows keep column positions when optional columns are missing" {
+  expect_bs(threads_in_sql("?") == "SELECT id, surface, channel, title, auto_title, created_at, home, hidden_at FROM threads WHERE id IN (?)", "thread columns")
+  expect_bs(threads_in_sql("?", false, true, false) == "SELECT id, surface, channel, title, NULL, created_at, NULL, hidden_at FROM threads WHERE id IN (?)", "old thread columns")
+  expect_bs(jobs_window_sessions_sql("?", false, true) == "SELECT key, NULL, conv FROM sessions WHERE key IN (?)", "missing workspace")
+  expect_bs(job_session_sql(true, false) == "SELECT ws, NULL FROM sessions WHERE key = ?", "missing conversation")
 }

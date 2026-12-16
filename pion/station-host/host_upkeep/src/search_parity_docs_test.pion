@@ -242,7 +242,7 @@ test "parity(search-chat-only): EXPLAIN QUERY PLAN, zero message/body reads, tim
   let visited_before_first_yield : Map[Int, Bool] = Map::new()
   db2.set_query_observer(
     Some(fn(sql : String, params : Array[base_codec::Json], _rows : Int, _vm : Int) -> Unit {
-      if sql == "SELECT * FROM threads WHERE id = ?" || sql.starts_with("SELECT * FROM threads WHERE id IN (") {
+      if sql == "SELECT * FROM threads WHERE id = ?" || sql.starts_with("SELECT id, surface, channel, title, auto_title, created_at, home, hidden_at FROM threads WHERE id IN (") {
         for p in params {
           match p { Num(n, _) => visited_before_first_yield.set(n.to_int(), true); _ => () }
         }

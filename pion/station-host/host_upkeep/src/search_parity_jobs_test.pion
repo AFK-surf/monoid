@@ -53,7 +53,7 @@ test "parity(search-job-bounded): production SQL EXPLAIN, <=256 batch bound, see
   let job_read_sessions : Array[String] = []
   db.set_query_observer(
     Some(fn(sql : String, params : Array[base_codec::Json], rows : Int, _vm : Int) -> Unit {
-      if sql == "SELECT * FROM sessions WHERE key = ?" && params.length() > 0 {
+      if sql == builders_search::job_session_sql() && params.length() > 0 {
         match params[0] { Str(k) => session_lookups.set(k, true); _ => () }
       }
       if sql.contains("SELECT session_key, CAST(session_key AS BLOB)") && sql.contains("WHERE session_key") {
@@ -193,7 +193,7 @@ test "parity(search-job-workspace): smallJobScope 64-session bound, EXPLAIN, NUL
   db.set_query_observer(
     Some(fn(sql : String, params : Array[base_codec::Json], _r : Int, vm : Int) -> Unit {
       unprep_vm += vm
-      if sql == "SELECT * FROM sessions WHERE key = ?" && params.length() > 0 {
+      if sql == builders_search::job_session_sql() && params.length() > 0 {
         match params[0] { Str(k) => unprep_visited.set(k, true); _ => () }
       }
     }),
@@ -211,7 +211,7 @@ test "parity(search-job-workspace): smallJobScope 64-session bound, EXPLAIN, NUL
     db.set_query_observer(
       Some(fn(sql : String, params : Array[base_codec::Json], _r : Int, vm : Int) -> Unit {
         total_vm += vm
-        if sql == "SELECT * FROM sessions WHERE key = ?" && params.length() > 0 {
+        if sql == builders_search::job_session_sql() && params.length() > 0 {
           match params[0] { Str(k) => visited.set(k, true); _ => () }
         }
       }),

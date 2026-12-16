@@ -242,8 +242,25 @@ pub fn jobs_window_ends_sql(marks : String) -> String {
 }
 
 /// Rows of the threads in `marks` (an `IN` list).
-pub fn threads_in_sql(marks : String) -> String {
-  "SELECT * FROM threads WHERE id IN (" + marks + ")"
+pub fn threads_in_sql(marks : String, has_auto_title : Bool = true, has_hidden_at : Bool = true, has_home : Bool = true) -> String {
+  let auto_title = if has_auto_title { "auto_title" } else { "NULL" }
+  let home = if has_home { "home" } else { "NULL" }
+  let hidden_at = if has_hidden_at { "hidden_at" } else { "NULL" }
+  "SELECT id, surface, channel, title, " + auto_title + ", created_at, " + home + ", " + hidden_at + " FROM threads WHERE id IN (" + marks + ")"
+}
+
+fn job_session_columns(has_ws : Bool, has_conv : Bool) -> String {
+  let ws = if has_ws { "ws" } else { "NULL" }
+  let conv = if has_conv { "conv" } else { "NULL" }
+  ws + ", " + conv
+}
+
+pub fn jobs_window_sessions_sql(marks : String, has_ws : Bool = true, has_conv : Bool = true) -> String {
+  "SELECT key, " + job_session_columns(has_ws, has_conv) + " FROM sessions WHERE key IN (" + marks + ")"
+}
+
+pub fn job_session_sql(has_ws : Bool = true, has_conv : Bool = true) -> String {
+  "SELECT " + job_session_columns(has_ws, has_conv) + " FROM sessions WHERE key = ?"
 }
 
 /// First person message of each thread in `marks` (an `IN` list), for a title that needs it.
