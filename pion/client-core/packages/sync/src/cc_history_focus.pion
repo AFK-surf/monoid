@@ -349,6 +349,9 @@ fn ClientCore::history_slice_summaries(
   let thread_gen = self.db.table_generation("thread")
   let need_last : Array[Int] = []
   let missing : Array[Int] = []
+  let span_only : Array[Int] = []
+  let known_pos : Map[Int, Int] = Map::new()
+  let ready = !self.db.is_read_only() && self.db.verified_tables.contains(store::ENTRY_SPAN_READY)
   let spans : Map[Int, Option[(Int, Int, Int)]] = Map::new()
   for id in ids {
     if spans.contains(id) { continue }
@@ -367,6 +370,11 @@ fn ClientCore::history_slice_summaries(
         // held as a span: every reader of its summary looks at `cloud_evicted` first)
         Some((last, true)) => {
           sums.set(id, store::EntryFillSummary::{ id, last, cnt: 0, min_n: 0, max_n: 0, cloud_evicted: true })
+          spans.set(id, None)
+        }
+        Some((last, false)) if ready => {
+          known_pos.set(id, last)
+          span_only.push(id)
           spans.set(id, None)
         }
         _ => {
@@ -392,6 +400,22 @@ fn ClientCore::history_slice_summaries(
       lasts.push((id, last, cloud_evicted))
     }
   }
+  // Avoid a second statement for a few known positions in a mixed batch.
+  let missing_both = missing.length()
+  let split = missing_both == 0 || span_only.length() >= 4
+  if !split {
+    for id in span_only { missing.push(id) }
+  } else if span_only.length() > 0 {
+    let rows = match store::history_entry_spans_batch(self.db, st, span_only) {
+      sql::SqlResult::Ok(rs) => rs
+      sql::SqlResult::Err(_) => return false
+    }
+    for row in rows {
+      let (id, cnt, min_n, max_n) = row
+      let last = match known_pos.get(id) { Some(v) => v; None => return false }
+      sums.set(id, store::EntryFillSummary::{ id, last, cnt, min_n, max_n, cloud_evicted: false })
+    }
+  }
   if missing.length() > 0 {
     let rows = match store::history_entries_batch(self.db, st, missing) {
       sql::SqlResult::Ok(rs) => rs
@@ -402,18 +426,20 @@ fn ClientCore::history_slice_summaries(
     }
   }
   if sums.length() != spans.length() || self.db.table_generation("entry") != gen { return false }
+  if known_pos.length() > 0 && self.db.table_generation("thread") != thread_gen { return false }
+  if split { for id in span_only { missing.push(id) } }
   for id in missing {
     match sums.get(id) {
       Some(s) => self.entry_span_put(st, id, gen, if s.cnt == 0 { None } else { Some((s.min_n, s.max_n, s.cnt)) })
       None => return false
     }
   }
-  // Positions read under one `thread` generation are held only while it stands.
+  // Only the original prefix of missing lacked positions.
   if !self.db.is_read_only() && self.db.table_generation("thread") == thread_gen {
     for row in lasts { self.thread_last_put(st, row.0, thread_gen, row.1, row.2) }
-    for id in missing {
-      match sums.get(id) {
-        Some(s) => self.thread_last_put(st, id, thread_gen, s.last, s.cloud_evicted)
+    for i in 0..<missing_both {
+      match sums.get(missing[i]) {
+        Some(s) => self.thread_last_put(st, s.id, thread_gen, s.last, s.cloud_evicted)
         None => ()
       }
     }

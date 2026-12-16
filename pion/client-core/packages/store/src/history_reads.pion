@@ -311,6 +311,21 @@ pub fn history_entries_batch(db : sql::Sql, st : String, ids : Array[Int]) -> sq
   })
 }
 
+/// The ready batch without the thread lookup when the caller already holds every position.
+pub fn sql_history_entry_spans_batch() -> String {
+  let lo = "CASE WHEN ec.cnt IS NOT NULL THEN COALESCE(ec.min_n, (SELECT n FROM entry WHERE station = ?2 AND thread = k.value ORDER BY n LIMIT 1)) END"
+  let hi = "CASE WHEN ec.cnt IS NOT NULL THEN COALESCE(ec.max_n, (SELECT n FROM entry WHERE station = ?2 AND thread = k.value ORDER BY n DESC LIMIT 1)) END"
+  "WITH s AS MATERIALIZED (SELECT k.value AS id, ec.cnt AS ecnt, " + lo + " AS lo, " + hi + " AS hi FROM json_each(?1) AS k LEFT JOIN entry_span AS ec ON ec.station = ?2 AND ec.thread = k.value ORDER BY k.rowid) SELECT s.id, CASE WHEN s.ecnt IS NULL THEN 0 WHEN s.lo >= 0 AND s.hi <= 512 THEN s.ecnt ELSE -1 END, COALESCE(s.lo, 0), COALESCE(s.hi, 0) FROM s"
+}
+
+/// Read (id, count, low, high) in input order. The caller has verified ENTRY_SPAN_READY.
+pub fn history_entry_spans_batch(db : sql::Sql, st : String, ids : Array[Int]) -> sql::SqlResult[Array[(Int, Int, Int, Int)]] {
+  if ids.length() == 0 { return sql::SqlResult::Ok([]) }
+  rows_typed(db, sql_history_entry_spans_batch(), [sql::SqlParam::Text(history_ids_json(ids)), sql::SqlParam::Text(st)], fn(r : sql::SqlRow) -> (Int, Int, Int, Int) {
+    (r.col_int(0), r.col_int(1), r.col_int(2), r.col_int(3))
+  })
+}
+
 /// Of a thread's entries held at or below `top`, the highest `most` numbers, highest first (`logNumbersBetween`'s
 /// window): one window of a long chat looked through for a hole, by `entry_n`.
 pub fn history_entry_numbers_window_desc(db : sql::Sql, st : String, thread : Int, top : Int, most : Int) -> sql::SqlResult[Array[Int]] {
