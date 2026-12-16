@@ -100,7 +100,7 @@ final class AppIcons {
             o.put("current", current);
             if (error != null) o.put("error", error);
             said(o.toString().getBytes(StandardCharsets.UTF_8));
-        } catch (Exception e) {
+        } catch (Throwable e) {
             // (nothing to say it with: the app reads the state again as its page shows)
         }
     }
@@ -108,8 +108,22 @@ final class AppIcons {
     /** {@code appIcon.set <id>} ("" the default's): turned on, the rest off, on a thread of its own. */
     static void set(String id) {
         Context c = context();
-        if (c == null) return;
-        new Thread(() -> change(c, id), "app-icon").start();
+        if (c == null) {
+            tell("", "unbound");
+            return;
+        }
+        try {
+            new Thread(() -> {
+                try {
+                    change(c, id);
+                } catch (Throwable e) {
+                    // (whatever failed: the app reads the icon again, as it was, and may ask again)
+                    tell("", e.getClass().getSimpleName());
+                }
+            }, "app-icon").start();
+        } catch (Throwable e) {
+            tell("", e.getClass().getSimpleName());
+        }
     }
 
     private static void change(Context c, String id) {
