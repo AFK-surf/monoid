@@ -3,6 +3,7 @@
 // - `parse_link_target` (`asks.ts` `linkTarget` + `linkNow` with replaced-station `copies.formerly` + multi-hop `moved`)
 
 import "base_codec"
+import "session_state"
 import "i18n"
 import "sql"
 import "store"
@@ -33,8 +34,8 @@ fn archive_starter_name(creator : base_codec::Json, members : Array[base_codec::
 fn swipe_archive_ask(row : base_codec::Json, watch : Option[base_codec::Json], starter : Option[String], lang : String) -> Option[String] {
   let mut state = match watch { Some(w) => j_opt_str(w, "ask"); None => None }
   if state.is_none() {
-    for a in j_arr(row, "agents") {
-      let status = shown_status(a)
+    for a in session_state::raw_sessions_of_row(row) {
+      let status = session_state::shown_status(a)
       if status == "running" || status == "queued" {
         state = Some(i18n::tr(lang, "core-views.present.run_ask"))
         break
@@ -291,7 +292,7 @@ pub fn project_chat_row_of_record(
   let is_admin = ws_role == "owner" || ws_role == "admin"
   let creator = base_codec::json_get(raw, "creator").unwrap_or(base_codec::json_null())
   let starter = is_viewer_person(creator, marks)
-  let watch = row_watch(j_arr(raw, "agents"), lang)
+  let watch = row_watch(session_state::raw_sessions_of_row(raw), lang)
   let is_pending = j_bool(raw, "pending") || j_bool(row_j, "pending")
   let extra : Array[(String, base_codec::Json)] = match row_j {
     base_codec::Json::Obj(fs) => {

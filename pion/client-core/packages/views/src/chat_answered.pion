@@ -1,5 +1,6 @@
 // A reply keeps its agent queued until the next turn starts or the station refuses the start.
 import "base_codec"
+import "session_state"
 import "i18n"
 
 fn answer_card_agent(message : base_codec::Json) -> String {
@@ -24,7 +25,7 @@ fn mark_answered_agents(message : base_codec::Json, under : base_codec::Json, ca
   }
 }
 
-fn chat_agents_answered(agents : Array[base_codec::Json], raw_agents : Array[base_codec::Json], messages : Array[base_codec::Json], outbox : Array[base_codec::Json]) -> Unit {
+fn chat_agents_answered(agents : Array[ShownChatAgent], raw_agents : Array[session_state::RawSession], messages : Array[base_codec::Json], outbox : Array[base_codec::Json]) -> Unit {
   let cards : Map[String, String] = Map::new()
   let mut last = base_codec::Json::Null
   let mut before = base_codec::Json::Null
@@ -54,15 +55,14 @@ fn chat_agents_answered(agents : Array[base_codec::Json], raw_agents : Array[bas
   }
   for i in 0..<agents.length() {
     let agent = agents[i]
-    let session = base_codec::json_get(agent, "session").unwrap_or(base_codec::Json::Null)
-    let status = j_str(agent, "status")
-    match waiting.get(j_str(session, "key")) {
+    let status = agent.status()
+    match waiting.get(agent.key()) {
       Some(since) if status != "running" && status != "queued" => {
-        let raw = raw_agents[i]
+        let raw = raw_agents[i].as_json()
         let refused = status == "failed" && j_bool(raw, "startFailed") && j_opt_int64(raw, "pending").unwrap_or(0L) > 0L
         let began = j_opt_int64(base_codec::json_get(raw, "lastTurn").unwrap_or(base_codec::Json::Null), "startedAt")
         if !(since != on_its_way && refused) && began.unwrap_or(-1L) < since {
-          agents[i] = nv_set(agent, "status", base_codec::json_str("queued"))
+          agents[i] = shown_chat_agent(nv_set(agent.as_json(), "status", base_codec::json_str("queued")))
         }
       }
       _ => ()

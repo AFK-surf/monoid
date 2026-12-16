@@ -3,6 +3,7 @@
 import "base_codec"
 import "i18n"
 import "protocol"
+import "session_state"
 import "sql"
 import "store"
 import "views"
@@ -619,8 +620,8 @@ pub fn chat_agent_reads(overview : base_codec::Json, c : present::PresentClock) 
   views::ChatReads::{
     ..views::ChatReads::none(),
     model_short: fn(id : String) -> Option[String] { present::short_if_shorter(id, lang) },
-    overview_parts: fn(raw : base_codec::Json, connect : Option[String]) -> Array[(String, base_codec::Json)] {
-      present::chat_agent_overview_parts(overview, raw, connect, c)
+    overview_parts: fn(raw : session_state::RawSession, connect : Option[String]) -> Array[(String, base_codec::Json)] {
+      present::chat_agent_overview_parts(overview, raw.as_json(), connect, c)
     },
   }
 }
@@ -759,7 +760,8 @@ fn ClientCore::chat_reads(self : ClientCore, station : String, host : TopicHost,
   let held_mention_bots : Array[Array[(String, String)]] = []
   views::ChatReads::{
     model_short: fn(id : String) -> Option[String] { present::short_if_shorter(id, host.lang) },
-    overview_parts: fn(raw : base_codec::Json, connect : Option[String]) -> Array[(String, base_codec::Json)] {
+    overview_parts: fn(session : session_state::RawSession, connect : Option[String]) -> Array[(String, base_codec::Json)] {
+      let raw = session.as_json()
       let from = self.spent_begin()
       let overview = match present::cj_string(raw, "profile") {
         Some(id) if present::cj_is_obj(part) => present::cj_with(part, "profiles", base_codec::json_arr([profile(id)]))
@@ -798,7 +800,7 @@ fn ClientCore::chat_reads(self : ClientCore, station : String, host : TopicHost,
       }
       false
     },
-    expand_mentions: fn(text : String, agents : Array[base_codec::Json]) -> String {
+    expand_mentions: fn(text : String, agents : Array[views::ShownChatAgent]) -> String {
       if text.index_of("<@") < 0 {
         return text
       }
