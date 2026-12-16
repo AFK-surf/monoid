@@ -23,9 +23,9 @@ fn pending_rename_op_ids(db : sql_db::Db, ws : String) -> Result[Array[String],s
   Ok(out)
 }
 
-fn tell_projects(events : MemberEvents, ws : String) -> Unit {
-  if ws == "" { events.tell("projects",base_codec::json_obj([]),base_codec::json_obj([]),Some("projects")) }
-  else { let d = base_codec::json_obj([("workspace",base_codec::json_str(ws))]); events.tell("projects",d,d,Some("projects\u{0}" + ws)) }
+fn tell_projects(events : MemberEvents, ws : String, later~ : Option[EventsLater] = None) -> Unit {
+  if ws == "" { events_tell(events,later,"projects",base_codec::json_obj([]),base_codec::json_obj([]),Some("projects")) }
+  else { let d = base_codec::json_obj([("workspace",base_codec::json_str(ws))]); events_tell(events,later,"projects",d,d,Some("projects\u{0}" + ws)) }
 }
 
 // A JSON object body (`parseBody`), or the answer refusing it.

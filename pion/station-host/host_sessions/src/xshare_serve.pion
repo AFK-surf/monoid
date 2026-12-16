@@ -455,7 +455,7 @@ fn run_xwork(w : World, data : String, plane : host_mesh::PlaneInbox, jobs : Cha
     if method == "session.message" {
       db.close()
       let (only_th, share_as) = if job.via_grant { (None, "") } else { (Some(job.thread), job.as_ws) }
-      match letter_from_peer(w, data, home_workspace(w, data).unwrap_or(""), req, only_thread=only_th, share_as=share_as) {
+      match letter_from_peer(w, data, home_workspace(w, data).unwrap_or(""), req, only_thread=only_th, share_as=share_as, box=Some(box)) {
         Ok(v) => {
           req.answer(Ok(host_mesh::PeerAnswer::of(v, None)))
           if box.send(Request::Moved("")) { wake() }

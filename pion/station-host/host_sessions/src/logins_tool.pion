@@ -233,7 +233,7 @@ fn Remoting::login_request(self : Remoting, req : host_mesh::PeerRequest, reques
         let k = login_sent_key(req.peer,login)
         match self.logins.sent.get(k) { Some(p) => self.logins.ended_sent.set(k,p); None => () }
         let _ = self.logins.sent.remove(k)
-        let _ = close_login_cards(self.db,login,login_now(),req.workspace,home_of(self.data).unwrap_or(""),session,Some(req.peer),on_rows=self.events.on_rows)
+        let _ = close_login_cards(self.db,login,login_now(),req.workspace,home_of(self.data).unwrap_or(""),session,Some(req.peer),on_rows=events_rows_sink(self.events))
       }
       self.notify(session,text)
       req.answer(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([]),None)))
@@ -250,7 +250,7 @@ fn Remoting::logins_said(self : Remoting) -> Unit {
     match t {
       Here(chat,id,ended,text,ws) => {
         let sessions : Array[String] = if chat != "" { [chat] } else { [] }
-        if ended { for s in close_login_cards(self.db,id,login_now(),ws,home_of(self.data).unwrap_or(""),"",None,on_rows=self.events.on_rows) { if !sessions.contains(s) { sessions.push(s) } } }
+        if ended { for s in close_login_cards(self.db,id,login_now(),ws,home_of(self.data).unwrap_or(""),"",None,on_rows=events_rows_sink(self.events)) { if !sessions.contains(s) { sessions.push(s) } } }
         for s in sessions { self.notify(s,text) }
       }
       There(p,id,ended,text,from_id) => {

@@ -459,6 +459,7 @@ fn weixin_download_inbound_files(
   session : String,
   to_thread : String,
   file_ids : Array[String],
+  edited~ : Array[Int64] = [],
 ) -> Result[Array[String], String] {
   let wdb = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
     Ok(d) => d
@@ -551,7 +552,9 @@ fn weixin_download_inbound_files(
       }
     }
     let att_obj = attachment_obj_with_facts(fname, saved, fsize)
+    let wrote : Array[Bool] = []
     let tx_res = wdb.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      wrote.clear()
       let ns = t.all(
         "SELECT DISTINCT n FROM deferred_files WHERE thread=?1 AND file_id=?2 AND resolved_at IS NULL ORDER BY n LIMIT 500",
         [sql_db::int64_to_json(tid), base_codec::json_str(fid)],
@@ -575,6 +578,7 @@ fn weixin_download_inbound_files(
         let mut already = false
         for a in cur_atts { if field(a, "path") == saved { already = true; break } }
         if !already {
+          wrote.push(true)
           cur_atts.push(att_obj)
           let next_n = match t.first("SELECT COALESCE(MAX(n),0)+1 AS next_n FROM entries WHERE thread=?1", [sql_db::int64_to_json(tid)])? {
             Some(r) => match sql_db::row_val(r, "next_n") { Num(d, _) => d.to_int64(); _ => orig_n + 1L }
@@ -604,7 +608,10 @@ fn weixin_download_inbound_files(
       Ok(())
     })
     match tx_res {
-      Ok(_) => paths.push(saved)
+      Ok(_) => {
+        paths.push(saved)
+        if wrote.length() > 0 && !edited.contains(tid) { edited.push(tid) }
+      }
       Err(e) => { wdb.close(); return Err("failed to record resolved attachment: " + e.message) }
     }
   }

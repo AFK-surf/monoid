@@ -163,17 +163,33 @@ fn classify_peer(w : World, remote : Remoting, cloud : base_codec::Json, ws : St
     Arr(items) => {
       if items.length() > 500 { return Err(reject("batch supports at most 500 chats per call")) }
       let results : Array[base_codec::Json] = []
+      let rows : Array[base_codec::Json] = []
       for item in items {
         let chat = base_codec::json_str(field(item,"chat").trim())
         match classify_one(remote.db,cloud,ws,item,known) {
-          Ok(v) => results.push(base_codec::json_obj([("chat",chat),("ok",base_codec::json_bool(true)),("result",v)]))
+          Ok(v) => {
+            classified_rows(v,rows)
+            results.push(base_codec::json_obj([("chat",chat),("ok",base_codec::json_bool(true)),("result",v)]))
+          }
           Err(e) => results.push(base_codec::json_obj([("chat",chat),("ok",base_codec::json_bool(false)),("error",base_codec::json_str(e.message))]))
         }
       }
+      if rows.length() > 0 { remote.events.changed(rows) }
       Ok(base_codec::json_obj([("results",base_codec::json_arr(results))]))
     }
-    _ => classify_one(remote.db,cloud,ws,request,known)
+    _ => {
+      let v = classify_one(remote.db,cloud,ws,request,known)?
+      let rows : Array[base_codec::Json] = []
+      classified_rows(v,rows)
+      if rows.length() > 0 { remote.events.changed(rows) }
+      Ok(v)
+    }
   }
+}
+
+// A chat whose project or tags another station changed, told as store.ts `classifyThread` tells it (its thread).
+fn classified_rows(result : base_codec::Json, rows : Array[base_codec::Json]) -> Unit {
+  if prop(result,"updated") is Bool(true) { rows.push(comma_thread_row(prop(result,"thread"))) }
 }
 
 fn project_change_tags(args : base_codec::Json, key : String, strict : Bool) -> Result[Option[Array[String]],sql_db::SqlError] {
@@ -277,5 +293,9 @@ fn classified_here(w : World, db : sql_db::Db, owner : TurnOwner, cloud : base_c
   let reference = if name=="" || station_common::ascii_lower(name)=="self" { caller } else { name }
   let request = classified_request(caller,reference,args)
   let known = public_project_names(w,owner.data,home,ws)
-  classify_one(db,cloud,ws,request,known)
+  let v = classify_one(db,cloud,ws,request,known)?
+  let rows : Array[base_codec::Json] = []
+  classified_rows(v,rows)
+  told_rows(owner,rows)
+  Ok(v)
 }

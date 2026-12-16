@@ -737,7 +737,7 @@ fn slack_pressed(
   if answered.has(asked) || !slack_card_open(db, channel, thread, asked) { job(words.tr("station.feishu.answeredBefore", []), ""); return false }
   answered.add(asked)
   // (said whether or not a chat takes it, as surface.ts's handler: the card changed either way)
-  match handle_connect_inbound_in_db(db, data, home_workspace(w, data), host_shim::wall_ms(), message, on_rows=remoting.events.on_rows) {
+  match handle_connect_inbound_in_db(db, data, home_workspace(w, data), host_shim::wall_ms(), message, on_rows=events_rows_sink(remoting.events)) {
     Ok(taken) => { job("", said); taken }
     Err(e) => {
       io_eprintln(w, "slack card answer not taken: " + e)
@@ -1159,7 +1159,15 @@ fn sort_picked_by_index(xs : Array[(Int, String)]) -> Unit {
 }
 
 // `chat_post(withdraw=ts)` in a platform's thread (post.pion's in still.fail's): the agent's own card there closed.
-fn withdraw_card(db : sql_db::Db, bridge : host_connects::CommaBridge, session : String, thread : Map[String, base_codec::Json], ts : String) -> base_codec::Json {
+// (`on_rows` is where the closed card is told: members' streams and the index; none, the index alone)
+fn withdraw_card(db : sql_db::Db, bridge : host_connects::CommaBridge, session : String, thread : Map[String, base_codec::Json], ts : String, on_rows~ : Option[(Array[base_codec::Json]) -> Unit] = None) -> base_codec::Json {
   let changed = db.run("INSERT OR IGNORE INTO closed_cards(thread,n,viewer,at) SELECT thread,n,?1,?2 FROM entries WHERE thread=?3 AND ts=?4 AND author_kind='agent' AND author=?1 AND (card IS NOT NULL OR options IS NOT NULL)", [sj(session), sql_db::int64_to_json(host_shim::wall_ms()), sql_db::row_val(thread, "id"), sj(ts)])
-  match changed { Ok(n) if n > 0 => { bridge.nudge_rows([comma_thread_row(sql_db::row_val(thread, "id"))]); text_result("Card withdrawn.", false) }; Ok(_) => text_result("no open card at that message", true); Err(e) => text_result(e.message, true) }
+  match changed {
+    Ok(n) if n > 0 => {
+      rows_or_index(on_rows, bridge, [comma_thread_row(sql_db::row_val(thread, "id"))])
+      text_result("Card withdrawn.", false)
+    }
+    Ok(_) => text_result("no open card at that message", true)
+    Err(e) => text_result(e.message, true)
+  }
 }

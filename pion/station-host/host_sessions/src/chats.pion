@@ -57,7 +57,7 @@ fn resolve_chat_opener(db : sql_db::Db, session : String, fallback_created_by : 
   }
 }
 
-fn create_chat(w : World, db : sql_db::Db, data : String, session : String, args : base_codec::Json, made~ : Array[String] = [], fixed_id~ : Option[String] = None, staged_attachments~ : Option[String] = None) -> Result[String,sql_db::SqlError] {
+fn create_chat(w : World, db : sql_db::Db, data : String, session : String, args : base_codec::Json, made~ : Array[String] = [], fixed_id~ : Option[String] = None, staged_attachments~ : Option[String] = None, told~ : Array[base_codec::Json] = []) -> Result[String,sql_db::SqlError] {
   let now = clock_now_ms(w)
   let lang = host_upkeep::config_lang(w,data)
   let cloud = disk_json(w,data+"/mesh/cloud.json").unwrap_or(base_codec::json_null())
@@ -72,6 +72,7 @@ fn create_chat(w : World, db : sql_db::Db, data : String, session : String, args
     made~,
     fixed_id=fixed_id,
     staged_attachments=staged_attachments,
+    told~,
   )
 }
 
@@ -92,6 +93,8 @@ fn create_chat_in_db(
   made~ : Array[String] = [],
   fixed_id : Option[String] = None,
   staged_attachments : Option[String] = None,
+  // (what it changed, to be told once committed: store.ts `createSession`, `openThread`, `insertOpened`)
+  told~ : Array[base_codec::Json] = [],
 ) -> Result[String,sql_db::SqlError] {
   if is_external_plugin_session(db,session) { return Err(reject(PLUGIN_EXTERNAL_REFUSAL)) }
   let text = field(args,"text").trim()
@@ -125,6 +128,7 @@ fn create_chat_in_db(
     owned_stage_id = cid
   }
   let res = db.tx(fn(t : sql_db::Db) -> Result[String,sql_db::SqlError] {
+    told.clear()
     let userkey = field(args,"key")
     if userkey != "" {
       match t.first("SELECT child FROM opened_chats WHERE parent_station='' AND parent=? AND key=? AND child_station='' LIMIT 1",[caller,base_codec::json_str(userkey)])? {
@@ -250,7 +254,13 @@ fn create_chat_in_db(
     let first = opening_from(lang,from,peer_chat_link(cloud,ws,session),base_codec::json_int(if mode=="me" { 1 } else { 0 }))+"\n\n"+text
     let msg = station_store::NewMessage::{thread:thread,ts:None,author_kind:"agent",author:session,agent_identity:None,text:Some(first),attachments:first_attachments,quotes:None,declared:None,client:None,card:None,options:None,proposal:None,at:now}
     let _ = station_store::insert_message_in_tx(t,msg,deliver_to=[key])?
-
+    // (the chat made, and the opener told of it: store.ts `insertOpened`'s `chatMark` `opened`)
+    let opened = base_codec::json_obj([
+      ("childStation", base_codec::json_str("")), ("child", keyarg), ("parent", caller), ("title", title), ("openerTitle", base_codec::json_null()), ("createdAt", at),
+    ])
+    told.push(comma_session_row(key))
+    told.push(comma_thread_row(sql_db::int64_to_json(thread)))
+    told.push(base_codec::json_obj([("type", base_codec::json_str("chatMark")), ("thread", base_codec::json_null()), ("session", caller), ("opened", opened)]))
     made.push(key)
     Ok("Opened " + key + "; its agent is " + key + ".")
   })
@@ -774,6 +784,7 @@ fn archive_chat_tool_at(db : sql_db::Db, jobs : station_jobs::JobManager, owner 
   if home == "" {
     if text_column(row,"hidden_by") == "manual" { return Ok("Already archived "+raw) }
     let _ = station_store::hide_thread(db,target_tid,now)?
+    told_rows(owner,[comma_thread_row(sql_db::int64_to_json(target_tid))])
     return Ok("Archived "+raw)
   }
   if station_store::conversation_of(db,caller)? == station_store::conversation_of(db,home)? {
@@ -782,15 +793,22 @@ fn archive_chat_tool_at(db : sql_db::Db, jobs : station_jobs::JobManager, owner 
   archive_chat_at(db,jobs,owner,Some(caller),home,now,home_ws=field(cloud,"workspace"))
 }
 
-fn leave_chat(w : World, db : sql_db::Db, session : String, args : base_codec::Json) -> Result[String,sql_db::SqlError] {
+// (what it changed told through `on_rows`: store.ts `leaveThread`, the session and each thread it left)
+fn leave_chat(w : World, db : sql_db::Db, session : String, args : base_codec::Json, on_rows~ : Option[(Array[base_codec::Json]) -> Unit] = None) -> Result[String,sql_db::SqlError] {
+  leave_chat_at(db, session, args, clock_now_ms(w), on_rows~)
+}
+
+fn leave_chat_at(db : sql_db::Db, session : String, args : base_codec::Json, now : Int64, on_rows~ : Option[(Array[base_codec::Json]) -> Unit] = None) -> Result[String,sql_db::SqlError] {
   let to = field(args, "to").trim()
   if to == "" { return Err(reject("give the thread to leave (CHANNEL/THREAD_TS)")) }
-  let now = clock_now_ms(w)
-  let updated = db.run(
-    "UPDATE thread_sessions SET left_at=?1 WHERE session=?2 AND left_at IS NULL AND thread IN (SELECT id FROM threads WHERE channel||'/'||thread_ts=?3)",
+  let left = db.all(
+    "UPDATE thread_sessions SET left_at=?1 WHERE session=?2 AND left_at IS NULL AND thread IN (SELECT id FROM threads WHERE channel||'/'||thread_ts=?3) RETURNING thread",
     [sql_db::int64_to_json(now), base_codec::json_str(session), base_codec::json_str(to)],
   )?
-  if updated == 0 { return Err(reject("not following thread " + to)) }
+  if left.length() == 0 { return Err(reject("not following thread " + to)) }
+  let rows = [comma_session_row(session)]
+  for r in left { rows.push(comma_thread_row(sql_db::row_val(r, "thread"))) }
+  match on_rows { Some(tell) => tell(rows); None => () }
   Ok("Left " + to + ".")
 }
 

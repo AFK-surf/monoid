@@ -472,7 +472,8 @@ fn cap_check_and_enqueue(
       turn: "cap:" + key + ":" + now_ms.to_string(), offered, choice: None,
     }
     if queue.enqueue_and_notice(db, cap_words_from_cfg(cfg), key, thread_id, now_ms, info) is Ok(true) {
-      owner.comma_bridge.nudge_rows([comma_session_row(key), comma_thread_row(sql_db::int64_to_json(thread_id))])
+      // (its notice's thread is told as the station's words are: `say_station_said`)
+      told_rows(owner, [comma_session_row(key)])
     }
   }
   None

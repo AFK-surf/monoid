@@ -29,6 +29,8 @@ struct StationTool {
   id : String
   args : String
   done : host_http::Pending
+  // (the sessions actor's mailbox: what a call changed here is told there, never on this pool's thread)
+  box : Option[host_runtime::Mailbox[Request]]
 }
 
 fn format_search_groups(raw : String, station_id : String = "") -> String {
@@ -395,6 +397,8 @@ struct ConnectFetchJob {
   file_ids : ImmArray[String]
   rid : String
   done : host_http::Pending
+  // (where the late files written as edits are told: the sessions actor's mailbox)
+  box : host_runtime::Mailbox[Request]
 }
 
 extern "C" fn pion_rt_trim_thread() -> Unit
