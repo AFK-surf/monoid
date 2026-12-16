@@ -352,7 +352,7 @@ test "all 7 final parity RPCs are registered in served_remote_methods without co
   ]
   for m in required {
     debug_assert(served.contains(m), "served_remote_methods must include " + m)
-    debug_assert(!MOVE_SERVED.contains(m), "MOVE_SERVED must not collide with " + m)
+    debug_assert(!base_codec::string_in(MOVE_SERVED, m), "MOVE_SERVED must not collide with " + m)
   }
 }
 

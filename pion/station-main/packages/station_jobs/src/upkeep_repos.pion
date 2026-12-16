@@ -800,7 +800,7 @@ fn is_partial_clone(repo_path : String, git : (String, Array[String], Int64, Boo
 /// The first git whose `pack-objects` takes `--stdin-packs`, which the roll-up needs.
 let STDIN_PACKS_GIT : String = "2.32"
 /// What a pack is made of on disk, its index first: git no longer reads a pack once its index is gone.
-let PACK_EXTS : Array[String] = [".idx", ".pack", ".rev", ".bitmap", ".promisor", ".mtimes"]
+let PACK_EXTS : ImmArray[String] = [".idx", ".pack", ".rev", ".bitmap", ".promisor", ".mtimes"]
 
 /// The packs a roll-up may take, read once as it starts (`repo-branches.ts` `packsToRollUp`): those with both `.pack`
 /// and `.idx`, no `.keep` and not cruft (`.mtimes`), promisor ones (`.promisor`) apart.

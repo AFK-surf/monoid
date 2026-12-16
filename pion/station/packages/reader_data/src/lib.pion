@@ -81,7 +81,7 @@ pub fn Reader::close(self : Reader) -> Unit {
 }
 
 /// The 54 reads moved from TypeScript to the native reader (`station/mb/src/reader/main.mbt:120-124`).
-let MOVED_OPS : Array[String] = [
+let MOVED_OPS : ImmArray[String] = [
   "job", "jobLog", "historyPendingCard", "statePendingCard", "deliveryCardState", "reviewPendingCard",
   "stateQuestion", "pendingDeliveries", "latestMessages", "chatHistoryMessages", "openedChatSaid",
   "widgetState", "transcriptFile", "memory", "machineSessions", "machineSession", "sessionsAtWork",

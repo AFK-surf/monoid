@@ -32,7 +32,7 @@ pub fn decide_json_with_hooks(input : form::Json, hooks : PluginHooks) -> form::
   }
   let req_json = jfield(input, "request")
   let req = request_of(req_json)
-  if !has_str(workloads, req.kind) {
+  if !has_choice(workloads, req.kind) {
     return fail("unknown request kind '" + req.kind + "' (chat_placement, turn_account_route, compute_task)", [])
   }
   let world = jfield(input, "world")

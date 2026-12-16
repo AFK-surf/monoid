@@ -269,14 +269,14 @@ pub fn PlaneInbox::ask_reply(self : PlaneInbox, ws : Option[String], peer : Stri
   }
 }
 
-pub let RIG_HANDOVER_BACKOFF_MS : Array[Int] = [50, 150, 300]
+pub let RIG_HANDOVER_BACKOFF_MS : ImmArray[Int] = [50, 150, 300]
 
-let RIG_RETRYABLE_METHODS : Array[String] = [
+let RIG_RETRYABLE_METHODS : ImmArray[String] = [
   "rig.log", "rig.describe", "rig.proof", "rig.grant", "rig.revoke", "rig.release", "rig.settings", "rig.device", "rig.added",
 ]
 
 pub fn is_rig_retryable_method(method : String) -> Bool {
-  RIG_RETRYABLE_METHODS.contains(method)
+  base_codec::string_in(RIG_RETRYABLE_METHODS, method)
 }
 
 // Bounded [50, 150, 300] ms handover retry for idempotent rig reads and owner-signed statements (`station/src/rigs/module.ts` `askRig`).

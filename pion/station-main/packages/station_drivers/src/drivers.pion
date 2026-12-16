@@ -87,7 +87,7 @@ pub fn claude_silent_subagents_matcher() -> String {
 
 /// The station's MCP tools an external user's chat may call (host_sessions plugin_external.pion), as Claude Code names
 /// them.
-pub let NO_LOCAL_TOOLS_ALLOWED : Array[String] = ["mcp__stillfail__chat_post", "mcp__stillfail__chat_state", "mcp__stillfail__chat_history", "mcp__stillfail__chat_leave"]
+pub let NO_LOCAL_TOOLS_ALLOWED : ImmArray[String] = ["mcp__stillfail__chat_post", "mcp__stillfail__chat_state", "mcp__stillfail__chat_history", "mcp__stillfail__chat_leave"]
 
 pub let NO_LOCAL_TOOLS_REFUSAL : String = "external plugin chats require a runtime that runs without local shell or file tools (claude)"
 
@@ -241,7 +241,7 @@ pub fn build_claude_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, Strin
   }
   if opts.no_local_tools && !opts.text_only {
     args.push("--allowedTools")
-    args.push(station_common::join_strings(NO_LOCAL_TOOLS_ALLOWED, ","))
+    args.push(station_common::join_strings(NO_LOCAL_TOOLS_ALLOWED.to_array(), ","))
   }
   if ours {
     args.push("--disallowedTools")

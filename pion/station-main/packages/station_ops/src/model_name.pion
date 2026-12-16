@@ -2,7 +2,7 @@
 
 import "base_codec"
 
-let STATION_DEVIN_LEVELS : Array[String] = ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
+let STATION_DEVIN_LEVELS : ImmArray[String] = ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
 
 fn station_effort_short(level : String, lang : Lang) -> Option[String] {
   match level {
@@ -18,7 +18,7 @@ pub fn model_name(id : String, lang : Option[Lang] = None) -> String {
     Some(l) => l
     None => station_lang()
   }
-  base_codec::model_name_with(id, STATION_DEVIN_LEVELS, fn(level : String) -> Option[String] {
+  base_codec::model_name_with(id, STATION_DEVIN_LEVELS.to_array(), fn(level : String) -> Option[String] {
     station_effort_short(level, effective_lang)
   })
 }

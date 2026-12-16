@@ -431,7 +431,7 @@ fn DSim::restart(self : DSim) -> Unit {
   self.rig = HubTestRig::start_in_dir(self.w, self.s, data, initial_wall_ms=wall, initial_mono_ms=mono)
 }
 
-let DST_PROFILES : Array[String] = ["cc", "cc2"]
+let DST_PROFILES : ImmArray[String] = ["cc", "cc2"]
 
 fn DSim::quota(self : DSim, profile : String, used : Int) -> Unit {
   self.rig.set_profile_status(profile, fo_check_json("ok"), fo_quota_json("ok", used))

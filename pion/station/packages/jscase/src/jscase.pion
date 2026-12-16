@@ -3,7 +3,7 @@
 // JS RegExp `\s` whitespace, Unicode White_Space, and `\p{L}\p{N}` words.
 // Note: Pion `String` is UTF-8; all code-point operations decode UTF-8 (WHATWG lossy).
 
-pub fn in_ranges(ranges : Array[Int], c : Int) -> Bool {
+pub fn in_ranges(ranges : ImmArray[Int], c : Int) -> Bool {
   let mut lo = 0
   let mut hi = ranges.length() / 2
   while lo < hi {

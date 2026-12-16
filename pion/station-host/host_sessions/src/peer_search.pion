@@ -3,7 +3,7 @@ import "host_mesh"
 import "host_upkeep"
 import "station_common"
 
-let SEARCH_KINDS : Array[String] = ["chat","message","history","job","skill","memory","profile","file"]
+let SEARCH_KINDS : ImmArray[String] = ["chat","message","history","job","skill","memory","profile","file"]
 let SEARCH_FANOUT_MS : Int64 = 6000L
 let SEARCH_SINGLE_MS : Int64 = 20000L
 let SEARCH_UNREACHABLE_COOLDOWN_MS : Int64 = 60000L
@@ -183,7 +183,7 @@ fn peer_search_with(
   let fanout = named == ""
   let asked = string_items(prop(args, "kinds"))
   let kinds : Array[base_codec::Json] = []
-  for kind in (if asked.length() == 0 { SEARCH_KINDS } else { asked }) { kinds.push(base_codec::json_str(kind)) }
+  for kind in (if asked.length() == 0 { SEARCH_KINDS.to_array() } else { asked }) { kinds.push(base_codec::json_str(kind)) }
   let far_kinds : Array[base_codec::Json] = []
   for k in kinds {
     if !fanout || !(k is Str("skill") || k is Str("memory")) { far_kinds.push(k) }

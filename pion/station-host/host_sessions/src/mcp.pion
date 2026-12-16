@@ -42,7 +42,7 @@ fn mcp_indirect_decl(isolated : Bool, target : String, feedback : Bool = true, e
   }
 }
 
-let SEARCH_MCP_KINDS : Array[String] = ["chat", "message", "history", "job", "skill", "memory", "profile", "file"]
+let SEARCH_MCP_KINDS : ImmArray[String] = ["chat", "message", "history", "job", "skill", "memory", "profile", "file"]
 
 fn parse_search_mcp_params(params : base_codec::Json) -> Result[base_codec::Json, String] {
   let query = field(params, "query").trim()

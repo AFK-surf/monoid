@@ -9,7 +9,7 @@ import "sql_db"
 
 let SEARCH_BATCH : Int = 256
 
-let BUILTIN_SKILLS : Array[String] = [
+let BUILTIN_SKILLS : ImmArray[String] = [
   "stillfail-chats",
   "stillfail-jobs",
   "stillfail-show",
@@ -524,7 +524,7 @@ fn memory_docs(
       Some(d) => d
       None => ""
     }
-    let builtin = host_shim::str_arr_contains(BUILTIN_SKILLS, name)
+    let builtin = base_codec::string_in(BUILTIN_SKILLS, name)
     let sub_entries = match shell_readdir(client, rust_join(sep, dir, name)) {
       Some(es) => es
       None => []

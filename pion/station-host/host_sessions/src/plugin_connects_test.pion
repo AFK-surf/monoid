@@ -116,7 +116,7 @@ test "connect plugin (6): an external user's chat is shown and let call only its
   }
   // (every tool of the catalog but those of its own threads, a third-party server's or a plugin's too)
   for n in catalog {
-    pcx_ck(mcp_tool_hidden_for_session(false, n, external=true) == !PLUGIN_EXTERNAL_TOOLS.contains(n), n + ": the allow list alone decides")
+    pcx_ck(mcp_tool_hidden_for_session(false, n, external=true) == !base_codec::string_in(PLUGIN_EXTERNAL_TOOLS, n), n + ": the allow list alone decides")
   }
   for n in ["acme__do", "p_0a1b2c3d_tool"] {
     pcx_ck(mcp_tool_hidden_for_session(false, n, external=true), n + ": not listed")

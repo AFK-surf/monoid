@@ -7,7 +7,7 @@ import "station_common"
 // `stillfail-profile-services: 1` (1:1 port of `station/src/api/runtime-compat.ts` and
 // `station/src/read/runtime-view.ts`).
 
-let KNOWN_RUNTIME_KINDS : Array[String] = [
+let KNOWN_RUNTIME_KINDS : ImmArray[String] = [
   "claude", "codex", "dsh", "grok", "cursor", "devin", "hermes", "agy", "pi", "copilot", "kiro", "fx", "acp", "mar",
 ]
 

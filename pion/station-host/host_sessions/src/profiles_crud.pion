@@ -377,7 +377,7 @@ fn ProfileDoor::edit_profile_with(
               _ => ()
             }
             for pk in patch.keys() {
-              if pk == "env" || pk == "access" || pk == "modelPolicy" || pk == "expectedPolicy" || PROFILE_MODEL_FIELDS.contains(pk) { continue }
+              if pk == "env" || pk == "access" || pk == "modelPolicy" || pk == "expectedPolicy" || base_codec::string_in(PROFILE_MODEL_FIELDS, pk) { continue }
               let v = patch[pk]
               // (a model or home given blank or not as a string is none: the existing one's for a home)
               if pk == "model" || pk == "home" || pk == "runtime" {

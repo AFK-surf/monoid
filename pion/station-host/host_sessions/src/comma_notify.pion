@@ -137,7 +137,7 @@ fn notify_round(
   deltas : Map[String, WsNotifyDelta],
   current : AtomicInt,
   gen : Int,
-  retry_ms : Array[Int64],
+  retry_ms : ImmArray[Int64],
   lookup_roster : (String) -> Option[Array[String]],
   build_msg : (String, PeerNotifyPending, Option[String]) -> Option[String],
   send_all : (Array[NotifyTarget]) -> Array[Bool],

@@ -12,7 +12,7 @@ import "station_rules_bridge"
 
 pub let WAIT_ASK : String = "wait-ask"
 pub let WAIT_ANSWER : String = "wait-answer"
-pub let FEED_AGAIN_MS : Array[Int64] = [1000L, 2000L, 4000L]
+pub let FEED_AGAIN_MS : ImmArray[Int64] = [1000L, 2000L, 4000L]
 pub let FEED_TIMEOUT_MS : Int64 = 15000L
 pub let DELTA_TIMEOUT_MS : Int64 = 600000L
 pub let MAX_FEED_BYTES : Int64 = 16777216L

@@ -65,7 +65,7 @@ fn session_tmp_dir(asked : String, cwd : String, sep~ : String = "/") -> Option[
 }
 
 /// context-cap.ts `CONTEXT_RUNTIMES`.
-let CONTEXT_RUNTIMES : Array[String] = ["claude", "codex", "agy", "mar"]
+let CONTEXT_RUNTIMES : ImmArray[String] = ["claude", "codex", "agy", "mar"]
 
 /// context-cap.ts `contextDefaultOf`: whole tokens from 100,000 up to 10,000,000, else none.
 fn context_default_of(v : base_codec::Json) -> Option[Int] {
@@ -77,7 +77,7 @@ fn context_default_of(v : base_codec::Json) -> Option[Int] {
 
 /// context-cap.ts `contextOfRun`: its chat's own, else its profile's default, on a runtime that takes one.
 fn context_of_run(runtime : String, own : Option[Int], fallback : Option[Int]) -> Option[Int] {
-  if !CONTEXT_RUNTIMES.contains(runtime) { return None }
+  if !base_codec::string_in(CONTEXT_RUNTIMES, runtime) { return None }
   match own { Some(c) => Some(c); None => fallback }
 }
 

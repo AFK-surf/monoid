@@ -19,7 +19,7 @@ import "station_sys"
 // station_sessions_host over the ports below, requests between stations carried by host_mesh.
 
 // Methods of other stations' requests the remote tasks answer (jobs/remote.ts `answer` + comma/peer.ts + rig/module.ts).
-let SERVED : Array[String] = ["rig.", "task.", "sync.", "file.put", "file.get", "session.size", "session.close", "devices.list", "vault.", "login.", "move.vault.", "outflow.read", "comma.say", "comma.read_file", "comma.changed", "comma.task", "comma.task_back", "connect.event", "connect.bots", "connect.route", "connect.call", "sched.policy"]
+let SERVED : ImmArray[String] = ["rig.", "task.", "sync.", "file.put", "file.get", "session.size", "session.close", "devices.list", "vault.", "login.", "move.vault.", "outflow.read", "comma.say", "comma.read_file", "comma.changed", "comma.task", "comma.task_back", "connect.event", "connect.bots", "connect.route", "connect.call", "sched.policy"]
 fn served_remote_methods() -> Array[String] {
   let methods : Array[String] = []
   for method in SERVED { methods.push(method) }

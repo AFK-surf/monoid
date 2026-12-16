@@ -11,7 +11,7 @@ import "station_sys"
 // Kept strictly under `<data>/run/model-runners` so agent orphan sweeps never touch model servers.
 
 let MODEL_SERVER_START_SLACK_MS : Int64 = 5000L
-let MODEL_SERVER_RECONNECT_MS : Array[Int64] = [200L, 1000L, 5000L, 15000L]
+let MODEL_SERVER_RECONNECT_MS : ImmArray[Int64] = [200L, 1000L, 5000L, 15000L]
 
 fn model_runners_dir(data : String) -> String {
   data + "/run/model-runners"

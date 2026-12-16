@@ -37,7 +37,7 @@ pub struct CallState {
 
 /// The `service_tier`s Codex is asked for Fast by (`station/src/agents/codex.ts` `serviceTier`), as its transcripts
 /// say them: "priority" for "fast" (Codex 0.171), and the tiers themselves.
-let CODEX_FAST_TIERS : Array[String] = ["priority", "fast", "ultrafast"]
+let CODEX_FAST_TIERS : ImmArray[String] = ["priority", "fast", "ultrafast"]
 
 pub fn opt_d_eq(a : Option[Double], b : Double) -> Bool {
   match a {
@@ -699,7 +699,7 @@ fn handle_codex(
   } else if host_shim::opt_str_eq(kind, Some("event_msg")) &&
   host_shim::opt_str_eq(jstr(jget(p, "type")), Some("thread_settings_applied")) {
     match jstr(jget(jget(p, "thread_settings"), "service_tier")) {
-      Some(tier) => state.codex_fast = CODEX_FAST_TIERS.contains(tier)
+      Some(tier) => state.codex_fast = base_codec::string_in(CODEX_FAST_TIERS, tier)
       None => ()
     }
   } else if host_shim::opt_str_eq(kind, Some("event_msg")) && host_shim::opt_str_eq(jstr(jget(p, "type")), Some("token_count")) {

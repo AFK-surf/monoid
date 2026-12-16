@@ -71,11 +71,13 @@ pub fn PlaneInbox::ask_metered(self : PlaneInbox, ws : Option[String], peer : St
   let head = base_codec::json_stringify(request)
   if meter.closing.is_some() {
     if meter.close_stopped(clock_monotonic_us()/1000L) { to.tell_unreached(CLOSE_ASK_STOPPED); return false }
-    if self.input.try_send(move PlaneMessage::AskMetered(ws,peer,head,raw,to,meter)) { return true }
+    let message = PlaneMessage::AskMetered(ws,peer,head,raw,to,meter)
+    if self.input.try_send(move message) { return true }
     to.tell_unreached(PEER_TRANSPORT_BUSY)
     return false
   }
-  if self.input.send(move PlaneMessage::AskMetered(ws,peer,head,raw,to,meter)) { return true }
+  let message = PlaneMessage::AskMetered(ws,peer,head,raw,to,meter)
+  if self.input.send(move message) { return true }
   to.tell(Err("station mesh stopped"))
   false
 }

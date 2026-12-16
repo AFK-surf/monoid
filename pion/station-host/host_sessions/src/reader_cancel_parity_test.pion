@@ -123,7 +123,7 @@ test "w7 reader-cancel: streaming POST /batch content-type negotiation, 426 runt
 
   // 2. Content-type negotiation: vnd.stillfail.batch-lines+json + modern stillfail-runtimes returns 200 for hermes.
   let inbox2 = host_mesh::PlaneInbox::new()
-  let modern_vnd_hdr = "{\"accept\":\"application/vnd.stillfail.batch-lines+json, application/json\",\"stillfail-runtimes\":\"" + KNOWN_RUNTIME_KINDS.join(",") + "\"}"
+  let modern_vnd_hdr = "{\"accept\":\"application/vnd.stillfail.batch-lines+json, application/json\",\"stillfail-runtimes\":\"" + KNOWN_RUNTIME_KINDS.to_array().join(",") + "\"}"
   let ask_vnd = host_mesh::MemberAsk::new(viewer, "POST", "/batch", modern_vnd_hdr, body, 103L, inbox2)
   debug_assert(batch_open_now(batches, db, "", names, ask_vnd, 1000L, moved).is_none(), "vnd batch streams")
   batch_next_now(batches, db, "", names, 103L, 1000L, moved)
@@ -197,7 +197,7 @@ test "w7 reader-cancel: POST /batch & /changed/sessions never cache under idempo
   let book = host_mesh::OnceBook::new()
   let inbox = host_mesh::PlaneInbox::new()
   let viewer = rcp_viewer()
-  let modern_key_hdr = "{\"idempotency-key\":\"same\",\"stillfail-runtimes\":\"" + KNOWN_RUNTIME_KINDS.join(",") + "\"}"
+  let modern_key_hdr = "{\"idempotency-key\":\"same\",\"stillfail-runtimes\":\"" + KNOWN_RUNTIME_KINDS.to_array().join(",") + "\"}"
 
   // 1. POST /batch and POST /changed/sessions are NEVER cached by OnceBook under idempotency-key.
   for path in ["/batch", "/changed/sessions"] {
