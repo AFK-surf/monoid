@@ -459,6 +459,7 @@ _APP_SCRIPT_GROUPS: dict[str, tuple[str, ...]] = {
     "pion/app/scripts/prune_pion_git_cache.py": ("ui_check", "host_win", "client_core_test"),
     "pion/app/scripts/replay-motion-weights.json": ("ui_check", "ui_suites"),
     "pion/app/scripts/rerecord.sh": ("ui_check", "ui_suites"),
+    "pion/app/scripts/sfapp-smoke-weights.json": ("ui_smoke",),
     "pion/app/scripts/sfstorybook_known_upstream_red.json": ("ui_smoke",),
     "pion/app/scripts/test-stillfail-web.mjs": ("web_build",),
     "pion/app/scripts/test_check_android_java.py": ("ui_check",),

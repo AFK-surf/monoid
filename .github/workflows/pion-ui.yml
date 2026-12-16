@@ -1429,6 +1429,7 @@ jobs:
           T0="$(date +%s)"
           python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfapp \
             --shard 1/1 \
+            --weights-file pion/app/scripts/sfapp-smoke-weights.json \
             --include-name-substr "picture coming pill" \
             --include-name-substr "settings-home" \
             --include-name-substr "video's still over its picture" \
@@ -1454,7 +1455,7 @@ jobs:
             --include-file style_ref_wbtest_test.pion \
             --include-file reader_layout_wbtest_test.pion \
             --include-file place_top_wbtest_test.pion \
-            --chunk-size 4 --jobs 4
+            --chunk-size 8 --jobs 4
           echo "Phase sfapp ui-craft (1/1): $(( $(date +%s) - T0 ))s"
 
       - name: Check sfapp cache save budget (main / workflow_dispatch)
@@ -2532,25 +2533,22 @@ jobs:
             pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
             pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-
 
-      - name: Run full sfreplay_flows suite (1/1)
+      - name: Run full sfreplay_flows suite (1/1) + graduated motion judge (60 & 120 fps, 1/2)
         run: |
           set -euo pipefail
           export MBUI_APP_MOD="$PWD/pion/app"
           "$PIONC" fetch pion/app >/dev/null
-          T0="$(date +%s)"
-          # All 93/93 sfreplay_flows tests run and pass on every push (a flow whose page changed is recorded again:
+          # All 94/94 sfreplay_flows tests run and pass on every push (a flow whose page changed is recorded again:
           # pion/app/scripts/rerecord.sh, never pinned as known red).
-          python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfreplay_flows \
-            --shard "1/1" \
-            --chunk-size 4 --jobs 4 \
-            --save-testbin "$RUNNER_TEMP/sfreplay_flows.testbin"
-          echo "Phase sfreplay_flows (1/1): $(( $(date +%s) - T0 ))s"
-
-      - name: Run sfreplay_flows graduated motion judge at 60 & 120 fps (1/2)
-        if: github.event_name != 'schedule'
-        env:
-          MBUI_TEST_MOTION: "judge"
-        run: sh pion/app/scripts/ci_run_replay_motion.sh 1/2 --reuse-testbin "$RUNNER_TEMP/sfreplay_flows.testbin"
+          if [ "${{ github.event_name }}" != "schedule" ]; then
+            sh pion/app/scripts/ci_run_replay_motion.sh 1/2 --with-normal
+          else
+            T0="$(date +%s)"
+            python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfreplay_flows \
+              --shard "1/1" \
+              --chunk-size 4 --jobs 4
+            echo "Phase sfreplay_flows (1/1): $(( $(date +%s) - T0 ))s"
+          fi
 
       - name: Check CAS save budget
         id: save-budget
