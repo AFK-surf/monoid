@@ -5,9 +5,10 @@
 // their manifests say they are made of. A file the plan does not name for a part that is built from it is a change that part
 // never gets (rules/js deployed nothing until 2026-11-05: #3935's and #3983's rules reached no station, cloud or app).
 //   node scripts/plan-covers.ts
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
+import { availableParallelism } from "node:os";
 import { dirname, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { inputsIn, inputsOf, tree } from "./native.ts";
@@ -67,7 +68,10 @@ async function inputs(p: Part): Promise<string[]> {
 }
 
 const files = new Map<string, Part[]>();
-for (const p of parts) for (const f of await inputs(p)) files.set(f, [...(files.get(f) ?? []), p]);
+const partInputs = await Promise.all(parts.map((p) => inputs(p)));
+parts.forEach((p, i) => {
+  for (const f of partInputs[i]!) files.set(f, [...(files.get(f) ?? []), p]);
+});
 // Every production input to the station host, runner and launcher must trigger station=true.
 const stationParts: Part[] = ["station-pion", "runner", "launcher"].map((name) => ({ name, entries: [], keys: ["station"] }));
 const listed = tree(root);
@@ -143,11 +147,25 @@ const tuiInputs = [
   "scripts/native.ts", "scripts/tui-release.ts", "scripts/release-sign.ts", "scripts/release-put.sh",
   "shared/release-signed.ts", "shared/release-keys.ts",
 ];
-const tuiFiles = inputsIn(tree(root), tuiInputs);
+const tuiFiles = inputsIn(listed, tuiInputs);
 if (!tuiFiles) throw new Error("plan-covers: could not list Monoid TUI inputs");
 for (const [f] of tuiFiles) {
   if (/\/(tests?|docs)\/|\.md$|[._-]test\.[^/]+$/.test(f)) continue;
   files.set(f, [...(files.get(f) ?? []), tuiPart]);
+}
+
+function runBash(body: string, input: string, env: NodeJS.ProcessEnv): Promise<string> {
+  return new Promise((resolvePromise, reject) => {
+    const child = execFile("bash", ["-c", body], { cwd: root, env, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }, (err, stdout, stderr) => {
+      if (err) {
+        if (stderr) process.stderr.write(stderr);
+        reject(err);
+      } else {
+        resolvePromise(stdout);
+      }
+    });
+    child.stdin!.end(input);
+  });
 }
 
 // Each file on its own: what plan.sh decides when it is the only one changed.
@@ -155,10 +173,24 @@ const script = `PLAN_SOURCE=1; . scripts/plan.sh; range=
 while IFS= read -r changed; do decide; parts="\${static[*]-}"; echo "$changed api=$api station=$station tui=$tui android_beta=$android_beta mac_beta=$mac_beta win_beta=$win_beta bundle=$bundle static=\${parts// /,}"; done`;
 // (as main's push plans it, whatever runs this: a pull request's plan holds back what only main deploys, the bundle)
 const deploying = { ...process.env, GITHUB_EVENT_NAME: "push", GITHUB_REF: "refs/heads/main" };
-const out = execFileSync("bash", ["-c", script], { cwd: root, env: deploying, input: [...files.keys()].join("\n") + "\n", encoding: "utf8" });
+const keys = [...files.keys()];
+const workers = Math.min(4, Math.max(1, availableParallelism()));
+const chunkSize = Math.ceil(keys.length / workers);
+const chunks: string[][] = [];
+for (let i = 0; i < keys.length; i += chunkSize) chunks.push(keys.slice(i, i + chunkSize));
+// The agents' rules are built into none of them, and deploy nothing wherever they lie (plan.sh `decide`).
+const rules = execFileSync("git", ["ls-files", "AGENTS.md", "CLAUDE.md", "*/AGENTS.md", "*/CLAUDE.md"], { cwd: root, encoding: "utf8" }).trim().split("\n");
+const all = `PLAN_SOURCE=1; GITHUB_EVENT_NAME=workflow_dispatch; . scripts/plan.sh; range=
+while IFS= read -r changed; do decide; echo "$changed parts=\${static[*]-} api=$api relay=$relay station=$station tui=$tui android_beta=$android_beta mac_beta=$mac_beta win_beta=$win_beta windows_natives=$windows_natives check_mac=$check_mac"; done`;
+const [chunkOuts, rulesOut] = await Promise.all([
+  Promise.all(chunks.map((chunk) => runBash(script, chunk.join("\n") + "\n", deploying))),
+  runBash(all, rules.join("\n") + "\n", process.env),
+]);
+const out = chunkOuts.join("");
 
 const missed: string[] = [];
 for (const line of out.trim().split("\n")) {
+  if (!line) continue;
   const [file, ...said] = line.split(" ");
   const deploys = new Set(said.filter((s) => s.endsWith("=true")).map((s) => s.slice(0, -5)));
   for (const s of said.find((w) => w.startsWith("static="))?.slice(7).split(",").filter(Boolean) ?? []) deploys.add(s);
@@ -167,11 +199,8 @@ for (const line of out.trim().split("\n")) {
     if (lacking.length) missed.push(`${file}: ${p.name} is built from it, but a change to it alone deploys no ${lacking.join(", ")}`);
   }
 }
-// The agents' rules are built into none of them, and deploy nothing wherever they lie (plan.sh `decide`).
-const rules = execFileSync("git", ["ls-files", "AGENTS.md", "CLAUDE.md", "*/AGENTS.md", "*/CLAUDE.md"], { cwd: root, encoding: "utf8" }).trim().split("\n");
-const all = `PLAN_SOURCE=1; GITHUB_EVENT_NAME=workflow_dispatch; . scripts/plan.sh; range=
-while IFS= read -r changed; do decide; echo "$changed parts=\${static[*]-} api=$api relay=$relay station=$station tui=$tui android_beta=$android_beta mac_beta=$mac_beta win_beta=$win_beta windows_natives=$windows_natives check_mac=$check_mac"; done`;
-for (const line of execFileSync("bash", ["-c", all], { cwd: root, input: rules.join("\n") + "\n", encoding: "utf8" }).trim().split("\n")) {
+for (const line of rulesOut.trim().split("\n")) {
+  if (!line) continue;
   const [file, ...said] = line.split(" ");
   const does = said.filter((s) => s.endsWith("=true") || (s.startsWith("parts=") && s !== "parts="));
   if (files.has(file!)) missed.push(`${file}: a part is built from it, so it is no rule file alone: name it otherwise`);

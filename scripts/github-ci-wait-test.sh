@@ -6,9 +6,29 @@
 set -u
 D=$(cd "$(dirname "$0")/.." && pwd)/station/assets/skills/stillfail-github-ci
 fail() { echo "github-ci-wait-test: $*" >&2; exit 1; }
-T=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/github-ci-wait-test.XXXXXX")
+T=""
+if [ "$(uname -s)" = Linux ] && [ -d /dev/shm ] && [ -w /dev/shm ]; then
+  shm_kb=$(df -Pk /dev/shm 2>/dev/null | awk 'NR==2 {print $4}')
+  if [[ "$shm_kb" =~ ^[0-9]+$ ]] && [ "$shm_kb" -ge 262144 ]; then
+    cand=$(mktemp -d /dev/shm/github-ci-wait-test.XXXXXX 2>/dev/null || true)
+    if [ -n "$cand" ]; then
+      printf '#!/bin/bash\nexit 0\n' > "$cand/.exec-check"
+      chmod +x "$cand/.exec-check"
+      if "$cand/.exec-check" 2>/dev/null; then
+        rm -f "$cand/.exec-check"
+        T=$cand
+      else
+        rm -rf "$cand"
+      fi
+    fi
+  fi
+fi
+[ -n "$T" ] || T=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/github-ci-wait-test.XXXXXX")
 trap 'rm -rf "$T"' EXIT
-mkdir "$T/bin"
+W=$T
+mkdir "$T/bin" "$T/count"
+printf '#!/bin/bash\necho "$*" >> "$S/calls"\nexit 1\n' > "$T/count/gh"
+chmod +x "$T/count/gh"
 # What gh says is $S/<look>.<what> (else $S/all.<what>), exiting with $S/<look>.<what>.code (else 0), on stderr
 # $S/<look>.<what>.err; nothing there fails as GitHub out of reach does. A look begins with its GraphQL query (one a
 # look), the REST calls after it in the same look (each written in $S/rest); the failed checks' annotations
@@ -69,7 +89,7 @@ chmod +x "$T/bin/sleep" "$T/bin/date"
 
 # put <look|all> <what> <stdout> [exit code]
 put() { printf '%s' "$3" > "$S/$1.$2"; [ -z "${4:-}" ] || echo "$4" > "$S/$1.$2.code"; }
-fresh() { S=$T/s$((++case_no)); mkdir "$S"; }
+fresh() { S=$W/s$((++case_no)); mkdir "$S"; }
 case_no=0
 # A PR's GraphQL answer at commit $1 with its check runs given as name:STATUS:CONCLUSION.
 pr() {
@@ -93,6 +113,8 @@ GREEN=$(pr aaa build:COMPLETED:SUCCESS test:COMPLETED:SUCCESS)
 PENDING=$(pr aaa build:COMPLETED:SUCCESS test:IN_PROGRESS:)
 RED=$(pr aaa build:COMPLETED:FAILURE test:COMPLETED:SUCCESS)
 PARTIAL='{"data":{"repository":{"pullRequest":null}},"errors":[{"type":"SERVICE_UNAVAILABLE","message":"timeout"}]}'
+RUNNING='[{"name":"pipeline","status":"in_progress","conclusion":"","url":"u"}]'
+DONE='[{"name":"pipeline","status":"completed","conclusion":"success","url":"u"}]'
 
 # Runs the script given with its arguments, CI_WAIT_EVERY, RUN_WAIT_EVERY and MQ_WAIT_EVERY 0 (no wait between looks), 3 looks in a
 # row unread ending it (CI_WAIT_UNREAD, RUN_WAIT_UNREAD, MQ_WAIT_UNREAD), cut in 5 s (142: perl's own status, its process group killed)
@@ -102,19 +124,39 @@ run() {
     CI_WAIT_UNREAD=3 RUN_WAIT_UNREAD=3 MQ_WAIT_UNREAD=3 perl -e '
     my $pid = fork // die; if (!$pid) { setpgrp; exec @ARGV or die }
     $SIG{ALRM} = sub { kill "KILL", -$pid; waitpid $pid, 0; exit 142 }; alarm 5;
-    waitpid $pid, 0; exit($? >> 8)' bash "$@" > "$T/out" 2>&1
+    waitpid $pid, 0; exit($? >> 8)' bash "$@" > "$W/out" 2>&1
 }
 # ends <exit code> <name of the case> <script and arguments...>
 ends() {
   local want=$1 what=$2 code=0
   shift 2
   run "$@" || code=$?
-  [ "$code" = "$want" ] || { cat "$T/out" >&2; fail "$what: exit $code, not $want"; }
-  ! grep -q '^jq: ' "$T/out" || { cat "$T/out" >&2; fail "$what: jq complained"; }
+  [ "$code" = "$want" ] || { cat "$W/out" >&2; fail "$what: exit $code, not $want"; }
+  ! grep -q '^jq: ' "$W/out" || { cat "$W/out" >&2; fail "$what: jq complained"; }
 }
-said() { grep -qF -- "$2" "$T/out" || { cat "$T/out" >&2; fail "$1: did not say '$2'"; }; }
-not_said() { ! grep -qF -- "$2" "$T/out" || { cat "$T/out" >&2; fail "$1: said '$2'"; }; }
+said() { grep -qF -- "$2" "$W/out" || { cat "$W/out" >&2; fail "$1: did not say '$2'"; }; }
+not_said() { ! grep -qF -- "$2" "$W/out" || { cat "$W/out" >&2; fail "$1: said '$2'"; }; }
 ci() { ends "$1" "ci-wait: $2" "$D/ci-wait.sh" 5 o/r; }
+T0=$(jq -n '"2026-12-11T02:00:00Z" | fromdate')
+clocked() { fresh; echo "$T0" > "$S/clock"; }
+slept() { # <name> <seconds slept, in order>
+  [ "$(tr '\n' ' ' < "$S/slept" 2>/dev/null)" = "$2 " ] || { cat "$W/out" >&2; fail "$1: slept $(tr '\n' ' ' < "$S/slept" 2>/dev/null)not $2"; }
+}
+looks() { [ "$(cat "$S/n")" = "$2" ] || fail "$1: $(cat "$S/n") GraphQL looks, not $2"; }
+no_rest() { # <name> [a REST call allowed]
+  ! grep -v "${2:-^$}" "$S/rest" 2>/dev/null | grep -q . || fail "$1: asked REST: $(cat "$S/rest")"
+}
+once() { [ "$(grep -cF -- "$2" "$W/out")" = 1 ] || { cat "$W/out" >&2; fail "$1: did not say '$2' once"; }; }
+# GraphQL's answer once its quota is spent, as GitHub gave it (200, an error of type RATE_LIMIT, gh exiting 1)
+SPENT='{"errors":[{"type":"RATE_LIMIT","code":"graphql_rate_limit","message":"API rate limit already exceeded for user ID 1."}]}'
+spent() { # <look> <reset, epoch>
+  put "$1" graphql "$SPENT" 1
+  printf 'HTTP/2.0 200 OK\r\nX-Ratelimit-Remaining: 0\r\nX-Ratelimit-Reset: %s\r\nX-Ratelimit-Used: 5000\r\n' "$2" > "$S/$1.graphql.head"
+}
+# <answer> <remaining> [reset, epoch]: the answer with the quota its query read
+rated() { jq -c --argjson r "$2" --argjson at "${3:-$((T0 + 3600))}" '.data.rateLimit = {remaining: $r, resetAt: ($at | todate)}' <<< "$1"; }
+
+group_ci_basic() {
 
 # ci-wait.sh: what a whole look says
 fresh; put all graphql "$GREEN"
@@ -157,8 +199,6 @@ for how in "nothing read" "no JSON" "two documents" "a partial answer" "REST's c
 done
 # ci-wait.sh: by REST, a call that failed is a look not seen, never an empty list or a PR from no fork; gh pr checks
 # exits 8 with a check pending and 1 with one failed, and what it says then is read
-RUNNING='[{"name":"pipeline","status":"in_progress","conclusion":"","url":"u"}]'
-DONE='[{"name":"pipeline","status":"completed","conclusion":"success","url":"u"}]'
 rest() { # <look|all> <checks> <checks' exit code> [runs, else RUNNING]
   put "$1" sha aaa; put "$1" cross false; put "$1" checks "$2" "$3"; put "$1" runs "${4:-$RUNNING}"
 }
@@ -208,6 +248,7 @@ fresh; put 1 graphql "$PENDING"; put 4 graphql "$RED"
 ci 1 "2 looks unread, then failed"; said "2 looks unread, then failed" $'Failed:\nbuild\thttps://github.test/o/r/runs/build'
 fresh; put 1 graphql "$PENDING"; put 4 graphql "$PENDING"; put 7 graphql "$GREEN"
 ci 0 "2 unread, 1 read, 2 unread, then passed"; said "2 unread, 1 read, 2 unread, then passed" "All passed: pass 2"
+}
 
 # run-wait.sh: <run id> on commit aaa, its suite through GraphQL, gh run view where GraphQL cannot say it
 suite() { # <run id> <job:STATUS:CONCLUSION...>
@@ -229,6 +270,8 @@ rw() { ends "$1" "run-wait: $2" "$D/run-wait.sh" o/r 9; }
 RGREEN=$(suite 9 deploy:COMPLETED:SUCCESS)
 RPENDING=$(suite 9 deploy:IN_PROGRESS:)
 RRED=$(suite 9 deploy:COMPLETED:FAILURE)
+
+group_run_basic() {
 
 fresh; put all head aaa; put all graphql "$RGREEN"
 rw 0 "succeeded"; said "succeeded" "all runs succeeded: 9"
@@ -281,27 +324,10 @@ fresh; put all head aaa; put 1 graphql "$RPENDING"; put 4 graphql "$RRED"
 rw 1 "2 looks unread, then failed"; said "2 looks unread, then failed" $'run 9 failed:\ndeploy\thttps://github.test/o/r/job/deploy'
 fresh; put all head aaa; put 1 graphql "$RPENDING"; put 4 graphql "$RPENDING"; put 7 graphql "$RGREEN"
 rw 0 "2 unread, 1 read, 2 unread, then succeeded"; said "2 unread, 1 read, 2 unread, then succeeded" "all runs succeeded: 9"
+}
 
 # GitHub's quota. Cases on the clock above: looks EVERY s apart, from T0.
-T0=$(jq -n '"2026-12-11T02:00:00Z" | fromdate')
-clocked() { fresh; echo "$T0" > "$S/clock"; }
-slept() { # <name> <seconds slept, in order>
-  [ "$(tr '\n' ' ' < "$S/slept" 2>/dev/null)" = "$2 " ] || { cat "$T/out" >&2; fail "$1: slept $(tr '\n' ' ' < "$S/slept" 2>/dev/null)not $2"; }
-}
-looks() { [ "$(cat "$S/n")" = "$2" ] || fail "$1: $(cat "$S/n") GraphQL looks, not $2"; }
-no_rest() { # <name> [a REST call allowed]
-  ! grep -v "${2:-^$}" "$S/rest" 2>/dev/null | grep -q . || fail "$1: asked REST: $(cat "$S/rest")"
-}
-once() { [ "$(grep -cF -- "$2" "$T/out")" = 1 ] || { cat "$T/out" >&2; fail "$1: did not say '$2' once"; }; }
-# GraphQL's answer once its quota is spent, as GitHub gave it (200, an error of type RATE_LIMIT, gh exiting 1)
-SPENT='{"errors":[{"type":"RATE_LIMIT","code":"graphql_rate_limit","message":"API rate limit already exceeded for user ID 1."}]}'
-spent() { # <look> <reset, epoch>
-  put "$1" graphql "$SPENT" 1
-  printf 'HTTP/2.0 200 OK\r\nX-Ratelimit-Remaining: 0\r\nX-Ratelimit-Reset: %s\r\nX-Ratelimit-Used: 5000\r\n' "$2" > "$S/$1.graphql.head"
-}
-# <answer> <remaining> [reset, epoch]: the answer with the quota its query read
-rated() { jq -c --argjson r "$2" --argjson at "${3:-$((T0 + 3600))}" '.data.rateLimit = {remaining: $r, resetAt: ($at | todate)}' <<< "$1"; }
-
+group_quota() {
 # A spent GraphQL quota: no look by REST, none counted unread (3 end it), said once; then passed
 clocked; put 1 graphql "$PENDING"; for i in 2 3 4 5 6; do spent $i $((T0 + 600)); done; put 7 graphql "$GREEN"
 EVERY=30 ci 0 "GraphQL's quota spent, then passed"; said "GraphQL's quota spent, then passed" "All passed: pass 2"
@@ -395,6 +421,8 @@ done
 # (a run whose first look met a limit, then unread too often: 2 as ever, saying so)
 clocked; put all head aaa; spent 1 $((T0 + 600))
 EVERY=30 rw 2 "a limit at first, then 3 unread"; said "run-wait: a limit at first, then 3 unread" "cannot read run 9 for 3 looks in a row"
+}
+
 # mq-wait.sh: PR 5 in a merge queue, one GraphQL look at a time and never REST. mqpr <state> <merged> <queue entry
 # state, or - for none> [position] [why it was last taken out]
 mqpr() {
@@ -409,6 +437,8 @@ QUEUED=$(mqpr OPEN false QUEUED 2)
 CHECKING=$(mqpr OPEN false AWAITING_CHECKS 1)
 MERGED=$(mqpr MERGED true -)
 OUT=$(mqpr OPEN false - "" "The merge group failed its checks")
+
+group_mq_and_refused() {
 
 fresh; put 1 graphql "$QUEUED"; put 2 graphql "$CHECKING"; put 3 graphql "$MERGED"
 mq 0 "queued, checked, merged"; said "queued, checked, merged" "PR #5 merged (mmm) https://github.test/o/r/pull/5"
@@ -484,18 +514,15 @@ cd "$S"; GIT_DIR=$S/no-git ends 2 "mq-wait: the repository not found" "$D/mq-wai
 [ ! -f "$S/n" ] || fail "mq-wait: the repository not found: looked $(cat "$S/n") times"
 # Arguments that are not a run id, PR number or owner/name (the words of an error a failed `gh api` wrote to stdout,
 # taken as run ids): 2 before any gh call at all.
-mkdir "$T/count"
-printf '#!/bin/bash\necho "$*" >> "$S/calls"\nexit 1\n' > "$T/count/gh"
-chmod +x "$T/count/gh"
 ERR='{ "message": "API rate limit exceeded for installation ID 1234567. (But here is the good news: Authenticated requests get a higher rate limit.)",'
 refused() { # <name> <said> <script and arguments...>
   local what=$1 says=$2 code=0
   shift 2
   fresh
-  S=$S PATH="$T/count:$PATH" bash "$@" > "$T/stdout" 2> "$T/out" || code=$?
-  [ "$code" = 2 ] || { cat "$T/stdout" "$T/out" >&2; fail "$what: exit $code, not 2"; }
+  S=$S PATH="$T/count:$PATH" bash "$@" > "$W/stdout" 2> "$W/out" || code=$?
+  [ "$code" = 2 ] || { cat "$W/stdout" "$W/out" >&2; fail "$what: exit $code, not 2"; }
   [ ! -s "$S/calls" ] || fail "$what: called gh $(wc -l < "$S/calls" | tr -d ' ') times: $(head -1 "$S/calls")"
-  [ ! -s "$T/stdout" ] || fail "$what: wrote stdout: $(head -1 "$T/stdout")"
+  [ ! -s "$W/stdout" ] || fail "$what: wrote stdout: $(head -1 "$W/stdout")"
   said "$what" "$says"
 }
 # shellcheck disable=SC2086 # (the error split into words, as the caller's $IDS was)
@@ -530,4 +557,28 @@ refused "mq-wait: extra argument" "usage: mq-wait.sh" "$D/mq-wait.sh" 5 o/r junk
 refused "mq-wait: dot-dot owner" "not owner/name: ../r" "$D/mq-wait.sh" 5 ../r
 refused "mq-wait: dot repo" "not owner/name: o/." "$D/mq-wait.sh" 5 o/.
 MQ_WAIT_MAX_SECS=soon refused "mq-wait: a limit not a number" "MQ_WAIT_MAX_SECS is not a number: soon" "$D/mq-wait.sh" 5 o/r
+}
+
+# Run the four independent groups in parallel, each with its own scratch directory under $T.
+pids=()
+groups=(group_ci_basic group_run_basic group_quota group_mq_and_refused)
+for idx in "${!groups[@]}"; do
+  g=${groups[$idx]}
+  (
+    W="$T/p$idx"
+    mkdir "$W"
+    case_no=0
+    "$g"
+  ) > "$T/p$idx.log" 2>&1 &
+  pids+=("$!")
+done
+rc=0
+for idx in "${!pids[@]}"; do
+  if ! wait "${pids[$idx]}"; then
+    rc=1
+    echo "github-ci-wait-test: ${groups[$idx]} failed:" >&2
+    cat "$T/p$idx.log" >&2
+  fi
+done
+[ "$rc" = 0 ] || exit "$rc"
 echo "github-ci-wait-test: ok"
