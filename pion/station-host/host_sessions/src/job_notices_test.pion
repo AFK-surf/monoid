@@ -82,3 +82,44 @@ test "the live status follows the last message a person can see, a letter before
   db.close()
   only.close()
 }
+
+test "resolve_job_spawn_options maps /bin/sh to Git Bash on Windows and leaves POSIX or other programs intact" {
+  let dir = scratch("job-win-shell")
+  let fake_sh = dir + "/sh.exe"
+  let base_opts = station_sys::SpawnOptions::{
+    program: "/bin/sh",
+    args: ["-c", "echo hi"],
+    env: Some(["CLAUDE_CODE_GIT_BASH_PATH=" + fake_sh, "PATH=" + dir]),
+    cwd: dir,
+    new_pgid: true,
+    strip_malloc_space_efficient: true,
+    pipe_stdin: false,
+    pipe_stdout: false,
+    pipe_stderr: false,
+  }
+  let resolve = fn(env : Map[String, String]) -> Result[String, String] {
+    match host_runtime::git_shell(fn(k) { env.get(k).unwrap_or("") }, fn(p) { p == fake_sh }) {
+      Some(sh) => Ok(sh)
+      None => Err("no git bash")
+    }
+  }
+  match resolve_job_spawn_options(base_opts, false, resolve) {
+    Ok(o) => debug_assert(o.program == "/bin/sh", "posix keeps /bin/sh, got " + o.program)
+    Err(e) => panic("posix failed: " + e)
+  }
+  match resolve_job_spawn_options(base_opts, true, resolve) {
+    Ok(o) => debug_assert(o.program == fake_sh, "windows resolves /bin/sh to Git Bash, got " + o.program)
+    Err(e) => panic("windows resolve failed: " + e)
+  }
+  let direct = station_sys::SpawnOptions::{ ..base_opts, program: "node.exe" }
+  match resolve_job_spawn_options(direct, true, resolve) {
+    Ok(o) => debug_assert(o.program == "node.exe", "non-/bin/sh untouched, got " + o.program)
+    Err(e) => panic("direct failed: " + e)
+  }
+  let missing = station_sys::SpawnOptions::{ ..base_opts, env: Some(["PATH=" + dir]) }
+  match resolve_job_spawn_options(missing, true, resolve) {
+    Ok(o) => panic("expected missing shell error, got " + o.program)
+    Err(e) => debug_assert(e == "no git bash", "propagates resolver error: " + e)
+  }
+}
+
