@@ -3741,11 +3741,11 @@ pub let history_details_hold_ms : Double = 3000.0
 
 // origin: history_steps_node.mbt:4852:1:26:26
 fn h_turn() -> ui::Style {
-  css_kept("row w=Full pt=S1 justify=JCenter align=ACenter")
+  css_kept("row w=Full pl=S5 pt=S3 align=ACenter")
 }
 
 // origin: history_steps_node.mbt:4856:1:36:36
-let h_turn_words : ui::TextStyle = ui::text_style(size=.Caption, color=.Muted, wrap=false)
+let h_turn_words : ui::TextStyle = ui::text_style(size=.Caption, weight=.Medium, color=.Muted, wrap=false, tabular=true)
 
 // origin: history_steps_node.mbt:4861:1:26:26
 fn h_main() -> ui::Style {
@@ -3909,12 +3909,6 @@ let h_one_words : ui::TextStyle = ui::text_style(size=.Meta, leading=.L6, color=
 // origin: history_steps_node.mbt:5056:1:33:33
 let h_one_hot : ui::TextStyle = h_one_words.then(ui::text_style(color=.Fg))
 
-// origin: history_steps_node.mbt:5060:1:33:33
-let h_one_red : ui::TextStyle = ui::text_style(size=.Meta, leading=.L6, color=.Danger, wrap=false, w=.Cut)
-
-// origin: history_steps_node.mbt:5064:1:38:38
-let h_one_red_wrap : ui::TextStyle = ui::text_style(size=.Meta, leading=.L6, color=.Danger, w=ui::Len::Full)
-
 // origin: history_steps_node.mbt:5068:1:30:30
 fn h_one_card() -> ui::Style {
   style_kept("h_one_card", fn() { ui::style(w=ui::Len::Full, py=.S2, px=.S3, radius=sf::custom_field_r, bg=sf::faint_ground) })
@@ -3951,6 +3945,10 @@ let h_state_words : ui::TextStyle = ui::text_style(size=.Meta, leading=.L6, colo
 
 // origin: history_steps_node.mbt:5102:1:42:42
 let h_state_words_line : ui::TextStyle = ui::text_style(size=.Meta, leading=.L6, color=.Muted, wrap=false, w=.Cut)
+
+let steps_chevron_size : Double = 11.0
+
+let h_task_excerpt : ui::TextStyle = h_state_words.then(ui::text_style(max_lines=4))
 
 // origin: history_steps_node.mbt:5107:1:30:30
 fn h_wait_bar() -> ui::Style {
@@ -4024,14 +4022,15 @@ let h_thinking_muted : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, 
 // origin: history_steps_node.mbt:5181:1:34:34
 let live_words : ui::TextStyle = ui::text_style(size=.Meta, leading=.L6, color=.Muted, wrap=false, w=.Cut)
 
-// origin: history_steps_node.mbt:5186:1:37:37
-let h_phase_words : ui::TextStyle = ui::text_style(size=.Meta, leading=.L6, color=.Muted, wrap=false)
-
 // origin: history_steps_node.mbt:5190:1:35:35
-let h_phase_now : ui::TextStyle = ui::text_style(size=.Meta, leading=.L6, color=.Fg, wrap=false)
+let h_phase_now : ui::TextStyle = h_one_hot.then(ui::text_style(weight=.Medium))
 
 // origin: history_steps_node.mbt:5194:1:36:36
-let h_phase_time : ui::TextStyle = ui::text_style(size=.Meta, leading=.L6, color=.Subtle, wrap=false)
+let h_phase_time : ui::TextStyle = ui::text_style(size=.Meta, leading=.L6, color=.Muted, wrap=false, tabular=true)
+
+let h_failure_count : ui::TextStyle = h_phase_time.then(ui::text_style(color=.Danger))
+
+let h_pending_count : ui::TextStyle = h_phase_time.then(ui::text_style(color=.AccentText))
 
 // origin: history_steps_node.mbt:5200:1:33:33
 fn tool_body_box() -> ui::Style {

@@ -14,6 +14,9 @@ test "89-run-settings" {
     // came meanwhile) and asked again for the tab; handed over between two frames as a device's is, it is one watch all
     // along now, what came for the second given to the first)
     let f = sfreplay::Flow::start(sfreplay::trace("settings-run-settings"), seed=seed, loc="src/sfreplay/flows/settings_run_settings_test.mbt:10:13-10:83@stillfail")
+    f.see("端到端测试")
+    // Let Home release the stations it read ahead and get their version before Chat asks for them.
+    f.run_for(ui::move_most_ms)
     f.tap("端到端测试", loc="src/sfreplay/flows/settings_run_settings_test.mbt:11:5-11:19@stillfail")
     f.run_for(ui::move_most_ms)
     f.see("=willow", loc="src/sfreplay/flows/settings_run_settings_test.mbt:13:5-13:21@stillfail")
@@ -21,8 +24,8 @@ test "89-run-settings" {
     // the chat's own sheet (decide.mbt's)
     f.run_to(sf::presented_rest, loc="src/sfreplay/flows/settings_run_settings_test.mbt:16:5-16:33@stillfail")
     // the agent's part of the same sheet
-    // (its first row's: under it, the pull requests' and the public links' have one too)
-    f.tap("icon:chevron-right", top=true, loc="src/sfreplay/flows/settings_run_settings_test.mbt:19:5-19:42@stillfail")
+    // The project row above the agent has a chevron too.
+    f.tap("=默认模型", loc="src/sfreplay/flows/settings_run_settings_test.mbt:19:5-19:42@stillfail")
     // the agent's card in the sheet's place, the sheet at its height (as history_test's)
     f.run_for(ui::move_most_ms)
     f.run_to(sf::presented_rest, loc="src/sfreplay/flows/settings_run_settings_test.mbt:22:5-22:33@stillfail")

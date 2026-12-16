@@ -502,8 +502,6 @@ test "agent_card_node offers 执行历史 at its foot: pressed, its card closed 
   let opened_pages : Array[sfbase::Page] = []
   let prev_shell = sfbase::shell.v
   sfbase::shell.v = sfbase::Shell::{ ..prev_shell, open: fn(p) { opened_pages.push(p) } }
-  let history_said = sf::t("android-chat.history.title")
-  let ws_label = sf::t("web-main.skillMenu.source.session")
   let src = sffixture::fixture("chat-agent-card")
   let card_val = (src.topic_read)("agentCard", collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1")), ("key", codec::Json::String(agent_at))])).value
   // 1) no working directory: 执行历史 alone, under its hairline; given open_history, that and close, no page
@@ -511,6 +509,8 @@ test "agent_card_node offers 执行历史 at its foot: pressed, its card closed 
   let t = agent_new(src, fn(b, src, tips, card) {
     agent_card_node(b, src, agent_ref(), agent_at, tips, card, close=fn() { steps.push("close") }, open_history=fn() { steps.push("history") })
   })
+  let history_said = sf::t("android-chat.history.title")
+  let ws_label = sf::t("web-main.skillMenu.source.session")
   if t.find(history_said) is Option::None { panic("no \{history_said} at the card's foot") }
   if t.find(ws_label) is Some(_) { panic("\{ws_label} shown with no working directory") }
   let (_, _, audit) = agent_line_starts_known(t.audit(), card_val)
