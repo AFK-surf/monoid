@@ -71,6 +71,7 @@ test "elsewhere brings after the frame once and discards stale reads" {
     let s = sqlite_shell::SqliteShell::new(rt)
     // Hold the reply so the count stops at dispatch, before transcript_known reads the new bounds.
     let station = TrStation::new()
+    seed_empty_account(s, "acct-bring-" + mode)
     let h = ems_ok(store::open_account_db(s.sh, "acct-bring-" + mode))
     let core = ClientCore::new(TUB_WS, TUB_ST, rt, h.db, station.transport(), fn() -> Unit {})
     core.membership.set_unauthenticated(false)

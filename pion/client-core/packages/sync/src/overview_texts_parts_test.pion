@@ -118,7 +118,7 @@ fn ot_write(
 test "overview texts: projections joined of the written texts are the projections made, whole and patched" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
-  let core = or_core(rt, s, "overview-texts")
+  let core = or_core(rt, s, "overview-texts", fresh_schema=true)
   let db = core.db
   ch_must(db.verified_tables.contains("station_part_made"), "migration verified")
   let ps = ot_profiles()

@@ -75,7 +75,7 @@ fn cmt_steps(s : sqlite_shell::SqliteShell, has : String) -> Int64 {
 test "chat made 7: a chat with no tags and no agents takes its targeted UPDATE without chat_tag's or chat_agent's statements" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
-  let core = ctu_core(rt, s, "cmt-none")
+  let core = ts_core(rt, s, "cmt-none", fresh_schema=true)
   let st = TS_ST
   let _ = ctu_upsert(core, st, cmt_payload("c-none", [], []))
   let _ = ctu_upsert(core, st, cmt_payload("c-tag", ["red"], ["ag-1"]))
@@ -148,7 +148,7 @@ test "chat made 7: tags and agents added, moved, removed, a chat archived and go
 test "chat made 7: a database of CHAT_MADE 5 takes the triggers at its open, nothing made again, its rows read by their JSON till derived" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
-  let core = ctu_core(rt, s, "cmt-upgrade")
+  let core = ts_core(rt, s, "cmt-upgrade", fresh_schema=true)
   let db = core.db
   let st = TS_ST
   for i in 0..<40 {

@@ -20,6 +20,7 @@ let CB_STATION : String = "ws-budget/maple"
 let CB_LETTERS : String = "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 
 fn cb_core(rt : effect::Runtime, s : sqlite_shell::SqliteShell, name : String) -> ClientCore {
+  seed_empty_account(s, name)
   let h = match store::open_account_db(s.sh, name) {
     sql::SqlResult::Ok(h) => h
     sql::SqlResult::Err(e) => panic("chat_find_maint_budget_test: open: " + e.message)

@@ -348,6 +348,7 @@ struct PgRun {
   core : ClientCore
   emitted : Array[String]
   view : ChaosPagesView
+  mut shown : Array[(Int, String)]
   mut next_id : Int
 }
 
@@ -379,7 +380,7 @@ fn pg_start(seed : Int, start_last : Int, held : Bool) -> PgRun {
   chaos_pages_pump(core, rt, 200)
   let _ = core.handle_wire("{\"id\":1,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + stn + "\",\"thread\":7}}")
   chaos_pages_pump(core, rt, 2000)
-  PgRun::{ st, rt, core, emitted, view: ChaosPagesView::{ cur: None, upto: 0 }, next_id: 100 }
+  PgRun::{ st, rt, core, emitted, view: ChaosPagesView::{ cur: None, upto: 0 }, shown: [], next_id: 100 }
 }
 
 /// One step: whatever the topic shows after it, never a duplicate, never out of order, never what the station has
@@ -411,9 +412,12 @@ fn PgRun::step(self : PgRun, c : PgCmd, i : Int) -> Option[prop::PropFailure] {
   }
   self.next_id += 1
   let server_last = match st.entries.get(7) { Some(x) => x.length(); None => 0 }
+  // With no new frame the last value is unchanged. Check it against the station after every command.
+  let received = self.view.upto < self.emitted.length()
   match chaos_pages_last_value(self.view, self.emitted) {
     Some(v) => {
-      let shown = chaos_pages_shown(v)
+      if received { self.shown = chaos_pages_shown(v) }
+      let shown = self.shown
       match chaos_pages_check(st, shown, server_last, false, "step " + i.to_string()) {
         Some(e) => return Some(prop::failure(PG_SHOWN, e, step_index=i))
         None => ()

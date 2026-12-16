@@ -13,14 +13,16 @@ let EMPTY_ACCOUNT : Array[sqlite_ffi::Db] = []
 fn seed_empty_account(s : sqlite_shell::SqliteShell, name : String) -> Unit {
   if s.has(name) { return }
   if EMPTY_ACCOUNT.length() == 0 {
-    let h = match store::open_account_db(s.sh, ":memory:") {
+    let builder = sqlite_shell::SqliteShell::new(effect::Runtime::new(), install_waiting=false)
+    let h = match store::open_account_db(builder.sh, ":memory:") {
       sql::SqlResult::Ok(h) => h
       sql::SqlResult::Err(e) => panic(e.message)
     }
-    let src = match s.db_of(h.db.id) { Some(d) => d; None => panic("no account database") }
-    let image = match s.open_beside(":memory:") { Ok(d) => d; Err(e) => panic(e) }
+    let src = match builder.db_of(h.db.id) { Some(d) => d; None => panic("no account database") }
+    let image = match builder.open_beside(":memory:") { Ok(d) => d; Err(e) => panic(e) }
     match image.backup_from(src) { Ok(_) => (); Err(e) => panic(e.message) }
     h.db.close()
+    builder.dispose()
     EMPTY_ACCOUNT.push(image)
   }
   let dst = match s.open_beside(name) { Ok(d) => d; Err(e) => panic(e) }
@@ -36,8 +38,16 @@ fn check_empty_account() -> Unit {
       sql::SqlResult::Err(e) => panic(e.message)
     }
   }
-  let fresh = opened("fresh")
+  let _ = s.sh.ask("sql.meter", base_codec::json_obj([("waiting", base_codec::json_bool(true))]))
   seed_empty_account(s, "copy")
+  dk_must(sqlite_ffi::waiting_now(), "the caller still controls yielding")
+  let _ = s.sh.ask("sql.meter", base_codec::json_obj([("waiting", base_codec::json_bool(false))]))
+  dk_must(s.ran.length() == 0 && s.ran_steps.length() == 0, "seeding recorded statements on the caller")
+  match sql::total(s.sh) {
+    sql::SqlResult::Ok(t) => dk_must(t.0 == 0L, "seeding counted calls on the caller")
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  let fresh = opened("fresh")
   let copy = opened("copy")
   for q in ["SELECT type,name,tbl_name,sql FROM sqlite_master ORDER BY type,name", "SELECT * FROM meta ORDER BY key", "PRAGMA user_version", "PRAGMA foreign_keys", "PRAGMA journal_mode", "PRAGMA recursive_triggers"] {
     let rows = fn(db : sql::Sql) -> String {

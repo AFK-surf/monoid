@@ -19,7 +19,8 @@ fn or_must(cond : Bool, msg : String) -> Unit {
   }
 }
 
-fn or_core(rt : effect::Runtime, s : sqlite_shell::SqliteShell, name : String) -> ClientCore {
+fn or_core(rt : effect::Runtime, s : sqlite_shell::SqliteShell, name : String, fresh_schema : Bool = false) -> ClientCore {
+  if !fresh_schema { seed_empty_account(s, name) }
   let h = match store::open_account_db(s.sh, name) {
     sql::SqlResult::Ok(h) => h
     sql::SqlResult::Err(e) => panic("overview readings: open: " + e.message)

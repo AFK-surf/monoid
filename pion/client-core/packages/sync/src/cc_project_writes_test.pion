@@ -265,6 +265,7 @@ test "projects info: confirmation includes other projects and delete uses one do
 test "projects info: a failed commit leaves both preferences and the active detail unchanged" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(s, DK_ACCT)
   let h = match store::open_account_db(s.sh, DK_ACCT) {
     sql::SqlResult::Ok(h) => h
     sql::SqlResult::Err(e) => panic(e.message)
@@ -331,6 +332,7 @@ test "projects info: a damaged PUT receipt fails once even when chat counts chan
     for outcome in ["Monday", "Friday", "failed"] {
       let rt = effect::Runtime::new()
       let s = sqlite_shell::SqliteShell::new(rt)
+      seed_empty_account(s, DK_ACCT)
       let h = match store::open_account_db(s.sh, DK_ACCT) {
         sql::SqlResult::Ok(h) => h
         sql::SqlResult::Err(e) => panic(e.message)
@@ -862,6 +864,7 @@ fn pj_page_counts(page : base_codec::Json, to : String) -> Unit {
 test "projects info: project totals follow a move and return on refusal without changing any chat" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(s, DK_ACCT)
   let h = match store::open_account_db(s.sh, DK_ACCT) {
     sql::SqlResult::Ok(h) => h
     sql::SqlResult::Err(e) => panic(e.message)
@@ -922,6 +925,7 @@ test "projects info: only the transport can settle a sent write after a link cha
     for mode in ["success", "interrupted", "refused", "revoked"] {
       let rt = effect::Runtime::new()
       let s = sqlite_shell::SqliteShell::new(rt)
+      seed_empty_account(s, DK_ACCT)
       let h = match store::open_account_db(s.sh, DK_ACCT) {
         sql::SqlResult::Ok(h) => h
         sql::SqlResult::Err(e) => panic(e.message)

@@ -24,6 +24,7 @@ fn fps_count(sh : sqlite_shell::SqliteShell, from : Int, stmt : String) -> Int {
 }
 
 fn fps_core(rt : effect::Runtime, sh : sqlite_shell::SqliteShell, name : String) -> ClientCore {
+  seed_empty_account(sh, name)
   let db = match store::open_account_db(sh.sh, name) {
     sql::SqlResult::Ok(h) => h.db
     sql::SqlResult::Err(e) => panic("focus place soon: open: " + e.message)

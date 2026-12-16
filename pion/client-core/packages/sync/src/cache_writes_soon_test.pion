@@ -118,7 +118,7 @@ test "real SQLite: keep_file batching, eviction, single-DDL caching, DROP TABLE 
   let now = [100000000L]
   let rt = effect::Runtime::new_at(None, now[0])
   let sh = sqlite_shell::SqliteShell::new(rt)
-  let core = or_core(rt, sh, "cws-file-kept")
+  let core = or_core(rt, sh, "cws-file-kept", fresh_schema=true)
   core.drive_kept = DriveKept::none(fn() -> Int64 { now[0] })
   let _ = core.db.flush_soon()
 

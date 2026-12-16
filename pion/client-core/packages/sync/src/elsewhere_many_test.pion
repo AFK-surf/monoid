@@ -25,6 +25,7 @@ fn ems_ok[T](res : sql::SqlResult[T]) -> T {
 }
 
 fn ems_core(rt : effect::Runtime, s : sqlite_shell::SqliteShell, name : String) -> ClientCore {
+  seed_empty_account(s, name)
   let h = ems_ok(store::open_account_db(s.sh, name))
   let tr = StationTransport::{
     request_k: fn(_m, _path, _hs, _b, k) -> Unit {

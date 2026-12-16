@@ -46,6 +46,7 @@ fn ljf_workspace(core : ClientCore, ws : String, first : Int, stations : Int) ->
 /// A core on real SQLite viewing `CH_WS`'s `stations` stations up (`st0` its own), and `CH_WS_B`'s `b_stations`
 /// (`st100`..).
 fn ljf_core(rt : effect::Runtime, sh : sqlite_shell::SqliteShell, name : String, stations : Int, b_stations : Int = 0) -> ClientCore {
+  seed_empty_account(sh, name)
   let db = match store::open_account_db(sh.sh, name) {
     sql::SqlResult::Ok(h) => h.db
     sql::SqlResult::Err(e) => panic("ljf open: " + e.message)

@@ -113,7 +113,8 @@ fn co_workspace() -> String {
 /// A core on its own real SQLite over a workspace of two stations: chat 7 (`parent-0`) of 30 messages, each agent's
 /// with `files` files, which opened 20 chats, and chat 8 (`parent-1`) which opened 10 of them; its station `SimStation`
 /// unless the test answers it itself (`transport`).
-fn co_open(rt : effect::Runtime, s : sqlite_shell::SqliteShell, name : String, files : Int, transport : Option[StationTransport] = None) -> ClientCore {
+fn co_open(rt : effect::Runtime, s : sqlite_shell::SqliteShell, name : String, files : Int, transport : Option[StationTransport] = None, fresh_schema : Bool = false) -> ClientCore {
+  if !fresh_schema { seed_empty_account(s, name) }
   let h = match store::open_account_db(s.sh, name) {
     sql::SqlResult::Ok(h) => h
     sql::SqlResult::Err(e) => panic("chat open cost: open: " + e.message)

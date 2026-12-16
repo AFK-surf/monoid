@@ -289,6 +289,7 @@ test "five stations' /usage reads go three at a time, each place handed on in tu
   let now = 1796990400000L
   let rt = effect::Runtime::new_at(None, now)
   let sh = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(sh, "us1-places")
   let h = match store::open_account_db(sh.sh, "us1-places") {
     sql::SqlResult::Ok(h) => h
     sql::SqlResult::Err(e) => panic(e.message)
@@ -412,6 +413,7 @@ test "20 stations: a cold open at 7 or 30 days reads their rollups alone, never 
   let rt = effect::Runtime::new_at(None, now)
   let sh = sqlite_shell::SqliteShell::new(rt)
   let db_name = "us1-cold-30"
+  seed_empty_account(sh, db_name)
   let h = match store::open_account_db(sh.sh, db_name) {
     sql::SqlResult::Ok(h) => h
     sql::SqlResult::Err(e) => panic(e.message)
@@ -504,6 +506,7 @@ test "a usage event with no day, or of a day before the 60, is pending whole; wh
   let now = 1796990400000L
   let rt = effect::Runtime::new_at(None, now)
   let sh = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(sh, "us1-pending")
   let h = match store::open_account_db(sh.sh, "us1-pending") {
     sql::SqlResult::Ok(h) => h
     sql::SqlResult::Err(e) => panic(e.message)
@@ -540,6 +543,7 @@ test "what is held is judged by the rollup of the window the page shows: a cold 
   let now = 1796986800000L
   let rt = effect::Runtime::new_at(None, now)
   let sh = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(sh, "us1-meta-30")
   let h = match store::open_account_db(sh.sh, "us1-meta-30") {
     sql::SqlResult::Ok(h) => h
     sql::SqlResult::Err(e) => panic(e.message)
@@ -577,6 +581,7 @@ test "what is held is judged by the rollup of the window the page shows: a cold 
 fn us1_held_core(name : String, now : Int64) -> (ClientCore, ChStation, String, effect::Runtime, Int64) {
   let rt = effect::Runtime::new_at(None, now)
   let sh = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(sh, name)
   let h = match store::open_account_db(sh.sh, name) {
     sql::SqlResult::Ok(h) => h
     sql::SqlResult::Err(e) => panic(e.message)
@@ -650,6 +655,7 @@ test "the windows found nearest are read once each station: another step's windo
     let now = 1796990400000L
     let rt = effect::Runtime::new_at(None, now)
     let sh = sqlite_shell::SqliteShell::new(rt)
+    seed_empty_account(sh, "us1-near-" + n.to_string())
     let h = match store::open_account_db(sh.sh, "us1-near-" + n.to_string()) {
       sql::SqlResult::Ok(h) => h
       sql::SqlResult::Err(e) => panic(e.message)
@@ -862,6 +868,7 @@ test "a whole read whose 60 days cannot be written leaves its usage_meta, its 60
   let now = 1796986800000L
   let rt = effect::Runtime::new_at(None, now)
   let sh = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(sh, "us1-meta-atomic")
   let h = match store::open_account_db(sh.sh, "us1-meta-atomic") {
     sql::SqlResult::Ok(h) => h
     sql::SqlResult::Err(e) => panic(e.message)

@@ -51,6 +51,7 @@ fn dns_text(m : Map[String, store::ChatNamed]) -> String {
 
 fn dns_setup(name : String) -> (sqlite_shell::SqliteShell, sql::Sql, Array[(String, String)], Array[(String, String)]) {
   let s = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  seed_empty_account(s, name)
   let db = dns_ok(store::open_account_db(s.sh, name)).db
   // Ten opened, nine archived, one listed; and three named that are not kept.
   for i in 0..<9 { dns_chat(db, "old-" + i.to_string(), 1, "old " + i.to_string()) }
