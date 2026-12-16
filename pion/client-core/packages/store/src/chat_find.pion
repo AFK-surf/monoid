@@ -207,6 +207,11 @@ pub struct ChatFindMade {
 /// Extract deduplicated 1-grams and adjacent 2-grams over Unicode scalar values (whitespace resets `prev`),
 /// 1:1 with `client/core-ts/src/db/chat-find.ts` `chatFindGrams`.
 pub fn chat_find_grams_into(s : String, out : Map[String, Bool]) -> Unit {
+  chat_find_grams_into_excluding(s, Map::new(), out)
+}
+
+/// `chat_find_grams_into` of `s`, leaving out the grams `exclude` holds.
+pub fn chat_find_grams_into_excluding(s : String, exclude : Map[String, Bool], out : Map[String, Bool]) -> Unit {
   let mut prev_start = -1
   let mut i = 0
   let n = s.length()
@@ -223,9 +228,11 @@ pub fn chat_find_grams_into(s : String, out : Map[String, Bool]) -> Unit {
     if b == 32 || b == 9 || b == 10 || b == 13 {
       prev_start = -1
     } else {
-      out.set(s.slice(i, j), true)
+      let one = s.slice(i, j)
+      if !exclude.contains(one) { out.set(one, true) }
       if prev_start >= 0 {
-        out.set(s.slice(prev_start, j), true)
+        let two = s.slice(prev_start, j)
+        if !exclude.contains(two) { out.set(two, true) }
       }
       prev_start = i
     }
@@ -280,12 +287,8 @@ pub fn chat_find_query_grams(word : String) -> Array[String] {
 
 /// The grams of `rest` not among `title`'s (`chat_find_gram` `kind = 1`).
 pub fn chat_find_rest_grams(rest : String, title : Map[String, Bool]) -> Map[String, Bool] {
-  let all : Map[String, Bool] = Map::new()
-  chat_find_grams_into(rest, all)
   let out : Map[String, Bool] = Map::new()
-  for g in all.keys() {
-    if !title.contains(g) { out.set(g, true) }
-  }
+  chat_find_grams_into_excluding(rest, title, out)
   out
 }
 
@@ -299,12 +302,16 @@ fn chat_find_grams_diff(a : Map[String, Bool], b : Map[String, Bool]) -> Array[S
   out
 }
 
+/// `grams` as the JSON array of strings `json_each` reads, written straight to text.
 fn chat_find_grams_arr(grams : Array[String]) -> sql::SqlParam {
-  let arr : Array[base_codec::Json] = []
-  for g in grams {
-    arr.push(base_codec::json_str(g))
+  let sb = StringBuilder::with_capacity(grams.length() * 8 + 2)
+  sb.write_byte(91 as Byte)
+  for i in 0..<grams.length() {
+    if i > 0 { sb.write_byte(44 as Byte) }
+    base_codec::json_write_string_to(sb, grams[i])
   }
-  sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(arr)))
+  sb.write_byte(93 as Byte)
+  sql::SqlParam::Text(sb.to_string())
 }
 
 fn chat_find_gram_delete(
@@ -330,6 +337,8 @@ fn chat_find_gram_insert(
   if grams.length() == 0 {
     return sql::SqlResult::Ok(())
   }
+  // (in key order, so the WITHOUT ROWID tree takes them a leaf after another, never at random)
+  grams.sort()
   match run(
     "INSERT OR IGNORE INTO chat_find_gram (kind, gram, cid) SELECT ?1, g.value, ?2 FROM json_each(?3) AS g",
     [sql::SqlParam::Int(kind), sql::SqlParam::Int64(cid), chat_find_grams_arr(grams)],
