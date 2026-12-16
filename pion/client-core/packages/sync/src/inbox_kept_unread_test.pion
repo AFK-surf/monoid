@@ -82,7 +82,7 @@ test "kept read cursors invalidate only the changed station and thread, includin
   s.dispose()
 }
 
-test "kept read cursors cover missing JSON thread and reject legacy, untracked and broken spans" {
+test "kept read cursors cover missing JSON thread, read a station's all again on legacy and untracked spans, and reject broken spans" {
   let (core, s) = ikb_open(effect::Runtime::new())
   let ev = core.events
   ikb_chat(core, 1, "old", "old", 1, 1.0)
@@ -91,14 +91,15 @@ test "kept read cursors cover missing JSON thread and reject legacy, untracked a
   ikb_run(core, "UPDATE chat SET json=json_remove(json,'$.thread') WHERE id='old'", [])
   ikb_run(core, "UPDATE chat SET unread=1, tone='done'", [])
   let old = ikb_key(1, "old")
-  let state = ikb_state([old, ikb_key(1, "legacy"), ikb_key(1, "normal")])
+  let all = [old, ikb_key(1, "legacy"), ikb_key(1, "normal")]
+  let state = ikb_state(all)
   iku_compare(core, state, "seed")
   iku_apply(ev, [iku_read(1)])
   iku_check(core, state, "missing JSON thread", Some([old]))
   iku_apply(ev, [iku_read(2), iku_read(99)])
-  iku_check(core, state, "legacy", None)
+  iku_check(core, state, "legacy", Some(all))
   iku_apply(ev, [iku_read(99), wire::Event::{ id: None, name: "muted", data: "{\"thread\":2,\"muted\":true}" }])
-  iku_check(core, state, "untracked", None)
+  iku_check(core, state, "untracked", Some(all))
   ikb_must(core.show_read_asked(pcs_address(1), 3, 100) is sql::SqlResult::Ok(true), "optimistic read")
   iku_compare(core, state, "asked")
   let _ = core.undo_read_asked()
@@ -111,7 +112,7 @@ test "kept read cursors cover missing JSON thread and reject legacy, untracked a
   s.dispose()
 }
 
-test "one committed span includes live rows, archived keys and read cursors, but never a rollback" {
+test "one committed span includes live rows, archived keys and read cursors, its station's all where it names no archived row, but never a rollback" {
   let (core, s) = ikb_open(effect::Runtime::new())
   let ev = core.events
   let st = pcs_address(1)
@@ -161,6 +162,6 @@ test "one committed span includes live rows, archived keys and read cursors, but
   ev.rows_told_archived.all = true
   ikb_must(burst.commit() is sql::SqlResult::Ok(_), "commit unknown archive")
   ev.take_rows_told(false)
-  iku_check(core, state, "unnamed archive", None)
+  iku_check(core, state, "unnamed archive", Some(keys))
   s.dispose()
 }

@@ -27,16 +27,12 @@ fn ensure_chat_marks_row(db : sql::Sql) -> Unit {
   if made is sql::SqlResult::Ok(_) { db.verified_tables.set(CHAT_MARKS_ROW, true) }
 }
 
+/// The record's `MARKS_ROW_KEYS` alone, in its order (a key said twice: where first, as last said), or the text as it
+/// is where it is no object: the rest only checked, never built (a chat's `opened` alone can be tens of KB).
 pub fn chat_marks_slim_json(raw_json : String) -> String {
-  match base_codec::json_parse(raw_json) {
-    base_codec::JsonParseResult::Ok(base_codec::Json::Obj(fs)) => {
-      let kept : Array[(String, base_codec::Json)] = []
-      for f in fs {
-        if MARKS_ROW_KEYS.contains(f.0) { kept.push(f) }
-      }
-      base_codec::json_stringify(base_codec::Json::Obj(kept))
-    }
-    _ => raw_json
+  match base_codec::json_parse_fields(raw_json, MARKS_ROW_KEYS) {
+    Some(slim) => base_codec::json_stringify(slim)
+    None => raw_json
   }
 }
 

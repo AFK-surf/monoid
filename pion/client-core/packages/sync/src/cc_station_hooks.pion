@@ -414,14 +414,22 @@ fn ClientCore::wire_station_hooks(
     // where the rest changed only their `unread` and `tone`)
     match span {
       Some(db_span) => {
+        // (the chats kept read in each inbox: of this station's, those the told rows and read threads name, or all of
+        // them where its writes name none; the other stations' and workspaces' stand)
+        let all = ArchivedTold::{ touched: true, keys: [], all: true }
         let named = match unread {
           Some(u) => {
-            if !u.archived.all {
+            if u.archived.all {
+              self.inbox_memo.advance_kept_over_chat_writes(self.db, st, [], all, db_span.0, db_span.1)
+            } else {
               self.inbox_memo.advance_kept_over_chat_writes(self.db, st, u.rows, u.archived, db_span.0, db_span.1, unread=u.threads)
             }
             if u.archived.touched { None } else { Some(u.rows) }
           }
-          None => None
+          None => {
+            self.inbox_memo.advance_kept_over_chat_writes(self.db, st, [], all, db_span.0, db_span.1)
+            None
+          }
         }
         let keys = match named { Some(rows) => opened_touched_keys(rows); None => Map::new() }
         let agent = self.db.table_generation("chat_agent")

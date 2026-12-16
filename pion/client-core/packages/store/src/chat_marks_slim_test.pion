@@ -1,0 +1,44 @@
+import "base_codec"
+
+// `chat_marks_slim_json` reads only the fields it keeps and writes what keeping them of the record read whole writes.
+
+/// The record read whole and its other fields let go of, as `chat_marks_slim_json` was first written.
+fn cms_whole(raw : String) -> String {
+  match base_codec::json_parse(raw) {
+    base_codec::JsonParseResult::Ok(base_codec::Json::Obj(fs)) => {
+      let kept : Array[(String, base_codec::Json)] = []
+      for f in fs {
+        if MARKS_ROW_KEYS.contains(f.0) { kept.push(f) }
+      }
+      base_codec::json_stringify(base_codec::Json::Obj(kept))
+    }
+    _ => raw
+  }
+}
+
+fn cms_opened(n : Int) -> String {
+  let items : Array[String] = []
+  for i in 0..<n {
+    items.push("{\"thread\":" + i.to_string() + ",\"title\":\"sub \\u4e2d\\ud83d\\ude00 \\\"q\\\"\",\"agents\":[{\"key\":\"k\",\"lastTurn\":{\"need\":\"x\"}}],\"n\":-1.25e+7}")
+  }
+  "[" + items.join(",") + "]"
+}
+
+test "a marked chat's record kept of its fields is what keeping them of it read whole is" {
+  let opened = cms_opened(80)
+  let cases : Array[String] = [
+    "{\"id\":\"a\",\"opened\":" + opened + ",\"session\":\"s\",\"thread\":3,\"title\":\"T\",\"named\":{\"kind\":\"x\"},\"agents\":[{\"key\":\"k\",\"lastTurn\":{\"ending\":\"final\"}}],\"card\":{\"seq\":1,\"card\":{\"type\":\"options\"}},\"decision\":null,\"need\":{\"seq\":2},\"last\":{\"seq\":9},\"creator\":{\"email\":\"lin@example.com\"},\"state\":\"run\",\"unsent\":[1],\"mine\":true,\"unread\":true,\"muted\":false,\"lastActiveAt\":12,\"archived\":0,\"opener\":{\"led\":false},\"origin\":{\"thread\":1},\"autoTitle\":\"x\",\"pinned\":5}",
+    // (said twice: where first, as last said; a key escaped; none of them)
+    "{\"title\":\"first\",\"opened\":" + opened + ",\"title\":\"second\",\"\\u0074hread\":8,\"thread\":9,\"x\":{\"title\":\"nested\"}}",
+    "{\"opened\":" + opened + ",\"other\":true}", "{}", " { \"id\" : \"spaced\" , \"opened\" : [ ] } ",
+    "{\"session\":\"\\u0000\\\\\\\"\",\"thread\":12345678901234567890,\"lastActiveAt\":1.5e3,\"last\":{\"seq\":-0}}",
+    // (no object, or no JSON: the text as it is)
+    "", "{", "[]", "123", "null", "\"s\"", "{\"a\":1} x", "{\"opened\":[1,}", "{\"opened\":\"\\ud800\\uzzzz\"}", "{\"id\":\"x\",}", "[{\"id\":\"x\"}]",
+    "{\"opened\":\"\\ud800\\u0041\",\"id\":\"lone\"}", "{\"opened\":1e999,\"id\":\"far\"}",
+  ]
+  for raw in cases {
+    let got = chat_marks_slim_json(raw)
+    if got != cms_whole(raw) { panic("chat_marks_slim_test: " + raw.slice(0, if raw.length() > 160 { 160 } else { raw.length() }) + " -> " + got) }
+  }
+  if chat_marks_slim_json(cases[0]).contains("opened") || chat_marks_slim_json(cases[0]).contains("pinned") { panic("chat_marks_slim_test: kept what it reads not") }
+}
