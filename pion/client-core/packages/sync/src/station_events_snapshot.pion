@@ -390,6 +390,10 @@ pub fn StationEvents::apply_jobs(
   self.apply_jobs_at_cut(payload, self.jobs_reset_gen, self.jobs_sse_seq)
 }
 
+pub fn StationEvents::cached_job_json(self : StationEvents, id : String) -> Option[base_codec::Json] {
+  self.authoritative_jobs_by_id.get(id)
+}
+
 /// Mark the in-memory open-jobs snapshot stale after a non-resumed SSE stream reconnect so the
 /// next shown job surface re-fetches `GET /jobs?chats=0`. Keeps cached rows visible until then,
 /// and advances `jobs_reset_gen` / clears any in-flight cut state so a pre-reconnect snapshot

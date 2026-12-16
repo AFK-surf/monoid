@@ -192,8 +192,7 @@ pub fn SyncScheduler::fetch_jobs_k(
 ) -> Unit {
   let focused = priority == effect::priority_focused() && target_thread.is_none()
   if self.jobs_fetch_inflight && self.jobs_inflight_epoch == self.transport_epoch {
-    if self.current_cred_epoch() != self.jobs_inflight_cred_epoch ||
-      self.events.jobs_reset_gen() != self.jobs_inflight_reset_gen {
+    if self.current_cred_epoch() != self.jobs_inflight_cred_epoch || self.events.jobs_reset_gen() != self.jobs_inflight_reset_gen {
       self.jobs_refetch_needed = true
       self.jobs_next_waiters.push((target_thread, k))
     } else {
