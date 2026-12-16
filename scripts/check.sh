@@ -443,9 +443,15 @@ if part ts; then
   if touches '^scripts/download-artifact'; then
     step "artifact download: whole by digest or nothing there" bash scripts/download-artifact-test.sh
   fi
-  # Workflow-only changes can skip the root test suite. Check the checkout before a release job needs it.
+  if touches '^scripts/e2e-local'; then
+    step "CI: sparse E2E source checkout" node --test scripts/e2e-local-sparse.test.mjs
+  fi
+  if touches '^scripts/(check\.sh|workflow-guards\.test\.mjs)$'; then
+    step "CI: workflow-only guards" node --test scripts/workflow-guards.test.mjs
+  fi
+  # Workflow-only changes can skip the root test suite. Run all pipeline checks here.
   if [ $tests_ran = 0 ] && touches '^\.github/(workflows/|actions/)|^scripts/.*\.(ts|mjs|sh)$|^test/pipeline-gates\.test\.ts$'; then
-    step "CI: sparse checkout dependencies" node --test --test-name-pattern='sparse checkouts' test/pipeline-gates.test.ts
+    step "CI: pipeline gates" node --test test/pipeline-gates.test.ts
   fi
   # A rerun passes only after failure before work starts or infrastructure failure (pipeline.yml's gate).
   if touches '^scripts/gate-rerun-check'; then
@@ -501,8 +507,19 @@ if part ts; then
   if touches '^\.github/(ensure-win-unzip\.sh|test_ensure_win_unzip\.sh)$'; then
     step "CI: Windows unzip shim extracts archives and fails closed" sh .github/test_ensure_win_unzip.sh
   fi
-  if [ $tests_ran = 0 ] && touches '^scripts/(native\.ts|plan\.sh|acquire-shell-station\.sh|acquire-pipeline-natives\.sh|wait-shell\.sh)$|^\.github/workflows/main-natives-linux\.yml$|^test/native-(missing-plan|release-fallback)\.test\.ts$'; then
+  # Include new workflow checks by default. Only the planners and shared actions need the plan simulations.
+  native_full_re='^scripts/(native\.ts|plan\.sh|acquire-shell-station\.sh|acquire-pipeline-natives\.sh|wait-shell\.sh)$|^\.github/workflows/main-natives-linux\.yml$|^test/native-(missing-plan|release-fallback)\.test\.ts$'
+  native_plan_wf_re='^\.github/(workflows/(pipeline|pion-station-main)\.yml$|actions/)'
+  native_wf_skip="^((every|one) part's key|main-natives-linux\.yml|one missing|plan\.sh triggers|native\.ts |a skipped draft|pipeline_run |only a successful shell|acquire-shell-station|wait-shell|acquire-pipeline-natives|Linux runner builds|a sparse checkout|pionGitAuthEnv|rustEnv)"
+  native_wf_static_skip="$native_wf_skip|^(pipeline\.yml plan |plan asks pion-station-main)"
+  if [ $tests_ran = 0 ] && touches "$native_full_re"; then
     step "natives: missing/status via GraphQL, release fallback, and shell-station wait" node --test test/native-missing-plan.test.ts test/native-release-fallback.test.ts
+  fi
+  if [ $tests_ran = 0 ] && ! touches "$native_full_re" && touches "$native_plan_wf_re"; then
+    step "CI: workflow and action plan guards" node --test --test-skip-pattern="$native_wf_skip" test/native-missing-plan.test.ts
+  fi
+  if [ $tests_ran = 0 ] && ! touches "$native_full_re" && ! touches "$native_plan_wf_re" && touches '^\.github/workflows/'; then
+    step "CI: workflow static guards" node --test --test-skip-pattern="$native_wf_static_skip" test/native-missing-plan.test.ts
   fi
   # A release's deltas within the job's end, the package and its feed put after them (pion/app/scripts/beta.sh publish).
   if touches '^pion/app/scripts/beta\.sh$|^scripts/beta-deadline'; then

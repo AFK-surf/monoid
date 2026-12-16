@@ -145,25 +145,47 @@ claim() {
 # argument the most it is given, in s, before it fails
 waitfor() { local s=$1; shift; node "$ROOT/pion/app/scripts/waitfor.mjs" --deadline $s "$@" > /dev/null; }
 
+# A file:// clone asks upload-pack for every blob in HEAD. A sparse CI checkout
+# has only the selected blobs. Borrow its objects without registering a worktree.
+checkout_source() {
+  local want=$1 src_common src_sparse cone
+  local -a opts=()
+  if [ "$(git -C "$SF_SRC" config --bool --get core.sparseCheckout)" = true ]; then
+    src_common=$(cd "$SF_SRC" && cd "$(git rev-parse --git-common-dir)" && pwd)
+    src_sparse=$(git -C "$SF_SRC" rev-parse --path-format=absolute --git-path info/sparse-checkout)
+    cone=$(git -C "$SF_SRC" config --bool --get core.sparseCheckoutCone || echo false)
+    [ -d "$E/.git" ] || git init -q "$E"
+    printf '%s\n' "$src_common/objects" > "$E/.git/objects/info/alternates"
+    # Keep the same history boundary when Actions checks out only one commit.
+    if [ -f "$src_common/shallow" ]; then cp "$src_common/shallow" "$E/.git/shallow"; else rm -f "$E/.git/shallow"; fi
+    # Git checks the index for missing blobs unless it knows this is a partial clone.
+    # Limit that setting to the checkout. No remote supplies the omitted blobs.
+    opts=(-c remote.borrowed.promisor=true)
+    git -C "$E" config core.sparseCheckout true
+    git -C "$E" config core.sparseCheckoutCone "$cone"
+    if [ -f "$src_sparse" ]; then cp "$src_sparse" "$E/.git/info/sparse-checkout"; else rm -f "$E/.git/info/sparse-checkout"; fi
+    if [ "$(git -C "$E" rev-parse --verify HEAD 2>/dev/null || true)" = "$want" ]; then
+      # The selection can change without a new commit.
+      GIT_NO_LAZY_FETCH=1 git -C "$E" "${opts[@]}" read-tree -mu HEAD
+      return
+    fi
+  else
+    # Fetch only HEAD. Other branches and older revisions can lack blobs too.
+    if [ ! -d "$E/.git" ]; then
+      git clone -q --depth 1 "file://$(cd "$SF_SRC" && pwd)" "$E"
+    fi
+    if [ "$(git -C "$E" rev-parse HEAD)" = "$want" ]; then return; fi
+    git -C "$E" fetch -q --depth 1 "$SF_SRC" HEAD || die "the source revision could not be fetched from $SF_SRC"
+  fi
+  GIT_NO_LAZY_FETCH=1 git -C "$E" "${opts[@]}" -c advice.detachedHead=false checkout -q --detach "$want" || die "no source revision $want in $E"
+  rm -f "$WORK/stillfail.ready"
+}
+
 # still.fail, cloned (read only from $SF_SRC: never built or installed in), its packages installed, the station built
 sources() {
   local want
   want=$(git -C "$SF_SRC" rev-parse --verify HEAD) || die "no source revision in $SF_SRC"
-  if [ ! -d $E/.git ]; then
-    # (its tree alone, as below: from a partial clone, git 2.43 clones through upload-pack, which serves no blob the
-    # checkout lacks)
-    git clone -q --depth 1 "file://$(cd "$SF_SRC" && pwd)" $E
-  fi
-  if [ "$(git -C $E rev-parse HEAD)" != "$want" ]; then
-    # (the revision wanted alone: a checkout that shares its repository with others has branches whose objects it may
-    # lack, and fetching them all fails; failed, the run stops, never going on with the revision before. Its tree
-    # alone, --depth 1: a checkout made as a partial clone (ci-1's, whose work directory the pipeline's jobs check out
-    # with `filter: blob:none`) has only that tree's blobs, and its upload-pack fetches no others: the history was what
-    # side 43803791237's locks and rigs could not have, 2026-11-16)
-    git -C $E fetch -q --depth 1 "$SF_SRC" HEAD || die "the source revision could not be fetched from $SF_SRC"
-    git -C $E -c advice.detachedHead=false checkout -q --detach $want || die "no source revision $want in $E"
-    rm -f $WORK/stillfail.ready
-  fi
+  checkout_source "$want"
   if [ "$(cat $WORK/stillfail.ready 2>/dev/null)" != "$want" ]; then
     say "installing still.fail $(git -C $E log --oneline -1 | cut -c1-60)"
     (cd $E && pnpm install --frozen-lockfile --ignore-scripts >$WORK/install.log 2>&1) || die "install failed ($WORK/install.log)"
