@@ -7,6 +7,8 @@
 //   mcp           a reply of the thread's MCP status: failed when it was loaded with an MCP url on port 1 (closed), kept
 //                 while it stays loaded (thread/resume rejoins it), loaded again after thread/unsubscribe
 //   exit          exits 4 in the middle of the turn
+//   unload        a delta, then the thread is unloaded with nothing more said of its turn: what is asked of it after is
+//                 refused as "thread not found", until thread/resume loads it again
 //   hold:<k>      k deltas, then waits until steered (the steers its deltas) or interrupted
 //   gate:<n>:<k>:<name>   k of n deltas; the rest once FAKE_DUMP.<name>.a (a fifo) is written, then FAKE_DUMP.<name>.said
 //                 made; the end once FAKE_DUMP.<name>.b is (what the test lets happen when, not a time)
@@ -65,6 +67,8 @@ let initialized = false;
 let n = 0;
 /// threadId → { turn: id | null, interrupted, steers }
 const threads = new Map();
+/// The threads unloaded (an `unload` turn), until resumed.
+const unloaded = new Set();
 const answers = new Map();
 
 function thread(id) {
@@ -126,6 +130,12 @@ async function runTurn(threadId, text) {
     await agentMessage(threadId, t, ["partial"], 0);
     process.exit(4);
   }
+  if (text === "unload") {
+    await agentMessage(threadId, t, ["partial"], 0);
+    t.turn = null;
+    unloaded.add(threadId);
+    return;
+  }
   if (text === "ask") {
     say({ id: "srv-1", method: "item/commandExecution/requestApproval", params: { threadId, turnId: t.turn, itemId: "x" } });
     if (!answers.has("srv-1")) await new Promise((r) => heard.set("srv-1", r));
@@ -183,6 +193,8 @@ function handle(msg) {
   }
   if (method === "initialized") return;
   if (!initialized) return fail("Not initialized");
+  if (method === "thread/resume") unloaded.delete(params.threadId);
+  else if (unloaded.has(params?.threadId)) return fail(`thread not found: ${params.threadId}`);
   if (method === "thread/start") {
     const threadId = `th-${++n}`;
     load(threadId, params.config);

@@ -197,6 +197,11 @@ class Host {
   proc!: HostedProcess;
   readonly pending = new Map<number, Pending>();
   readonly threads = new Map<string, Sink>();
+  /// Whose each thread is: the opening last begun on it (`CodexDriver.openOn`, before its thread/resume is asked), then
+  /// the session that came of it. An opening given up (its startup timed out) can end after the one that replaced it:
+  /// what comes of it finds the thread another's, and neither takes its events nor unsubscribes it. Unsubscribed so,
+  /// the later session heard nothing of its turn, counted as running for good on a thread its app-server then unloaded.
+  readonly owners = new Map<string, object>();
   /// Its threads in a turn (one asked to start counts).
   readonly turns = new Set<string>();
   /// A sign-in replaced the credentials this process loaded. Existing turns may finish on it.
@@ -1342,8 +1347,15 @@ export class CodexDriver implements AgentDriver {
 
   /// A session opened on `host`, its profile's app-server.
   private async openOn(host: Host, options: OpenOptions, events: (event: RuntimeEvent) => void): Promise<AgentSession> {
+    // Given up before it began here (its startup timed out as it waited for the app-server): nothing is opened, so it
+    // takes no thread from the opening that replaced it.
+    if (options.signal?.aborted) throw new Error("codex session's opening was given up");
     // A fresh session must not replay the previous turn.
     host.endOrphans();
+    // A thread opened again is this opening's from here, with nothing awaited before (Host `owners`): openings begin
+    // on an app-server in the order they were asked for.
+    const owner = {};
+    if (options.resume !== undefined) host.owners.set(options.resume, owner);
     const model = options.model ?? profileModel(options.profile);
     const skillsOff = await hostSkillsOff(this.hostSkills, { now: () => this.time.now() });
     const config: Json = options.textOnly ? {
@@ -1446,12 +1458,18 @@ export class CodexDriver implements AgentDriver {
         throw new Error("cannot open a text-only Codex session");
       }
     }
-    const session = new CodexSession(this, threadId, host, options.profile, { busy: false, turnId: null, closed: false }, NO_LIVE, events);
+    if (threadId !== options.resume) host.owners.set(threadId, owner);
+    // Opened again since this opening began (given up, it ends after the one that replaced it): the thread is that
+    // one's. Its session is closed from the start and on no thread, so letting it go drops and unsubscribes nothing.
+    const replaced = host.owners.get(threadId) !== owner;
+    if (replaced) log.info("agents::codex", "a thread was opened again while an earlier opening of it went on; left to the later one", { thread: threadId });
+    const session = new CodexSession(this, threadId, host, options.profile, { busy: false, turnId: null, closed: replaced }, NO_LIVE, events);
+    session.owner = owner;
     const remembered = session.rememberTranscript(opened?.thread?.path);
     session.running = { model, effort: options.effort };
     session.toolsUrl = options.mcpUrl;
     this.checkRunning();
-    host.addThread(threadId, session.sink(), NO_LIVE);
+    if (!replaced) host.addThread(threadId, session.sink(), NO_LIVE);
     await remembered;
     return session;
   }
@@ -1551,6 +1569,7 @@ export class CodexDriver implements AgentDriver {
     }
     if (options.codexInterruptPending) session.waitForInterrupt();
     this.checkRunning();
+    host.owners.set(session.id(), session.owner);
     host.addThread(session.id(), session.sink(), session.liveNow(), options.router ?? null);
     session.recoverTranscript();
     if (session.busy()) {
@@ -1689,6 +1708,8 @@ export class CodexSession implements AgentSession {
   running: { model: string | undefined; effort: string | undefined } | null = null;
   /// The address of the station's tools its thread was given; null when not known (taken up after a crash).
   toolsUrl: string | null = null;
+  /// What its thread is its by on its app-server (Host `owners`): its opening's, where it came of one.
+  owner: object = {};
   private transcriptPath: string | null = null;
   /// The last rollout path said of its thread, kept (`rememberTranscript`): only the newest asked sets `transcriptPath`.
   transcriptKnown: Promise<void> = Promise.resolve();
@@ -1738,15 +1759,34 @@ export class CodexSession implements AgentSession {
     this.host.whenHeard(() => this.driver.hostIdle(this.host));
   }
 
+  /// Nothing more comes of its thread here (`why`): a turn counted on it ends with `outcome`, and the session is closed,
+  /// to be opened again, resuming, with its next turn.
+  private close(why: string, outcome: TurnOutcome) {
+    this.state.closed = true;
+    if (this.state.busy) this.endTurn(outcome);
+    this.events({ type: "closed", why });
+  }
+
+  /// Whether `error` is its app-server saying it has no such thread ("thread not found": it unloaded the thread). Then
+  /// no turn runs on it there, whatever is counted here, and nothing asked of it is answered: it is closed, a turn
+  /// counted on it ending with `outcome`. Left as it was, the session stayed running for good, and neither a stop nor a
+  /// new message got through.
+  private gone(error: unknown, outcome: TurnOutcome): boolean {
+    if (this.state.closed || !/thread not found/.test(String(error)) || this.host.owners.get(this.threadId) !== this.owner) return false;
+    log.warn("agents::codex", "codex no longer has a session's thread; closed, to be opened again", { thread: this.threadId, busy: this.state.busy });
+    this.host.owners.delete(this.threadId);
+    this.host.dropThread(this.threadId);
+    this.close("codex unloaded its thread", outcome);
+    return true;
+  }
+
   /// A thread's share of its app-server's notifications, as the program read them (stillfail-pion `events`): its live
   /// steps and what else it says given on, its turn's start and end kept here too (the turn's id, where in the output it
   /// began). `routed`: its actor in the program is given them there: here only what the station's own parts take.
   sink(): Sink {
     return (notice) => {
       if (notice.kind === "hostExited") {
-        this.state.closed = true;
-        if (this.state.busy) this.endTurn({ kind: "failed", reason: "exited", message: notice.reason });
-        this.events({ type: "closed", why: notice.reason });
+        this.close(notice.reason, { kind: "failed", reason: "exited", message: notice.reason });
         return;
       }
       const given = (event: Json) => this.events((notice.routed ? { ...event, routed: true } : event) as RuntimeEvent);
@@ -1902,6 +1942,8 @@ export class CodexSession implements AgentSession {
       await this.host.request("turn/steer", { threadId: this.threadId, input: input(text), expectedTurnId: this.state.turnId });
       return true;
     } catch (error) {
+      // (its turn ends as when its app-server exits under it: what was to be added goes with the session's next turn)
+      if (this.gone(error, { kind: "failed", reason: "exited", message: "codex unloaded its thread under the turn" })) return false;
       debug("agents::codex", "codex steer refused", { thread: this.threadId, error: String(error) });
       return false;
     }
@@ -1930,6 +1972,8 @@ export class CodexSession implements AgentSession {
     try {
       await this.host.request("turn/interrupt", { threadId: this.threadId, turnId: this.state.turnId });
     } catch (error) {
+      // (no turn is left to interrupt: stopped, as was asked)
+      if (this.gone(error, { kind: "aborted" })) return;
       log.warn("agents::codex", "codex interrupt failed", { thread: this.threadId, error: String(error) });
       throw error;
     }
@@ -1938,6 +1982,9 @@ export class CodexSession implements AgentSession {
   async dispose() {
     if (this.state.closed) return;
     this.state.closed = true;
+    // Its thread was opened again since (Host `owners`): its events and its subscription are that opening's to keep.
+    if (this.host.owners.get(this.threadId) !== this.owner) return;
+    this.host.owners.delete(this.threadId);
     this.host.dropThread(this.threadId);
     this.host.turns.delete(this.threadId);
     // Handed over, the thread is the next station's.

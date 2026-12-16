@@ -620,6 +620,78 @@ describe("the Codex driver", { concurrency: true }, () => {
     assert.deepEqual(outcome(events), { kind: "aborted" });
   });
 
+  test("a thread its app-server unloaded under a turn still counted: a stop ends the turn, a steer fails it as exited, and the session is opened again, resuming", async () => {
+    const d = driver();
+    const p = profile();
+    const a = listen();
+    const one = await d.open(options(p), a.push);
+    await one.prompt("unload");
+    // (unloaded by now, with no end said of its turn: the fake does nothing between its delta and that)
+    await a.until((e) => deltas(e).length >= 1);
+    assert.equal(one.busy(), true);
+    await one.abort();
+    assert.equal(one.busy(), false);
+    assert.deepEqual(a.events.filter((e) => e.type !== "live"), [
+      { type: "turnEnded", outcome: { kind: "aborted" } },
+      { type: "closed", why: "codex unloaded its thread" },
+    ]);
+    await assert.rejects(one.prompt("say:x"), /closed/);
+    await one.dispose();
+    // Opened again, resuming, as the session does once its runtime session is closed: loaded there again.
+    const b = listen();
+    const two = await d.open(options(p, { resume: one.id() }), b.push);
+    await two.prompt("unload");
+    await b.until((e) => deltas(e).length >= 1);
+    assert.equal(await two.steer("more"), false);
+    assert.equal(two.busy(), false);
+    assert.deepEqual(b.events.filter((e) => e.type !== "live"), [
+      { type: "turnEnded", outcome: { kind: "failed", reason: "exited", message: "codex unloaded its thread under the turn" } },
+      { type: "closed", why: "codex unloaded its thread" },
+    ]);
+    const c = listen();
+    const three = await d.open(options(p, { resume: one.id() }), c.push);
+    await three.prompt("say:back");
+    await c.until(ended(1));
+    assert.deepEqual(outcome(c.events), { kind: "completed" });
+    assert.equal(starts(p.dump).length, 1, "the same app-server");
+  });
+
+  test("an opening given up that ends after the session was opened again leaves its thread to that session", { skip: process.platform === "win32" ? "fifos" : false }, async () => {
+    const d = driver();
+    const p = profile();
+    // Both held where an opening looks at its thread's station tools, its thread/resume answered: the first, given up
+    // meanwhile (its startup timed out), and the one that replaced it.
+    const mcp = gates(p.dump, "mcp");
+    // (read as text: the fake may be writing a line of it)
+    const looked = () => (existsSync(`${p.dump}.stdin`) ? readFileSync(`${p.dump}.stdin`, "utf8").split(`"method":"mcpServerStatus/list"`).length - 1 : 0);
+    const given = new AbortController();
+    const first = d.open(options(p, { resume: "th-again", signal: given.signal }), () => {});
+    await eventually(() => looked() === 1);
+    given.abort();
+    const a = listen();
+    const second = d.open(options(p, { resume: "th-again" }), a.push);
+    await eventually(() => looked() === 2);
+    await mcp.open("a");
+    rmSync(`${p.dump}.mcp.a`);
+    // What comes of the first is let go of, as an opening given up is (sessions/actor.ts `unlessAborted`).
+    await (await first).dispose();
+    const session = await second;
+    assert.ok(!stdin(p.dump).some((m) => m.method === "thread/unsubscribe"), "its thread stays subscribed for the session that has it");
+    await session.prompt("say:heard");
+    await a.until(ended(1));
+    assert.deepEqual(outcome(a.events), { kind: "completed" });
+    assert.equal(said(a.events), "heard");
+  });
+
+  test("an opening given up before it begins on its app-server opens no thread", async () => {
+    const d = driver();
+    const p = profile();
+    const given = new AbortController();
+    given.abort();
+    await assert.rejects(d.open(options(p, { resume: "th-late", signal: given.signal }), () => {}), /given up/);
+    assert.ok(!stdin(p.dump).some((m) => m.method === "thread/resume"), "the thread is left to whoever opened it since");
+  });
+
   test("a turn that starts without a prompt of ours is told as turnStarted; codex's own questions are refused", async () => {
     const d = driver();
     const p = profile();
