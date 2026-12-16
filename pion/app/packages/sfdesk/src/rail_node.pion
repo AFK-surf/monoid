@@ -152,7 +152,7 @@ fn rail_node(n : view::View, src : sfbase::Source, tips : sf::TipLayer, at : () 
     Some(g) => {
       let c = signals::computed(fn(_) { sf::dmax(0.0, sf::dmin(1.0, g())) }, same=fn(a, b) { a == b }, loc="src/sfdesk/rail_node.pion@stillfail")
       n.owns(fn() { c.dispose() }) |> ignore
-      Some(fn() { memo_get(c, fn() { sf::dmax(0.0, sf::dmin(1.0, g())) }) })
+      Some(fn() { c.get_detached() })
     }
     Option::None => Option::None
   }

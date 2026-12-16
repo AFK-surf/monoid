@@ -34,6 +34,7 @@ on:
       - "pion/rules/protocol/**"
       - "pion/station/TOOLCHAIN"
       - "pion/station/scripts/ensure-pionc.sh"
+      - "pion/app/TOOLCHAIN"
       - "scripts/download-artifact.sh"
       - ".github/workflows/rules.yml"
   pull_request:
@@ -71,6 +72,7 @@ on:
       - "pion/rules/protocol/**"
       - "pion/station/TOOLCHAIN"
       - "pion/station/scripts/ensure-pionc.sh"
+      - "pion/app/TOOLCHAIN"
       - "scripts/download-artifact.sh"
       - ".github/workflows/rules.yml"
   workflow_dispatch:
@@ -258,10 +260,12 @@ jobs:
       - uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion-station-toolchain
-          key: pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN') }}
+          # (the client core's compiler, which prove-lean.sh extracts the Views package with: apptools.yml's key)
+          key: pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/app/TOOLCHAIN') }}
       - name: Verify or bootstrap the pinned Pion compiler
         env:
           PION_TOKEN: ${{ secrets.PION_TOKEN }}
+          PION_TOOLCHAIN_FILE: pion/app/TOOLCHAIN
         run: sh pion/station/scripts/ensure-pionc.sh
       - name: Prove the extracted rules and reject planted mistakes
         run: sh pion/rules/scripts/prove-lean.sh

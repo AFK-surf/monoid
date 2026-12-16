@@ -13,6 +13,7 @@ on:
       - "pion/station-test-harness/**"
       - "pion/tools/codecgen/**"
       - "pion/station/TOOLCHAIN"
+      - "pion/app/TOOLCHAIN"
       - "pion/station/scripts/ensure-pionc.sh"
       - "pion/rules/packages/**"
       - "pion/sched/packages/sched_core/**"
@@ -917,10 +918,9 @@ jobs:
             wait "$p_e2e_nat" || { cat "$RUNNER_TEMP/acq-e2e.log"; exit 1; }
             p_e2e_nat=""
             # (the gate's side scripts drive still.fail's Pion core (e2e/pion-core-driver.ts): its stdio driver built once
-            # here with the host's compiler, which builds pion/client-core as core-station-harness.ts does, on the shell)
+            # here with the core's compiler, pion/app/TOOLCHAIN's, as the apps build pion/client-core, on the shell)
             STILLFAIL_NATIVE_INBOX="$RUNNER_TEMP/natives-e2e" node scripts/native.ts ensure shell:linux-x64 > "$RUNNER_TEMP/shell-ensure.log" 2>&1 || { cat "$RUNNER_TEMP/shell-ensure.log"; exit 1; }
-            python3 -c 'import tomllib; print(next(p["rev"] for p in tomllib.load(open("pion/station-host/pion.lock","rb"))["package"] if p["name"] == "net"))' > "$RUNNER_TEMP/host-toolchain"
-            compiler=$(PION_TOOLCHAIN_FILE="$RUNNER_TEMP/host-toolchain" sh pion/station/scripts/ensure-pionc.sh --print-path)
+            compiler=$(PION_TOOLCHAIN_FILE="pion/app/TOOLCHAIN" sh pion/station/scripts/ensure-pionc.sh --print-path)
             core_bin="$RUNNER_TEMP/core_runtime_e2e_stdio"
             core_out=$(
               if [ -n "${PION_TOKEN:-}" ]; then
@@ -1272,16 +1272,12 @@ jobs:
       - id: pion-cas
         uses: ./.github/actions/pion-cas
         with: { slot: station-host-token, seed: station-host-e2e-faults-0 }
-      - name: Restore pinned host compiler
+      - name: Restore the client core's compiler
         uses: actions/cache@v6
         with:
           path: ~/.cache/pion-station-toolchain
-          key: pion-station-host-toolchain-${{ runner.os }}-${{ hashFiles('pion/station-host/pion.lock') }}
-          # (the host's pion.lock pins pion/station/TOOLCHAIN's compiler: the full station's jobs' cache has it built)
-          restore-keys: |
-            pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN', 'pion/station-host/pion.lock') }}
-            pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN') }}
-            pion-station-host-toolchain-${{ runner.os }}-
+          # (this job builds no host, only pion/client-core, with pion/app/TOOLCHAIN's compiler: apptools.yml's key)
+          key: pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/app/TOOLCHAIN') }}
       - name: Download shared Linux station-host binary
         uses: actions/download-artifact@v8
         with:
@@ -1316,8 +1312,7 @@ jobs:
             STILLFAIL_NATIVE_INBOX="$RUNNER_TEMP/natives-other" \
               node scripts/native.ts ensure shell:linux-x64 runner:linux-x64 mesh:linux-x64 launcher:linux-x64 iroh-relay:linux-x64 > "$RUNNER_TEMP/natives-other.log" 2>&1
           ) & p_other=$!
-          export PION_TOOLCHAIN_FILE="$RUNNER_TEMP/host-toolchain"
-          python3 -c 'import tomllib; print(next(p["rev"] for p in tomllib.load(open("pion/station-host/pion.lock","rb"))["package"] if p["name"] == "net"))' > "$PION_TOOLCHAIN_FILE"
+          export PION_TOOLCHAIN_FILE="pion/app/TOOLCHAIN"
           compiler=$(PION_TOKEN="$pion_token" sh pion/station/scripts/ensure-pionc.sh --print-path)
           export PATH="$(dirname "$compiler"):$PATH"
           at() { echo "$1 at $(( $(date +%s) - JOB_START_EPOCH ))s"; }
@@ -1365,7 +1360,7 @@ jobs:
           export E2E_PION_SHELL_LIB_DIR
           at "core's stdio driver built"
           # (the real client core against this host, from here on beside the checks below: it builds the core itself,
-          # `core-station-harness.ts` `buildCore`, with the host's compiler, its runtime and the core's shell)
+          # `core-station-harness.ts` `buildCore`, with the core's compiler, its runtime and the core's shell)
           load_suite token:core-station
           PIONC="$compiler" PION_RT_DIR="$(dirname "$compiler")/../share/pion/runtime" \
             STILLFAIL_IROH_RELAY_DIR="$iroh_dir" \

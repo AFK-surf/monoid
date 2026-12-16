@@ -8,9 +8,10 @@ PROOFS_DIR="$RULES_DIR/proofs"
 export CI=true LEAN_NUM_THREADS="${LEAN_NUM_THREADS:-4}"
 unset LEAN_PATH LEAN_SRC_PATH LEAN_SYSROOT LAKE_HOME
 unset PIONC PION_QBE PION_RT_DIR PION_RT_LIB PION_TOOLCHAIN_FILE PION_TOOLCHAIN_DIR
-envs=$(sh "$REPO_ROOT/pion/station/scripts/ensure-pionc.sh" --print-env)
+# (the client core's compiler, pion/app/TOOLCHAIN's: the Views package is extracted and linked with what it depends on)
+envs=$(PION_TOOLCHAIN_FILE="$REPO_ROOT/pion/app/TOOLCHAIN" sh "$REPO_ROOT/pion/station/scripts/ensure-pionc.sh" --print-env)
 eval "$envs"
-test "$PION_BUILD_SHA" = "$(cat "$REPO_ROOT/pion/station/TOOLCHAIN")"
+test "$PION_BUILD_SHA" = "$(cat "$REPO_ROOT/pion/app/TOOLCHAIN")"
 echo "Pion $PION_BUILD_SHA"
 
 CACHE=${RULES_LEAN_CACHE:-"$PROOFS_DIR/.deps"}
