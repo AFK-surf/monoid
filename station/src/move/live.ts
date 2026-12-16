@@ -8,6 +8,7 @@ import { Agents } from "../sessions/agents.ts";
 import { chatCards } from "../replica/retire-asks.ts";
 import { gitHere, gitRun } from "../replica/retire.ts";
 import { ANSWER_SOON_MS, MoveAsks, moveTools } from "../tools/move.ts";
+import { moveResults } from "./result.ts";
 import { Moves } from "./station.ts";
 import { moveRoutes } from "./routes.ts";
 import { managesStation } from "../mesh/credential.ts";
@@ -159,7 +160,7 @@ export const MovesLive = Layer.effectDiscard(
       wsOf: (session) => hub.wsOf(session),
       roster,
       cards: chatCards(hub as Json),
-      notify: (session, text) => hub.notify(session, text),
+      notify: moveResults(bus, store, hub, (peer, ws) => roster(ws)?.some((p) => p.id === peer && !p.tasks && cloud.rigOf(peer, ws) === null) ?? false),
       ask: (station, request) => bus.ask(station, request),
       setWait: (w) => void (moves.wait = w),
       refusal: (ws, station) => moves.refusal(ws, station),

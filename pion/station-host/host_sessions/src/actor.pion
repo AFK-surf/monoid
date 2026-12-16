@@ -1346,6 +1346,9 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 let _ = handle_compacted(db,owner,key,turn,now_ms=now_ms)
               }
               Some(StationNotice(key,text)) => remoting.notify(key,text)
+              Some(MoveResult(ws,home,raw)) => {
+                if accept_move_result(db,owner,ws,home,raw,owner.wall_ms(w)) { remoting.notified = true }
+              }
               Some(TellFixed) => if !waits.submit(Job::TellFixed(stop,data,Some(box))) { io_eprintln(w,"feedback: fixed bug reports skipped: wait pool busy") }
               Some(RemoteJobNotice(job_id,text)) => match record_remote_job_notice(db,jobs,job_id,text,clock_now_ms(w)) {
                 Ok(_) => ()
