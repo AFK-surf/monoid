@@ -209,8 +209,9 @@ test("a console input runs the admin tests once in full ts checks, including whe
   try {
     const run = (file: string, full = 1, parts = "ts") =>
       execFileSync("sh", ["-ec", selection, "sh", file, String(full), parts], { cwd: dir, encoding: "utf8" }).trim();
-    const admin = "1 tests: admin after root node --test --test-concurrency=1 test/admin-*.test.ts";
+    const admin = "1 tests: admin after root node --test --test-concurrency=1 test/admin-*.test.ts test/org-console.test.ts";
     for (const file of [
+      "web/org/index.html", "web/src/org/main.tsx", "test/org-console.test.ts",
       "web/admin/index.html", "web/src/admin/views/admin.ts", "web/src/login/signin.ts", "web/src/channel.ts",
       "web/src/ui.tsx", "web/src/styles.css.ts", "web/ui/src/words.ts", "web/ui/package.json", "web/public/_headers",
       "web/vite.config.ts", "web/build-assets.ts", "web/admin-build.ts", "web/tsconfig.json", "pnpm-lock.yaml",

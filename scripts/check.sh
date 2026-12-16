@@ -349,11 +349,11 @@ if part ts; then
 
   # A web-only change need not run every root test. The console's bundle and views use root packages.
   # A deferred root suite has not run them.
-  admin_web='^web/((admin|src|ui)/|public/_headers$|(vite\.config|admin-build|build-assets)\.ts$|tsconfig\.json$)'
-  admin_shared='^client/((base64|calendar|format|json|limits|whitespace)\.ts$|i18n/)|^shared/whitespace\.ts$|^test/admin-.*\.ts$'
+  admin_web='^web/((admin|org|src|ui)/|public/_headers$|(vite\.config|admin-build|build-assets)\.ts$|tsconfig\.json$)'
+  admin_shared='^client/((base64|calendar|format|json|limits|whitespace)\.ts$|i18n/)|^shared/whitespace\.ts$|^test/(admin|org)-.*\.ts$'
   if [ $full = 1 ] && [ $tests_ran = 0 ] && touches_but "$admin_web|$admin_shared|^(package\.json|pnpm-lock\.yaml|tsconfig\.json)$" '\.mdx?$'; then
     prep root deps .
-    step "tests: admin" after root node --test --test-concurrency=1 test/admin-*.test.ts
+    step "tests: admin" after root node --test --test-concurrency=1 test/admin-*.test.ts test/org-console.test.ts
   fi
 
   # The clients' types are made from the shared contract (shared/shapes/schema.ts): checked in, and never other than

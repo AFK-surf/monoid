@@ -7,30 +7,39 @@
 // Tokens and station signatures made on any of them are good on all (compat.ts publicOrigins), as one cloud's.
 import type { Env } from "./env";
 
-/** One of GUESTS: the product's origin, its test channel's, its Google client (else this cloud's). */
-export type Guest = { origin: string; beta?: string; google_client_id?: string; google_client_secret?: string };
+/** One of GUESTS: the product's origin, its organization console, its test channel, its Google client (else this cloud's). */
+export type Guest = { origin: string; org?: string; beta?: string; google_client_id?: string; google_client_secret?: string };
 
 const FORWARDED_ORIGIN = "x-stillfail-forwarded-origin";
 const FORWARDED_FOR = "x-stillfail-forwarded-for";
 const FORWARD_SECRET = "x-stillfail-forward-secret";
+
+export function httpsOrigin(value: unknown): value is string {
+  if (typeof value !== "string" || !value.startsWith("https://")) return false;
+  try {
+    return new URL(value).origin === value;
+  } catch {
+    return false;
+  }
+}
 
 /** GUESTS (a JSON list), those with an https origin. */
 export function guests(env: Pick<Env, "GUESTS">): Guest[] {
   if (!env.GUESTS) return [];
   try {
     const value = JSON.parse(env.GUESTS) as unknown;
-    return (Array.isArray(value) ? value : []).filter((g): g is Guest => typeof g?.origin === "string" && g.origin.startsWith("https://"));
+    return (Array.isArray(value) ? value : []).filter((g): g is Guest => typeof g?.origin === "string" && g.origin.startsWith("https://") && (g.org === undefined || httpsOrigin(g.org)));
   } catch {
     return [];
   }
 }
 
-/** The guest whose origin or test channel's origin `origin` is. */
+/** The guest whose origin, organization console or test channel `origin` is. */
 export function guestOf(env: Pick<Env, "GUESTS">, origin: string): Guest | null {
-  return guests(env).find((g) => g.origin === origin || g.beta === origin) ?? null;
+  return guests(env).find((g) => g.origin === origin || g.beta === origin || g.org === origin) ?? null;
 }
 
-/** Every guest's origins, theirs and their test channels': answered as this cloud's own (compat.ts publicOrigins). */
+/** Every guest's public origins, theirs and their test channels': answered as this cloud's own (compat.ts publicOrigins). */
 export function guestOrigins(env: Pick<Env, "GUESTS">): string[] {
   return guests(env).flatMap((g) => [g.origin, ...(g.beta ? [g.beta] : [])]);
 }
@@ -47,6 +56,7 @@ export function asOrigin(env: Env, origin: string): Env {
   const aliases = [env.PUBLIC_ORIGIN, ...(env.PUBLIC_ORIGIN_ALIASES ?? "").split(",")].map((o) => o.trim()).filter((o) => o && o !== guest.origin);
   const served: Partial<Env> = {
     PUBLIC_ORIGIN: guest.origin,
+    ORG_ORIGIN: guest.org ?? "",
     PUBLIC_ORIGIN_ALIASES: aliases.join(","),
     BETA_ORIGIN: guest.beta ?? "",
     RELAY_URL: env.RELAY_URL || env.PUBLIC_ORIGIN,

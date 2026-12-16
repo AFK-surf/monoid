@@ -45,7 +45,7 @@ export interface Env {
   PUBLIC_ORIGIN: string;
   /** Older origins of the same (comma-separated): answered like PUBLIC_ORIGIN, never linked to (compat.ts). */
   PUBLIC_ORIGIN_ALIASES?: string;
-  /** The other product's origins this cloud answers as that product (guests.ts): a JSON list of {origin, beta?,
+  /** The other product's origins this cloud answers as that product (guests.ts): a JSON list of {origin, org?, beta?,
    * google_client_id?, google_client_secret?}. */
   GUESTS?: string;
   /** Set on a cloud that moved into another: where its API's requests go (guests.ts `forward`), its releases still its own. */
@@ -58,6 +58,8 @@ export interface Env {
   MOVING?: string;
   /** The admin's console's host (its /v1/ calls come here: see index.ts). */
   ADMIN_ORIGIN: string;
+  /** The optional organization console. It has its own sign-in and no operator routes. */
+  ORG_ORIGIN?: string;
   /** Older origins of the console (comma-separated), answered like ADMIN_ORIGIN. */
   ADMIN_ORIGIN_ALIASES?: string;
   /**

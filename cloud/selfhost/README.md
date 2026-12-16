@@ -55,6 +55,7 @@ relay.cloud.example.com {
 | Variable | |
 | --- | --- |
 | `PUBLIC_ORIGIN` | The cloud: the web app and the API (`https://cloud.example.com`). Stations enroll with it; the web app needs nothing else, as it talks to the origin it is served from. |
+| `ORG_ORIGIN` | Optional HTTPS origin for the organization console, e.g. `https://org.example.com`. Use a separate host without a trailing slash. It serves the console and routes `/v1/*` to the API. Leave unset to keep this host disabled. |
 | `ADMIN_ORIGIN`, `PREVIEW_ORIGIN` | The console's host and the preview host (stations' web services): each a name of its own. |
 | `RELAY_URL` | iroh-relay. More relays are the cloud's list, kept by its operator as it runs (on the console, or `POST /v1/admin/relays/put` and `/token` with `ADMIN_TOKEN`; a relay puts itself on it with a token: `cloud/relay-enroll.sh`), not a variable. |
 | `PUBLIC_ORIGIN_ALIASES` | Other names of the cloud, answered the same (comma-separated). |

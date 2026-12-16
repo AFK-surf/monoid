@@ -119,13 +119,13 @@ test("the station host's Windows tests alone run them on Windows, releasing no s
 });
 
 test("the web beta includes changes to the static build, the packer and its file list", () => {
-  assert.equal(plan("cloud/build-static.ts").parts, "web-beta admin preview");
+  assert.equal(plan("cloud/build-static.ts").parts, "web-beta admin org preview");
   assert.equal(plan("cloud/pack-web.ts").parts, "web-beta");
   // (the console's Worker imports the web's: web-assets, compat and guests deploy both)
-  assert.equal(plan("cloud/src/web-assets.ts").parts, "web-beta admin");
-  assert.equal(plan("cloud/src/guests.ts").parts, "web-beta admin");
+  assert.equal(plan("cloud/src/web-assets.ts").parts, "web-beta admin org");
+  assert.equal(plan("cloud/src/guests.ts").parts, "web-beta admin org");
   // (the console's Worker: its own, which the API's deploy does not carry)
-  assert.equal(plan("cloud/src/admin-web.ts").parts, "admin");
+  assert.equal(plan("cloud/src/admin-web.ts").parts, "admin org");
   assert.equal(plan("cloud/src/admin-web.ts").api, "false");
 });
 
@@ -199,6 +199,8 @@ test("the shared modules only the deleted TypeScript core bundled deploy no web,
 });
 
 test("the console and the web app deploy only for what each is built from", () => {
+  assert.deepEqual(parts(plan("web/src/org/main.tsx")), ["org"]);
+  assert.ok(parts(plan("web/src/admin/console.css.ts")).includes("org"));
   const console_ = plan("web/src/admin/console.tsx");
   assert.deepEqual(parts(console_), ["admin"]);
   for (const f of ["web/src/mbui/boot.ts", "web/src/core/pion-worker.ts", "client/shell/src/lib.rs", "web/public/mbui/app.js", "web/mbui.html", "client/iroh-wasm/src/lib.rs"]) {

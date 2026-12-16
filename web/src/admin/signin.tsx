@@ -10,12 +10,12 @@ import { name, Page, start } from "../login/Login.tsx";
 import { password, returnTo, SignInError } from "../login/signin.ts";
 import * as own from "./signin.css.ts";
 
-export function AdminSignIn() {
+export function AdminSignIn({ title, lead }: { title?: string; lead?: string } = {}) {
   const to = returnTo(location.search);
   const [error, setError] = useState<string | null>(null);
   const [withPassword, setWithPassword] = useState(false);
   return (
-    <Page title={t("web-login.adminTitle", { name: NAME })} lead={error ?? t("web-login.adminLead", { name: NAME })}>
+    <Page title={title ?? t("web-login.adminTitle", { name: NAME })} lead={error ?? lead ?? t("web-login.adminLead", { name: NAME })}>
       <div className={own.ways}>
         <Button variant={withPassword ? "secondary" : "primary"} onClick={() => { setError(null); start(to).catch((e: unknown) => setError(t("web-login.unreachable", { name: NAME, error: String(e) }))); }}>{t("web-login.start")}</Button>
         <span className={own.or}>{t("web-login.or")}</span>

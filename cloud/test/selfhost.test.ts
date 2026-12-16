@@ -41,6 +41,11 @@ test("the routes are the wrangler files' on the cloud's own hosts: the API's pat
   assert.equal(to("https://cloud.example/w/1/s/2"), "web");
   assert.equal(to("https://admin.cloud.example/v1/admin/users"), "api");
   assert.equal(to("https://admin.cloud.example/users"), "admin");
+  const org = { ...env, ORG_ORIGIN: "https://org.cloud.example" };
+  assert.equal(to(org.ORG_ORIGIN), null);
+  assert.equal(routeOf(org, new URL("/v1/orgs", org.ORG_ORIGIN)), "api");
+  assert.equal(routeOf(org, new URL("/v1/events", org.ORG_ORIGIN)), "api");
+  assert.equal(routeOf(org, new URL("/org_x/stations", org.ORG_ORIGIN)), "org");
   assert.equal(to("https://preview.cloud.example/_stillfail/frame"), "preview");
   assert.equal(to("https://preview.cloud.example/v1/me"), "preview", "the preview host has no API");
   assert.equal(to("https://elsewhere.example/v1/me"), null);
@@ -244,6 +249,19 @@ test("a workspace open to sign-in gives each the role the OpenID provider gives 
     assert.equal(await role(await signIn("dan", "admin")), "admin");
     assert.equal(await role(await signIn("owner", "admin")), "owner", "its last owner");
     assert.equal(await role(owner), "owner");
+  } finally {
+    await h.close();
+  }
+});
+
+test("the organization origin serves account org calls but no operator or personal workspace routes", async () => {
+  const h = await harness();
+  try {
+    const account = await h.login("alice");
+    const get = (path: string) => h.fetchWorker("api", "https://org.relay.example" + path, { headers: { authorization: `Bearer ${account.access_token}` } });
+    assert.deepEqual(await (await get("/v1/orgs")).json(), { orgs: [] });
+    assert.equal((await get("/v1/admin/me")).status, 404);
+    assert.equal((await get("/v1/workspaces")).status, 404);
   } finally {
     await h.close();
   }

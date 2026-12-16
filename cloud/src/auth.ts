@@ -1,6 +1,6 @@
 import { createRemoteJWKSet, EncryptJWT, jwtDecrypt, jwtVerify, SignJWT } from "jose";
 import { appleConfigured } from "./apple";
-import { adminOrigins, betaOrigin, extraOauthOrigins, publicOrigins } from "./compat";
+import { adminOrigins, betaOrigin, orgOrigin, extraOauthOrigins, publicOrigins } from "./compat";
 import type { Env } from "./env";
 import type { Role } from "./types";
 
@@ -105,15 +105,16 @@ const ANDROID_REDIRECT = /^(fail\.still\.android|build\.monoid\.android)(\.beta|
 
 /**
  * Where a login may return: the web app's own callback on one of its origins
- * (the test channel's included), the admin console's on one of its, an
+ * (the test channel's included), the operator and organization consoles on their own origins, an
  * explicitly configured extra HTTPS OAuth origin (`OAUTH_EXTRA_ORIGINS` at
  * `/oauth/callback`), the native app's callback, or a loopback listener of a
  * command-line client.
  */
 export function validRedirect(env: Env, value: string): boolean {
   const beta = betaOrigin(env);
+  const org = orgOrigin(env);
   if (
-    [...publicOrigins(env), ...adminOrigins(env), ...(beta ? [beta] : [])].some((origin) => value === `${origin}/auth/callback`) ||
+    [...publicOrigins(env), ...adminOrigins(env), ...(org ? [org] : []), ...(beta ? [beta] : [])].some((origin) => value === `${origin}/auth/callback`) ||
     extraOauthOrigins(env).some((origin) => value === `${origin}/oauth/callback`) ||
     APP_REDIRECTS.includes(value) ||
     ANDROID_REDIRECT.test(value)

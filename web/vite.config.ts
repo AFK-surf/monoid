@@ -20,19 +20,19 @@ function buildNumber(): string | null {
   }
 }
 
-// Two builds of one client. Default (or --mode cloud): still.fail cloud's web app at /, into dist/cloud-web, the static
+// Three builds of one client. Default (or --mode cloud): still.fail cloud's web app at /, into dist/cloud-web, the static
 // Worker stillfail-web's assets (the desktop app carries it too); `pnpm dev:web` serves it. --mode cloud-admin: the admin's
 // console (admin/index.html), at / on its own host, into dist/cloud-admin (stillfail-admin's). A station serves no page.
 // The pages are Preact's (its compat layer stands in for React where a library asks for it: Radix).
 
 export default defineConfig(({ command, mode }) => {
-  const consoleBuild = mode === "cloud-admin";
+  const consoleBuild = mode === "cloud-admin" || mode === "cloud-org";
   const builtAt = Date.now();
   const app = command === "build" && !consoleBuild ? appPackage(here("public/mbui")) : undefined;
   const build = buildNumber();
   const revision = build ? execFileSync("git", ["rev-parse", "HEAD"], { cwd: here("."), encoding: "utf8" }).trim() : null;
   return {
-    root: here(consoleBuild ? "admin" : "."),
+    root: here(consoleBuild ? mode.slice(6) : "."),
     publicDir: here("public"),
     base: "/",
     plugins: [
@@ -94,7 +94,7 @@ export default defineConfig(({ command, mode }) => {
       ],
     },
     build: {
-      outDir: here(consoleBuild ? "../dist/cloud-admin" : "../dist/cloud-web"),
+      outDir: here(consoleBuild ? `../dist/${mode}` : "../dist/cloud-web"),
       emptyOutDir: true,
       target: "es2022",
       rollupOptions: {

@@ -61,6 +61,7 @@ deploy.wrangler = lambda *args, **kwargs: None
 os.environ["STILLFAIL_BETA"] = "on"
 for parts, built, sites in (
     (["admin"], [["pnpm", "exec", "vp", "build", "--config", "web/vite.config.ts", "--mode", "cloud-admin"]], ("cloud-admin",)),
+    (["org"], [["pnpm", "run", "build:org"]], ("cloud-org",)),
     (["preview"], [["node", "cloud/build-static.ts", "--preview"]], ("cloud-preview",)),
     (["site-beta"], [["node", "website/build.mjs", "--site", deploy.beta_zone(), "--out", "dist/site-beta"]], None),
 ):

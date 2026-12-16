@@ -31,7 +31,7 @@ import { appleConfigured } from "./apple";
 import { authConfigured, bearerToken, clock, denied, digest, nowSeconds, readJson, readText, reply, validId, validSecret, verifyToken } from "./auth";
 import { devicePage, googleStart, consumeLoginRate, signedInPage } from "./login";
 import { passwordSignIn } from "./password";
-import { adminOrigins, betaOrigin, header, publicOrigins } from "./compat";
+import { adminOrigins, betaOrigin, orgOrigin, header, publicOrigins } from "./compat";
 import { asOrigin, forward, guestOrigins, served } from "./guests";
 import { reachedAt } from "./changelog";
 import { isMoveCall, moveApi, moving } from "./move";
@@ -350,9 +350,11 @@ async function handle(request: Request, env: Env, ctx: ExecutionContext): Promis
       });
     }
   }
+  const onOrg = url.origin === orgOrigin(env);
+  if (onOrg && !CONSOLE_CALLS.has(path) && path !== "/v1/auth/google/start" && path !== "/v1/auth/apple/start" && path !== "/v1/orgs" && !path.startsWith("/v1/orgs/")) return notFound();
   const onConsole = adminOrigins(env).includes(url.origin);
   if (path.startsWith("/v1/")) {
-    if (!onPublic && !onConsole && !onBeta) return reply({ error: "invalid_origin" }, 421);
+    if (!onPublic && !onConsole && !onOrg && !onBeta) return reply({ error: "invalid_origin" }, 421);
     // Moving into another cloud (move.ts): only the move's own calls and the icons it copies, the rest asked to wait.
     if (isMoveCall(path)) return moveApi(request, env, path);
     if (env.MOVING && !path.startsWith("/v1/icons/")) return moving();
