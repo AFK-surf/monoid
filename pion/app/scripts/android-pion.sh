@@ -17,8 +17,8 @@
 # through its import), these Java sources and resources (invar's first, then the MoonBit app's and this app's over them), the app's
 # manifest with its components named whole (still.fail's dev.mbui.*, the host's dev.invar.*; each of the host's
 # activities under its old name too, dev.mbui.<name>, an <activity-alias> carrying its intent filters, so the launcher's
-# icon, links and shares an installed app had keep reaching it) and its dev.mbui.* meta-data said again as invar's
-# MainActivity reads them (dev.invar.*), and R8 rules keeping dev.invar.** beside dev.mbui.**. Repacked by the app's Delta (dev.mbui.Delta)
+# icon, links and shares an installed app had keep reaching it) and its meta-data under the names invar's MainActivity
+# reads (dev.invar.*), and R8 rules keeping dev.invar.** beside dev.mbui.**. Repacked by the app's Delta (dev.mbui.Delta)
 # (scripts/apk), the deflater installed apps apply deltas with and invar's the same, so a release's deltas to it apply.
 #
 #   STILLFAIL_CORE  pion alone (the default; anything else refused)
@@ -191,7 +191,7 @@ fi
 { cat android/app/proguard-rules.pro; grep 'dev\.mbui\.\*\*' android/app/proguard-rules.pro | sed 's/dev\.mbui\.\*\*/dev.invar.**/g'; } \
   > "$OUT/proguard-rules.pro"
 ! grep -n 'com\.facebook\.' "$OUT/proguard-rules.pro" || { echo "android-pion.sh: the R8 rules keep Hermes's Java" >&2; exit 1; }
-grep -q 'dev\.invar\.\*\*' "$OUT/proguard-rules.pro" || { echo "android-pion.sh: the R8 rules keep nothing of dev.mbui.**" >&2; exit 1; }
+grep -q 'dev\.invar\.\*\*' "$OUT/proguard-rules.pro" || { echo "android-pion.sh: the R8 rules keep nothing of dev.invar.**" >&2; exit 1; }
 node - "$A/android" "$OUT" "$INVAR/android/app/src/main/java/dev/invar" "$STILLFAIL_CORE" << 'NODE'
 const fs = require("fs"), path = require("path");
 const [android, out, invarJava, stillfailCore] = process.argv.slice(2);
