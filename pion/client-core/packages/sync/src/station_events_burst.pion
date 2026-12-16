@@ -361,10 +361,28 @@ fn StationEvents::note_untracked_chat_write(self : StationEvents, writes : Int64
   self.rows_told_untracked = 2
 }
 
+/// A complete span with read cursors. No threads means both unread updates changed zero rows.
+struct UnreadTold {
+  rows : Array[RowTold]
+  archived : ArchivedTold
+  threads : Option[Map[Int, Bool]]
+}
+
 /// A thread's rows' unread cleared in the burst (`store::clear_thread_chat_unread_split`), its rows not told: every
 /// statement counted, so the span stays known; one that took an older record's own `unread` out changed its record.
-fn StationEvents::note_unread_cleared(self : StationEvents, c : store::ChatUnreadCleared) -> Unit {
+fn StationEvents::note_unread_cleared(self : StationEvents, c : store::ChatUnreadCleared, thread : Int) -> Unit {
   self.rows_told_chat_writes += c.writes
+  // Keep the existing untracked notification for other readers, even for a zero-row clear.
+  if c.changed > 0 && c.legacy == 0 && self.rows_told_untracked < 2 {
+    match self.rows_told_unread {
+      Some(threads) => threads.set(thread, true)
+      None => {
+        let threads : Map[Int, Bool] = Map::new()
+        threads.set(thread, true)
+        self.rows_told_unread = Some(threads)
+      }
+    }
+  }
   self.rows_told_untracked = if c.legacy > 0 { 2 } else if self.rows_told_untracked == 0 { 1 } else { self.rows_told_untracked }
 }
 
@@ -390,13 +408,14 @@ fn StationEvents::tell_row(self : StationEvents, id : String, before : Option[ba
 fn StationEvents::clear_row_callbacks(self : StationEvents) -> Unit {
   self.woke.archive_outbox = None
   self.on_rows_changed = fn(_st : String, _rows : Array[RowTold], _first : Bool) -> Unit { }
-  self.on_rows_untracked = fn(_st : String, _span : Option[(Int64, Int64)], _named : Option[Array[RowTold]], _observed : Option[(Int64, Int64)]) -> Unit { }
+  self.on_rows_untracked = fn(_st : String, _span : Option[(Int64, Int64)], _unread : Option[UnreadTold], _observed : Option[(Int64, Int64)]) -> Unit { }
   self.on_rows_archived = fn(_st : String, _proj : Bool, _tags : Bool) -> Unit { }
   self.on_opened_rows_committed = fn(_st : String, _rows : Array[RowTold], _before : Int64, _after : Int64, _archived : ArchivedTold, _span : (Int64, Int64)) -> Unit { }
   self.count_read = None
   self.rows_told_counts = None
   self.chat_gen_of = None
   self.rows_told_untracked = 0
+  self.rows_told_unread = None
   self.rows_told_archived.clear()
   self.rows_told_archived_projects = false
   self.rows_told_archived_tags = false
@@ -411,6 +430,7 @@ fn StationEvents::rows_told_clear(self : StationEvents) -> Unit {
   self.rows_told.clear()
   self.rows_told_at.clear()
   self.rows_told_untracked = 0
+  self.rows_told_unread = None
   self.rows_told_archived.clear()
   self.rows_told_archived_projects = false
   self.rows_told_archived_tags = false
@@ -473,6 +493,7 @@ fn StationEvents::tell_rows_gone(self : StationEvents, b : sql::Burst, cond : St
 fn StationEvents::take_rows_told(self : StationEvents, first : Bool) -> Unit {
   let db_before = self.rows_told_db_gen
   let gen_before = self.rows_told_chat_gen
+  let threads = self.rows_told_unread
   let untracked_level = self.rows_told_untracked
   let untracked = untracked_level > 0
   let archived = self.rows_told_archived.taken()
@@ -494,9 +515,9 @@ fn StationEvents::take_rows_told(self : StationEvents, first : Bool) -> Unit {
   let known = gen_before >= 0L && observed_writes == tracked_writes && db_after - db_before == tracked_writes
   let bad_writes = untracked || (gen_before >= 0L && !known)
   if bad_writes {
-    let named = if known && untracked_level == 1 && !archived_touched { Some(rows) } else { None }
+    let unread = if known && untracked_level == 1 { Some(UnreadTold::{ rows, archived, threads }) } else { None }
     let observed = if known && observed_writes > 0L { Some((gen_before, gen_after)) } else { None }
-    (self.on_rows_untracked)(self.station, if known { Some(span) } else { None }, named, observed)
+    (self.on_rows_untracked)(self.station, if known { Some(span) } else { None }, unread, observed)
   } else if known && observed_writes > 0L {
     (self.on_opened_rows_committed)(self.station, rows, gen_before, gen_after, archived, span)
   }
@@ -1308,7 +1329,7 @@ fn StationEvents::set_read_in_burst(
   match set_read_counted(b, station, thread, n, record_absent, prior~) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok((pos, c)) => {
-      self.note_unread_cleared(c)
+      self.note_unread_cleared(c, thread)
       sql::SqlResult::Ok(pos)
     }
   }
