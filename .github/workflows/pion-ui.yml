@@ -627,7 +627,7 @@ jobs:
           PID_UI=$!
           "$PIONC" test --release --json pion/app \
             -p core -p sfscreens -p sfapp_assets_native -p sfcore -p sfbase \
-            -p app_state -p settings -p sfgraphic -p sffixture -p sfreplay \
+            -p app_state -p settings -p sfgraphic -p sfnoel -p sffixture -p sfreplay \
             -p sfdesk -p sf_smoke > "$RUNNER_TEMP/test_app.json" 2>&1 &
           PID_APP=$!
           RC_WASM_UI=0; RC_WASM_CORE=0; RC_UI=0; RC_APP=0
@@ -636,7 +636,7 @@ jobs:
           wait "$PID_UI" || RC_UI=$?
           wait "$PID_APP" || RC_APP=$?
           T2="$(date +%s)"
-          echo "Phase test_ui+sf_motion | 12_core_app | wasm32 ui | wasm32 core: $((T2 - T1))s (step total: $((T2 - T0))s)"
+          echo "Phase test_ui+sf_motion | 13_core_app | wasm32 ui | wasm32 core: $((T2 - T1))s (step total: $((T2 - T0))s)"
           for f in test_ui.json sf_motion.log test_app.json wasm_ui.log wasm_core.log; do
             echo "== $f"
             cat "$RUNNER_TEMP/$f" 2>/dev/null || echo "(none)"

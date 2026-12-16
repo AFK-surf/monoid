@@ -398,6 +398,7 @@ _UI_CHECK_APP_TEST_PACKAGES = frozenset({
     "app_state",
     "settings",
     "sfgraphic",
+    "sfnoel",
     "sffixture",
     "sfreplay",
     "sfdesk",
