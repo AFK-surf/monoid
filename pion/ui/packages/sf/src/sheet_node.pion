@@ -2196,11 +2196,15 @@ fn corner_pill_key_node(parent : view::View, icon : String, label : () -> String
   }
   if comma_look_set.untracked() {
     parent.box(made_for=loc, fn(pill) {
-      pill.width(.Is(Some(side))).height(.Is(Some(side)))
-      .ground(.By(fn() { theme().p.raised }))
-      .edge(.By(fn() { (comma_control_edge_w, theme().p.line) }))
-      .shadow(.By(comma_shadow_xs)).shadow_outside(.Is(true)) |> ignore
-      pill.radius(.Is(corner)) |> ignore
+      pill.width(.Is(Some(side))).height(.Is(Some(side))) |> ignore
+      comma_ui::toolbar_surface_decorate(
+        pill,
+        radius=corner,
+        ground=fn() { theme().p.raised },
+        edge_w=comma_control_edge_w,
+        edge_color=fn() { theme().p.line },
+        level=.Xs,
+      ) |> ignore
       corner_card_node(pill, fn() { corner }, inset=fn() { 0.0 })
       body(pill)
     })

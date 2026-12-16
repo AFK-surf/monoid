@@ -621,8 +621,8 @@ pub fn key_caps(keys : String) -> Array[String] {
 pub fn tip_ground() -> Int64 {
   let t = theme()
   if comma_look() {
-    // (Comma's tooltip: its own dark ground in both themes)
-    0x26282BFFL
+    // Keep the same charcoal in both themes. colors() retints the tooltip ground.
+    if t.dark { comma_tokens::dark.tooltip_bg } else { comma_tokens::light.tooltip_bg }
   } else if t.dark {
     mix(t.p.text, tip_lift, t.p.raised)
   } else {

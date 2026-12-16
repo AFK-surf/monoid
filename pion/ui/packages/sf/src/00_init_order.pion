@@ -28,14 +28,14 @@ pub let comma_card_corner : Double = comma_tokens::radius_2xl
 pub let comma_composer_corner : Double = comma_tokens::radius_3xl
 
 /// The Comma look's corner of a key of an icon alone (Button's iconOnly, a bar's keys: radius-sm, 6 pt).
-pub let comma_icon_key_corner : Double = 6.0
+pub let comma_icon_key_corner : Double = comma_tokens::radius_sm
 
 /// The Comma look's corner of a panel's tab (RightSidebar's tabs: radius-xs, 4 pt; its × a key's radius-sm).
-pub let comma_tab_corner : Double = 4.0
+pub let comma_tab_corner : Double = comma_tokens::radius_xs
 
 /// The Comma look's room between two keys side by side (a bar's keys, a group's: WindowBar's and RightSidebar's
 /// actions, gap-xs, 4 pt), so the grounds of two lit at once never meet.
-pub let comma_keys_gap : Double = 4.0
+pub let comma_keys_gap : Double = comma_tokens::space_xs
 
 /// The Comma look's corner of a group of controls round them (a segmented control's track: radius-lg, 10 pt), what it
 /// holds concentric with it.
@@ -6364,9 +6364,87 @@ let dark_palette : Palette = Palette::{ ..web_dark, bg: 0x16181DFFL, list: 0x1A1
 
 /// Comma's colours as this palette's roles (Comma's theme.css at its default sample: `bg-window` under the page,
 /// `bg-primary` for what stands on it, `text-*`, `border-*`, `bg-brand-solid` its accent), for the Comma look.
-let comma_light_palette : Palette = Palette::{ ..web_light, bg: 0xFFFFFFFFL, canvas: 0xFFFFFFFFL, raised: 0xFFFFFFFFL, sidebar: 0xF5F5F6FFL, list: 0xF5F5F6FFL, text: 0x1A1B1DFFL, muted: 0x494C50FFL, subtle: 0x5B5E62FFL, line: 0xDFE0E2FFL, line_strong: 0xB6B8BBFFL, hover: 0x1A1B1D0FL, selected: 0xE8E9EBFFL, paper: 0xFAFAFAFFL, accent: 0x205BFFFFL, accent_text: 0x092FC0FFL, accent_bg: alpha(0x092FC0FFL, tone_light), green: 0x079455FFL, green_ink: 0x067647FFL, warn_ink: 0xB54708FFL, red: 0xCE2518FFL, red_bg: alpha(0xD92D20FFL, tone_light), green_bg: alpha(0x067647FFL, tone_light), blue_bg: alpha(0x092FC0FFL, tone_light), amber_bg: alpha(0xB54708FFL, tone_light), neutral_bg: 0x1A1B1D13L, secondary_bg: 0x1A1B1D17L, overlay: 0x11121466L, shadow: 0x1018281AL, primary: 0x205BFFFFL, primary_hover: 0x1040F2FFL, on_primary: 0xFFFFFFFFL, card: 0xF5F5F6FFL, card2: 0xF1F1F2FFL, chip: 0xE8E9EBFFL, blue: 0x3B7CFFFFL, code_ink: 0x1A1B1DFFL, code_ground: 0xF5F5F6FFL }
+let comma_light_palette : Palette = Palette::{
+  ..web_light,
+  bg: comma_tokens::light.bg_primary,
+  canvas: comma_tokens::light.bg_popup_primary,
+  raised: comma_tokens::light.bg_popup_secondary,
+  sidebar: comma_tokens::light.bg_window,
+  list: comma_tokens::light.bg_tertiary,
+  text: comma_tokens::light.text_primary,
+  muted: comma_tokens::light.text_secondary,
+  subtle: comma_tokens::light.text_tertiary,
+  line: comma_tokens::light.border_primary,
+  line_strong: comma_tokens::light.border_menu_primary,
+  hover: 0x1A1B1D0FL,
+  selected: 0xE8E9EBFFL,
+  paper: comma_tokens::light.bg_secondary,
+  accent: comma_tokens::light.bg_brand_solid,
+  accent_text: comma_tokens::light.text_brand_tertiary,
+  accent_bg: alpha(0x092FC0FFL, tone_light),
+  green: comma_tokens::light.text_success_primary,
+  green_ink: comma_tokens::light.utility_success_700,
+  warn_ink: comma_tokens::light.utility_warning_700,
+  red: 0xCE2518FFL,
+  red_bg: alpha(0xD92D20FFL, tone_light),
+  green_bg: alpha(0x067647FFL, tone_light),
+  blue_bg: alpha(0x092FC0FFL, tone_light),
+  amber_bg: alpha(0xB54708FFL, tone_light),
+  neutral_bg: 0x1A1B1D13L,
+  secondary_bg: 0x1A1B1D17L,
+  overlay: 0x11121466L,
+  shadow: 0x1018281AL,
+  primary: comma_tokens::light.button_primary_bg,
+  primary_hover: comma_tokens::light.button_primary_bg_hover,
+  on_primary: comma_tokens::light.button_primary_fg,
+  card: comma_tokens::light.bg_tertiary,
+  card2: comma_tokens::light.bg_quaternary,
+  chip: 0xE8E9EBFFL,
+  blue: comma_tokens::light.markdown_text_link,
+  code_ink: comma_tokens::light.text_primary,
+  code_ground: comma_tokens::light.bg_tertiary,
+}
 
-let comma_dark_palette : Palette = Palette::{ ..web_dark, bg: 0x0E0F11FFL, canvas: 0x18191BFFL, raised: 0x26282BFFL, sidebar: 0x18191BFFL, list: 0x18191BFFL, text: 0xF6F6F7FFL, muted: 0xD0D1D3FFL, subtle: 0xA3A5A9FFL, line: 0x333538FFL, line_strong: 0x53565AFFL, hover: 0xFFFFFF14L, selected: 0x26282BFFL, paper: 0x18191BFFL, accent: 0x3B7CFFFFL, accent_text: 0x8CBFFFFFL, accent_bg: alpha(0x8CBFFFFFL, tone_dark), green: 0x47CD89FFL, green_ink: 0x47CD89FFL, warn_ink: 0xFDB022FFL, red: 0xF97066FFL, red_bg: alpha(0xF97066FFL, tone_dark), green_bg: alpha(0x47CD89FFL, tone_dark), blue_bg: alpha(0x8CBFFFFFL, tone_dark), amber_bg: alpha(0xFDB022FFL, tone_dark), neutral_bg: 0xF6F6F718L, secondary_bg: 0xF6F6F71EL, overlay: 0x00000099L, shadow: 0x0000007AL, primary: 0x205BFFFFL, primary_hover: 0x1040F2FFL, on_primary: 0xFFFFFFFFL, card: 0x18191BFFL, card2: 0x26282BFFL, chip: 0x333538FFL, blue: 0x619EFFFFL, code_ink: 0xF6F6F7FFL, code_ground: 0x18191BFFL }
+let comma_dark_palette : Palette = Palette::{
+  ..web_dark,
+  bg: comma_tokens::dark.bg_primary,
+  canvas: comma_tokens::dark.bg_popup_primary,
+  raised: comma_tokens::dark.bg_popup_secondary,
+  sidebar: comma_tokens::dark.bg_secondary,
+  list: comma_tokens::dark.bg_secondary,
+  text: comma_tokens::dark.text_primary,
+  muted: comma_tokens::dark.text_secondary,
+  subtle: comma_tokens::dark.text_tertiary,
+  line: comma_tokens::dark.border_primary,
+  line_strong: comma_tokens::dark.border_menu_primary,
+  hover: 0xFFFFFF14L,
+  selected: 0x26282BFFL,
+  paper: comma_tokens::dark.bg_secondary,
+  accent: comma_tokens::dark.bg_brand_solid,
+  accent_text: 0x8CBFFFFFL,
+  accent_bg: alpha(0x8CBFFFFFL, tone_dark),
+  green: comma_tokens::dark.text_success_primary,
+  green_ink: comma_tokens::dark.text_success_primary,
+  warn_ink: comma_tokens::dark.text_warning_primary,
+  red: comma_tokens::dark.text_error_primary,
+  red_bg: alpha(0xF97066FFL, tone_dark),
+  green_bg: alpha(0x47CD89FFL, tone_dark),
+  blue_bg: alpha(0x8CBFFFFFL, tone_dark),
+  amber_bg: alpha(0xFDB022FFL, tone_dark),
+  neutral_bg: 0xF6F6F718L,
+  secondary_bg: 0xF6F6F71EL,
+  overlay: 0x00000099L,
+  shadow: 0x0000007AL,
+  primary: comma_tokens::dark.button_primary_bg,
+  primary_hover: comma_tokens::dark.button_primary_bg_hover,
+  on_primary: comma_tokens::dark.button_primary_fg,
+  card: comma_tokens::dark.bg_secondary,
+  card2: comma_tokens::dark.bg_tertiary,
+  chip: 0x333538FFL,
+  blue: comma_tokens::dark.markdown_text_link,
+  code_ink: comma_tokens::dark.text_primary,
+  code_ground: comma_tokens::dark.bg_secondary,
+}
 
 // origin: tokens.mbt:1008:1:33:33
 let narrow_control_h : Double = 44.0
