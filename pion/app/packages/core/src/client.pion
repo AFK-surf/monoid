@@ -1044,8 +1044,6 @@ fn Client::invalidate_scope_inner(self : Client, scope_ : AuthScope, mask : Bool
       s.held = Option::None
       later_clear_opt(s.later)
       s.later = Option::None
-      later_clear_opt(s.drag_later)
-      s.drag_later = Option::None
       self.drop_sub(s.id)
       self.keep_settled(s.id)
     } else {
@@ -1059,8 +1057,7 @@ fn Client::invalidate_scope_inner(self : Client, scope_ : AuthScope, mask : Bool
       s.error = Option::None
       later_clear_opt(s.later)
       s.later = Option::None
-      later_clear_opt(s.drag_later)
-      s.drag_later = Option::None
+      self.discard_drag_later(s)
       s.told = Option::None
       s.from = Option::None
       s.waiting = false
@@ -1351,6 +1348,7 @@ fn Client::add_sub(self : Client, s : Sub) -> Unit {
 fn Client::drop_sub(self : Client, id : Int) -> Unit {
   match collections::ordered_map_get_mapkey(self.subs, id) {
     Some(s) => {
+      self.discard_drag_later(s)
       self.subs.remove(id)
       match echo_sub_key(s.topic) {
         Some(k) => bucket_remove_sub(self.echo_subs, k, s)
@@ -1729,8 +1727,7 @@ pub fn Client::refresh_topic(self : Client, topic : String, params? : collection
     Some(s) => {
       let old_id = s.id
       // (what waited for it while a finger dragged is the old ask's: the fresh value comes in its place)
-      later_clear_opt(s.drag_later)
-      s.drag_later = Option::None
+      self.discard_drag_later(s)
       self.end_sub_wait(old_id)
       s.clear_retirement_watch()
       self.drop_sub(old_id)
@@ -1794,8 +1791,6 @@ fn Client::end_subscription(self : Client, s : Sub) -> Unit {
     // older paged subscription held alive only by this one's `from`)
     if s.after_keep is Some(_) {
       s.after_keep = Option::None
-      later_clear_opt(s.drag_later)
-      s.drag_later = Option::None
       self.drop_sub(s.id)
       self.came_from(s)
       return
@@ -1821,8 +1816,6 @@ fn Client::end_subscription(self : Client, s : Sub) -> Unit {
       (self.send)(codec::Json::Object(m).stringify())
       return
     }
-    later_clear_opt(s.drag_later)
-    s.drag_later = Option::None
     self.drop_sub(s.id)
     (self.send)(codec::Json::Object(m).stringify())
   }
@@ -3081,8 +3074,7 @@ fn Client::finish_first_handshake(self : Client) -> Unit {
         s.told = Option::None
         later_clear_opt(s.later)
         s.later = Option::None
-        later_clear_opt(s.drag_later)
-        s.drag_later = Option::None
+        self.discard_drag_later(s)
         s.version = 0
         s.changed()
         self.ask(s)

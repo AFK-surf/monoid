@@ -1,3 +1,4 @@
+import "codec"
 import "collections"
 import "signals"
 
@@ -8,8 +9,8 @@ import "signals"
 // (`drag_flush_tick`), or once it has waited `drag_defer_cap_ms`. So a frame of the drag never parses, applies or lays
 // out a list's update, and what it shows is never part of one: the update shows whole, at once (pion/app/AGENTS.md's
 // frame work budget rule). Each message for a subscription that waits and is not one that may wait (its error, `same`,
-// `waiting`, a value with bytes beside it, one that reads another's value) takes what waited for that one first (all
-// that waits, where it may read another's), so each subscription takes its messages in the order the core said them.
+// `waiting`, a value with bytes beside it, one that reads another's value) first takes what waited for
+// that subscription and the base of its delta. Each subscription keeps the order the core sent.
 // What waits is let go of, never taken, where its subscription's authorization, connection or core changes
 // (Client::invalidate_scope_inner, restarted, refresh_topic, stop): it was the old one's. The app back in front waits
 // the same way for a moment (defer_wire_for), so its first frames and entry motion lay out no backlog of whole values,
@@ -115,6 +116,22 @@ fn Client::take_sub_drag_deferred(self : Client, id : Int) -> Array[LaterItem] {
 }
 
 ///|
+/// A new queue gets its own time limit. A timer already set can check it as usual.
+fn Client::reset_drag_age_if_empty(self : Client) -> Unit {
+  if physical_equal(self, client) && drag_defer_since.v >= 0.0 && !self.has_drag_deferred() {
+    drag_defer_since.v = -1.0
+  }
+}
+
+///|
+fn Client::discard_drag_later(self : Client, s : Sub) -> Unit {
+  guard s.drag_later is Some(_) else { return }
+  later_clear_opt(s.drag_later)
+  s.drag_later = Option::None
+  self.reset_drag_age_if_empty()
+}
+
+///|
 /// Nothing waits: what did is let go of, never taken (and no quiet window stands: what it covered is gone).
 fn Client::clear_drag_deferred(self : Client) -> Unit {
   wire_defer_until.v = -1.0
@@ -128,6 +145,7 @@ fn Client::clear_drag_deferred(self : Client) -> Unit {
     }
   }
   self.drag_deferred_ids.clear()
+  self.reset_drag_age_if_empty()
 }
 
 ///|
@@ -136,6 +154,7 @@ fn Client::clear_drag_deferred(self : Client) -> Unit {
 fn Client::drag_later_ended(self : Client, s : Sub) -> Unit {
   guard s.drag_later is Some(l) else { return }
   s.drag_later = Option::None
+  self.reset_drag_age_if_empty()
   match s.later {
     Some(had) => {
       if l.whole {
@@ -282,6 +301,7 @@ fn drag_defer_try(text : String, bytes : Option[Bytes]) -> Bool {
     flush_drag_deferred()
     return false
   }
+  client.reset_drag_age_if_empty()
   let now = decode_now_ms()
   if !(drag_moving(now) || drag_quiet(now)) || drag_cap_hit(now) {
     flush_drag_deferred()
@@ -309,15 +329,21 @@ fn drag_defer_try(text : String, bytes : Option[Bytes]) -> Bool {
 }
 
 ///|
-/// What waits that message `text`, taken now, must come after: what waits for its subscription; all that waits where
-/// it is what changed of a value it may read of another (a first answer `from` another, one asked anew) or the id it
-/// is for cannot be told. None before the core's own words (`auth`, `fatal`, `rejoin`) and the host's (`mbui_auth`,
-/// `clocked`): what their scope covers is let go of as they are taken, never taken first.
+/// Take pending updates for this subscription and the base of its first delta. Take all pending updates if the
+/// id is unknown or a delta has no known subscription. Control messages discard the updates in their scope.
 fn drag_barrier(text : String) -> Unit {
   guard client.has_drag_deferred() else { return }
   match head_of(text) {
     Some((id, true)) => flush_sub_drag_deferred(id)
-    Some((_, false)) => flush_drag_deferred()
+    Some((id, false)) =>
+    match collections::ordered_map_get_mapkey(client.subs, id) {
+      Some(s) => {
+        let base = s.from
+        flush_sub_drag_deferred(id)
+        if base is Some(fid) { flush_sub_drag_deferred(fid) }
+      }
+      Option::None => flush_drag_deferred()
+    }
     Option::None =>
     match head_any_id(text) {
       Some(id) => flush_sub_drag_deferred(id)
@@ -325,6 +351,16 @@ fn drag_barrier(text : String) -> Unit {
         flush_drag_deferred()
       }
     }
+  }
+}
+
+///|
+/// Client::take reads the base named in the answer, even if the subscription no longer names it.
+/// Check the decoded message once before dispatch. A deferred update already has its own value.
+fn drag_delta_base(msg : codec::Json) -> Unit {
+  guard !drag_flushing.v && client.has_drag_deferred() && msg is codec::Json::Object(m) else { return }
+  if collections::ordered_map_get_mapkey(m, "from") is Some(codec::Json::Number(f, _)) && collections::ordered_map_contains_mapkey(m, "delta") {
+    flush_sub_drag_deferred(f.to_int())
   }
 }
 
@@ -353,9 +389,7 @@ pub fn flush_drag_deferred() -> Unit {
 fn flush_sub_drag_deferred(id : Int) -> Unit {
   guard client.drag_deferred_of(id) else { return }
   let texts = client.take_sub_drag_deferred(id)
-  if !client.has_drag_deferred() {
-    drag_defer_since.v = -1.0
-  }
+  client.reset_drag_age_if_empty()
   drag_take([(id, texts)])
 }
 
