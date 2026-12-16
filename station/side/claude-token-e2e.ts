@@ -439,7 +439,7 @@ rl.on("close", () => child.stdin.end());
     return probes(A).length > 1 && q?.state === "ok" && q.seenAt === undefined ? q : null;
   }, "A's quota after the new token", 100).catch(() => null);
   const newProbe = probes(A).at(-1);
-  check("signed in anew, nothing the first token told stands: probed at once on the new token, 5 hours 3%, weekly 12%, not seen in a chat", `quota: ${JSON.stringify(profileOn(overviewA, id)?.quota).slice(0, 200)}; probes ${probes(A).length}; on the new token: ${newProbe?.env?.CLAUDE_CODE_OAUTH_TOKEN === NEXT}`,
+  check("signed in anew, nothing the first token told stands: probed at once on the new token, 5 hours 3%, weekly 12%, not seen in a chat", `quota: ${JSON.stringify(profileOn(overviewA, id)?.quota).slice(0, 200)}; check: ${JSON.stringify(profileOn(overviewA, id)?.check)?.slice(0, 200)}; probes ${probes(A).length}; on the new token: ${newProbe?.env?.CLAUDE_CODE_OAUTH_TOKEN === NEXT}`,
     anew !== null && used(anew) === "5 小时=3,每周=12" && newProbe?.env?.CLAUDE_CODE_OAUTH_TOKEN === NEXT);
   const mark = told(A).length;
   await owner.call("chat.send", { station: addr(A), session: String(warm.key), text: "expired" });

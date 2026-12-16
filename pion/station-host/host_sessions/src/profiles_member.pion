@@ -121,6 +121,7 @@ fn TokenQuotas::bump_login_generation(self : TokenQuotas, id : String) -> Int64 
   let next = self.login_generation_of(id) + 1L
   self.login_gens.set(id, next)
   let _ = self.checks.remove(id)
+  let _ = self.borrowed.local_recheck.remove(id)
   let _ = self.quotas.remove(id)
   let _ = self.quota_in_flight.remove(id)
   match self.on_login_generation { Some(f) => f(id); None => () }
@@ -722,12 +723,21 @@ fn answer_json(ask : Option[host_mesh::MemberAsk], v : base_codec::Json) -> Unit
 // A subscription signed in (made, or given a token): checked, then its allowance asked (accounts `afterSignIn`),
 // and notify sharing so borrowed copies re-fetch (`accounts/index.ts:559, 1741`).
 fn ProfileDoor::after_sign_in(self : ProfileDoor, w : World, id : String) -> Unit {
+  self.after_sign_in_for(id, config_profile(w,self.data,id))
+}
+
+fn ProfileDoor::after_sign_in_for(self : ProfileDoor, id : String, profile : Option[base_codec::Json]) -> Unit {
+  // A machine snapshot can change with the plan alone. Only a new local login replaces a refusal.
+  match profile {
+    Some(p) if !(prop(p, "machine") is Bool(true)) && !is_borrowed(p) => { let _ = self.tokens.borrowed.auth_revoked.remove(id) }
+    _ => ()
+  }
   let login_gen = self.tokens.bump_login_generation(id)
   self.login_cooldown.clear(id)
   self.tokens.after_sign_in_quota.set(id, true)
   self.tokens.after_sign_in_quota_gen.set(id, login_gen)
   match self.share { Some(sh) => { let _ = sh.send(host_upkeep::ShareMsg::LoginUpdated(id)) }; None => () }
-  match config_profile(w,self.data,id) {
+  match profile {
     // (a Claude subscription's sign-in as its own check reads it; any other as its runtime's: `CheckAny`)
     Some(p) if claude_subscription(p) && !(prop(p,"machine") is Bool(true)) => { let _ = self.check(id,home_of_profile(self.data,p),true,"") }
     Some(p) => {
