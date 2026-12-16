@@ -104,6 +104,7 @@ test "Chat rows share status only within the same station and session" {
   if w.read(status) != (false, false, false) { panic("status did not reset") }
   let key = sfbase::chat_move_key(body_ref.station, body_ref.session)
   sfbase::acting.doing.put(key, true)
+  if !w.changed_now() { panic("pending move did not wake status") }
   if w.read(status) != (false, false, true) { panic("pending move did not reach the row") }
   sfbase::acting.doing.remove(key)
   if w.read(status) != (false, false, false) { panic("row still moving after the request ended") }

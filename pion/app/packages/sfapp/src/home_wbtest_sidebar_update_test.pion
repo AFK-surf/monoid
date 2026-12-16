@@ -165,16 +165,29 @@ test "Narrow pages draw one opaque background" {
       let expected = (((bg >> 24) & 255L).to_double() / 255.0, ((bg >> 16) & 255L).to_double() / 255.0, ((bg >> 8) & 255L).to_double() / 255.0)
       if clear != expected { panic("wrong window clear color on " + step) }
       let mut full = 0
+      let mut sliding = false
       for i in 0..<n {
         let b = i * ui::inst_size
         let w = inst[b + 2].to_double()
         let h = inst[b + 3].to_double()
+        let x = inst[b].to_double()
+        let y = inst[b + 1].to_double()
         if w >= 350.0 && h >= 804.0 && inst[b + 5].to_double() == 0.0 && inst[b + 11].to_double() >= 0.99 {
-          full += 1
+          if x <= 0.5 && y <= 0.5 && x + w >= 350.0 && y + h >= 804.0 {
+            full += 1
+          } else if step == "push" && x > 0.5 && x < 350.0 && y.abs() <= 0.5 {
+            sliding = true
+          } else {
+            continue
+          }
           if inst[b + 8] != clear.0.to_float() || inst[b + 9] != clear.1.to_float() || inst[b + 10] != clear.2.to_float() {
             panic("page and window backgrounds differ on " + step)
           }
         }
+      }
+      if step == "push" {
+        if !sliding || full != 0 { panic("expected a sliding page over the window clear") }
+        return
       }
       let found = if mode == "chat" { t.query(.Button, label=sf::t("web-main.composer.attach")) is Some(_) } else { t.query(.Link, label="Chat 1.0") is Some(_) }
       if full != 1 { panic("\{step} drew \{full} opaque backgrounds") }
@@ -192,7 +205,13 @@ test "Narrow pages draw one opaque background" {
       t.frame()
       check("drag")
       if t.get(.Link, label="Chat 1.0").rect.1 >= top { panic("home did not scroll") }
+      t.run_for(200.0)
       t.touch(2, 180.0, 500.0)
+      t.run_for(1000.0)
+      let (x, y, w, h) = t.get(.Link, label="Chat 1.4").rect
+      t.tap(x + w / 2.0, y + h / 2.0)
+      t.run_for(100.0)
+      check("push")
     }
     t.dispose()
   }
