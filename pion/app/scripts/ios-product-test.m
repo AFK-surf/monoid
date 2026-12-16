@@ -42,6 +42,10 @@ int main(int argc, const char **argv) {
     // Text that arrives late and already includes the whole URL suppresses the standalone URL.
     parts[@4] = @"details (https://example.org/a).";
     if (![mb_share_text(parts) isEqualToString:@"first words\ndetails (https://example.org/a)."]) return 17;
+    // Duplicate standalone URLs collapse to one, and a longer URL sharing the same prefix does not suppress it.
+    if (![mb_share_text(@{@0: @"https://example.org/archive", @1: link, @2: link})
+            isEqualToString:@"https://example.org/archive\nhttps://example.org/a"]) return 18;
+    if (![mb_share_text(@{}) isEqualToString:@""]) return 19;
   }
   puts("iOS bundle product environment: passed");
   return 0;
