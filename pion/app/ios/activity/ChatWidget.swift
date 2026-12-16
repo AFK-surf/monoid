@@ -279,6 +279,22 @@ private struct ChatDisplay {
         }
     }
 
+    func minimalMark(palette: ChatPalette) -> some View {
+        // Keep the badge inside the circular mask and clear of the eyes.
+        mark(size: 20, palette: palette)
+            .padding(1)
+            .overlay(alignment: .topTrailing) {
+                Image(systemName: phase.symbol)
+                    .font(.system(size: 6, weight: .semibold))
+                    .foregroundStyle(palette.accent(phase))
+                    .frame(width: 9, height: 9)
+                    .background(.black, in: Circle())
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(Text(appName))
+            .accessibilityValue(Text(summary))
+    }
+
     @ViewBuilder func compactTrailing(palette: ChatPalette) -> some View {
         let accent = palette.accent(phase)
         if phase == .running && rows.count == 1, let only = rows.first, only.since > 0 {
@@ -389,10 +405,7 @@ struct ChatWidget: Widget {
             } compactTrailing: {
                 display.compactTrailing(palette: islandPalette)
             } minimal: {
-                Image(systemName: display.phase.symbol)
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(islandPalette.accent(display.phase))
-                    .accessibilityLabel(Text(display.summary))
+                display.minimalMark(palette: islandPalette)
             }
             .widgetURL(display.url)
             .keylineTint(islandPalette.accent(display.phase))
