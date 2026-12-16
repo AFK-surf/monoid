@@ -157,7 +157,7 @@ test "none of its person's devices answering: they are listed, a phone and a com
       t.run_for(ui::move_most_ms)
       // (never at one press: what it costs asked first, with the ask again beside it; nothing done till 确认重置)
       let asked = collections::arr_map(t.words(), fn(w) { w.0 }).join("")
-      if !(asked.contains(sf::t("android-misc.personal.restart.confirmTitle")) && asked.contains(sf::t("android-misc.personal.restart.confirmVault")) && asked.contains(sf::t("android-misc.personal.restart.confirmWorkspaces"))) { panic("\{at}: what it costs asked first (\{asked})") }
+      if !(asked.contains(sf::t("android-misc.personal.restart.confirmTitle")) && asked.contains(sf::t("android-misc.personal.restart.confirmVault")) && asked.contains(sf::t("android-misc.personal.restart.confirmWorkspaces")) && asked.contains(sf::t("android-misc.personal.restart.confirmRigs"))) { panic("\{at}: what it costs asked first (\{asked})") }
       if !(t.find(sf::t("android-misc.personal.restart.confirmRetry")) is Some(_)) { panic("\{at}: the ask again offered beside it") }
       lock_own_faults(t, "\{at} asked", faults)
       t.click(.Button, label=sf::t("android-misc.personal.restart.confirmGo"))
