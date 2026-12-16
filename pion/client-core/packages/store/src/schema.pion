@@ -1007,8 +1007,12 @@ pub fn open_account_db(sh : shell::Shell, name : String, slack_read : Option[(In
           if idx_name == SESSION_LISTED_KEY_NAME { session_listed_key_seen(db) }
         }
         if marks_row_ready(names) { db.verified_tables.set(CHAT_MARKS_ROW, true) }
-        if connect_ready(names) {
+        if names.contains(SESSION_CONNECT_ACTIVE) {
           db.verified_tables.set(SESSION_CONNECT_ACTIVE, true)
+        } else if names.contains("session_connect_active_row") && !names.contains("session_connect_active_fill") && names.contains("session_connect_active_put") && names.contains("session_connect_active_set") && names.contains("session_connect_active_drop") {
+          db.verified_tables.set("session_connect_active_row", true)
+        }
+        if connect_running_ready(names) {
           db.verified_tables.set("session_connect_running", true)
         }
       }
