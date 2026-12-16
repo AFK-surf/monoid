@@ -1,0 +1,64 @@
+import "base_codec"
+import "effect"
+import "present"
+import "protocol"
+import "sqlite_shell"
+
+test "longJobs keeps the shaped tree at the old clock and follows remote owners, preferences and wakes" {
+  let rt = effect::Runtime::new()
+  rt.advance(1800000000)
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = ljf_core(rt, sh, "long-made", 2)
+  let addr = ch_st("st0")
+  let start = rt.now()
+  let job = ljf_job("j", "remote:" + CH_WS + ":st1:far", start - 2L * LJF_HR)
+  css_put_chat(core, "far", "far", "{\"id\":\"far\",\"session\":\"far\",\"title\":\"T far\",\"creator\":" + LJC_LIN + "}")
+  ljf_jobs(core, addr, [job])
+  let topic = protocol::Topic::{ name: "longJobs", params: [("scope", base_codec::json_str(CH_WS))] }
+  let read = fn() -> base_codec::Json {
+    match core.evaluate_long_jobs_topic(1L, topic) {
+      Some(protocol::CoreEvent::Value(_, v, _)) => v
+      _ => panic("expected long jobs")
+    }
+  }
+  let key = "out\u{1}" + protocol::topic_key(topic)
+  let at = fn() -> Int64 {
+    match core.made.entries.get(key) { Some(e) => e.at; None => panic("missing clock") }
+  }
+  let first = read()
+  ljf_must(present::cj_true(first, "lit") && base_codec::json_stringify(first).contains("T far"), "remote job on the bell")
+  rt.advance(100)
+  ljf_must(physical_equal(first, read()) && at() == start, "reuse the shaped root")
+  // The presenter replaces tone. Its input can change without changing the full value.
+  ljf_jobs(core, addr, [present::cj_with(job, "tone", base_codec::json_str("unused"))])
+  let same = read()
+  ljf_must(protocol::json_equal(first, same) && at() == start, "keep the clock for equal output")
+  // pgid survives in the full value that sets the clock, but not in LongJobsView.
+  ljf_jobs(core, addr, [present::cj_with(job, "pgid", base_codec::json_int(4))])
+  let hidden = read()
+  ljf_must(protocol::json_equal(first, hidden) && at() == rt.now(), "compare before shaping")
+  rt.advance(100)
+  jcm_run(core.db, "UPDATE chat SET title = 'Remote edit' WHERE id = 'far'")
+  let edited = read()
+  ljf_must(base_codec::json_stringify(edited).contains("Remote edit") && at() == rt.now(), "fresh owner title")
+  rt.advance(100)
+  core.prefs_override = Some(ljf_parse("{\"badgeKinds\":{\"services\":false}}"))
+  ljf_must(!present::cj_true(read(), "lit") && at() == rt.now(), "muted bell")
+  rt.advance(100)
+  core.prefs_override = None
+  ljf_must(present::cj_true(read(), "lit") && at() == rt.now(), "bell restored")
+  rt.advance(100)
+  core.prefs_override = Some(ljf_parse("{\"jobsSeen\":{\"" + CH_WS + "\":[\"" + addr + "/j\"]}}"))
+  ljf_must(!present::cj_true(read(), "lit") && at() == rt.now(), "seen job")
+  rt.advance(100)
+  core.station_usage.long_jobs_again = true
+  let _ = read()
+  core.station_usage.long_jobs_again = false
+  ljf_must(at() == rt.now(), "deadline refresh uses now")
+  rt.advance(100)
+  ljf_jobs(core, addr, [present::cj_with(job, "state", base_codec::json_str("exited"))])
+  ljf_must(base_codec::json_stringify(read()).contains("exited") && at() == rt.now(), "exit at the new clock")
+  core.made.topic_gone(protocol::topic_key(topic))
+  ljf_must(!core.made.entries.contains(key), "release the projection with its clock")
+  core.db.close()
+}

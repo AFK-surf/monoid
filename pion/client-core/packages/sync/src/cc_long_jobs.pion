@@ -108,23 +108,18 @@ fn ClientCore::evaluate_long_jobs_topic(self : ClientCore, id : Int64, topic : p
     let sess = present::cj_string(j, "session").unwrap_or("")
     let found = job_chats.of(addr, sess)
     let mine = !multi || self.long_job_found_mine(addr, found, slack_at)
-    let mut out = match found {
+    let fields : Array[(String, base_codec::Json)] = []
+    match found {
       Some((cid, ctitle, arch, _, _)) =>
-      present::cj_with(
-        j,
-        "chat",
-        base_codec::json_obj([
-          ("id", base_codec::json_str(cid)),
-          ("title", match ctitle { Some(t) => base_codec::json_str(t); None => base_codec::Json::Null }),
-          ("archived", base_codec::json_bool(arch)),
-        ]),
-      )
-      None => j
+      fields.push(("chat", base_codec::json_obj([
+        ("id", base_codec::json_str(cid)),
+        ("title", match ctitle { Some(t) => base_codec::json_str(t); None => base_codec::Json::Null }),
+        ("archived", base_codec::json_bool(arch)),
+      ])))
+      None => ()
     }
-    if !mine {
-      out = present::cj_with(out, "mine", base_codec::json_bool(false))
-    }
-    out
+    if !mine { fields.push(("mine", base_codec::json_bool(false))) }
+    if fields.length() == 0 { j } else { present::job_with_fields(j, fields) }
   }
 
   // (what is shown: the jobs and terminals it may show, decorated; what its next moment is of: every one held, as held)
@@ -290,7 +285,11 @@ fn ClientCore::evaluate_long_jobs_topic(self : ClientCore, id : Int64, topic : p
   let clock = present::PresentClock::{ now: now_ms, offset_min: self.utc_offset_min, lang: self.lang, origin: self.cloud_origin }
   // (its words of the moment its view was last made: made again of now only as what it reads changes, the workspace's
   // members among it, or as it is asked again at its next deadline (`#againIn`); in any minute, `present.ts` `NO_TICK`)
-  let res = self.made_value(topic, clock, fn(c : present::PresentClock) -> base_codec::Json {
+  let input = LongJobsInput::{
+    jobs: open_list, screens: screens_list, terminals: terminals_list, bell_on, seen_ids, every,
+    origin: clock.origin, owners: ran_from_read,
+  }
+  let res = self.made_long_jobs(topic_key, clock, input, ran_from_of, self.long_jobs_said(members, briefs), fn(c : present::PresentClock) -> base_codec::Json {
     present::long_jobs(
       open_list,
       c,
@@ -301,11 +300,97 @@ fn ClientCore::evaluate_long_jobs_topic(self : ClientCore, id : Int64, topic : p
       terminals=terminals_list,
       every=every,
     )
-  }, ticks=false, said=self.long_jobs_said(members, briefs), again=self.station_usage.long_jobs_again)
+  })
   // (whether it read any chat: one that read none is not made again as chats commit, `chat_tally_refresh`)
   self.station_usage.long_jobs_reads_chat.set(topic_key, job_chats.has_asked())
-  // (output.ts conforms it to `LongJobsView`: what a job's shape does not declare, `startedAt`, `exitCode`, is dropped)
-  Some(protocol::CoreEvent::Value(id, present::as_shaped("LongJobsView", res), None))
+  Some(protocol::CoreEvent::Value(id, res, None))
+}
+
+/// Keep both trees in the topic's MadeEntry. The clock compares the full value before the wire shape drops fields.
+struct LongJobsInput {
+  jobs : Array[(String, Option[String], Array[base_codec::Json])]
+  screens : Array[present::HeldScreens]
+  terminals : Array[present::HeldTerminals]
+  bell_on : Bool
+  seen_ids : Array[String]
+  every : Bool
+  origin : String
+  owners : Map[String, Option[present::JobFrom]]
+}
+
+fn same_job_owner(a : Option[present::JobFrom], b : Option[present::JobFrom]) -> Bool {
+  match (a, b) {
+    (None, None) => true
+    (Some(x), Some(y)) => x.name == y.name && x.mine == y.mine && match (x.chat, y.chat) {
+      (None, None) => true
+      (Some(m), Some(n)) => json_text_same(m, n)
+      _ => false
+    }
+    _ => false
+  }
+}
+
+fn LongJobsInput::same(self : LongJobsInput, other : LongJobsInput, owner : (String) -> Option[present::JobFrom]) -> Bool {
+  if self.bell_on != other.bell_on || self.every != other.every || self.origin != other.origin ||
+  self.jobs.length() != other.jobs.length() || self.seen_ids.length() != other.seen_ids.length() { return false }
+  for i in 0..<self.seen_ids.length() {
+    if self.seen_ids[i] != other.seen_ids[i] { return false }
+  }
+  // These three lists have one entry per online station, in the same order and with the same address and name.
+  for i in 0..<self.jobs.length() {
+    let a = self.jobs[i]
+    let b = other.jobs[i]
+    if a.0 != b.0 || a.1 != b.1 || self.screens[i].own != other.screens[i].own ||
+    !json_text_same(base_codec::json_arr(a.2), base_codec::json_arr(b.2)) ||
+    !json_text_same(base_codec::json_arr(self.screens[i].screens), base_codec::json_arr(other.screens[i].screens)) ||
+    !json_text_same(base_codec::json_arr(self.terminals[i].terminals), base_codec::json_arr(other.terminals[i].terminals)) { return false }
+  }
+  // Identical inputs at the old clock ask for the same sessions. Read their current answers, including misses.
+  for session in self.owners.keys() {
+    if !same_job_owner(self.owners.get(session).unwrap_or(None), owner(session)) { return false }
+  }
+  true
+}
+
+/// Every candidate appears once in a task group with its state intact. Compare both sets at the old clock:
+/// a different count proves the full trees differ, but the same count proves nothing.
+fn LongJobsInput::running(self : LongJobsInput, at : Int64) -> Int {
+  let mut count = 0
+  for station in self.jobs {
+    for job in station.2 {
+      if present::is_long_job_candidate(job, at.to_double(), self.every) && present::cj_string(job, "state") == Some("running") {
+        count += 1
+      }
+    }
+  }
+  count
+}
+
+fn ClientCore::made_long_jobs(
+  self : ClientCore, key : String, clock : present::PresentClock, input : LongJobsInput,
+  owner : (String) -> Option[present::JobFrom], said : String, make : (present::PresentClock) -> base_codec::Json,
+) -> base_codec::Json {
+  let at = "out\u{1}" + key
+  let holds = made_holds(clock.now, false, clock.offset_min, clock.lang) + "\u{1}" + said
+  let save = fn(value : base_codec::Json, time : Int64) -> base_codec::Json {
+    let shaped = present::as_shaped("LongJobsView", value)
+    self.made.keep(at, MadeEntry::{ of: MadeOf::LongJobs(input, value, shaped), holds, ticks: false, at: time })
+    shaped
+  }
+  match self.made.entries.get(at) {
+    Some(e) if !self.station_usage.long_jobs_again && e.holds == holds => match e.of {
+      MadeOf::LongJobs(old, raw, shaped) => {
+        if old.same(input, owner) { return shaped }
+        if e.at != clock.now && old.running(e.at) == input.running(e.at) {
+          let prior = make(present::PresentClock::{ ..clock, now: e.at })
+          if protocol::json_equal(raw, prior) { return save(prior, e.at) }
+        }
+      }
+      _ => ()
+    }
+    _ => ()
+  }
+  save(make(clock), clock.now)
 }
 
 /// A station up as `longJobs` holds it: its jobs and terminals, and of them those the view may show.
