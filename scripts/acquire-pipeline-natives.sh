@@ -66,26 +66,35 @@ runner_here() {
     rm -rf "$tmp.d"
   done
 }
-# The launcher's archive built here, as native.ts unpacks one: its file at the archive's root (debug build, ~10 s,
-# matching station-host-portable and launcher-guards-and-harness).
+# Scope the private lockfile checkout to the compiler. Never write the header into the job's git config.
+build_launcher() (
+  if [ -n "${PION_TOKEN:-}" ]; then
+    export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
+    GIT_CONFIG_VALUE_0="Authorization: Basic $(printf 'x-access-token:%s' "$PION_TOKEN" | base64 | tr -d '\n\r')"
+    export GIT_CONFIG_VALUE_0
+  fi
+  env -u PIONC -u PION_QBE -u PION_RT_DIR -u PION_REPO_URL -u PION_TOOLCHAIN_FILE -u ZIG_BIN -u LAUNCHER_OPT \
+    LAUNCHER_HOST_CC=1 PION_REQUIRE_PINNED=1 bash pion/launcher/scripts/build.sh linux-x64 "$1"
+)
 launcher_here() {
-  local i spec a tmp target_dir
-  target_dir="${CARGO_TARGET_DIR:-station/native/launcher/target}"
+  local i spec a tmp
   for i in "${!missing_specs[@]}"; do
     spec="${missing_specs[$i]}"
     [ "${spec%%:*}" = launcher ] || continue
     a="${assets[$i]}"
     [ -f "$out/$a" ] && continue
-    if [ "$target" != linux-x64 ] || [ "$(uname -s)-$(uname -m)" != Linux-x86_64 ] || ! command -v cargo >/dev/null 2>&1; then continue; fi
+    if [ "$target" != linux-x64 ] || [ "$(uname -s)-$(uname -m)" != Linux-x86_64 ]; then continue; fi
     echo "launcher:$target not published nor handed over: building it here for this job alone"
     tmp="$out/.$a.tmp.$$"
-    if cargo build --locked --manifest-path station/native/launcher/Cargo.toml --bin stillfail-station &&
-       tar -czf "$tmp" -C "$target_dir/debug" stillfail-station; then
+    mkdir -p "$tmp.d"
+    if build_launcher "$tmp.d/stillfail-station" &&
+       tar -czf "$tmp" -C "$tmp.d" stillfail-station; then
       mv -f "$tmp" "$out/$a"
     else
       rm -f "$tmp"
       echo "::warning::launcher:$target could not be built here"
     fi
+    rm -rf "$tmp.d"
   done
 }
 # stillfail-cli's archive built here, as native.ts unpacks one (pure Pion, a few seconds with the pinned pionc).
@@ -113,9 +122,7 @@ cli_here() {
     rm -rf "$tmp.d"
   done
 }
-# Build missing linux-x64 launcher locally right away (~10 s) on both branches and main (on main, wait-shell already
-# waited for published launcher before this job started; if it is still unpublished, building locally avoids stalling
-# 105 s and hitting the 3-minute job cap or missing cargo-zigbuild).
+# Build these before any wait for a pipeline artifact. Both use the host cc and need no Zig.
 launcher_here
 cli_here
 lacking || exit 0

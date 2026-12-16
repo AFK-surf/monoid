@@ -518,21 +518,6 @@ const cargoCommand = (t: Target, more: string[] = []) =>
     ? ["build", "--release", "--locked", ...more, "--target", TRIPLE(t)]
     : ["zigbuild", "--release", "--locked", ...more, "--target", WIN(t) ? TRIPLE(t) : `${TRIPLE(t)}.2.28`];
 
-/// The launcher's part: Windows' has its windowless start beside it (station/native/launcher/src/hidden.rs).
-function withHidden(part: Part): Part {
-  const hidden = "stillfail-station-w.exe";
-  return {
-    ...part,
-    targets: STATION_BINS,
-    env: "STILLFAIL_LAUNCHER",
-    files: (t) => (WIN(t) ? [...part.files(t), hidden] : part.files(t)),
-    build(t, out) {
-      part.build(t, out);
-      if (WIN(t)) copyFileSync(join(stationTargetDir("station/native/launcher", t), TRIPLE(t), "release", hidden), join(out, hidden));
-    },
-  };
-}
-
 /// The Windows screen helper's part: ships its LocalSystem service binary beside stillfail-screen.exe.
 function withScreenService(part: Part): Part {
   const svc = "stillfail-screen-svc.exe";
@@ -669,7 +654,38 @@ const PARTS: Record<string, Part> = {
   },
   // The TypeScript station's launcher (§2) and an agent's runner (§1).
   // On Windows with stillfail-station-w.exe beside it: the launcher as the logon task runs it, with no window.
-  launcher: withHidden(stationCrate("station/native/launcher", exe("stillfail-station"), exe("stillfail-station"))),
+  launcher: {
+    files: (t) => (WIN(t) ? ["stillfail-station.exe", "stillfail-station-w.exe"] : ["stillfail-station"]),
+    targets: STATION_BINS,
+    publish: STATION_BINS,
+    env: "STILLFAIL_LAUNCHER",
+    rust: false,
+    inputs: [
+      "pion/launcher/launcher",
+      "pion/launcher/pion.toml",
+      "pion/launcher/pion.lock",
+      "pion/launcher/scripts/build.sh",
+      "pion/station/TOOLCHAIN",
+      "pion/station/scripts/ensure-pionc.sh",
+      "pion/cli/scripts/pe-imports.py",
+      ":(exclude,glob)pion/launcher/launcher/**/*_test.pion",
+      ":(exclude,glob)pion/launcher/launcher/**/*_test.c",
+      ":(exclude,glob)pion/launcher/launcher/**/AGENTS.md",
+      ":(exclude,glob)pion/launcher/launcher/**/CLAUDE.md",
+      ":(exclude,glob)pion/launcher/launcher/**/README.md",
+    ],
+    recipe: () => ({ pion: "native release" }),
+    build(t, out) {
+      const mac = osPlatform() === "darwin" && osArch() === "arm64";
+      const linux = osPlatform() === "linux" && osArch() === "x64";
+      if (!mac && !(linux && t !== "darwin-arm64")) {
+        throw new Error(`stillfail-station for ${t} is built on an Apple Silicon Mac${t !== "darwin-arm64" ? " or a Linux x86-64 machine" : ""}`);
+      }
+      const env: NodeJS.ProcessEnv = { ...process.env, PION_REQUIRE_PINNED: "1" };
+      for (const k of ["PIONC", "PION_QBE", "PION_RT_DIR", "PION_REPO_URL", "PION_TOOLCHAIN_FILE", "ZIG_BIN", "LAUNCHER_HOST_CC", "LAUNCHER_OPT"]) delete env[k];
+      run("bash", [join(ROOT, "pion/launcher/scripts/build.sh"), t, join(out, exe("stillfail-station")(t))], { env: pionGitAuthEnv(env) });
+    },
+  },
   // With libghostty-vt linked (macOS, Linux, Windows), the screen of a terminal it keeps (its build.rs, src/ghostty.rs).
   runner: withGhosttyVt({
     files: (t) => [exe("stillfail-runner")(t)],

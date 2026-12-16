@@ -74,10 +74,12 @@ pub fn main(w : World) -> Int {
   }
   if init() != 0 { return 1 }
   if pass {
-    let e = station(w, c, cmd)
-    if e.program == "" {
-      io_eprintln(w, "stillfail-station: invalid engine or unsupported command")
-      return 1
+    let e = match select_station(w, c, cmd, true) {
+      Ok(found) => found
+      Err(reason) => {
+        io_eprintln(w, "stillfail-station: " + reason)
+        return 1
+      }
     }
     let v = command(e)
     for s in args { v.push(s) }

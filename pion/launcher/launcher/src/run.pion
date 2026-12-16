@@ -13,6 +13,12 @@ fn launch(w : World, s : State, next : Bool) -> Unit {
     if next { failure(w, s, "could not start station") } else { delay_restart(s, now(), true) }
     return
   }
+  let label = engine_label(e.kind)
+  if next {
+    info("handover: " + label + " " + id.to_string() + " started beside the one serving")
+  } else {
+    info(label + " started (pid " + id.to_string() + ")")
+  }
   let a = child(id, peer(), e, now() + s.times.ready)
   a.linked = s.front.id > 1
   if next { s.next = a } else { s.current = a }
@@ -24,6 +30,7 @@ fn ended(w : World, s : State, a : Child, t : Int64, status : Int) -> Unit {
     a.fd = -1
   }
   if a.id == s.retiring.id {
+    info("Node " + a.id.to_string() + " handed over and " + how(status))
     s.retiring = vacant()
     publish(w, s)
     return

@@ -1,10 +1,12 @@
 import "json"
 
+let front_generation : Int = 24
+
 extern "C" fn is_child(id : Int) -> Int = "sf_is_child"
 
 fn front_state(f : Front) -> String {
   if f.id == 0 { return "null" }
-  "{\"pid\":" + f.id.to_string() + ",\"input\":" + f.input.to_string() + ",\"socket\":" + quote(f.socket) + ",\"streams\":" + f.streams.to_string() + ",\"generation\":24,\"engine\":\"pion\",\"requested\":\"pion\",\"launcherUuid\":" + quote(cstr_to_str(uuid())) + "}"
+  "{\"pid\":" + f.id.to_string() + ",\"input\":" + f.input.to_string() + ",\"socket\":" + quote(f.socket) + ",\"streams\":" + f.streams.to_string() + ",\"generation\":" + front_generation.to_string() + ",\"engine\":\"pion\",\"requested\":\"pion\",\"launcherUuid\":" + quote(cstr_to_str(uuid())) + "}"
 }
 
 fn resume_state(s : State) -> String {
@@ -109,7 +111,7 @@ fn restore(w : World, s : State, v : json::JsonValue) -> Bool {
     let engine = str(front, "engine")
     let identity = cstr_to_str(uuid())
     if engine != "pion" { io_eprintln(w, "the front runs engine " + quote(engine) + ", not the release's pion") }
-    if front_identity(w, s.c) == "" || engine != "pion" || f.streams < 8 || num(front, "generation") < 24 || (identity != "" && str(front, "launcherUuid") != identity) { close_front(s, false) }
+    if front_identity(w, s.c) == "" || engine != "pion" || f.streams < 8 || num(front, "generation") < front_generation || (identity != "" && str(front, "launcherUuid") != identity) { close_front(s, false) }
   }
   true
 }

@@ -179,7 +179,7 @@ export function judge(record: Record, now: { [path: string]: string }, generatio
     `The mesh front's source closure changed, but ${FRONT_RS} GENERATION is still ${generation}:`,
     listChanges(c),
     `A front is kept across updates, so a running one never takes this change up unless GENERATION is raised. Either:`,
-    `  - raise it to ${generation + 1} in ${FRONT_RS} (adding to its comment what ${generation + 1} brings), then run`,
+    `  - raise it to ${generation + 1} in ${FRONT_RS} and pion/launcher/launcher/src/renew.pion (adding to its comment what ${generation + 1} brings), then run`,
     `      node scripts/front-generation.ts --update`,
     `  - or, if the change alters nothing a running front does (comments, code only builders or tests reach), run`,
     `      node scripts/front-generation.ts --update --same-generation`,
@@ -205,6 +205,12 @@ function main(argv: string[]): number {
   }
   if (same && !update) { console.error("--same-generation goes with --update"); return 2; }
   const generation = generationOf(readFileSync(join(root, FRONT_RS), "utf8"));
+  const renew = "pion/launcher/launcher/src/renew.pion";
+  const pion = /^let front_generation\s*:\s*Int\s*=\s*(\d+)\s*$/m.exec(readFileSync(join(root, renew), "utf8"));
+  if (Number(pion?.[1]) !== generation) {
+    console.error(`Set front_generation in ${renew} and GENERATION in ${FRONT_RS} to the same value.`);
+    return 1;
+  }
   const now = closure(root);
   const path = join(root, BASELINE);
   const record: Record | undefined = existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : undefined;
