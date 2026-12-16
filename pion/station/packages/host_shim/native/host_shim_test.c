@@ -828,3 +828,5 @@ int main(void) {
     printf("host_shim_test: ALL PASSED\n");
     return 0;
 }
+
+#include "station_zstd_no_shell.h"

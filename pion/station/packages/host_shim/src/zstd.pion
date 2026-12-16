@@ -1,0 +1,115 @@
+import "base_codec"
+
+// Decode on the Pion thread. Only plain owned records cross to the native worker.
+// Blocking clients borrow the input until return and copy only the final answer.
+extern "C" fn sth_z_new(op : Ptr) -> Ptr
+extern "C" fn sth_z_number(q : Ptr, name : Ptr, value : Int64) -> Unit
+extern "C" fn sth_z_string(q : Ptr, name : Ptr, value : Ptr, size : Int) -> Unit
+extern "C" fn sth_z_piece(q : Ptr, file : Ptr, n : Int, off : Int64, len : Int64, size : Int64, hash : Ptr, link : Int) -> Unit
+extern "C" fn sth_z_frame(q : Ptr, at : Int64, packed : Int64, raw : Int64) -> Unit
+extern "C" fn sth_z_submit(q : Ptr, id : Int64, data : Ptr, size : Int) -> Unit
+extern "C" fn sth_z_run(q : Ptr, data : Ptr, size : Int, private_call : Int) -> Unit
+extern "C" fn sth_z_result(q : Ptr, part : Int, size : Ptr) -> Ptr
+extern "C" fn sth_z_free(q : Ptr) -> Unit
+
+pub fn zstd_op(op : String) -> Bool {
+  match op {
+    "zstd.open" | "zstd.stream" | "zstd.push" | "zstd.close" | "zstd.compress" | "zstd.unpack" | "pack.open" | "pack.close" | "zstd.pack" | "zstd.segments" | "zstd.check" => true
+    _ => false
+  }
+}
+
+fn z_number(x : base_codec::Json) -> Int64 {
+  match x {
+    Num(n, repr) => {
+      if repr != "" { return base_codec::parse_int64_str(repr).unwrap_or(-1L) }
+      if n >= -9007199254740991.0 && n <= 9007199254740991.0 && n.to_int64().to_double() == n { n.to_int64() } else { -1L }
+    }
+    _ => -1L
+  }
+}
+
+fn z_string(x : base_codec::Json) -> String {
+  match x { Str(s) => s; _ => "" }
+}
+
+fn z_request(op : String, args : base_codec::Json) -> Ptr {
+  let q = sth_z_new(op.as_cstr())
+  let _ = op.length()
+  match args {
+    Obj(fields) => {
+      for idx in 0..<fields.length() {
+        let (key,v) = fields[idx]
+        match (key,v) {
+          ("pieces", Arr(rows)) => {
+            sth_z_number(q,key.as_cstr(),0L)
+            for ri in 0..<rows.length() {
+              let row = rows[ri]
+              match row {
+                Arr(p) if p.length() >= 5 && p[0] is Str(_) && p[4] is Str(_) => {
+                  let path = z_string(p[0])
+                  let hash = z_string(p[4])
+                  if hash.contains("\u{0}") { sth_z_number(q,key.as_cstr(),-1L) }
+                  let link = if p.length() > 5 && p[5] is Bool(true) { 1 } else { 0 }
+                  sth_z_piece(q,path.as_cstr(),path.to_bytes().length(),z_number(p[1]),z_number(p[2]),z_number(p[3]),hash.as_cstr(),link)
+                  let _ = path.length() + hash.length()
+                }
+                _ => sth_z_number(q,key.as_cstr(),-1L)
+              }
+            }
+          }
+          ("frames", Arr(rows)) => {
+            sth_z_number(q,key.as_cstr(),0L)
+            for ri in 0..<rows.length() {
+              let row = rows[ri]
+              match row {
+                Arr(f) if f.length() >= 3 => sth_z_frame(q,z_number(f[0]),z_number(f[1]),z_number(f[2]))
+                _ => sth_z_number(q,key.as_cstr(),-1L)
+              }
+            }
+          }
+          ("path", Str(s)) | ("out", Str(s)) | ("into", Str(s)) | ("same", Str(s)) => {
+            sth_z_string(q,key.as_cstr(),s.as_cstr(),s.to_bytes().length())
+            let _ = s.length()
+          }
+          ("finish", Bool(true)) | ("unzstd", Bool(true)) => sth_z_number(q,key.as_cstr(),1L)
+          ("level", Num(_,_)) | ("window", Num(_,_)) | ("id", _) | ("segment", _) | ("most", _) | ("chunk", _) => sth_z_number(q,key.as_cstr(),z_number(v))
+          _ => ()
+        }
+        let _ = key.length()
+      }
+    }
+    _ => sth_z_number(q,"invalid".as_cstr(),0L)
+  }
+  q
+}
+
+fn z_parse(raw : String) -> base_codec::Json {
+  match base_codec::json_parse(raw) { Ok(v) => v; _ => base_codec::json_null() }
+}
+
+fn z_submit(id : Int64, op : String, json : String, bytes : Option[Bytes]) -> Unit {
+  let q = z_request(op,z_parse(json))
+  let b = bytes.unwrap_or(Bytes::new(0))
+  sth_z_submit(q,id,bytes_data_ptr(b),b.length())
+  let _ = b.length()
+}
+
+pub fn zstd_call(op : String, args : base_codec::Json, bytes : Option[Bytes], private_call : Bool) -> ShellDone {
+  let q = z_request(op,args)
+  let b = bytes.unwrap_or(Bytes::new(0))
+  sth_z_run(q,bytes_data_ptr(b),b.length(),if private_call { 1 } else { 0 })
+  let _ = b.length()
+  let n = ptr_alloc(8L)
+  let part = fn(i : Int) -> Bytes {
+    let p = sth_z_result(q,i,n)
+    if ptr_is_null(p) { Bytes::new(0) } else { bytes_from_ptr(p,ptr_read_i64(n,0L).to_int()) }
+  }
+  let err = part(0).to_string()
+  let meta = part(1).to_string()
+  let data = part(2)
+  let carried = ptr_read_i64(n,0L) >= 0L
+  ptr_free(n)
+  sth_z_free(q)
+  ShellDone::{ id: 0L, error: err, json: meta, bytes: if carried { Some(data) } else { None } }
+}
