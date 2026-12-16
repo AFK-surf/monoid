@@ -2606,6 +2606,15 @@ jobs:
             pion/rules
             scripts
 
+      # Share preview.yml's warm mbui-linux-x64 .deb cache and unpack in the background on exact
+      # cache hits so dpkg overlaps with node setup, cache restores, toolchain setup, and Android gates.
+      - name: Install Linux host headers (GTK4/libsoup/epoxy)
+        uses: ./.github/actions/apt
+        with:
+          name: mbui-linux-x64
+          packages: libgtk-4-dev libepoxy-dev libsoup-3.0-dev libsecret-1-dev clang
+          background: 'true'
+
       # (Node at .node-version for scripts/native.ts: link-stillfail.sh fetches libghostty-vt with it, the web build ghostty-vt.wasm)
       - uses: ./.github/actions/node
 
@@ -2722,15 +2731,6 @@ jobs:
           echo "PIONC=$PREFIX/bin/pionc" >> "$GITHUB_ENV"
           "$PREFIX/bin/pionc" --version
 
-      # Share preview.yml's warm mbui-linux-x64 .deb cache so GTK4/libsoup/epoxy install offline
-      # in ~9s (with force-unsafe-io/nodoc and mirror failover on cold runs) instead of hitting
-      # Ubuntu mirrors on the 3-minute critical path (46925703015, 46946216974, 46947930386).
-      - name: Install Linux host headers (GTK4/libsoup/epoxy)
-        uses: ./.github/actions/apt
-        with:
-          name: mbui-linux-x64
-          packages: libgtk-4-dev libepoxy-dev libsoup-3.0-dev libsecret-1-dev clang
-
       - name: Build Linux sffilm executable & stillfail_host staticlib, and the Android arm64 host (Pion + C host codegen gate)
         id: build
         run: |
@@ -2739,6 +2739,21 @@ jobs:
           timeout 30 "$PIONC" fetch pion/app >/dev/null || timeout 30 "$PIONC" fetch pion/app >/dev/null
           T0="$(date +%s)"
           echo "Phase pionc fetch pion/app: $((T0 - TF0))s"
+          # Prepare the CI-only `sf_shell_*` link stub and resolve libghostty-vt before waiting on
+          # the background apt unpack (neither depends on GTK4/epoxy headers).
+          sh pion/app/scripts/check-native-host.sh shell-stub "$RUNNER_TEMP/sf_shell_ci_stub.c"
+          cc -O2 -c "$RUNNER_TEMP/sf_shell_ci_stub.c" -o "$RUNNER_TEMP/sf_shell_ci_stub.o"
+          ar rcs "$RUNNER_TEMP/libstillfail_shell.a" "$RUNNER_TEMP/sf_shell_ci_stub.o"
+          GVT_DIR="$(node scripts/native.ts path ghostty-vt linux-x64 | tr -d '\r')"
+          TA0="$(date +%s)"
+          while [ ! -f "$RUNNER_TEMP/apt-mbui-linux-x64.rc" ]; do sleep 0.2; done
+          APT_RC="$(cat "$RUNNER_TEMP/apt-mbui-linux-x64.rc" 2>/dev/null || echo 1)"
+          echo "Phase wait apt (mbui-linux-x64): $(( $(date +%s) - TA0 ))s (exit $APT_RC)"
+          if [ "$APT_RC" -ne 0 ]; then
+            cat "$RUNNER_TEMP/apt-mbui-linux-x64.log" 2>/dev/null || true
+            exit "$APT_RC"
+          fi
+          T0="$(date +%s)"
           "$PIONC" build --release pion/app/packages/sffilm -o "$RUNNER_TEMP/sffilm_linux"
           TS1="$(date +%s)"
           echo "Phase sffilm Linux build: $((TS1 - T0))s"
@@ -2759,15 +2774,11 @@ jobs:
           # `MBUI_READONLY=1/0` startup env reads via `hostapi::startup_default_host()`, and
           # `local_station` native bridge parity are guarded on every push.
           # (the stand-in shell `check-native-host.sh` links the Android and Windows hosts over, `sqlite3_*` with it)
-          sh pion/app/scripts/check-native-host.sh shell-stub "$RUNNER_TEMP/sf_shell_ci_stub.c"
-          cc -O2 -c "$RUNNER_TEMP/sf_shell_ci_stub.c" -o "$RUNNER_TEMP/sf_shell_ci_stub.o"
-          ar rcs "$RUNNER_TEMP/libstillfail_shell.a" "$RUNNER_TEMP/sf_shell_ci_stub.o"
           LIBRARY_PATH="$RUNNER_TEMP" MBUI_READONLY=1 "$PIONC" test --release --json -l stillfail_shell pion/app/packages/stillfail_host
           LIBRARY_PATH="$RUNNER_TEMP" MBUI_READONLY=0 "$PIONC" test --release --json -l stillfail_shell pion/app/packages/stillfail_host
           echo "OK: verified sffilm_linux link, libstillfail_host_linux.a symbols, and Linux stillfail_host MBUI_READONLY=1/0 tests"
           # The Linux app's link (pion/app/scripts/linux.sh) and the app's terminals end to end (check-terminal.sh)
-          # use disjoint work dirs; resolve libghostty-vt once and run both in parallel.
-          GVT_DIR="$(node scripts/native.ts path ghostty-vt linux-x64 | tr -d '\r')"
+          # use disjoint work dirs; run both in parallel.
           mkdir -p "$RUNNER_TEMP/ui-link"
           (
             set -euo pipefail
