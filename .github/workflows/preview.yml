@@ -292,11 +292,13 @@ jobs:
             shared
             client/i18n
             web/public/avatars
-      # (GTK 4 and what the host and the core link beside it: libsoup, libsecret)
+      # (GTK 4 and what the host and the core link beside it: libsoup, libsecret; unpack cached .debs in
+      # the background so dpkg overlaps with node, native fetches, mq-prebuilt, and pion-ui cache restores)
       - uses: ./.github/actions/apt
         with:
           name: mbui-linux-${{ matrix.arch }}
           packages: libgtk-4-dev libepoxy-dev libsoup-3.0-dev libsecret-1-dev clang
+          background: 'true'
       # (Node alone here)
       - uses: ./.github/actions/node
       # (the Linux shell, which pion/app/scripts/linux.sh links, in the native cache, as a run before fetched
@@ -345,6 +347,14 @@ jobs:
       - name: Build (APP=stillfail), started
         id: start
         run: |
+          TA0="$(date +%s)"
+          while [ ! -f "$RUNNER_TEMP/apt-mbui-linux-${{ matrix.arch }}.rc" ]; do sleep 0.2; done
+          APT_RC="$(cat "$RUNNER_TEMP/apt-mbui-linux-${{ matrix.arch }}.rc" 2>/dev/null || echo 1)"
+          echo "Phase wait apt (mbui-linux-${{ matrix.arch }}): $(( $(date +%s) - TA0 ))s (exit $APT_RC)"
+          if [ "$APT_RC" -ne 0 ]; then
+            cat "$RUNNER_TEMP/apt-mbui-linux-${{ matrix.arch }}.log" 2>/dev/null || true
+            exit "$APT_RC"
+          fi
           B=$RUNNER_TEMP/build
           rm -rf "$B"
           mkdir -p "$B"
