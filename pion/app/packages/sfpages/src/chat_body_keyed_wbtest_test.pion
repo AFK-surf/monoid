@@ -4,6 +4,7 @@ import "collections"
 import "core"
 import "core_bus"
 import "settings"
+import "motion"
 import "sf"
 import "sfbase"
 import "signals"
@@ -424,9 +425,17 @@ test "outbox and message sharing a sent_as key on the same frame never duplicate
     if chat_jump_target(keyed.read(), 4.0).2 != None { panic("outbox indexed as a message") }
     if keyed.read().said_seqs("o:local:1") != None { panic("outbox is not a message") }
     sending_sig.set([])
+    let count = signals::computed(fn(_) { (keyed.slices)("o:local:1") })
+    if count.get() != 1 { panic("pending row") }
     // Frame 2: m4 (outgoing="out-1") enters messages while out-1 is STILL in outbox!
-    let m4 : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("seq", codec::Json::Number(Double::from_bits(0x4010000000000000UL.reinterpret_as_int64()), Option::None)), ("ts", codec::Json::String("t4")), ("outgoing", codec::Json::String("out-1")), ("authorKind", codec::Json::String("person")), ("mine", codec::Json::True), ("text", codec::Json::String("为啥不做成大圆角"))]))
+    let m4 : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("seq", codec::Json::Number(Double::from_bits(0x4010000000000000UL.reinterpret_as_int64()), Option::None)), ("ts", codec::Json::String("t4")), ("outgoing", codec::Json::String("out-1")), ("authorKind", codec::Json::String("agent")), ("md", codec::Json::Array([body_para("first"),body_para("last")])), ("text", codec::Json::String("为啥不做成大圆角"))]))
     list.put(keyed_key(m4), m4)
+    if count.get() != 2 { panic("same-key takeover did not invalidate slices") }
+    list.drop(keyed_key(m4))
+    if count.get() != 1 { panic("owner cleared") }
+    list.put(keyed_key(m4), m4)
+    if count.get() != 2 { panic("second takeover") }
+    count.dispose()
     keys2 = (keyed.keys)()
     if keyed.read().said_seqs("o:local:1") != Some((4.0, 4.0)) { panic("message took over the outbox key") }
     if chat_jump_target(keyed.read(), 4.0).2 != Some("o:local:1") { panic("outbox takeover under the same key") }
@@ -1043,4 +1052,49 @@ test "a keyed chat updates positions without rebuilding message keys and slices"
   })
   resumed.stop()
   (body.rest_unwatched)()
+}
+
+///|
+test "notice groups span chunks, change under stable keys and release readers" {
+  sfbase::reset()
+  reset()
+  let base = scale_chat(63)
+  let items = keyed_of(base)
+  let head = sfbase::chat_view_made(base)
+  let kept = ChatBodyKept::{ sent: collections::ordered_map_new(), sent_as: collections::ordered_map_new(), here: collections::ordered_map_new() }
+  let era = signals::computed(fn(_) { 0 })
+  let body = chat_body_keyed(kept, era, fn() { head }, sfbase::chat_messages_of(items), sending=fn() { [] })
+  let put = fn(m : codec::Json) { items.put(keyed_key(m), m) }
+  let first = (body.groups_ver)()
+  put(keyed_notice_msg(64,"one"))
+  if first < 1 || (body.groups_ver)() != first { panic("ordinary append changed groups") }
+  put(keyed_notice_msg(65,"two"))
+  let folded = (body.groups_ver)()
+  let keys = (body.keys)()
+  if folded <= first || keys.contains("m:t65") || body.read().said_seqs("m:t64") != Some((64.0,65.0)) { panic("merge") }
+  put(keyed_notice_msg(66,"three"))
+  let grown = (body.groups_ver)()
+  if grown <= folded || keys != (body.keys)() || body.read().said_seqs("m:t64") != Some((64.0,66.0)) { panic("stable keys") }
+  put(scale_message(65, "break"))
+  if (body.groups_ver)() <= grown || !(body.keys)().contains("m:t66") { panic("split") }
+  (body.rest_unwatched)()
+  if era.watched() { panic("chunk kept the message key readers alive") }
+  era.dispose()
+}
+
+///|
+test "arrival kinds survive growth and are pruned on replacement or deletion" {
+  let kinds : collections::OrderedMap[String, motion::StageArrivalKind] = collections::ordered_map_new()
+  kinds.set("a", .ArrivalLive)
+  kinds.set("b", .ArrivalLocalSend)
+  let old = ["older","a","b"]
+  let grown = ["older","x","a","b","y"]
+  if !chat_keys_kept(Some(old),grown) { panic("history and tail") }
+  chat_prune_arrivals(kinds,Some(old),grown)
+  if kinds.length() != 2 { panic("retained kinds") }
+  let replaced = ["older","x","z","b","y","c"]
+  chat_prune_arrivals(kinds,Some(grown),replaced)
+  if kinds.length() != 1 || kinds.get("b") is None { panic("longer replacement") }
+  chat_prune_arrivals(kinds,Some(replaced),["older"])
+  if !kinds.is_empty() { panic("deleted") }
 }

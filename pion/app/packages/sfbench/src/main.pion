@@ -104,7 +104,7 @@ pub fn main(world : World) -> Int {
   let run_mode = if mode == "gpu" { "native" } else { mode }
   let opts = RunOptions::{ mode: run_mode, dump_fbuf_dir: effective_dump, trace_frames: trace_frames }
 
-  for name in every_scenario_name() {
+  for name in scenario_names_for(filter) {
     if filter != "" && !name.contains(filter) {
       continue
     }
