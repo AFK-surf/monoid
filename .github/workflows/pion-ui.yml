@@ -3984,7 +3984,10 @@ jobs:
             TIMEFORMAT="client-core release tests: %3R s"
             # (every CPU: pionc builds and runs the packages' tests one at a time unless told; a cold CAS on 4 CPUs of a busy
             # machine took 281 s so and 137 s with --jobs 4: branches and main had this job cut at its 3 minutes)
-            time "$PIONC" test --release --jobs "$(nproc)" pion/client-core
+            # Keep glibc from repeatedly shrinking and growing the heap between tests. Each cycle
+            # calls brk and incurs minor page faults when the next test writes to the pages again.
+            time GLIBC_TUNABLES=glibc.malloc.top_pad=2097152:glibc.malloc.trim_threshold=8388608:glibc.malloc.mmap_threshold=8388608 \
+              "$PIONC" test --release --jobs "$(nproc)" pion/client-core
           ) &
           PID_CORE=$!
           RC=0
