@@ -1724,6 +1724,7 @@ test "folders: compact heading, archive and undo have concentric grounds in both
     let radius = if look == "comma" { 6.0 } else { 8.0 }
     let head = collections::opt_unwrap(collections::arr_iter(t.semantics()).find_first(fn(s) { !s.hidden && s.role is .Button && s.label.starts_with("board ") })).rect
     let chat = t.get(.Link, label="首页的列表改成按天分组").rect
+    let row_title_x = collections::opt_unwrap(t.rect_of("首页的列表改成按天分组")).0
     if (chat.1 - head.1 - head.3 - 2.0).abs() > 0.01 { panic("expected a 2pt gap: \{head.1} \{head.3} \{chat.1}") }
     let end = chat.0 + chat.2
     let ground = fn(y : Double, wide : Bool) {
@@ -1747,8 +1748,10 @@ test "folders: compact heading, archive and undo have concentric grounds in both
     t.run_for(ui::move_most_ms)
     ground(chat.1, true)
     let title = collections::opt_unwrap(t.rect_of("board"))
+    // (归档 where its folder's rows' titles are, its check in their marks' column: a step in from the folder's)
+    if (row_title_x - title.0 - 20.0).abs() > 0.5 { panic("folder row title at \{row_title_x}, heading at \{title.0}") }
     let archived = collections::opt_unwrap(t.rect_of("归档"))
-    if (archived.0 - title.0).abs() > 0.5 { panic("archive text at \{archived.0}, heading at \{title.0}") }
+    if (archived.0 - row_title_x).abs() > 0.5 { panic("archive text at \{archived.0}, its folder's titles at \{row_title_x}") }
     // Compare the bounds of the actual icon strokes, including both paths of the folder.
     let centre = fn(y : Double) {
       let mut left = title.0
@@ -1763,8 +1766,17 @@ test "folders: compact heading, archive and undo have concentric grounds in both
       (left + right) / 2.0
     }
     let folder = centre(head.1 + 14.0)
-    let check = centre(chat.1 + 14.0)
-    if (check - folder).abs() > 0.5 { panic("check at \{check}, folder at \{folder}") }
+    let mut left = archived.0
+    let mut right = chat.0
+    for a in t.drawn_instances() {
+      if a[5] == 11.0 && a[0] >= chat.0 && a[0] + a[2] <= archived.0 && (a[1] + a[3] / 2.0 - chat.1 - 14.0).abs() < 12.0 {
+        if a[0] < left { left = a[0] }
+        if a[0] + a[2] > right { right = a[0] + a[2] }
+      }
+    }
+    if left >= right { panic("missing check") }
+    let check = (left + right) / 2.0
+    if (check - folder - 20.0).abs() > 0.5 { panic("check at \{check}, folder at \{folder}: its rows' marks 20 in") }
     for label in ["归档", "撤销"] {
       let (_, y) = collections::opt_unwrap(t.find(label))
       if (y - chat.1 - 14.0).abs() > 1.0 { panic("off-centre \{label} at \{y}") }
@@ -1850,4 +1862,138 @@ test "folders: narrow desktop keeps the unclassified shortcut in the whole row c
     a.rect.1 >= y && a.rect.1 + a.rect.3 <= y + h
   }))
   if agent.rect.0 + agent.rect.2 - 8.0 != col { panic("narrow desktop model outside the end column") }
+}
+
+///|
+/// The centre across of the icon strokes drawn in `t` between `from` and `to` across, their middle within 12 of `y`.
+fn folder_mark_centre(t : ui::Tester, y : Double, from : Double, to : Double) -> Option[Double] {
+  let mut left = to
+  let mut right = from
+  for a in t.drawn_instances() {
+    if a[5] == 11.0 && a[0] >= from && a[0] + a[2] <= to && (a[1] + a[3] / 2.0 - y).abs() < 12.0 {
+      if a[0] < left { left = a[0] }
+      if a[0] + a[2] > right { right = a[0] + a[2] }
+    }
+  }
+  if left >= right { None } else { Some((left + right) / 2.0) }
+}
+
+///|
+/// The visible words `s` in `t` (the first, top down, whose middle is past `below`).
+fn folder_word(t : ui::Tester, s : String, below? : Double) -> (String, Double, Double, Double, Double, Double) {
+  let below = below.unwrap_or(-1.0)
+  match collections::arr_iter(t.words()).find_first(fn(w) { w.0 == s && w.5 > 0.5 && w.2 + w.4 / 2.0 > below }) {
+    Some(w) => w
+    None => panic("no \{s}")
+  }
+}
+
+///|
+/// Chat `title` archived from its row in `t` (a finger's swipe, or a mouse's 归档 key), its tray then at rest: 归档's
+/// words where `peer`'s title starts, its check in the middle of the marks' column of the rows beside it (board's
+/// mark's, `step` in), both within half a point. Returns the row's frame as it was.
+fn folder_tray_lines_up(t : ui::Tester, phone : Bool, said : String, title : String, peer : String, step : Double) -> (Double, Double, Double, Double) {
+  let row = t.get(.Link, label=title).rect
+  let head = folder_word(t, "board")
+  let board = match folder_mark_centre(t, head.2 + head.4 / 2.0, row.0, head.1) {
+    Some(c) => c
+    None => panic("\{said}: no board mark")
+  }
+  let words_x = folder_word(t, peer).1
+  if phone {
+    let y = row.1 + row.3 / 2.0
+    t.drag(row.0 + row.2 - 30.0, y, row.0 + 60.0, y)
+  } else {
+    t.move_to(row.0 + row.2 / 2.0, row.1 + row.3 / 2.0)
+    t.run_for(ui::move_most_ms)
+    t.click(.Button, label="归档「" + title + "」")
+  }
+  t.run_for(ui::move_most_ms * 2.0)
+  let archived = folder_word(t, "归档", below=row.1)
+  if (archived.2 + archived.4 / 2.0 - row.1 - row.3 / 2.0).abs() > 1.0 { panic("\{said}: 归档 not in the row's place: \{archived.2} vs \{row.1}") }
+  if (archived.1 - words_x).abs() > 0.5 { panic("\{said}: 归档 at \{archived.1}, \{peer} at \{words_x}") }
+  let check = match folder_mark_centre(t, archived.2 + archived.4 / 2.0, row.0, archived.1) {
+    Some(c) => c
+    None => panic("\{said}: no check")
+  }
+  if (check - board - step).abs() > 0.5 { panic("\{said}: check at \{check}, the marks' column at \{board + step}") }
+  row
+}
+
+///|
+/// A window of Arc's folders, a line each (`compact`) or two, on a desktop or a phone, the first page shown.
+fn folder_tray_scene(compact : Bool, phone : Bool) -> ui::Tester {
+  new_run()
+  let src = fixture_app(if compact { "projects-arc-compact" } else { "projects-arc" })
+  let t = ui::Tester::new(fn(cx) { view(cx, src) }, tree=app_tree(src), w=if phone { 390.0 } else { 1280.0 }, h=if phone { 844.0 } else { 800.0 }, platform=if phone { 2 } else { 0 }, loc="src/sfapp/folders_wbtest_test.pion:1900@stillfail")
+  t.run_for(first_page_ms + ui::move_most_ms)
+  t
+}
+
+///|
+test "folders: 归档 archived from a folder's row stands where its folder's titles do, its check in their marks' column" {
+  for c in [(true, false), (false, false), (true, true), (false, true)] {
+    let said = "compact \{c.0} phone \{c.1}"
+    let t = folder_tray_scene(c.0, c.1)
+    folder_tray_lines_up(t, c.1, said, "首页的列表改成按天分组", "Slack 里问的报销流程", 20.0) |> ignore
+    if !t.corner_faults().is_empty() { panic("\{said}: \{t.corner_faults().join(", ")}") }
+  }
+}
+
+///|
+test "folders: 归档 archived from a pinned chat right under a folder stays at the top's level, the folder's last row keeping its room" {
+  for compact in [true, false] {
+    let said = "compact \{compact}"
+    let t = folder_tray_scene(compact, false)
+    let slack = t.get(.Link, label="Slack 里问的报销流程").rect
+    let row = folder_tray_lines_up(t, false, said, "周报的模板", "盯着 CI，绿了告诉我", 0.0)
+    // (never taken into the folder above it: board's last row as it was, as far from it as before)
+    let now = t.get(.Link, label="Slack 里问的报销流程").rect
+    if (now.1 - slack.1).abs() > 0.01 || (now.3 - slack.3).abs() > 0.01 { panic("\{said}: board's last row moved: \{slack.1} → \{now.1}") }
+    if !(row.1 >= now.1 + now.3 + sfpages::folder_kid_foot_now() - 0.5) { panic("\{said}: board's foot lost: \{now.1 + now.3} → \{row.1}") }
+  }
+}
+
+///|
+test "folders: 归档 archived from an unclassified row a line high stands where the unclassified's titles do" {
+  let t = folder_tray_scene(true, false)
+  folder_tray_lines_up(t, false, "unclassified", "给设置页加一个深色模式开关", "迁移数据库的演练", 0.0) |> ignore
+}
+
+///|
+test "folders: 归档 of a folder's row stays in its folder's column all the while its line closes" {
+  for compact in [true, false] {
+    let said = "compact \{compact}"
+    let t = folder_tray_scene(compact, false)
+    folder_tray_lines_up(t, false, said, "首页的列表改成按天分组", "Slack 里问的报销流程", 20.0) |> ignore
+    // (its 撤销 over: its line closes its room, drawn smaller as it goes; 撤销 at the slot's end whatever the row's
+    // column, so 归档 as far before it, at that scale, as at rest)
+    t.run_for(sf::toast_action_ms - ui::move_most_ms * 2.0)
+    t.move_to(1000.0, 700.0)
+    t.draw()
+    let tray = fn(f : ui::Tester) -> Option[(Double, Double, Double)] {
+      let words = f.words()
+      match (collections::arr_iter(words).find_first(fn(w) { w.0 == "归档" && w.5 > 0.05 }), collections::arr_iter(words).find_first(fn(w) { w.0 == "撤销" && w.5 > 0.05 })) {
+        (Some(a), Some(u)) => Some((a.1, u.1, a.3))
+        _ => None
+      }
+    }
+    let (a0, u0, w0) = match tray(t) {
+      Some(r) => r
+      None => panic("\{said}: no tray at rest")
+    }
+    let mut seen = 0
+    ignore(t.drive("wait \{(ui::move_most_ms * 4.0).to_int()}", each=fn(f) {
+      match tray(f) {
+        Some((a, u, w)) if w < w0 - 0.01 => {
+          seen = seen + 1
+          let apart = (u - a) * w0 / w
+          if (apart - (u0 - a0)).abs() > 0.5 { panic("\{said}: 归档 \{apart} before 撤销 as its line closed, \{u0 - a0} at rest") }
+        }
+        _ => ()
+      }
+    }))
+    if seen == 0 { panic("\{said}: no frame of its line closing") }
+    if t.find("首页的列表改成按天分组") is Some(_) { panic("\{said}: its line closed") }
+  }
 }

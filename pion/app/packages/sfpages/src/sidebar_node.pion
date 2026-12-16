@@ -453,7 +453,15 @@ fn chats_pane_node(v : view::View, lane : view::View, src : sfbase::Source, id :
     curtain_plan.v = Option::None
     // A date heading replaced in place must not animate out and push its rows down.
     let quiet = let_go || flip_armed() || (hover && physical_equal(shown, days))
-    motion.said(v, lines, by_name, signals::untracked(current), signals::untracked(current) && signals::untracked(frame.watched) && !quiet, at.2, sfbase::chats_window_asked_query(id, signals::untracked(query)), at.3, at.4)
+    let pins : collections::OrderedSet[String] = collections::ordered_set_from_array([])
+    for d in shown {
+      if d.group_kind == "pin" {
+        for item in d.items {
+          pins.insert("r/" + sfbase::row_name(item))
+        }
+      }
+    }
+    motion.said(v, lines, by_name, signals::untracked(current), signals::untracked(current) && signals::untracked(frame.watched) && !quiet, at.2, sfbase::chats_window_asked_query(id, signals::untracked(query)), at.3, at.4, pins)
     let apply = fn() {
       ordered.set(shown)
       rows.reset(names, by_name)
@@ -476,6 +484,11 @@ fn chats_pane_node(v : view::View, lane : view::View, src : sfbase::Source, id :
           out.set("r/" + sfbase::row_name(it), true)
         }
       }
+    }
+    // (a pinned row archived here, its line kept for its 撤销: still a pin, though in no day now)
+    motion.told.get() |> ignore
+    for k in collections::ordered_set_iter(motion.undo_pins).collect() {
+      out.set(k, true)
     }
     out
   }, same=fn(a, b) {
@@ -1755,6 +1768,10 @@ struct RowsMotion {
   mut watched : Bool
   quiet : collections::OrderedSet[String]
   undo_lines : collections::OrderedMap[String, (Option[sfbase::ChatItem], String)]
+  // (the Arc sidebar's pinned rows last said, and those of undo_lines that were: a kept line is in no day, so it stays a
+  // pin only by these, never taken into the folder above it)
+  mut last_pins : collections::OrderedSet[String]
+  undo_pins : collections::OrderedSet[String]
   closed : collections::OrderedSet[String]
   told : signals::Signal[Int]
   mut syncing : Bool
@@ -1771,6 +1788,8 @@ fn RowsMotion::new() -> RowsMotion {
     watched: false,
     quiet: collections::ordered_set_from_array([]),
     undo_lines: collections::ordered_map_new(),
+    last_pins: collections::ordered_set_from_array([]),
+    undo_pins: collections::ordered_set_from_array([]),
     closed: collections::ordered_set_from_array([]),
     told: signals::signal(0),
     syncing: false,
@@ -2204,7 +2223,7 @@ fn day_line(key : String) -> Bool {
 /// what it said before the list was let go of; till it is, and as it is first told, nothing of it makes its way.
 /// `syncing`: what changed since the app was last with the stations is still coming (ChatsView's syncing): what the
 /// stations bring in then, and the batch that ends it, is there at once, but a row archived here from the list.
-fn RowsMotion::said(self : RowsMotion, v : view::View, lines : Array[String], by_name : collections::OrderedMap[String, sfbase::ChatItem], current : Bool, watched : Bool, stint : Int, asked : Int, live : Bool, syncing : Bool) -> Unit {
+fn RowsMotion::said(self : RowsMotion, v : view::View, lines : Array[String], by_name : collections::OrderedMap[String, sfbase::ChatItem], current : Bool, watched : Bool, stint : Int, asked : Int, live : Bool, syncing : Bool, pins : collections::OrderedSet[String]) -> Unit {
   let was = self.last
   let catching_up = syncing || self.syncing
   self.syncing = syncing
@@ -2214,6 +2233,7 @@ fn RowsMotion::said(self : RowsMotion, v : view::View, lines : Array[String], by
   for k in lines {
     if collections::ordered_map_contains_mapkey(self.undo_lines, k) {
       self.undo_lines.remove(k)
+      self.undo_pins.remove(k)
       self.quiet.insert(k)
       back = true
     }
@@ -2248,6 +2268,9 @@ fn RowsMotion::said(self : RowsMotion, v : view::View, lines : Array[String], by
         match archived_here.untracked() {
           Some(a) if a.name == name && !a.undone => {
             self.undo_lines.set(k, (collections::ordered_map_get_mapkey(self.last_items, name), kept_after))
+            if collections::ordered_set_contains_mapkey(self.last_pins, k) {
+              self.undo_pins.insert(k)
+            }
             back = true
           }
           _ => ()
@@ -2290,6 +2313,7 @@ fn RowsMotion::said(self : RowsMotion, v : view::View, lines : Array[String], by
   self.had = self.had || (live && !lines.is_empty())
   self.last = lines
   self.last_items = by_name
+  self.last_pins = pins
 }
 
 ///|
@@ -2378,6 +2402,7 @@ fn RowsMotion::undo_over(self : RowsMotion, v : view::View, here : Option[Archiv
   }
   for k in over {
     self.undo_lines.remove(k)
+    self.undo_pins.remove(k)
     self.closed.insert(k)
   }
   let end = v.cause_at() + ui::move_most_ms
