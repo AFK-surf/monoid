@@ -83,25 +83,25 @@ fn SpinRing::new(size : Double, stroke : Double) -> SpinRing {
 }
 
 ///|
-/// Its whole round (the track, in line_strong).
-fn SpinRing::round(self : SpinRing) -> Array[(Double, Double)] {
-  paint::arc(self.mid, self.mid, self.r, from=0.0, sweep=2.0 * spin_pi)
+fn SpinRing::round(self : SpinRing, color : Int64) -> paint::Line {
+  paint::arc_line(self.mid, self.mid, self.r, from=0.0, sweep=2.0 * spin_pi, width=self.stroke, color=color)
 }
 
 ///|
-/// The arc a spinner turns: `sweep` of a turn from a quarter before the top (the web's: a border whose top is the arc).
-fn SpinRing::turning(self : SpinRing, sweep : Double) -> Array[(Double, Double)] {
-  paint::arc(self.mid, self.mid, self.r, from=-0.75 * spin_pi, sweep=sweep * 2.0 * spin_pi)
+fn SpinRing::turning(self : SpinRing, sweep : Double, color : Int64) -> paint::Line {
+  paint::arc_line(self.mid, self.mid, self.r, from=-0.75 * spin_pi, sweep=sweep * 2.0 * spin_pi, width=self.stroke, color=color)
 }
 
 ///|
-/// What a progress spinner draws `shown` (0 to 1) of the way: the track `round` (its own, worked out once) in
-/// line_strong, and the accent from the top clockwise as far round as that, none at 0.
-fn SpinRing::come_lines(self : SpinRing, round : Array[(Double, Double)], shown : Double, p : Palette) -> Array[paint::Line] {
-  let lines = [paint::line(round, width=self.stroke, color=p.line_strong)]
+fn SpinRing::progress(self : SpinRing, shown : Double, color : Int64) -> paint::Line {
+  paint::arc_line(self.mid, self.mid, self.r, from=-0.5 * spin_pi, sweep=shown * 2.0 * spin_pi, width=self.stroke, color=color)
+}
+
+///|
+fn SpinRing::come_lines(self : SpinRing, shown : Double, p : Palette) -> Array[paint::Line] {
+  let lines = [self.round(p.line_strong)]
   if shown > 0.0 {
-    let arc = paint::arc(self.mid, self.mid, self.r, from=-0.5 * spin_pi, sweep=shown * 2.0 * spin_pi)
-    lines.push(paint::line(arc, width=self.stroke, color=p.accent))
+    lines.push(self.progress(shown, p.accent))
   }
   lines
 }
@@ -132,15 +132,12 @@ pub fn spinner_node(parent : view::View, size? : Double, stroke? : Double, ring?
 
   let ring = ring.unwrap_or(fn() { theme().p.line_strong })
   let arc = arc.unwrap_or(fn() { theme().p.accent })
-  // (its points worked out once: only its colours change as it lives)
   let at = SpinRing::new(size, stroke)
-  let round = at.round()
-  let part = at.turning(sweep)
   parent.box(made_for=loc, fn(v) {
     v
     .width(.Is(Some(size)), loc="src/controls/waiting.pion@ui")
     .height(.Is(Some(size)), loc="src/controls/waiting.pion@ui")
-    .lines(.By(fn() { [paint::line(round, width=stroke, color=ring()), paint::line(part, width=stroke, color=arc())] }), loc="src/controls/waiting.pion@ui")
+    .lines(.By(fn() { [at.round(ring()), at.turning(sweep, arc())] }), loc="src/controls/waiting.pion@ui")
     // (about the middle of what its pieces cover, as the old one's cycle look turns it)
     |> ignore
     ui::cycle_look(v, period, fn(p) { ui::look(rot=p * 2.0 * spin_pi) }, held=false, same_box=true, loc="src/controls/waiting.pion@ui")

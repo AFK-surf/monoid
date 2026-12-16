@@ -78,15 +78,17 @@ test "styles: the lock's waiting page, every state, drawn as before" {
   // invar 45554b7c and words_optical_ink: a single-line button's words centred by their glyphs' ink, its glyphs 1 device
   // px lower (521.5 -> 522 on the narrow waiting page); every other instance where it was, the checking pages' to the byte.
   // invar 1427771f (Ctx::blink_look) keeps the hidden Android caret at zero alpha at 500 ms (+141 bytes).
+  // Invar 96a2957a: finding and checking draw two analytic kind 10 arcs for the spinner.
+  // Wide lists now use format 6 for the arc center and radius.
   inspect_eq((out.to_string()).to_string(), (
     #|waiting narrow 20438:e47bbf1c
     #|waiting wide 14772:f1c6a7ed
     #|waiting-dark narrow 20360:5fe0f5c9
     #|waiting-dark wide 14712:748710e4
-    #|finding narrow 29747:3848ae1
-    #|finding wide 23956:b1e413b3
-    #|finding-dark narrow 29674:1dd5b5d3
-    #|finding-dark wide 23901:ef3463db
+    #|finding narrow 19761:e21710b6
+    #|finding wide 16619:730b2dad
+    #|finding-dark narrow 19639:fd7374c1
+    #|finding-dark wide 16515:95a4eda4
     #|code narrow 20347:9c90b41c
     #|code wide 14749:25519e4a
     #|code-dark narrow 20224:24d8db2f
@@ -95,10 +97,10 @@ test "styles: the lock's waiting page, every state, drawn as before" {
     #|wrong wide 15210:5c316979
     #|wrong-dark narrow 20822:d7804096
     #|wrong-dark wide 15060:e79818c4
-    #|checking narrow 27139:541624db
-    #|checking wide 21927:c7e22e5b
-    #|checking-dark narrow 27101:5a644e47
-    #|checking-dark wide 21907:b798a0a5
+    #|checking narrow 17163:d387f34c
+    #|checking wide 14517:f6ed23b0
+    #|checking-dark narrow 17076:96632d33
+    #|checking-dark wide 14448:7c45fc7
     #|none narrow 23839:8682b350
     #|none wide 17281:570471d6
     #|none-dark narrow 23725:5f8edc0d
