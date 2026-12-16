@@ -187,6 +187,7 @@ test "none newer: the row offers to check, and asked now says 已是最新" {
 ///|
 test "no source: nothing is asked; asked now, it says why" {
   sfapp::fresh_app()
+  sf::set_words(sfbase::fill)
   sfbase::update_version.v = 1
   let said = []
   sfbase::update_check(sffixture::fixture("home"), false, done=fn(w) { said.push(w) })
@@ -223,6 +224,7 @@ test "still.fail cloud's feed asked with the release keys the app's environment 
 
 ///|
 test "an update's download answered otherwise: its status in Updates.kt's words" {
+  sf::set_words(sfbase::fill)
   if !(sfbase::update_error("status 404") == "下载返回 404") { panic("assert_eq failed at updates_test.mbt:247") }
   if !(sfbase::update_error("incomplete") == "下载的文件不完整，请重试") { panic("assert_eq failed at updates_test.mbt:248") }
   if !(sfbase::update_error("no space") == "no space") { panic("assert_eq failed at updates_test.mbt:249") }
@@ -232,6 +234,7 @@ test "an update's download answered otherwise: its status in Updates.kt's words"
 /// FB-138: a cache's copy of a build put again under its name, not the feed's file: told as such, never as a network
 /// cut (网络中断，正在继续下载) nor as bare English.
 test "an update's bytes not the feed's file: told so in the person's words" {
+  sf::set_words(sfbase::fill)
   let said = "下载的更新包校验失败（与发布的版本不一致），请稍后重试"
   if !(sfbase::update_error("mismatch") == said) { panic("mismatch: " + sfbase::update_error("mismatch")) }
   if !(sfbase::update_error("not the signed one (SHA-256)") == said) { panic("a Windows host from before") }
@@ -572,6 +575,7 @@ test "update_go: the wide rail's 重启更新 pressed with the mouse applies onc
 ///|
 test "update_error: a build the updater quarantined (the hosts' \"quarantined\", said at the person's press) is told why and what to wait for" {
   sfapp::new_run()
+  sf::set_words(sfbase::fill)
   let said = sfbase::update_error("quarantined")
   if said == "quarantined" || said == "android-misc.updates.quarantined" { panic("quarantined said in words, not its code: \{said}") }
   if !said.contains("下一个版本") { panic("what to wait for: \{said}") }

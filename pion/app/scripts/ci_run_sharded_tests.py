@@ -769,10 +769,14 @@ def main() -> int:
         )
 
         # Schedule all (pass, chunk) work items across normal + optional motion passes
-        # through ONE shared ThreadPoolExecutor, ordering heavier / higher-FPS / motion
-        # chunks first so heavy tests never sit behind a cross-pass barrier idling cores.
+        # through ONE shared ThreadPoolExecutor, ordering by estimated chunk duration (LPT)
+        # so heavy normal or motion chunks always start first and never sit behind lighter work.
         # Each pass runs the testbin under the env pionc gives it (`PION_TEST_PKG_DIR`), as `pionc test` does.
         # Pass tuple: (shard_str, pass_tag, env, chunks, known_fails, priority_scale)
+        has_normal_weights = bool(tests_w or files_w)
+        has_motion_weights = bool(m_tests_w or m_files_w)
+        normal_fps_sum = float(sum(f for f in fps_passes if f is not None))
+        motion_fps_sum = float(sum(motion_fps_passes))
         passes: list[tuple[str, str, dict[str, str], list[tuple[float, list[tuple[int, str]]]], dict[str, dict], float]] = []
         for fps in fps_passes:
             e = os.environ.copy()
@@ -783,7 +787,10 @@ def main() -> int:
             if fps is not None:
                 e["MBUI_TEST_FPS"] = str(fps)
             fps_tag = f" [{fps}fps]" if fps is not None else ""
-            fps_scale = float(fps) if fps is not None else 60.0
+            if has_normal_weights:
+                fps_scale = (float(fps) / normal_fps_sum) if (fps is not None and normal_fps_sum > 0.0) else 1.0
+            else:
+                fps_scale = (float(fps) / 60.0) if fps is not None else 1.0
             passes.append((f"{k}/{n}", fps_tag, e, weighted_chunks, known_fails, fps_scale))
 
         for mfps in motion_fps_passes:
@@ -793,7 +800,13 @@ def main() -> int:
             e.update(bin_env)
             e["MBUI_TEST_MOTION"] = "judge"
             e["MBUI_TEST_FPS"] = str(mfps)
-            passes.append((f"{mk}/{mn}", f" [motion {mfps}fps]", e, motion_weighted_chunks, motion_known_fails, float(mfps) * 10.0))
+            if has_motion_weights:
+                m_scale = float(mfps) / motion_fps_sum if motion_fps_sum > 0.0 else 1.0
+            elif has_normal_weights:
+                m_scale = float(mfps) / 60.0
+            else:
+                m_scale = (float(mfps) / 60.0) * 2.0
+            passes.append((f"{mk}/{mn}", f" [motion {mfps}fps]", e, motion_weighted_chunks, motion_known_fails, m_scale))
 
         work_items: list[tuple[float, int, int, list[tuple[int, str]]]] = []
         for pass_idx, (_, _, _, p_chunks, _, p_scale) in enumerate(passes):

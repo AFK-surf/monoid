@@ -42,7 +42,9 @@ motion_files="
   wide_places_test.pion
 "
 if [ "$with_normal" -eq 1 ]; then
-  set -- --shard 1/1 --chunk-size 4 --jobs 4 \
+  set -- --shard 1/1 \
+    --weights-file pion/app/scripts/replay-flows-weights.json \
+    --chunk-size 2 --jobs 4 \
     --motion-fps 60,120 \
     --motion-shard "$shard" \
     --motion-weights-file pion/app/scripts/replay-motion-weights.json \
@@ -57,7 +59,7 @@ else
   set -- --shard "$shard" \
     --fps 60,120 \
     --weights-file pion/app/scripts/replay-motion-weights.json \
-    --chunk-size 4 --jobs 4 \
+    --chunk-size 1 --jobs 4 \
     "$@"
   for f in $motion_files; do
     set -- "$@" --include-file "$f"

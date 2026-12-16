@@ -236,6 +236,9 @@ def _is_ui_suites_pr_direct(p: str) -> bool:
             "pion/app/scripts/ci_run_replay_motion.sh",
             "pion/app/scripts/ui-motion-weights.json",
             "pion/app/scripts/pages-motion-weights.json",
+            "pion/app/scripts/pages-test-weights.json",
+            "pion/app/scripts/realsize-weights.json",
+            "pion/app/scripts/replay-flows-weights.json",
             "pion/app/scripts/replay-motion-weights.json",
         )
         or p.startswith("pion/app/e2e/")
@@ -455,8 +458,11 @@ _APP_SCRIPT_GROUPS: dict[str, tuple[str, ...]] = {
     "pion/app/scripts/mac-dmg.sh": ("ui_check",),
     "pion/app/scripts/mac-icon.swift": ("ui_check",),
     "pion/app/scripts/pages-motion-weights.json": ("ui_check", "ui_suites"),
+    "pion/app/scripts/pages-test-weights.json": ("ui_check", "ui_suites"),
     "pion/app/scripts/pion_git_checkouts.sh": ("ui_check", "host_win"),
     "pion/app/scripts/prune_pion_git_cache.py": ("ui_check", "host_win", "client_core_test"),
+    "pion/app/scripts/realsize-weights.json": ("ui_check", "ui_suites"),
+    "pion/app/scripts/replay-flows-weights.json": ("ui_check", "ui_suites"),
     "pion/app/scripts/replay-motion-weights.json": ("ui_check", "ui_suites"),
     "pion/app/scripts/rerecord.sh": ("ui_check", "ui_suites"),
     "pion/app/scripts/sfapp-smoke-weights.json": ("ui_smoke",),
