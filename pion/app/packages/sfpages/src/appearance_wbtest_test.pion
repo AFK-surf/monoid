@@ -481,7 +481,7 @@ test "外观's 应用图标: hidden where the host offers none; picked, waited o
     (match tap_words(t, "应用图标") { Ok(x) => x, Err(e) => panic(e.to_string() + " " + at) })
     t.run_for(ui::move_most_ms)
     if !(sfbase::app.nav.top() == sfbase::Page::Setting(.AppIcons)) { panic("应用图标 opened no page: " + at) }
-    for name in ["默认", "昼夜", "雪峰", "孔版画", "青苔", "朱漆", "冰海", "深海等高线", "接力", "积木", "水墨", "蓝色光轨"] {
+    for name in ["默认", "昼夜", "雪峰", "孔版画", "青苔", "朱漆", "冰海", "深海等高线", "接力", "积木", "水墨"] {
       if !(t.find(name) is Some(_)) { panic("no \{name} on the page: " + at + " " + collections::arr_map(t.words(), fn(w) { w.0 }).join("|")) }
     }
     // (the default shown: nothing to put back)
@@ -517,22 +517,22 @@ test "外观's 应用图标: hidden where the host offers none; picked, waited o
     t.click(.Button, label="恢复默认")
     t.draw()
     if !(t.app_told("appIcon.set") == ["05", "06", ""]) { panic("恢复默认 asked nothing: " + at) }
-    // (the default answered; then the last cell, 蓝色光轨, picked and put back)
+    // (the default answered; then the last cell, 水墨, picked and put back)
     t.set_app_said("appIcon.state", sfbase::app_icon_fixture_said(""))
     t.post("app_icon", "{\"current\":\"\"}")
     t.run_for(ui::move_most_ms)
-    (match tap_words(t, "蓝色光轨") { Ok(x) => x, Err(e) => panic(e.to_string() + " " + at) })
+    (match tap_words(t, "水墨") { Ok(x) => x, Err(e) => panic(e.to_string() + " " + at) })
     t.draw()
-    if !(t.app_told("appIcon.set") == ["05", "06", "", "11"]) { panic("蓝色光轨 not asked: " + at) }
-    t.set_app_said("appIcon.state", sfbase::app_icon_fixture_said("11"))
-    t.post("app_icon", "{\"current\":\"11\"}")
+    if !(t.app_told("appIcon.set") == ["05", "06", "", "10"]) { panic("水墨 not asked: " + at) }
+    t.set_app_said("appIcon.state", sfbase::app_icon_fixture_said("10"))
+    t.post("app_icon", "{\"current\":\"10\"}")
     t.run_for(ui::move_most_ms)
     match sfbase::app_icon_state() {
-      Some(s) => if s.current != "11" || s.icons.length() != 11 { panic("11 not shown of eleven: " + at) }
+      Some(s) => if s.current != "10" || s.icons.length() != 10 { panic("10 not shown of ten: " + at) }
       None => panic("state gone: " + at)
     }
     t.click(.Button, label="恢复默认")
     t.draw()
-    if !(t.app_told("appIcon.set") == ["05", "06", "", "11", ""]) { panic("恢复默认 after 11 asked nothing: " + at) }
+    if !(t.app_told("appIcon.set") == ["05", "06", "", "10", ""]) { panic("恢复默认 after 10 asked nothing: " + at) }
   }
 }
