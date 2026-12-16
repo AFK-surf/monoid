@@ -29,9 +29,32 @@ pub struct AppIconState {
 }
 
 ///|
-/// The icons' ids in the picker's order (the host offers some or all of them).
+/// The icons this app has names for, each its id and its name's key, in the picker's order: the host says which it
+/// carries (pion/app/assets/app-icons/icons.json's, as each platform's build puts them in), and one it lists with no
+/// name here is not offered.
+pub fn app_icon_named() -> Array[(String, String)] {
+  [
+    ("01", "web-pages.appearance.appIcon.name.01"),
+    ("02", "web-pages.appearance.appIcon.name.02"),
+    ("03", "web-pages.appearance.appIcon.name.03"),
+    ("04", "web-pages.appearance.appIcon.name.04"),
+    ("05", "web-pages.appearance.appIcon.name.05"),
+    ("06", "web-pages.appearance.appIcon.name.06"),
+    ("07", "web-pages.appearance.appIcon.name.07"),
+    ("08", "web-pages.appearance.appIcon.name.08"),
+    ("09", "web-pages.appearance.appIcon.name.09"),
+    ("10", "web-pages.appearance.appIcon.name.10"),
+  ]
+}
+
+///|
+/// The ids `app_icon_named` names, in its order.
 pub fn app_icon_ids() -> Array[String] {
-  ["01", "02", "03", "04", "05", "06", "07", "08", "09", "10"]
+  let out : Array[String] = []
+  for n in app_icon_named() {
+    out.push(n.0)
+  }
+  out
 }
 
 ///|
@@ -115,21 +138,12 @@ pub fn app_icon_heard(json : String, _bytes : Option[Bytes]) -> Unit {
 ///|
 /// An icon's name ("" the default's).
 pub fn app_icon_name(id : String) -> String {
-  sf::t(
-    match id {
-      "01" => "web-pages.appearance.appIcon.name.01"
-      "02" => "web-pages.appearance.appIcon.name.02"
-      "03" => "web-pages.appearance.appIcon.name.03"
-      "04" => "web-pages.appearance.appIcon.name.04"
-      "05" => "web-pages.appearance.appIcon.name.05"
-      "06" => "web-pages.appearance.appIcon.name.06"
-      "07" => "web-pages.appearance.appIcon.name.07"
-      "08" => "web-pages.appearance.appIcon.name.08"
-      "09" => "web-pages.appearance.appIcon.name.09"
-      "10" => "web-pages.appearance.appIcon.name.10"
-      _ => "web-pages.appearance.appIcon.default"
-    },
-  )
+  for n in app_icon_named() {
+    if n.0 == id {
+      return sf::t(n.1)
+    }
+  }
+  sf::t("web-pages.appearance.appIcon.default")
 }
 
 ///|

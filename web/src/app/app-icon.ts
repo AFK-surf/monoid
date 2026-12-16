@@ -6,8 +6,7 @@
 // home screen's icon (`apple-touch-icon`, the manifest's) is never touched. Kept in this browser's storage alone, put
 // on again as the page loads (`appIconAtLoad`, before the app is drawn).
 import { productOf } from "../../../client/i18n/brand.ts";
-
-export const APP_ICON_IDS = ["01", "02", "03", "04", "05", "06", "07", "08", "09", "10"];
+import { APP_ICON_IDS } from "./app-icon-ids.ts";
 const KEY = "monoid.appIcon";
 
 type Post = (channel: string, json: string) => void;

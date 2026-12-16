@@ -86,31 +86,48 @@ fn app_icon_grid_node(parent : view::View, state : () -> Option[sfbase::AppIconS
         sfbase::app_icon_choose(id)
       }, fn(b) {
         sf::style_node(b, fn() { app_icon_cell() }, loc="src/sfpages/app_icon_page.pion@stillfail")
-        // (its ring: the accent's round the one shown, none round the others, the same room either way)
-        b.box(fn(ring) {
-          sf::style_node(ring, fn() { if on() { app_icon_ring_on() } else if b.pointed() { app_icon_ring_lit() } else { app_icon_ring() } }, loc="src/sfpages/app_icon_page.pion@stillfail")
-          ring.box(fn(img) {
-            img
-            .width(.Is(Some(app_icon_side)), loc="src/sfpages/app_icon_page.pion@stillfail")
-            .height(.Is(Some(app_icon_side)), loc="src/sfpages/app_icon_page.pion@stillfail")
-            .image(.Is({
-              // (its picture as the host's face is as it is made: a cell is the default's of one face alone)
-              let src = sfbase::app_icon_thumb_src(id, signals::untracked(face))
-              if src == "" { None } else { Some((src, "", app_icon_thumb_px)) }
-            }), loc="src/sfpages/app_icon_page.pion@stillfail")
-            .image_covers(.Is(true), loc="src/sfpages/app_icon_page.pion@stillfail")
-            |> ignore
-            sf::style_node(img, fn() { app_icon_thumb() }, loc="src/sfpages/app_icon_page.pion@stillfail")
-            // (asked and not yet answered: turning over it)
-            img.show(asked, fn(w) {
-              w.box(fn(s) {
-                sf::style_node(s, fn() { app_icon_waiting() }, loc="src/sfpages/app_icon_page.pion@stillfail")
-                sf::spinner_node(s, size=app_icon_spinner, loc="src/sfpages/app_icon_page.pion@stillfail") |> ignore
-              }, loc="src/sfpages/app_icon_page.pion@stillfail")
+        // (its ring: the accent's round the one shown, a gap of the card's ground between, none round the others, the
+        // same room either way; the one shown marked too, a tick at the ring's foot, as a screen reader says it chosen)
+        b.box(fn(holder) {
+          sf::style_node(holder, fn() { app_icon_holder() }, loc="src/sfpages/app_icon_page.pion@stillfail")
+          holder.box(fn(ring) {
+            sf::style_node(ring, fn() { if on() { app_icon_ring_on() } else if b.pointed() { app_icon_ring_lit() } else { app_icon_ring() } }, loc="src/sfpages/app_icon_page.pion@stillfail")
+            ring.box(fn(img) {
+              img
+              .width(.Is(Some(app_icon_side)), loc="src/sfpages/app_icon_page.pion@stillfail")
+              .height(.Is(Some(app_icon_side)), loc="src/sfpages/app_icon_page.pion@stillfail")
+              .image(.Is({
+                // (its picture as the host's face is as it is made: a cell is the default's of one face alone)
+                let src = sfbase::app_icon_thumb_src(id, signals::untracked(face))
+                if src == "" { None } else { Some((src, "", app_icon_thumb_px)) }
+              }), loc="src/sfpages/app_icon_page.pion@stillfail")
+              .image_covers(.Is(true), loc="src/sfpages/app_icon_page.pion@stillfail")
               |> ignore
-            })
+              sf::style_node(img, fn() { app_icon_thumb() }, loc="src/sfpages/app_icon_page.pion@stillfail")
+              // (asked and not yet answered: turning over it)
+              img.show(asked, fn(w) {
+                w.box(fn(s) {
+                  sf::style_node(s, fn() { app_icon_waiting() }, loc="src/sfpages/app_icon_page.pion@stillfail")
+                  sf::spinner_node(s, size=app_icon_spinner, loc="src/sfpages/app_icon_page.pion@stillfail") |> ignore
+                }, loc="src/sfpages/app_icon_page.pion@stillfail")
+                |> ignore
+              })
+            }, loc="src/sfpages/app_icon_page.pion@stillfail")
+            |> ignore
           }, loc="src/sfpages/app_icon_page.pion@stillfail")
           |> ignore
+          holder.show(on, fn(w) {
+            w.box(fn(over) {
+              over.over(.Is(true), loc="src/sfpages/app_icon_page.pion@stillfail") |> ignore
+              sf::style_node(over, fn() { app_icon_tick_place() }, loc="src/sfpages/app_icon_page.pion@stillfail")
+              over.box(fn(tick) {
+                sf::style_node(tick, fn() { app_icon_tick() }, loc="src/sfpages/app_icon_page.pion@stillfail")
+                sf::icon_node(tick, "check", app_icon_tick_glyph, .By(fn() { ui::style_ink(app_icon_tick_ink) }), loc="src/sfpages/app_icon_page.pion@stillfail") |> ignore
+              }, loc="src/sfpages/app_icon_page.pion@stillfail")
+              |> ignore
+            }, loc="src/sfpages/app_icon_page.pion@stillfail")
+            |> ignore
+          })
         }, loc="src/sfpages/app_icon_page.pion@stillfail")
         |> ignore
         sf::words_node(b, fn() { sfbase::app_icon_name(id) }, fn() { if on() { app_icon_name_on } else { app_icon_name_words } }, loc="src/sfpages/app_icon_page.pion@stillfail") |> ignore
@@ -123,15 +140,22 @@ fn app_icon_grid_node(parent : view::View, state : () -> Option[sfbase::AppIconS
 
 ///|
 /// An icon's thumbnail: 64 across, its corners the share of its side an app icon's are (a property of the icon's
-/// shape, not the card ladder's), the ring (B2) round it S0_5 out, its corners concentric with the thumbnail's; the
-/// cell as wide as its name may be.
+/// shape, not the card ladder's), the ring (B2) round it S1_25 out (3 of the card's ground between them), its corners
+/// concentric with the thumbnail's; the tick 20 across at the ring's foot, edged in the card's ground; the cell as wide
+/// as its name may be.
 let app_icon_side : Double = 64.0
 
 ///|
 let app_icon_corner_share : Double = 0.225
 
 ///|
-let app_icon_ring_out : Double = 2.0
+let app_icon_ring_out : Double = 5.0
+
+///|
+let app_icon_tick_glyph : Double = 12.0
+
+///|
+let app_icon_tick_ink : ui::TextStyle = ui::text_style(color=.OnAccent)
 
 ///|
 let app_icon_gap : Double = 12.0
@@ -166,7 +190,7 @@ fn app_icon_cell() -> ui::Style {
 
 fn app_icon_ring() -> ui::Style {
   style_kept("app_icon_ring", fn() {
-    ui::css("p=S0_5 border=B2 border_color=Clear")
+    ui::css("p=S1_25 border=B2 border_color=Clear")
     .then(ui::style(radius=ui::Radius::Exact(app_icon_side * app_icon_corner_share + app_icon_ring_out)))
   })
 }
@@ -187,4 +211,18 @@ fn app_icon_thumb() -> ui::Style {
 
 fn app_icon_waiting() -> ui::Style {
   css_kept("w=Full h=Full align=ACenter justify=JCenter bg=Scrim")
+}
+
+fn app_icon_tick_place() -> ui::Style {
+  css_kept("w=Full h=Full align=AEnd justify=JEnd")
+}
+
+fn app_icon_tick() -> ui::Style {
+  css_kept("w=S5 h=S5 radius=Full bg=Accent border=B2 border_color=Card align=ACenter justify=JCenter")
+}
+
+// (the ring S1 in from its holder's sides, the tick at the holder's corner: half over the ring's edge, never inside its
+// corner)
+fn app_icon_holder() -> ui::Style {
+  css_kept("p=S1")
 }

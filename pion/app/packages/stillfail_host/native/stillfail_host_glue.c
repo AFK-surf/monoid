@@ -141,6 +141,11 @@ extern void stillfail_host_apple_init_env(void);
 extern void stillfail_host_station_apple_init(void);
 /* `stillfail_move_applications_mac.m`: prompt to move into /Applications before starting core/window. */
 extern void stillfail_host_mac_maybe_move_to_applications(void);
+/* `stillfail_app_icon_apple.m`: the app's icon chosen put on the Dock before its first window. */
+extern void stillfail_host_app_icon_mac_init(void);
+#else
+/* `stillfail_app_icon_apple.m`: the defaults set right from the system's alternate icon. */
+extern void stillfail_host_app_icon_ios_init(void);
 #endif
 /* `stillfail_reports_apple.m` (pure-UTF-8 `host_tell`). */
 extern int64_t pion_sf_apple_tell(
@@ -408,6 +413,10 @@ void pion_stillfail_host_attach(void) {
 #if defined(__APPLE__) && !TARGET_OS_IPHONE
     /* Prompt to move into /Applications before starting the core, or opening the window. */
     stillfail_host_mac_maybe_move_to_applications();
+    stillfail_host_app_icon_mac_init();
+#endif
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+    stillfail_host_app_icon_ios_init();
 #endif
 #if !defined(__GNUC__) && !defined(__clang__)
     /* Plain MSVC lacks `__attribute__((constructor))`: fallback init before the core is started. */
