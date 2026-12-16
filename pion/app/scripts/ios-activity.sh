@@ -23,14 +23,6 @@ activity_bundle() {
     plutil -replace "$key" -string "$(plutil -extract "$key" raw -o - "$APPDIR/Info.plist")" "$plist"
   done
   cp -R ios/activity/*.lproj "$ACTIVITY/"
-  local catalog="$OUT/Activity.xcassets" icon="$OUT/Activity.xcassets/ChatMark.imageset"
-  mkdir -p "$icon"
-  # Use the dark-ground official product icon so it blends naturally into the black Island and matches the Home Screen icon.
-  sips -Z 96 "$ASSETS/AppIcon.appiconset/icon.png" --out "$icon/ChatMark.png" >/dev/null
-  printf '%s\n' '{"images":[{"idiom":"universal","filename":"ChatMark.png","scale":"3x"}],"info":{"author":"xcode","version":1}}' > "$icon/Contents.json"
-  xcrun actool --compile "$ACTIVITY" --platform "$IOS_SDK" --minimum-deployment-target 17.0 \
-    --target-device iphone --target-device ipad --errors --warnings "$catalog" > "$OUT/activity-assets.log" 2>&1 ||
-    { cat "$OUT/activity-assets.log"; exit 1; }
   plutil -replace NSSupportsLiveActivities -bool YES "$APPDIR/Info.plist"
   /usr/libexec/PlistBuddy -c 'Add :CFBundleURLTypes array' -c 'Add :CFBundleURLTypes:0 dict' \
     -c 'Add :CFBundleURLTypes:0:CFBundleURLSchemes array' \
