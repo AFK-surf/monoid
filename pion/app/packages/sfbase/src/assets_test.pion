@@ -147,6 +147,7 @@ test "sfbase own_code_preview does not poison own_code_face when code_face is em
   ignore(own_code_preview())
   check_sfbase_assets(ui::face_given(own_code_face), "arrived code_face marks own_code_face given")
   sf::reset_assets()
+  ignore(register_sfbase_test_icons())
   faces_reset()
   ignore(tt)
 }
@@ -168,6 +169,7 @@ test "sfbase give_default_code_face_if_unset gives default before prefs and neve
   give_default_code_face_if_unset()
   check_sfbase_assets(!ui::face_given(hostapi::face_code), "non-empty faces_in[face_code] blocks default code face overwrite")
   sf::reset_assets()
+  ignore(register_sfbase_test_icons())
   faces_reset()
   ui::face_clear(hostapi::face_code)
   ignore(tt)
