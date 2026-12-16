@@ -830,6 +830,62 @@ fn session_col_same(have : base_codec::Json, want : base_codec::Json) -> Bool {
   }
 }
 
+fn session_rank_valid(v : Double) -> Bool {
+  v >= -1000000000000.0 && v <= 1000000000000.0
+}
+
+/// Keep a longest strictly increasing subsequence of the old ranks. Every set of ranks we can
+/// leave alone is such a subsequence. Extend at either end by whole steps (as a live session
+/// takes the least rank minus one), and share an interior gap evenly.
+fn session_ranks(keys : Array[String], have : Map[String, Array[base_codec::Json]]) -> Array[Double] {
+  let ranks : Array[Double] = []
+  if have.length() == 0 { return ranks }
+  let mut ordered = true
+  for key in keys {
+    let rank = match have.get(key) {
+      Some(h) if h[1] is base_codec::Json::Num(_, _) => sql::col_double(h, 1)
+      _ => 1000000000001.0
+    }
+    let n = ranks.length()
+    if !session_rank_valid(rank) || (n > 0 && rank <= ranks[n - 1]) { ordered = false }
+    ranks.push(rank)
+  }
+  if ordered { return ranks }
+
+  // tails[k] ends the cheapest length k+1 chain. Remember each predecessor before replacing a tail.
+  let tails : Array[Int] = []
+  let prev : Array[Int] = []
+  for i in 0..<ranks.length() {
+    prev.push(-1)
+    let v = ranks[i]
+    if !session_rank_valid(v) { continue }
+    let mut lo = 0
+    let mut hi = tails.length()
+    while lo < hi {
+      let mid = lo + (hi - lo) / 2
+      if ranks[tails[mid]] < v { lo = mid + 1 } else { hi = mid }
+    }
+    if lo > 0 { prev[i] = tails[lo - 1] }
+    if lo == tails.length() { tails.push(i) } else { tails[lo] = i }
+  }
+  if tails.length() == 0 { return [] }
+  let mut right = tails[tails.length() - 1]
+  for j in (right + 1)..<ranks.length() { ranks[j] = ranks[right] + (j - right).to_double() }
+  while prev[right] >= 0 {
+    let left = prev[right]
+    for j in (left + 1)..<right {
+      ranks[j] = ranks[left] + (ranks[right] - ranks[left]) * (j - left).to_double() / (right - left).to_double()
+    }
+    right = left
+  }
+  for j in 0..<right { ranks[j] = ranks[right] - (right - j).to_double() }
+  // A gap can run out of representable numbers. Fall back for the whole list before writing any row.
+  for i in 0..<ranks.length() {
+    if !session_rank_valid(ranks[i]) || (i > 0 && ranks[i] <= ranks[i - 1]) { return [] }
+  }
+  ranks
+}
+
 /// Keep the list and any routing changes it carries in one transaction. Each listed summary is written only where its
 /// row is not already listed as it says (in place, with the same columns), those changed `SESSION_UPSERT_BATCH` a
 /// statement, and those it lists no more taken out `SESSION_UNLIST_BATCH` a statement, so a list told again as kept
@@ -843,20 +899,32 @@ pub fn sessions_put_in_burst(b : sql::Burst, st : String, list : Array[base_code
   }
   // (a key said twice is written where it was said last, as one statement a summary wrote it)
   let last_at : Map[String, Int] = Map::new()
+  let keys : Array[String] = []
   for i in 0..<list.length() {
     match base_codec::json_get(list[i], "key") {
-      Some(base_codec::Json::Str(k)) => last_at.set(k, i)
+      Some(base_codec::Json::Str(k)) => {
+        last_at.set(k, i)
+        keys.push(k)
+      }
       _ => ()
     }
   }
-  let rows : Array[Array[base_codec::Json]] = []
-  for i in 0..<list.length() {
-    let s = list[i]
-    let key = match base_codec::json_get(s, "key") {
-      Some(base_codec::Json::Str(k)) => k
-      _ => continue
+  if keys.length() != last_at.length() {
+    keys.clear()
+    for i in 0..<list.length() {
+      match base_codec::json_get(list[i], "key") {
+        Some(base_codec::Json::Str(k)) if last_at.get(k) == Some(i) => keys.push(k)
+        _ => ()
+      }
     }
-    if last_at.get(key) != Some(i) { continue }
+  }
+  let ranks = session_ranks(keys, have)
+  let rows : Array[Array[base_codec::Json]] = []
+  for j in 0..<keys.length() {
+    let key = keys[j]
+    let i = last_at.get(key).unwrap_or(0)
+    let s = list[i]
+    let ord = if ranks.length() == 0 { i.to_double() } else { ranks[j] }
     let num = fn(k : String) -> base_codec::Json {
       match base_codec::json_get(s, k) {
         Some(base_codec::Json::Num(n, r)) => base_codec::Json::Num(n, r)
@@ -869,25 +937,20 @@ pub fn sessions_put_in_burst(b : sql::Burst, st : String, list : Array[base_code
         _ => base_codec::Json::Null
       }
     }
-    let row = [
-      st_j,
-      base_codec::json_str(key),
-      base_codec::json_int(i),
-      num("lastActiveAt"),
-      text("process"),
-      text("connect"),
-      num("archivedAt"),
-      num("turns"),
-      base_codec::json_str(base_codec::json_stringify(s)),
-    ]
+    let active = num("lastActiveAt")
+    let process = text("process")
+    let connect = text("connect")
+    let archived = num("archivedAt")
+    let turns = num("turns")
+    let summary = base_codec::json_str(base_codec::json_stringify(s))
     let same = match have.get(key) {
       Some(h) =>
-      (match h[1] { base_codec::Json::Num(_, _) => sql::col_double(h, 1) == i.to_double(); _ => false }) &&
-      session_col_same(h[2], row[3]) && session_col_same(h[3], row[4]) && session_col_same(h[4], row[5]) &&
-      session_col_same(h[5], row[6]) && session_col_same(h[6], row[7]) && session_col_same(h[7], row[8])
+      (h[1] is base_codec::Json::Num(_, _)) && sql::col_double(h, 1) == ord &&
+      session_col_same(h[2], active) && session_col_same(h[3], process) && session_col_same(h[4], connect) &&
+      session_col_same(h[5], archived) && session_col_same(h[6], turns) && session_col_same(h[7], summary)
       None => false
     }
-    if !same { rows.push(row) }
+    if !same { rows.push([st_j, base_codec::json_str(key), base_codec::json_num(ord), active, process, connect, archived, turns, summary]) }
   }
   let mut at = 0
   while at < rows.length() {
