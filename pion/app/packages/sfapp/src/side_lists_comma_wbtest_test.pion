@@ -170,6 +170,9 @@ test "side lists in Comma's look: 收件箱's, the chats', the files' and the se
   sfdesk::switcher_toggle(fn() { })
   t.run_for(ui::move_most_ms)
   if !sfdesk::switcher_open() { panic("⌘K not open") }
+  let list = switcher_lists(t, switcher_panel_rect(t))[0]
+  t.wheel(list.x + 80.0, list.y + 30.0, 500.0)
+  t.run_for(ui::move_most_ms)
   sl_rows_at(t, "⌘K", ["新建对话", "收起/展开侧边栏", "设置", "快捷键一览"], 380.0, 1280.0, one)
   sl_clean(t, "⌘K", sl_audit(t))
   t.key(ui::key_escape)

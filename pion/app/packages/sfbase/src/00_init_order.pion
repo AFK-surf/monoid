@@ -6326,6 +6326,7 @@ let words_keys : String =
 "android-settings.workspace.title\u{1e}" +
 "common.back\u{1e}" +
 "common.cancel\u{1e}" +
+"common.clearSearch\u{1e}" +
 "common.close\u{1e}" +
 "common.confirm\u{1e}" +
 "common.confirmFact.account\u{1e}" +
@@ -6443,6 +6444,8 @@ let words_keys : String =
 "core-views.screen.kind.desktop\u{1e}" +
 "core-views.screen.kind.simulator\u{1e}" +
 "core-views.screen.watch\u{1e}" +
+"core-views.search.kind.member\u{1e}" +
+"core-views.search.kind.station\u{1e}" +
 "core-views.station.offline_short\u{1e}" +
 "core-views.terminal.gone\u{1e}" +
 "core-views.terminal.outdated\u{1e}" +
@@ -8058,20 +8061,31 @@ let words_keys : String =
 "web-main.stations.shareTagline\u{1e}" +
 "web-main.status.done\u{1e}" +
 "web-main.status.waiting\u{1e}" +
+"web-main.switcher.actions\u{1e}" +
 "web-main.switcher.archived\u{1e}" +
 "web-main.switcher.back\u{1e}" +
 "web-main.switcher.chats\u{1e}" +
+"web-main.switcher.filterSummary\u{1e}" +
 "web-main.switcher.group.chat\u{1e}" +
 "web-main.switcher.group.global\u{1e}" +
 "web-main.switcher.group.settings\u{1e}" +
 "web-main.switcher.group.workspace\u{1e}" +
+"web-main.switcher.hideArchived\u{1e}" +
+"web-main.switcher.hintClear\u{1e}" +
+"web-main.switcher.hintMove\u{1e}" +
+"web-main.switcher.hintOpen\u{1e}" +
+"web-main.switcher.hintScope\u{1e}" +
+"web-main.switcher.jobs\u{1e}" +
 "web-main.switcher.messages\u{1e}" +
 "web-main.switcher.more\u{1e}" +
 "web-main.switcher.noMatch\u{1e}" +
 "web-main.switcher.none\u{1e}" +
+"web-main.switcher.onlyHere\u{1e}" +
 "web-main.switcher.outside\u{1e}" +
 "web-main.switcher.recent\u{1e}" +
 "web-main.switcher.search\u{1e}" +
+"web-main.switcher.stationScope\u{1e}" +
+"web-main.switcher.stationUnavailable\u{1e}" +
 "web-main.switcher.title\u{1e}" +
 "web-main.things.close\u{1e}" +
 "web-main.things.files\u{1e}" +
@@ -11788,6 +11802,7 @@ let en_packed : String =
 "Workspace\u{1e}" +
 "Back\u{1e}" +
 "Cancel\u{1e}" +
+"Clear search\u{1e}" +
 "Close\u{1e}" +
 "OK\u{1e}" +
 "Account\u{1e}" +
@@ -11905,6 +11920,8 @@ let en_packed : String =
 "Desktop\u{1e}" +
 "iOS Simulator\u{1e}" +
 "View only\u{1e}" +
+"Members\u{1e}" +
+"Stations\u{1e}" +
 "Offline\u{1e}" +
 "This terminal has ended\u{1e}" +
 "Update this station to open a terminal\u{1e}" +
@@ -13520,20 +13537,31 @@ let en_packed : String =
 "All in one, all is one.\u{1e}" +
 "Done\u{1e}" +
 "Waiting\u{1e}" +
+"Actions\u{1e}" +
 "Archived\u{1e}" +
 "All results\u{1e}" +
 "Chats\u{1e}" +
+"Filters: {named}\u{1e}" +
 "This chat\u{1e}" +
 "General\u{1e}" +
 "Settings\u{1e}" +
 "Switch workspace\u{1e}" +
+"Hide archived\u{1e}" +
+"Clear\u{1e}" +
+"Move\u{1e}" +
+"Open\u{1e}" +
+"Switch tab\u{1e}" +
+"Tasks\u{1e}" +
 "Messages\u{1e}" +
 "Show more\u{1e}" +
 "No results\u{1e}" +
 "No chats yet\u{1e}" +
+"This workspace only\u{1e}" +
 "In {name}\u{1e}" +
 "Recent chats\u{1e}" +
 "Search everything and actions\u{1e}" +
+"Limited to the selected station\u{1e}" +
+"Station unavailable\u{1e}" +
 "Switch chat\u{1e}" +
 "Close media, files and links\u{1e}" +
 "Files\u{1e}" +
@@ -17238,6 +17266,7 @@ let ja_packed : String =
 "ワークスペース\u{1e}" +
 "戻る\u{1e}" +
 "キャンセル\u{1e}" +
+"検索をクリア\u{1e}" +
 "閉じる\u{1e}" +
 "OK\u{1e}" +
 "アカウント\u{1e}" +
@@ -17355,6 +17384,8 @@ let ja_packed : String =
 "デスクトップ\u{1e}" +
 "iOS シミュレータ\u{1e}" +
 "閲覧のみ\u{1e}" +
+"メンバー\u{1e}" +
+"Station\u{1e}" +
 "オフライン\u{1e}" +
 "このターミナルは終了しました\u{1e}" +
 "ターミナルを開くには、この station のアップデートが必要です\u{1e}" +
@@ -18970,20 +19001,31 @@ let ja_packed : String =
 "一は万物を生み、万物は一に帰す\u{1e}" +
 "完了\u{1e}" +
 "待機中\u{1e}" +
+"操作\u{1e}" +
 "アーカイブ済み\u{1e}" +
 "すべての結果\u{1e}" +
 "チャット\u{1e}" +
+"絞り込み：{named}\u{1e}" +
 "現在のチャット\u{1e}" +
 "一般\u{1e}" +
 "設定\u{1e}" +
 "ワークスペースを切り替え\u{1e}" +
+"アーカイブを除く\u{1e}" +
+"クリア\u{1e}" +
+"移動\u{1e}" +
+"開く\u{1e}" +
+"タブ切替\u{1e}" +
+"タスク\u{1e}" +
 "メッセージ\u{1e}" +
 "さらに表示\u{1e}" +
 "一致する結果がありません\u{1e}" +
 "チャットはまだありません\u{1e}" +
+"このワークスペースのみ\u{1e}" +
 "{name} から\u{1e}" +
 "最近のチャット\u{1e}" +
 "すべての内容と操作を検索\u{1e}" +
+"選択した Station に限定\u{1e}" +
+"利用できない Station\u{1e}" +
 "チャットを切り替え\u{1e}" +
 "メディア・ファイル・リンクを閉じる\u{1e}" +
 "ファイル\u{1e}" +
@@ -22688,6 +22730,7 @@ let ko_packed : String =
 "워크스페이스\u{1e}" +
 "뒤로\u{1e}" +
 "취소\u{1e}" +
+"검색 지우기\u{1e}" +
 "닫기\u{1e}" +
 "확인\u{1e}" +
 "계정\u{1e}" +
@@ -22805,6 +22848,8 @@ let ko_packed : String =
 "데스크톱\u{1e}" +
 "iOS 시뮬레이터\u{1e}" +
 "보기 전용\u{1e}" +
+"멤버\u{1e}" +
+"Station\u{1e}" +
 "오프라인\u{1e}" +
 "이 터미널이 종료되었습니다\u{1e}" +
 "터미널을 열려면 이 station을 업데이트하세요\u{1e}" +
@@ -24420,20 +24465,31 @@ let ko_packed : String =
 "하나에서 만물로, 만물에서 하나로.\u{1e}" +
 "완료됨\u{1e}" +
 "대기 중\u{1e}" +
+"작업\u{1e}" +
 "보관됨\u{1e}" +
 "전체 결과\u{1e}" +
 "대화\u{1e}" +
+"필터: {named}\u{1e}" +
 "현재 대화\u{1e}" +
 "일반\u{1e}" +
 "설정\u{1e}" +
 "워크스페이스 전환\u{1e}" +
+"보관 제외\u{1e}" +
+"지우기\u{1e}" +
+"이동\u{1e}" +
+"열기\u{1e}" +
+"탭 전환\u{1e}" +
+"태스크\u{1e}" +
 "메시지\u{1e}" +
 "더 보기\u{1e}" +
 "검색 결과 없음\u{1e}" +
 "아직 대화가 없습니다\u{1e}" +
+"현재 워크스페이스만\u{1e}" +
 "{name}에서\u{1e}" +
 "최근 대화\u{1e}" +
 "모든 항목 및 작업 검색\u{1e}" +
+"선택한 Station으로 제한됨\u{1e}" +
+"사용할 수 없는 Station\u{1e}" +
 "대화 전환\u{1e}" +
 "미디어, 파일 및 링크 닫기\u{1e}" +
 "파일\u{1e}" +
@@ -28138,6 +28194,7 @@ let zh_packed : String =
 "Workspace\u{1e}" +
 "返回\u{1e}" +
 "取消\u{1e}" +
+"清除搜索\u{1e}" +
 "关闭\u{1e}" +
 "好\u{1e}" +
 "账号\u{1e}" +
@@ -28255,6 +28312,8 @@ let zh_packed : String =
 "桌面\u{1e}" +
 "iOS 模拟器\u{1e}" +
 "只看\u{1e}" +
+"成员\u{1e}" +
+"Station\u{1e}" +
 "离线\u{1e}" +
 "此终端已结束\u{1e}" +
 "此 station 需要更新才能打开终端\u{1e}" +
@@ -29870,20 +29929,31 @@ let zh_packed : String =
 "一生万物，万物归一\u{1e}" +
 "已完成\u{1e}" +
 "等待\u{1e}" +
+"操作\u{1e}" +
 "已归档\u{1e}" +
 "全部结果\u{1e}" +
 "对话\u{1e}" +
+"筛选：{named}\u{1e}" +
 "当前对话\u{1e}" +
 "通用\u{1e}" +
 "设置\u{1e}" +
 "切换工作区\u{1e}" +
+"不含已归档\u{1e}" +
+"清空\u{1e}" +
+"移动\u{1e}" +
+"打开\u{1e}" +
+"切换分类\u{1e}" +
+"任务\u{1e}" +
 "消息\u{1e}" +
 "查看更多\u{1e}" +
 "未找到结果\u{1e}" +
 "暂无对话\u{1e}" +
+"仅当前工作区\u{1e}" +
 "来自 {name}\u{1e}" +
 "最近对话\u{1e}" +
 "搜索全部内容和操作\u{1e}" +
+"已限定为所选 Station\u{1e}" +
+"Station（已失效）\u{1e}" +
 "切换对话\u{1e}" +
 "关闭图片、文件和链接\u{1e}" +
 "文件\u{1e}" +
@@ -33588,6 +33658,7 @@ let zh_tw_packed : String =
 "Workspace\u{1e}" +
 "返回\u{1e}" +
 "取消\u{1e}" +
+"清除搜尋\u{1e}" +
 "關閉\u{1e}" +
 "好\u{1e}" +
 "帳號\u{1e}" +
@@ -33705,6 +33776,8 @@ let zh_tw_packed : String =
 "桌面\u{1e}" +
 "iOS 模擬器\u{1e}" +
 "只看\u{1e}" +
+"成員\u{1e}" +
+"Station\u{1e}" +
 "離線\u{1e}" +
 "此終端機已結束\u{1e}" +
 "此 station 需要更新才能開啟終端機\u{1e}" +
@@ -35320,20 +35393,31 @@ let zh_tw_packed : String =
 "一生萬物，萬物歸一\u{1e}" +
 "已完成\u{1e}" +
 "等待\u{1e}" +
+"操作\u{1e}" +
 "已封存\u{1e}" +
 "全部結果\u{1e}" +
 "對話\u{1e}" +
+"篩選：{named}\u{1e}" +
 "目前對話\u{1e}" +
 "一般\u{1e}" +
 "設定\u{1e}" +
 "切換工作區\u{1e}" +
+"不含已封存\u{1e}" +
+"清空\u{1e}" +
+"移動\u{1e}" +
+"開啟\u{1e}" +
+"切換分類\u{1e}" +
+"任務\u{1e}" +
 "訊息\u{1e}" +
 "查看更多\u{1e}" +
 "找不到結果\u{1e}" +
 "暫無對話\u{1e}" +
+"僅目前工作區\u{1e}" +
 "來自 {name}\u{1e}" +
 "最近對話\u{1e}" +
 "搜尋全部內容和操作\u{1e}" +
+"已限定為所選 Station\u{1e}" +
+"Station（已失效）\u{1e}" +
 "切換對話\u{1e}" +
 "關閉圖片、檔案和連結\u{1e}" +
 "檔案\u{1e}" +
@@ -39336,6 +39420,11 @@ pub let viz_ways : ui::Style = ui::css("row w=Full pt=S0_5 h=S6 gap=S0_5 justify
 
 // origin: viz_page.mbt:503:5:31:31
 pub let viz_way : ui::Style = ui::style(w=sf::viz_way_side, h=sf::viz_way_side, radius=.Full, align=.ACenter, justify=.JCenter)
+
+///|
+/// The corner viz_way's press is cut by in still.fail's look (its ground a disc, its press a rounded square inside it);
+/// in Comma's look its key's own, rounded-sm (icon_key_corner).
+pub let viz_way_press_corner : Double = 6.0
 
 // origin: viz_page.mbt:531:5:48:55
 pub let viz_full : ShellSignal[Option[VizFull]] = ShellSignal::new(signals::signal(Option::None))

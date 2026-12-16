@@ -1071,6 +1071,21 @@ fn chats_pane_node(v : view::View, lane : view::View, src : sfbase::Source, id :
     }
   }, at_start=false)
   v.grow(.Is(1.0), loc="src/sfpages/sidebar_node.mbt:969:3-969:18@stillfail").shrink(.Is(1.0), loc="src/sfpages/sidebar_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/sidebar_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/sidebar_node.mbt:969:3-969:44@stillfail").alpha(.By(fn() { list_fade.shown(v) }), loc="src/sfpages/sidebar_node.mbt:969:3-969:83@stillfail") |> ignore
+  let list_place : view::ListPlace[String] = view::ListPlace::new()
+  let ordering = signals::ref_new(false)
+  let order_from = fn() { ordering.v = true; fn(key : String) {
+    ordering.v = false
+    if key == "" { return }
+    if v.alive() && signals::untracked(current) && signals::untracked(keys).contains(key) {
+      let (_, y, _, h) = v.placed_window_now()
+      let whole = match collections::ordered_map_get_mapkey(fl().lines, key) {
+        Some((line, _)) if line.alive() && line.seen_place() is Some(at) && at.seen is Some((_, _, _, seen)) =>
+        seen + 0.5 >= at.box.3 && at.box.1 >= y + (frame.top)() && at.box.1 + at.box.3 <= y + h - (frame.foot)()
+        _ => false
+      }
+      if !whole { list_place.centre(key) }
+    }
+  } }
   // (a chat's row in line `line`, its key as it is now (`key`: "r/" and its name, another's as the row is taken for
   // another, View::scrolls_window's reused): as its chat is now, the last it was where it is gone from the list (its
   // archive's 撤销 offered in its line, made again as that is scrolled back to))
@@ -1107,7 +1122,7 @@ fn chats_pane_node(v : view::View, lane : view::View, src : sfbase::Source, id :
     }
     // (a mouse's row dragged into a folder: folder_drag's)
     // (a line each where the list says so: the list made again as that changes, its lane's key: chats_node's)
-    chat_row_node(line, src, tips, item, signals::untracked(lead), on, frame.at, stint, list_ground=frame.ground, more=true, kept=fn() { motion.kept_line(key()) }, show_project?=show_proj, compact=fn() { sfbase::list_compact(src) }, row_width=row_width, top_pin?=if arc { Some(fn() { pinned.get(key()) is Some(_) }) } else { Option::None }, in_folder?=if pane_grouped { Some(fn() { kid_of(key()) is Some(_) }) } else { Option::None }, drags=fn(slot) {
+    chat_row_node(line, src, tips, item, signals::untracked(lead), on, frame.at, stint, order_from=order_from, list_ground=frame.ground, more=true, kept=fn() { motion.kept_line(key()) }, show_project?=show_proj, compact=fn() { sfbase::list_compact(src) }, row_width=row_width, top_pin?=if arc { Some(fn() { pinned.get(key()) is Some(_) }) } else { Option::None }, in_folder?=if pane_grouped { Some(fn() { kid_of(key()) is Some(_) }) } else { Option::None }, drags=fn(slot) {
       if arc { fdrag_row(slot, pickup, fn() { is_grouped_now(read) && motion.gone_item(key()) is Option::None }, item=item) }
     })
     |> ignore
@@ -1115,7 +1130,6 @@ fn chats_pane_node(v : view::View, lane : view::View, src : sfbase::Source, id :
   // (an archive's 撤销 over, or another's said: the line of the one before leaves)
   v.reacts(fn() { collections::opt_map(archived_here.get(), fn(a) { a.n }) }, fn(_) { motion.undo_over(v, archived_here.untracked()) }, at_start=false)
   // (its bar along its right, clear of what is over its top and at its foot: the band, the bars)
-  let list_place : view::ListPlace[String] = view::ListPlace::new()
   list_place.set_curtain(fn(k) {
     match curtain_plan.v {
       Some(p) if collections::ordered_map_contains_mapkey(p.curtain, k) => {
@@ -1220,7 +1234,7 @@ fn chats_pane_node(v : view::View, lane : view::View, src : sfbase::Source, id :
         _ => false
       }
     }
-  }, reorders=fn(k) { motion.moves(k) && !(flip_armed() && flip_planned(k)) }, near_foot=(1.0, fn() { more.get() > 0 }, fn() {
+  }, reorders=fn(k) { !ordering.v && motion.moves(k) && !(flip_armed() && flip_planned(k)) }, near_foot=(1.0, fn() { more.get() > 0 }, fn() {
     sfbase::chats_grow_query(src, id, signals::untracked(query), signals::untracked(fn() { held_rows.get() }), signals::untracked(fn() { more.get() }))
   }), fn(b, k) {
     b.box(fn(line) {
@@ -1357,7 +1371,7 @@ fn chats_pane_node(v : view::View, lane : view::View, src : sfbase::Source, id :
             line.sticky_section().ground(.By(frame.ground), loc="src/sfpages/sidebar_node.mbt:1278:15-1278:61@stillfail") |> ignore
             sticky_heading_rules_node(line, fn() { k }, top_edge_key, bot_edge_key)
           }
-          list_day_or_group_heading_node(line, src, id, fn() { utf16::exact_view(k, start=2) }, days, fn() { is_grouped.get() }, frame.at, tips, on_press_group_heading, push_alpha?=if pane_sticky && frame.at != .Whole { Some(push_alpha_of(fn() { k })) } else { Option::None }, docked=if pane_sticky { fn() { heading_docked(list_place, k) } } else { fn() { false } }, organizes=filter == "all" && arc, new_chat=true, compact=fn() { sfbase::list_compact(src) }, row_width=row_width, drags?=if arc { Some(fn(b, name, room) { fdrag_row(b, pickup, fn() { is_grouped_now(read) }, folder=name, room=room) }) } else { Option::None })
+          list_day_or_group_heading_node(line, src, id, fn() { utf16::exact_view(k, start=2) }, days, fn() { is_grouped.get() }, frame.at, tips, on_press_group_heading, push_alpha?=if pane_sticky && frame.at != .Whole { Some(push_alpha_of(fn() { k })) } else { Option::None }, docked=if pane_sticky { fn() { heading_docked(list_place, k) } } else { fn() { false } }, order_from=order_from, organizes=filter == "all" && arc, new_chat=true, compact=fn() { sfbase::list_compact(src) }, row_width=row_width, drags?=if arc { Some(fn(b, name, room) { fdrag_row(b, pickup, fn() { is_grouped_now(read) }, folder=name, room=room) }) } else { Option::None })
         }
         _ if k.starts_with("sub/") => list_group_day_sub_heading_node(line, fn() { sub_heading_label(k) }, frame.at)
         // (a row of the list's, or one archived from it whose line is kept, its 撤销 there)
@@ -1400,7 +1414,7 @@ fn chats_pane_node(v : view::View, lane : view::View, src : sfbase::Source, id :
             line.sticky_section().ground(.By(frame.ground), loc="src/sfpages/sidebar_node.mbt:1333:15-1333:61@stillfail") |> ignore
             sticky_heading_rules_node(line, key, top_edge_key, bot_edge_key)
           }
-          list_day_or_group_heading_node(line, src, id, fn() { utf16::exact_view(key(), start=2) }, days, fn() { is_grouped.get() }, frame.at, tips, on_press_group_heading, push_alpha?=if pane_sticky && frame.at != .Whole { Some(push_alpha_of(key)) } else { Option::None }, docked=if pane_sticky { fn() { heading_docked(list_place, key()) } } else { fn() { false } }, organizes=filter == "all" && arc, new_chat=true, compact=fn() { sfbase::list_compact(src) }, row_width=row_width, drags?=if arc { Some(fn(b, name, room) { fdrag_row(b, pickup, fn() { is_grouped_now(read) }, folder=name, room=room) }) } else { Option::None })
+          list_day_or_group_heading_node(line, src, id, fn() { utf16::exact_view(key(), start=2) }, days, fn() { is_grouped.get() }, frame.at, tips, on_press_group_heading, push_alpha?=if pane_sticky && frame.at != .Whole { Some(push_alpha_of(key)) } else { Option::None }, docked=if pane_sticky { fn() { heading_docked(list_place, key()) } } else { fn() { false } }, order_from=order_from, organizes=filter == "all" && arc, new_chat=true, compact=fn() { sfbase::list_compact(src) }, row_width=row_width, drags?=if arc { Some(fn(b, name, room) { fdrag_row(b, pickup, fn() { is_grouped_now(read) }, folder=name, room=room) }) } else { Option::None })
         }
       } else if b.reused_kind() == Some(101) {
         // (a day under a project, its words as the key it is put back for says)

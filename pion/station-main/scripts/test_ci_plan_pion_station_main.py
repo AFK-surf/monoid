@@ -195,7 +195,7 @@ class TestCiPlanPionStationMain(unittest.TestCase):
         # The Pion core the side scripts drive (e2e/pion-core-driver.ts, what it imports and builds) runs the real-binary
         # gate and the token check, never ignored as pion/client-core/scripts/ or e2e/ are.
         for p in ("e2e/pion-core-driver.ts", "client/client-auth.ts", "client/delta-apply.ts",
-                  "pion/client-core/scripts/build-e2e-stdio.sh",
+                  "pion/client-core/scripts/build-e2e-stdio.sh", "pion/app/TOOLCHAIN",
                   "pion/client-core/packages/core_runtime/native/core_runtime_stdio.c",
                   "pion/client-core/packages/core_runtime/native/core_secure_e2e.c"):
             self.assertEqual(set(planner._input_changes([p])), {"host_portable_x64", "host_token"}, p)

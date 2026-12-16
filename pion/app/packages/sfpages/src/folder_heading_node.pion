@@ -23,7 +23,7 @@ import "view"
 /// The header is a pressable row over its chats, so it lines up with them, not with a time heading (20 in on both sides
 /// across the whole screen): its name as far in as their titles (`@sf.list_row_in`), its chevron centred in the column
 /// their last marks stand in (`@sf.list_end_column`).
-fn list_day_or_group_heading_node(line : view::View, src : sfbase::Source, ws : String, gkey : () -> String, days : () -> Array[sfbase::ChatDay], grouped : () -> Bool, at : sf::ListAt, tips : sf::TipLayer, on_toggle_collapse : (String) -> Unit, push_alpha? : () -> Double, docked? : () -> Bool, organizes~ : Bool = false, new_chat~ : Bool = false, compact~ : () -> Bool = fn() { false }, row_width~ : () -> Double = fn() { 0.0 }, drags? : (view::View, () -> String, () -> Double) -> Unit) -> Unit {
+fn list_day_or_group_heading_node(line : view::View, src : sfbase::Source, ws : String, gkey : () -> String, days : () -> Array[sfbase::ChatDay], grouped : () -> Bool, at : sf::ListAt, tips : sf::TipLayer, on_toggle_collapse : (String) -> Unit, order_from? : () -> (String) -> Unit, push_alpha? : () -> Double, docked? : () -> Bool, organizes~ : Bool = false, new_chat~ : Bool = false, compact~ : () -> Bool = fn() { false }, row_width~ : () -> Double = fn() { 0.0 }, drags? : (view::View, () -> String, () -> Double) -> Unit) -> Unit {
   let docked = docked.unwrap_or(fn() { false })
   // (its group as the list has it, or as it last had it while it leaves: what it shows kept as it goes)
   let day_now = signals::computed(fn(was : Option[Option[sfbase::ChatDay]]) {
@@ -239,7 +239,7 @@ fn list_day_or_group_heading_node(line : view::View, src : sfbase::Source, ws : 
             match more_at.v {
               Some(n) => {
                 let (x, y, w, h) = n.placed_window_now()
-                folder_menu(src, ws, signals::untracked(folder), from=sf::Beside::At(x, y, w, h), at=.Node(n))
+                folder_menu(src, ws, signals::untracked(folder), order_from?=order_from, from=sf::Beside::At(x, y, w, h), at=.Node(n))
               }
               Option::None => ()
             }
@@ -279,7 +279,7 @@ fn list_day_or_group_heading_node(line : view::View, src : sfbase::Source, ws : 
           match d.group_project {
             Some(pname) if pname != "" =>
             if signals::untracked(fn() { folders_writable(src, ws) }) {
-              folder_menu(src, ws, pname, from=sf::at_point(m.wx, m.wy), at=.Unanchored)
+              folder_menu(src, ws, pname, order_from?=order_from, from=sf::at_point(m.wx, m.wy), at=.Unanchored)
             } else {
               sf::menu([Some(sf::menu_item_of(sf::t("web-main.folders.only_this"), fn() {
                 sfbase::set_project_filter(ws, .Named(pname))

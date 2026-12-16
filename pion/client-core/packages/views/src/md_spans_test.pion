@@ -18,6 +18,21 @@ test "parse_md_ast: each run of words where the text has it, else the words" {
   md_must("# Title *x*\n\nSetext\n---", "[[\"h\",[[2,8],[\"i\",[[9,10]]]],{\"depth\":1}],[\"h\",[[13,19]],{\"depth\":2}]]")
 }
 
+test "parse_md_ast: a heading's words where the text has them, its marks and a setext heading's line under it never taken for them" {
+  // (a setext heading over lines indented, in a quote, in Chinese with marks, as the parser joins its lines; an ATX
+  // heading's closing marks, in a quote, in a list; markdown-v0.6.0 places a heading with its marks: `ms_heading_at`)
+  md_must("a\n   b\n   *c*\n===", "[[\"h\",[\"a\\nb\\n\",[\"i\",[[11,12]]]],{\"depth\":1}]]")
+  md_must("> a\n>    b\n>    *c*\n> ===", "[[\"quote\",[[\"h\",[\"a\\nb\\n\",[\"i\",[[17,18]]]],{\"depth\":1}]]]]")
+  md_must("标题一\n  **加粗** 中文\n  *斜体*😀\n---", "[[\"h\",[[0,4],[\"b\",[[8,10]]],[12,16],[\"i\",[[19,21]]],[22,24]],{\"depth\":2}]]")
+  md_must("## 中文 *强调* **b** 😀 ##", "[[\"h\",[[3,6],[\"i\",[[7,9]]],[10,11],[\"b\",[[13,14]]],[16,19]],{\"depth\":2}]]")
+  md_must("Setext\n===\n\nafter", "[[\"h\",[[0,6]],{\"depth\":1}],[\"p\",[[12,17]]]]")
+  md_must("  # spaced *e*\n", "[[\"h\",[[4,11],[\"i\",[[12,13]]]],{\"depth\":1}]]")
+  md_must("> # in quote\n", "[[\"quote\",[[\"h\",[[4,12]],{\"depth\":1}]]]]")
+  md_must("- # in item *i*\n", "[[\"list\",[[\"li\",[[\"h\",[[4,12],[\"i\",[[13,14]]]],{\"depth\":1}]]]]]]")
+  md_must("Two\nlines *x*\n---\n", "[[\"h\",[[0,10],[\"i\",[[11,12]]]],{\"depth\":2}]]")
+  md_must("# trailing `x`\n", "[[\"h\",[[2,11],[\"code\",{\"content\":[12,13]}]],{\"depth\":1}]]")
+}
+
 test "md spans bound every match in UTF-16 units and preserve the pieces cursor" {
   let text = "A中😀bc\n> same\nlater"
   let ms = ms_new(text, md_math_prepare(text))

@@ -273,7 +273,7 @@ fn row_menu_offered(item : sfbase::ChatItem) -> Bool {
 /// `archived` done as it is archived from here, before it is (a board's card's: its chat no more beside the board). `goes_on`:
 /// 在其他 station 接着做, with where it moves (chat_handoff_item: the page's, its station not answering). Its station not
 /// there (`offline`): only what goes without it, that and 归档, which the core holds for the station till it is reached.
-fn chat_menu_items(src : sfbase::Source, item : sfbase::ChatItem, share_from~ : () -> sf::Beside, page? : Array[Option[sf::MenuItem]], here? : Bool, asks_rename? : Bool, archived? : () -> Unit, along? : view::Along, goes_on? : sf::MenuItem) -> Array[Option[sf::MenuItem]] {
+fn chat_menu_items(src : sfbase::Source, item : sfbase::ChatItem, share_from~ : () -> sf::Beside, page? : Array[Option[sf::MenuItem]], here? : Bool, asks_rename? : Bool, archived? : () -> Unit, along? : view::Along, goes_on? : sf::MenuItem, open_order? : () -> Unit) -> Array[Option[sf::MenuItem]] {
   let here = match here { Some(v) => v, None => false }
   let asks_rename = match asks_rename { Some(v) => v, None => false }
   let archived = match archived { Some(v) => v, None => fn() { } }
@@ -453,17 +453,20 @@ fn chat_menu_items(src : sfbase::Source, item : sfbase::ChatItem, share_from~ : 
       Some(sf::menu_item_of(sf::t("web-main.chat.setTags"), icon="filter", further=true, submenu_panel=fn(body, close) { draw_row_tag_picker(body, close, src, item) }, fn() { open_row_tag_picker(src, item, from=anchor()) })),
     ]
     // (a finger's way to put it in order among its folder's chats, as a mouse drags it there: up, down, as it stands)
-    if !sf::pointer_rests() && signals::untracked(fn() { folder_place_of(src, item).1.length() > 1 }) {
-      for by in [-1, 1] {
-        let label = if by < 0 { "web-main.folders.move_up" } else { "web-main.folders.move_down" }
-        organize.push(Some(sf::menu_item_of(sf::t(label), icon=if by < 0 { "arrow-up" } else { "arrow-down" }, stays_open=true,
-          sheet_value?=if sfbase::arc_sidebar_on(src) {
-            Some(fn() {
-              let (at, rows) = folder_place_of(src, item)
-              if at >= 0 && collections::arr_get(rows, at + by) is Some(other) { other.title } else { "" }
-            })
-          } else { None },
-          disabled_by=fn() { !folder_move_offered(src, item, by) }, fn() { folder_move(src, item, by) })))
+    if !sf::pointer_rests() && signals::untracked(fn() {
+      if item.project.unwrap_or("") == "" { folder_top_offered(src, settings::workspace_of(item.station), sfbase::arc_pin_key(item)) }
+      else { folder_place_of(src, item).1.length() > 1 }
+    }) {
+      if sfbase::arc_sidebar_on(src) {
+        organize.push(Some(sf::menu_item_of(sf::t("web-pages.profiles.priority.sort"), icon="list", further=true, fn() {
+          match open_order { Some(show) => show(), None => folder_order_sheet(src, item, fn() { fn(_) { } }) }
+        })))
+      } else {
+        for by in [-1, 1] {
+          let label = if by < 0 { "web-main.folders.move_up" } else { "web-main.folders.move_down" }
+          organize.push(Some(sf::menu_item_of(sf::t(label), icon=if by < 0 { "arrow-up" } else { "arrow-down" }, stays_open=true,
+            disabled_by=fn() { !folder_move_offered(src, item, by) }, fn() { folder_move(src, item, by) })))
+        }
       }
     }
     group("web-main.chat.organize", "folder", organize)

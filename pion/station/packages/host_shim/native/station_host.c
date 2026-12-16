@@ -609,6 +609,7 @@ static sth_event_t *drop_shell_events_locked(void) {
     return dropped;
 }
 
+static void z_shutdown(void);
 static void stop_shell_held(void) {
     ensure_queue_init();
     sth_lock(&g_lock);
@@ -630,6 +631,7 @@ static void stop_shell_held(void) {
     sth_unlock(&g_lock);
 
     free_events(dropped);
+    z_shutdown();
     if (owned != NULL) {
         sf_shell_stop(owned);
     }
@@ -1558,7 +1560,6 @@ void sth_free(void *ptr) {
     free(ptr);
 }
 
-#ifndef __APPLE__
 static const uint32_t sth_sha256_k[64] = {
     0x428a2f98u, 0x71374491u, 0xb5c0fbcfu, 0xe9b5dba5u, 0x3956c25bu, 0x59f111f1u, 0x923f82a4u, 0xab1c5ed5u,
     0xd807aa98u, 0x12835b01u, 0x243185beu, 0x550c7dc3u, 0x72be5d74u, 0x80deb1feu, 0x9bdc06a7u, 0xc19bf174u,
@@ -1604,7 +1605,6 @@ static void sth_sha256_block(uint32_t st[8], const uint8_t *p) {
     st[6] += g;
     st[7] += h;
 }
-#endif
 
 void sth_sha256_hex(const uint8_t *data, int64_t len, char *out_hex) {
     static const char digits[] = "0123456789abcdef";
@@ -1657,3 +1657,4 @@ void sth_sha256_hex(const uint8_t *data, int64_t len, char *out_hex) {
 }
 
 #include "station_dedup.h"
+#include "station_zstd.h"

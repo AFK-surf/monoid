@@ -2,7 +2,7 @@ import "sfbase"
 import "signals"
 
 ///|
-test "memo_get: outside a reader a followed computed is read as held, never worked out again, never stale" {
+test "get_detached: outside a reader a followed computed is read as held, never worked out again, never stale" {
   let base_nodes = signals::live_node_count()
   let base_links = signals::live_link_count()
   let s = signals::signal(1)
@@ -13,12 +13,12 @@ test "memo_get: outside a reader a followed computed is read as held, never work
   }
   let c = signals::computed(fn(_) { raw() })
   let seen = signals::ref_new(0)
-  let stop = signals::effect(fn() { seen.v = memo_get(c, raw) })
-  if !c.watched() { panic("a computed a reader reads through memo_get is followed") }
+  let stop = signals::effect(fn() { seen.v = c.get_detached() })
+  if !c.watched() { panic("a computed a reader reads through get_detached is followed") }
   if seen.v != 10 { panic("the reader read \{seen.v}, not 10") }
   let held = raws.v
   for _ in 0..<5 {
-    let got = signals::untracked(fn() { memo_get(c, raw) })
+    let got = signals::untracked(fn() { c.get_detached() })
     if got != 10 { panic("read outside the reader as \{got}, not 10") }
   }
   if raws.v != held { panic("read outside the reader worked out again \{raws.v - held} times") }
@@ -26,12 +26,12 @@ test "memo_get: outside a reader a followed computed is read as held, never work
   s.set(2)
   if seen.v != 20 { panic("the reader read \{seen.v}, not 20") }
   let held2 = raws.v
-  if signals::untracked(fn() { memo_get(c, raw) }) != 20 { panic("read outside the reader stale after the source changed") }
+  if signals::untracked(fn() { c.get_detached() }) != 20 { panic("read outside the reader stale after the source changed") }
   if raws.v != held2 { panic("read outside the reader worked out again after its reader had") }
   // (changed in a batch, read before its readers are told: what is held is marked, so worked out anew, not stale)
   let got = signals::batch(fn() {
     s.set(3)
-    signals::untracked(fn() { memo_get(c, raw) })
+    signals::untracked(fn() { c.get_detached() })
   })
   if got != 30 { panic("read in the batch that changed its source as \{got}, not 30") }
   if seen.v != 30 { panic("the reader read \{seen.v}, not 30") }
@@ -43,7 +43,7 @@ test "memo_get: outside a reader a followed computed is read as held, never work
 }
 
 ///|
-test "memo_get: a computed nothing follows is worked out on its own outside a reader, following nothing" {
+test "get_detached: a computed nothing follows is worked out on its own outside a reader, following nothing" {
   let base_nodes = signals::live_node_count()
   let base_links = signals::live_link_count()
   let s = signals::signal(1)
@@ -55,19 +55,19 @@ test "memo_get: a computed nothing follows is worked out on its own outside a re
   let c = signals::computed(fn(_) { raw() })
   let links = signals::live_link_count()
   for i in 1..=3 {
-    if signals::untracked(fn() { memo_get(c, raw) }) != 2 { panic("read as other than its own value") }
+    if signals::untracked(fn() { c.get_detached() }) != 2 { panic("read as other than its own value") }
     if raws.v != i { panic("not worked out on its own: \{raws.v} for \{i} reads") }
   }
   if c.watched() { panic("a read outside any reader made the computed followed") }
   if signals::live_link_count() != links { panic("a read outside any reader left \{signals::live_link_count() - links} links") }
   s.set(5)
-  if signals::untracked(fn() { memo_get(c, raw) }) != 6 { panic("not its source's new value") }
+  if signals::untracked(fn() { c.get_detached() }) != 6 { panic("not its source's new value") }
   // (its reader gone: read outside again, as it is now, leaving nothing)
-  let stop = signals::effect(fn() { ignore(memo_get(c, raw)) })
+  let stop = signals::effect(fn() { ignore(c.get_detached()) })
   stop()
   if c.watched() { panic("still followed after its last reader went") }
   s.set(7)
-  if signals::untracked(fn() { memo_get(c, raw) }) != 8 { panic("stale after its last reader went") }
+  if signals::untracked(fn() { c.get_detached() }) != 8 { panic("stale after its last reader went") }
   c.dispose()
   if signals::live_node_count() != base_nodes || signals::live_link_count() != base_links {
     panic("left \{signals::live_node_count() - base_nodes} nodes, \{signals::live_link_count() - base_links} links")

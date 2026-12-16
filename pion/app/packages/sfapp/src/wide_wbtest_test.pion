@@ -235,6 +235,8 @@ test "wide: ⌘K's switcher narrows to what is typed and Enter opens it; Esc clo
   if !(t.find("搜索全部内容和操作") is Some(_)) { panic("assertion failed at wide_wbtest.mbt:220: expected true") }
   t.type_text("构建")
   t.enter()
+  if sfdesk::switcher_open() { panic("Search still open") }
+  t.run_for(120.0)
   if !(t.find("搜索全部内容和操作") is Option::None) { panic("assertion failed at wide_wbtest.mbt:223: expected true") }
   match sfbase::app.nav.top() {
     .Chat(r) => { if !(r.title == "夜里的构建又失败了") { panic("assert_eq failed at wide_wbtest.mbt:225") } }
@@ -243,6 +245,8 @@ test "wide: ⌘K's switcher narrows to what is typed and Enter opens it; Esc clo
   t.key(ui::key_of_char('k'), mods=ui::mod_cmd)
   if !(t.find("搜索全部内容和操作") is Some(_)) { panic("assertion failed at wide_wbtest.mbt:229: expected true") }
   t.key(ui::key_escape)
+  if sfdesk::switcher_open() { panic("Search still open") }
+  t.run_for(120.0)
   if !(t.find("搜索全部内容和操作") is Option::None) { panic("assertion failed at wide_wbtest.mbt:231: expected true") }
 }
 
@@ -255,14 +259,16 @@ test "wide: ⌘K over a chat lists what can be done only as the core finds it fo
   t.type_text("发布")
   t.frame()
   if !(named(calls, "commands.find").length() > 0) { panic("assertion failed at wide_wbtest.mbt:242: expected true") }
-  if !(t.find("⌘,") is Option::None) { panic("assertion failed at wide_wbtest.mbt:243: expected true") }
+  if !(t.find("⌘") is Option::None) { panic("assertion failed at wide_wbtest.mbt:243: expected true") }
   // 设置: the core's 设置 first, with its keys, then the chats it names
   t.clear()
   t.type_text("设置")
   t.frame()
-  if !(t.find("⌘,") is Some(_)) { panic("assertion failed at wide_wbtest.mbt:248: expected true") }
+  if !(t.find("⌘") is Some(_) && t.find(",") is Some(_)) { panic("assertion failed at wide_wbtest.mbt:248: expected true") }
   if !(t.find("给设置页加一个深色模式开关") is Some(_)) { panic("assertion failed at wide_wbtest.mbt:249: expected true") }
   t.enter()
+  if sfdesk::switcher_open() { panic("Search still open") }
+  t.run_for(120.0)
   if !(t.find("搜索全部内容和操作") is Option::None) { panic("assertion failed at wide_wbtest.mbt:251: expected true") }
   if !(t.find("返回会话") is Some(_)) { panic("assertion failed at wide_wbtest.mbt:252: expected true") }
 }
@@ -282,7 +288,7 @@ test "wide: ⌘K over a chat offers what its keys and bar do (归档, 执行历�
   t.type_text("归档对话")
   t.frame()
   t.enter()
-  t.frame()
+  t.run_for(ui::move_most_ms)
   if !(t.find("搜索全部内容和操作") is Option::None) { panic("assertion failed at wide_wbtest.mbt:271: expected true") }
   if !(named(calls, "chat.archive").length() == 1 || t.find("仍在运行") is Some(_)) { panic("assertion failed at wide_wbtest.mbt:272: " + ("into the archive, or asked first: " + collections::arr_map(t.words(), fn(w) { w.0 }).join("|"))) }
 }
@@ -300,7 +306,7 @@ test "wide: ⌘K finds 检查更新 by its name or \"check update\", where the a
   t.type_text("检查更新")
   t.frame()
   t.enter()
-  t.frame()
+  t.run_for(ui::move_most_ms)
   if !(t.find("搜索全部内容和操作") is Option::None) { panic("assertion failed at wide_wbtest.mbt:292: expected true") }
   if !(sfbase::update_dialog_open()) { panic("assertion failed at wide_wbtest.mbt:293: expected true") }
   sfbase::update.source = None
@@ -1596,13 +1602,13 @@ test "wide: ⌘K and a row's menu open again right after Esc closed them" {
   let t = wide_tester(calls)
   t.key(ui::key_of_char('k'), mods=ui::mod_cmd)
   t.type_text("签名")
-  t.frame()
+  t.run_for(ui::move_most_ms)
   // (Esc clears what is typed first, as a Mac's search field; again, closed)
   t.key(ui::key_escape)
   t.frame()
   t.key(ui::key_escape)
   t.frame()
-  if !(t.find("搜索全部内容和操作") is Option::None) { panic("assertion failed at wide_wbtest.mbt:1607: closed") }
+  if sfdesk::switcher_open() { panic("Esc must release the panel before it finishes fading") }
   t.key(ui::key_of_char('k'), mods=ui::mod_cmd)
   t.frame()
   if !(t.find("搜索全部内容和操作") is Some(_)) { panic("assertion failed at wide_wbtest.mbt:1610: open again") }
@@ -3224,4 +3230,17 @@ test "Comma dock paints the sidebar color under the list band" {
   })
   sf::set_comma_look(false)
   if !found { panic("missing sidebar-colored dock beneath the list band") }
+}
+
+test "wide: ⌘K restores recent chats on an empty reopen during exit" {
+  let calls : Array[Made] = []
+  let t = wide_tester(calls, w=1280.0, h=800.0, platform=0)
+  t.draw()
+  t.key(ui::key_of_char('k'), mods=ui::mod_cmd)
+  t.run_for(ui::move_most_ms)
+  t.key(ui::key_escape)
+  t.run_for(30.0)
+  t.key(ui::key_of_char('k'), mods=ui::mod_cmd)
+  t.frame()
+  if !collections::arr_iter(t.words()).any(fn(b) { b.0 == "整理发布清单" && b.1 > 350.0 }) { panic("Missing recent chats on reopen") }
 }

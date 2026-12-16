@@ -47,7 +47,7 @@ fn pick_menu_items(choices : Array[Choice], chosen : String, choose : (String) -
       mark: Option::None,
       danger: false,
       disabled: x.disabled,
-      disabled_by: Option::None, sheet_value: Option::None,
+      disabled_by: Option::None,
       stays_open: false,
       chosen: if one_chosen { Some(x.key == chosen) } else { Option::None },
       checkbox: false,

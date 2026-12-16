@@ -1,0 +1,32 @@
+// The contract speaks to one live shell across requests so handles and TLS persist.
+import "host_shim"
+
+fn main(world : World) -> Unit {
+  if !host_shim::start("shell",false) { panic("no shell") }
+  let mut id = 1L
+  while true {
+    let op = match io_read_line(world) { Some(s) => s; None => break }
+    let json = io_read_line(world).unwrap_or("{}")
+    let mode = io_read_line(world).unwrap_or("")
+    let data = match host_shim::read_file_slice("input",0L,None) {
+      Ok(b) => Some(b)
+      _ => None
+    }
+    let d = if mode == "async" {
+      host_shim::shell_call(id,op,json,data)
+      match host_shim::wait(60000L) {
+        Some(ShellDone(reply)) if reply.id == id => reply
+        _ => panic("missing or misrouted reply")
+      }
+    } else {
+      host_shim::shell_call_blocking(op,json,data)
+    }
+    let b = d.bytes.unwrap_or(Bytes::new(0))
+    let _ = host_shim::write_stdout_line(d.error)
+    let _ = host_shim::write_stdout_line(d.json)
+    let _ = host_shim::write_stdout_line(b.length().to_string())
+    let _ = host_shim::write_stdout(b)
+    id = id + 1L
+  }
+  host_shim::stop()
+}

@@ -9,7 +9,8 @@
 - `wasm_entry`'s `rules_sha256_hex_into` writes directly into the freshly allocated, unshared linear-memory buffer of `Bytes::new(64).to_string()`; never pass a shared or immortal `String` to it.
 - String ordering in `roster`, `chain`, and `supersedes` matches MoonBit's `String::compare` (UTF-16 length first, then UTF-16 code units); canonical JSON key ordering matches JS `Array.prototype.sort()` (lexicographical UTF-16 code units). Lone surrogates are preserved via WTF-8 in `form::Json`.
 - Run `sh pion/rules/scripts/prove-lean.sh` from the repository root on x86-64 Linux with Bash, Python 3, Git,
-  curl, GNU coreutils, tar, zstd and a C toolchain. It uses the station's pinned Pion compiler. To prepare just
+  curl, GNU coreutils, tar, zstd and a C toolchain. It uses the client core's pinned Pion compiler
+  (`pion/app/TOOLCHAIN`), since it extracts and links the Views package with what Views depends on. To prepare just
   the upstream Lean dependencies, run `bash pion/rules/scripts/prepare-lean.sh`. Keep the same absolute
   `RULES_LEAN_CACHE` for both commands. The default is `.deps` under `proofs/`. The Lean toolchain, Lake manifest
   and preparation script determine the cache key. Keep local proofs and extracted modules out of this cache.

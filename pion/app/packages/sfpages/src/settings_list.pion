@@ -362,7 +362,7 @@ pub fn settings_search_toggle() -> Unit {
   if signals::untracked(settings_search_shown) {
     settings_search_reset()
   } else {
-    settings_search_open.set(true)
+    view::transition(fn() { settings_search_open.set(true) })
   }
 }
 
@@ -372,8 +372,12 @@ pub fn settings_search_button_node(a : view::View) -> Unit {
 }
 
 ///|
+pub fn settings_search_text() -> String {
+  settings_search_field.text()
+}
+
 pub fn settings_search_reset() -> Unit {
-  if settings_search_open.untracked() { settings_search_open.set(false) }
+  if settings_search_open.untracked() { view::transition(fn() { settings_search_open.set(false) }) }
   settings_search_field.set("")
   settings_search_picked.set("")
   settings_search_active.set("")
@@ -495,12 +499,14 @@ pub fn settings_search_node(parent : view::View, at? : sf::ListAt, page? : Bool,
     }, submitted?=submitted, step?=if steps { Some(step) } else { Option::None }, step_can=fn() { !found().is_empty() }, escape=fn() {
       if own.text() == "" {
         if focus_on_open == Some(true) && settings_search_open.untracked() {
-          settings_search_open.set(false)
+          view::transition(fn() { settings_search_open.set(false) })
           true
         } else { false }
       } else {
         own.set("")
-        settings_search_reset()
+        settings_search_field.set("")
+        settings_search_picked.set("")
+        settings_search_active.set("")
         true
       }
     }, cleared=fn() {
@@ -1005,6 +1011,9 @@ fn settings_side_row_node(parent : view::View, key : String, row_of : (String) -
       }
     }, loc="src/sfpages/settings_list.pion@stillfail")
     o.box(fn(r) {
+      r.reacts(fn() { settings_search_active.get() == key }, at_start=false, fn(active) {
+        if active { r.tree.show_in_sight(r.id()) }
+      })
       sf::style_node(r, fn() { sf::side_row_at(at).then(settings_side_across()).then(sf::row_least_h()) }, loc="src/sfpages/settings_list.pion@stillfail")
       r.fits(.Is(true), loc="src/sfpages/settings_list.pion@stillfail") |> ignore
       sf::presses_node(r, fn() {
@@ -1167,7 +1176,9 @@ pub fn settings_home_node(v : view::View, core : settings::Core, here : () -> se
     }
     all
   }
-  sf::page_node(v, fn() { sf::t("android-settings.title") }, on_back=fn() { settings_search_reset(); on_back() }, actions?=if comma { Some(settings_search_button_node) } else { Option::None }, frame=frame, blocks, fn(block, id) {
+  let scroll = view::Scroll::list()
+  v.reacts(settings_search_text, at_start=false, fn(_) { scroll.put(0.0) })
+  sf::page_node(v, fn() { sf::t("android-settings.title") }, scroll=scroll, on_back=fn() { settings_search_reset(); on_back() }, actions?=if comma { Some(settings_search_button_node) } else { Option::None }, frame=frame, blocks, fn(block, id) {
     if id == "settings-search" {
       // (what it finds, as a key is pressed in it: Enter opens the first)
       settings_search_node(block, focus_on_open=comma, results=fn() {

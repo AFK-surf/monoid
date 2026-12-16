@@ -38,3 +38,5 @@ uint8_t *sf_shell_call_sync(const void *shell, const char *op, const uint8_t *js
   return out;
 }
 void sf_free(uint8_t *ptr, size_t len) { (void)len; free(ptr); }
+
+#include "../../../../station/packages/host_shim/native/station_zstd_no_shell.h"

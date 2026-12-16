@@ -463,3 +463,30 @@ fn button_moves_for(v : view::View, label : () -> String, allow_across? : Bool) 
     }
   })
 }
+
+///|
+/// Fit a floating foot's actions and one spacer. Give up padding before omitting optional icons.
+pub fn foot_button_fit(row : view::View, actions : Array[(String,String)]) -> (Double,Bool) {
+  let th = theme()
+  let space = row.lent(foot_room_lent).unwrap_or(row.window().0) - actions.length().to_double() * ui::Space::S2.px()
+  let widths : Array[(Double,Double)] = []
+  for item in actions {
+    let (label,icon) = item
+    let ink = match icon_numbers(icon) {
+      Some(d) => {
+        let (l,r) = ui::shapes_ink_in(icon_shapes(d, button_icon / 24.0, 0x000000FFL), button_icon)
+        button_icon - l - r + (if th.touch { 8.0 } else { 6.0 })
+      }
+      None => 0.0
+    }
+    widths.push((node_words_w(label,ui::sp_at(row.words_scale(),th.t.ui),weight=if th.touch { 600 } else { 500 }),ink))
+  }
+  for icons in [true,false] {
+    for pad in [button_padx,ui::Space::S3.px(),ui::Space::S2.px(),ui::Space::S1.px()] {
+      let mut need = 0.0
+      for pair in widths { need += dmax(44.0,pair.0 + (if icons { pair.1 } else { 0.0 }) + pad * 2.0) }
+      if need <= space { return (pad,icons) }
+    }
+  }
+  (ui::Space::S1.px(),false)
+}

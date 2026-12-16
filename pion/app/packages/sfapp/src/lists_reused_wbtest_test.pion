@@ -1,6 +1,7 @@
 import "codec"
 import "collections"
 import "sfbase"
+import "sfpages"
 import "sffixture"
 import "ui"
 import "utf16"
@@ -106,7 +107,7 @@ fn reused_switcher_words(t : ui::Tester, list : ui::Laid) -> Array[String] {
 
 ///|
 test "⌘K: what it offers with nothing typed scrolled through, its lines' blocks taken by those that come, each drawing its own line" {
-  let t = reused_switcher(300.0)
+  let t = reused_switcher(300.0 + 2.0 * 36.0 / 0.72)
   let list = switcher_lists(t, switcher_panel_rect(t))[0]
   let at_first = switcher_blocks(t, list).length()
   t.tree_frames_from_now()

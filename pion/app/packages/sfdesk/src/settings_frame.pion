@@ -223,7 +223,7 @@ fn settings_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
       sfpages::settings_search_node(k, at=list_at, page=false, focus_on_open=comma, results=fn() { (found.v)() }, choose=fn(r) { sfpages::settings_search_chose(r, open) }, steps=true)
     }
     if comma {
-      q.show(at_once=true, fn() { sf::native_on() || sfpages::settings_search_shown() }, field, loc="src/sfdesk/settings_frame.pion@stillfail")
+      q.show(fn() { sf::native_on() || sfpages::settings_search_shown() }, field, loc="src/sfdesk/settings_frame.pion@stillfail")
     } else {
       q.box(field, loc="src/sfdesk/settings_frame.pion@stillfail") |> ignore
     }
@@ -235,7 +235,9 @@ fn settings_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
       from.box(fn(l) {
         sf::style_node(l, fn() { sf::side_list().then(ui::style(px=.S0)) }, loc="src/sfdesk/settings_frame.pion@stillfail")
         l.grow(.Is(1.0), loc="src/sfdesk/settings_frame.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/settings_frame.pion@stillfail") |> ignore
-        l.scrolls(view::Scroll::list(), slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), fn(col) {
+        let scroll = view::Scroll::list()
+        l.reacts(sfpages::settings_search_text, at_start=false, fn(_) { scroll.put(0.0) })
+        l.scrolls(scroll, slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), fn(col) {
           col.box(fn(back) {
             back.margin(.Is((-side_into_rail, 0.0, 0.0, 0.0)), loc="src/sfdesk/settings_frame.pion@stillfail") |> ignore
             back.box(fn(rows) {

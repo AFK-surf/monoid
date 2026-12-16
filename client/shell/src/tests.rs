@@ -778,8 +778,9 @@ fn unzstd_exact_128k_multiples_and_pause_and_drain() {
     assert_eq!(answer(c_close).1, "");
 }
 
+#[cfg(unix)]
 #[test]
-fn packs_a_syncs_pieces_checking_each_files_id_and_scans_files() {
+fn scans_files() {
     use sha1::Digest;
     let dir = TempDir::new();
     let shell = Shell::start(dir.path().join("shell"), complete, ctx()).unwrap();
@@ -799,50 +800,9 @@ fn packs_a_syncs_pieces_checking_each_files_id_and_scans_files() {
         let (json, error, _) = answer(n);
         (serde_json::from_str::<Value>(&json).unwrap_or(Value::Null), error)
     };
-    let pack = call(9201, "pack.open", json!({})).0["id"].as_u64().unwrap();
-    // in two calls, the file's id checked at its last piece; the empty one in the first
-    let (one, e) = call(9202, "zstd.pack", json!({ "id": pack, "out": at("1.zst"), "pieces": [[at("f"), 0, 200_000, 300_000, id_f, false], [at("empty"), 0, 0, 0, blob(b""), false]] }));
-    assert_eq!((one["raw"].clone(), e.as_str()), (json!(200_000), ""));
-    // packed anew (a station from before, its request split): not counted twice
-    let (again, _) = call(9203, "zstd.pack", json!({ "id": pack, "out": at("1.zst"), "pieces": [[at("f"), 0, 200_000, 300_000, id_f, false]] }));
-    assert_eq!(again["raw"], json!(200_000));
-    let (two, e) = call(9204, "zstd.pack", json!({ "id": pack, "out": at("2.zst"), "pieces": [[at("f"), 200_000, 100_000, 300_000, id_f, false]] }));
-    assert_eq!((two["raw"].clone(), e.as_str()), (json!(100_000), ""));
-    let mut whole = zstd::decode_all(std::fs::File::open(at("1.zst")).unwrap()).unwrap();
-    whole.extend(zstd::decode_all(std::fs::File::open(at("2.zst")).unwrap()).unwrap());
-    assert_eq!(whole, content);
-    assert_eq!(two["packed"].as_u64().unwrap(), std::fs::metadata(at("2.zst")).unwrap().len());
-    // its last piece packed again after its id was checked: as it was
-    assert_eq!(call(9205, "zstd.pack", json!({ "id": pack, "out": at("2.zst"), "pieces": [[at("f"), 200_000, 100_000, 300_000, id_f, false]] })).0["raw"], json!(100_000));
-    // grown since it was listed, its first bytes as they were (and an empty one written in): changed
-    std::fs::write(at("g"), b"").unwrap();
-    let (one, _) = call(9215, "zstd.pack", json!({ "id": pack, "out": at("g.zst"), "pieces": [[at("g"), 0, 0, 0, blob(b""), false]] }));
-    assert_eq!(one["raw"], json!(0));
-    std::fs::write(at("g"), b"now").unwrap();
-    assert_eq!(call(9216, "zstd.pack", json!({ "id": pack, "out": at("g.zst"), "pieces": [[at("g"), 0, 0, 0, blob(b""), false]] })).0, json!({ "changed": 0 }));
-    let mut longer = content.clone();
-    longer.extend_from_slice(b"more");
-    std::fs::write(at("f"), &longer).unwrap();
-    assert_eq!(call(9217, "zstd.pack", json!({ "id": pack, "out": at("3.zst"), "pieces": [[at("f"), 0, 300_000, 300_000, id_f, false]] })).0, json!({ "changed": 0 }));
-    // changed since it was listed: its piece named
-    std::fs::write(at("f"), &content[..299_999]).unwrap();
-    let changed = json!([[at("empty"), 0, 0, 0, blob(b""), false], [at("f"), 0, 300_000, 300_000, id_f, false]]);
-    assert_eq!(call(9206, "zstd.pack", json!({ "id": pack, "out": at("3.zst"), "pieces": changed })).0, json!({ "changed": 1 }));
-    let mut other = content.clone();
-    other[5] ^= 1;
-    std::fs::write(at("f"), &other).unwrap();
-    assert_eq!(call(9207, "zstd.pack", json!({ "id": pack, "out": at("3.zst"), "pieces": [[at("f"), 0, 300_000, 300_000, id_f, false]] })).0, json!({ "changed": 0 }));
     #[cfg(unix)]
     {
         std::os::unix::fs::symlink("f", at("l")).unwrap();
-        assert_eq!(call(9208, "zstd.pack", json!({ "id": pack, "out": at("4.zst"), "pieces": [[at("l"), 0, 1, 1, blob(b"f"), true]] })).0["raw"], json!(1));
-        assert_eq!(zstd::decode_all(std::fs::File::open(at("4.zst")).unwrap()).unwrap(), b"f");
-        assert_eq!(call(9209, "zstd.pack", json!({ "id": pack, "out": at("4.zst"), "pieces": [[at("l"), 0, 1, 1, blob(b"g"), true]] })).0, json!({ "changed": 0 }));
-        // a file made a link (to one outside, say): not followed, changed
-        std::fs::write(at("h"), b"h").unwrap();
-        std::fs::remove_file(at("h")).unwrap();
-        std::os::unix::fs::symlink("/etc/hosts", at("h")).unwrap();
-        assert_eq!(call(9218, "zstd.pack", json!({ "id": pack, "out": at("4.zst"), "pieces": [[at("h"), 0, 1, 1, blob(b"h"), false]] })).0, json!({ "changed": 0 }));
         // scanned: kinds, a file's id (of one within `most`), a link's target, nothing there
         std::fs::write(at("f"), &content).unwrap();
         let (scan, e) = call(9210, "fs.scan", json!({ "paths": [at("f"), at("l"), at("none"), at("empty")], "hash": true, "most": 1_000_000 }));
@@ -857,8 +817,6 @@ fn packs_a_syncs_pieces_checking_each_files_id_and_scans_files() {
         let (followed, _) = call(9212, "fs.scan", json!({ "paths": [at("l")], "follow": true }));
         assert_eq!((followed[0]["kind"].clone(), followed[0]["link"].clone()), (json!("file"), Value::Null));
     }
-    assert_eq!(call(9213, "pack.close", json!({ "id": pack })).1, "");
-    assert_eq!(call(9214, "zstd.pack", json!({ "id": pack, "out": at("5.zst"), "pieces": [] })).1, format!("no handle {pack}"));
 }
 
 #[test]
@@ -2327,102 +2285,6 @@ fn closing_a_connection_stops_a_half_open_piped_socket() {
         piping.await.unwrap().unwrap();
         assert!(inner.handle(stream).is_err());
     });
-}
-
-#[test]
-fn puts_a_transcript_away_in_segments_and_reads_it_back_whole() {
-    let dir = TempDir::new();
-    let shell = Shell::start(dir.path().join("shell"), complete, ctx()).unwrap();
-    let inner = shell.inner.clone();
-    let at = |p: &str| dir.path().join(p).display().to_string();
-    let run = |op: &str, a: Value| shell.runtime.block_on(inner.run(op, a, None)).map(|answer| answer.json);
-    let sizes = |v: &Value| v["frames"].as_array().unwrap().iter().map(|f| f[1].as_u64().unwrap()).collect::<Vec<_>>();
-    // The frames as a table lists them: [at, packed, size].
-    let listed = |v: &Value| {
-        let mut from = 0;
-        Value::Array(v["frames"].as_array().unwrap().iter().map(|f| {
-            let (packed, size) = (f[0].as_u64().unwrap(), f[1].as_u64().unwrap());
-            from += packed;
-            json!([from - packed, packed, size])
-        }).collect())
-    };
-    // Where each segment ends, 8 bytes at most: at its last line's end, at 8 where a line is longer, one made only
-    // once more than 8 came (exactly 8: one; nothing: one, empty).
-    for (content, want) in [
-        (&b"abcdefg\n"[..], vec![8]),
-        (b"abc\ndefgh", vec![4, 5]),
-        (b"abcdefghijklmnopqrst", vec![8, 8, 4]),
-        (b"", vec![0]),
-        (b"1234567\n12345678", vec![8, 8]),
-        (b"a\nb\nc\nd\ne\nf\ng\nh\n", vec![8, 8]),
-        ("中文\n😀😀\n".as_bytes(), vec![7, 8, 1]),
-    ] {
-        std::fs::write(at("t.jsonl"), content).unwrap();
-        let made = run("zstd.segments", json!({ "path": at("t.jsonl"), "out": at("t.zst"), "segment": 8 })).unwrap();
-        assert_eq!(sizes(&made), want, "{content:?}");
-        #[cfg(unix)]
-        assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(at("t.zst")).unwrap().permissions()) & 0o777, 0o600);
-        // Each frame level 3 with its checksum, one stream to any zstd reader.
-        let packed = std::fs::read(at("t.zst")).unwrap();
-        assert_eq!(zstd::decode_all(packed.as_slice()).unwrap(), content);
-        assert_ne!(packed[4] & 4, 0, "checksummed");
-        let checked = run("zstd.check", json!({ "path": at("t.zst"), "frames": listed(&made), "same": at("t.jsonl") })).unwrap();
-        use sha2::Digest;
-        assert_eq!(checked, json!({ "size": content.len(), "sha256": hex::encode(sha2::Sha256::digest(content)) }));
-    }
-    // Compared with a file that changed meanwhile: how.
-    let content: Vec<u8> = (0..5000u32).map(|i| if i % 97 == 96 { b'\n' } else { b'a' + (i % 26) as u8 }).collect();
-    std::fs::write(at("t.jsonl"), &content).unwrap();
-    let made = run("zstd.segments", json!({ "path": at("t.jsonl"), "out": at("t.zst"), "segment": 1000 })).unwrap();
-    assert!(sizes(&made).len() >= 5);
-    let check = |same: &str| run("zstd.check", json!({ "path": at("t.zst"), "frames": listed(&made), "same": at(same) })).unwrap();
-    std::fs::write(at("short"), &content[..4000]).unwrap();
-    assert_eq!(check("short"), json!({ "differs": "shortened" }));
-    let mut longer = content.clone();
-    longer.push(b'x');
-    std::fs::write(at("longer"), &longer).unwrap();
-    assert_eq!(check("longer"), json!({ "differs": "changed" }));
-    let mut other = content.clone();
-    other[4321] ^= 1;
-    std::fs::write(at("other"), &other).unwrap();
-    assert_eq!(check("other"), json!({ "differs": "changed" }));
-    // Restored: written whole, 0600, as the frames hold it; without a table too.
-    let whole = run("zstd.check", json!({ "path": at("t.zst"), "frames": listed(&made), "into": at("back") })).unwrap();
-    assert_eq!((whole["size"].as_u64(), std::fs::read(at("back")).unwrap()), (Some(5000), content.clone()));
-    assert_eq!(run("zstd.check", json!({ "path": at("t.zst"), "into": at("back2") })).unwrap(), whole);
-    assert_eq!(std::fs::read(at("back2")).unwrap(), content);
-    // Put away again from what zstd frames hold: one frame, several, with a skippable frame among them.
-    let mut old = zstd::encode_all(&content[..3000], 19).unwrap();
-    old.extend([0x5e, 0x2a, 0x4d, 0x18, 3, 0, 0, 0, 1, 2, 3]);
-    old.extend(zstd::encode_all(&content[3000..], 1).unwrap());
-    std::fs::write(at("old.zst"), &old).unwrap();
-    let again = run("zstd.segments", json!({ "path": at("old.zst"), "unzstd": true, "out": at("new.zst"), "segment": 1000 })).unwrap();
-    assert_eq!(sizes(&again), sizes(&made));
-    assert_eq!(run("zstd.check", json!({ "path": at("new.zst"), "frames": listed(&again) })).unwrap(), whole);
-    assert_eq!(run("zstd.check", json!({ "path": at("old.zst") })).unwrap(), whole);
-    // A frame cut (its checksum's last byte), no frame at all, bytes after a frame within its place, a size the
-    // table does not say: none read as whole.
-    let one = {
-        let mut z = zstd::bulk::Compressor::new(3).unwrap();
-        z.set_parameter(zstd::zstd_safe::CParameter::ChecksumFlag(true)).unwrap();
-        z.compress(b"the only copy of this history\n").unwrap()
-    };
-    std::fs::write(at("cut.zst"), &one[..one.len() - 1]).unwrap();
-    assert!(run("zstd.check", json!({ "path": at("cut.zst") })).is_err());
-    assert!(run("zstd.check", json!({ "path": at("cut.zst"), "frames": [[0, one.len() - 1, 30]] })).is_err());
-    assert!(run("zstd.segments", json!({ "path": at("cut.zst"), "unzstd": true, "out": at("x.zst"), "segment": 8 })).is_err());
-    assert!(run("zstd.check", json!({ "path": at("cut.zst"), "frames": [[0, 0, 0]] })).is_err());
-    std::fs::write(at("empty.zst"), b"").unwrap();
-    assert!(run("zstd.check", json!({ "path": at("empty.zst") })).is_err());
-    assert!(run("zstd.segments", json!({ "path": at("empty.zst"), "unzstd": true, "out": at("x.zst"), "segment": 8 })).is_err());
-    let mut trailing = one.clone();
-    trailing.extend(b"xy");
-    std::fs::write(at("trailing.zst"), &trailing).unwrap();
-    assert!(run("zstd.check", json!({ "path": at("trailing.zst"), "frames": [[0, trailing.len(), 30]] })).is_err());
-    std::fs::write(at("one.zst"), &one).unwrap();
-    assert!(run("zstd.check", json!({ "path": at("one.zst"), "frames": [[0, one.len(), 31]] })).is_err());
-    assert_eq!(run("zstd.check", json!({ "path": at("one.zst"), "frames": [[0, one.len(), 30]] })).unwrap()["size"], json!(30));
-    assert!(run("zstd.segments", json!({ "path": at("none"), "out": at("x.zst"), "segment": 8 })).is_err());
 }
 
 

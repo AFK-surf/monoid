@@ -833,12 +833,20 @@ pub fn folder_move_offered(src : sfbase::Source, item : sfbase::ChatItem, by : I
 /// own moves).
 pub fn folder_move(src : sfbase::Source, item : sfbase::ChatItem, by : Int) -> Unit {
   let (at, items) = folder_place_of(src, item)
-  guard at >= 0 && at + by >= 0 && at + by < items.length() else { return }
+  folder_move_to(src, items, at, at + by, fn(_) { })
+}
+
+///|
+/// Keep the anchor on the far side of the last row passed, also for a multi-row drag.
+fn folder_move_to(src : sfbase::Source, items : Array[sfbase::ChatItem], at : Int, to : Int, done : (Bool) -> Unit) -> Unit {
+  guard at >= 0 && at < items.length() && to >= 0 && to < items.length() && at != to else { return done(false) }
+  let item = items[at]
+  let by = to - at
   let folder = item.project.unwrap_or("")
   let ws = settings::workspace_of(item.station)
-  let next = sfbase::folder_chat_key_of(items[at + by])
+  let next = sfbase::folder_chat_key_of(items[to])
   // (beside the chat it goes past, those not shown left where they stand)
-  sfbase::project_reorder(src, ws, sfbase::folder_chat_key_of(item), folder=folder, before?=if by < 0 { Some(next) } else { Option::None }, after?=if by > 0 { Some(next) } else { Option::None }, aliases=folder_aliases([item]))
+  sfbase::project_reorder(src, ws, sfbase::folder_chat_key_of(item), folder=folder, before?=if by < 0 { Some(next) } else { Option::None }, after?=if by > 0 { Some(next) } else { Option::None }, aliases=folder_aliases([item]), on_done=fn(r) { done(r is Ok(_)) })
 }
 
 ///|

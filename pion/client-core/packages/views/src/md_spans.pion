@@ -74,6 +74,15 @@ fn ms_block_at(ms : MdSpans, start : Int, end : Int) -> Unit {
   ms_block(ms, first, if last < first { first } else { last })
 }
 
+/// A heading read from `start` to `end` (the place its `Start` gives, its marks too): its lines, as `ms_block_at` finds
+/// a paragraph's. One over more lines of the text read is a setext heading, whose last line is the line under it: its
+/// words end where that line begins.
+fn ms_heading_at(ms : MdSpans, start : Int, end : Int) -> Unit {
+  let first_src = ms_src_index(ms, start)
+  let last_src = ms_src_index(ms, if end > start { end - 1 } else { start })
+  ms_block_at(ms, start, if last_src > first_src { ms.src_starts[last_src] } else { end })
+}
+
 /// The line of the text where what the text read has up to byte `end` (from `start` on) ends: its line's, and the line
 /// breaks of the marks before it on that line.
 fn ms_line_to(ms : MdSpans, start : Int, end : Int) -> Int {

@@ -48,7 +48,7 @@ fn row_line_kind(item : sfbase::ChatItem) -> Option[String] {
 /// before it, in a row as high as that line and room round it (sf's list_row_compact_h): nothing under it, nothing at
 /// its end but 归档 pointed at. `in_folder`: whether it is under a folder's heading (a list grouped by folder): its words
 /// one step past the folder's name. A top pin reserves the mark column without that step.
-pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLayer, item : () -> sfbase::ChatItem, lead : String, on : () -> Bool, at : sf::ListAt, stint : () -> Int, list_ground? : () -> Int64, more? : Bool, kept? : () -> Bool, show_project? : () -> Bool, drags? : (view::View) -> Unit, compact? : () -> Bool, in_folder? : () -> Bool, row_width~ : () -> Double = fn() { 0.0 }, top_pin? : () -> Bool) -> view::View {
+pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLayer, item : () -> sfbase::ChatItem, lead : String, on : () -> Bool, at : sf::ListAt, stint : () -> Int, list_ground? : () -> Int64, more? : Bool, kept? : () -> Bool, show_project? : () -> Bool, drags? : (view::View) -> Unit, compact? : () -> Bool, in_folder? : () -> Bool, row_width~ : () -> Double = fn() { 0.0 }, top_pin? : () -> Bool, order_from? : () -> (String) -> Unit) -> view::View {
   let arc = top_pin is Some(_)
   let compact = match compact { Some(c) => signals::untracked(c), None => false }
   let list_ground = match list_ground { Some(v2) => v2, None => fn() { sf::theme().p.bg } }
@@ -66,7 +66,8 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
   let r = fn() { row_ref(item()) }
   let offline = fn() { item().offline is Some(_) }
   let menu_ok = fn() { row_menu_offered(item()) }
-  let menu_on = fn() { row_menu_open(item()) }
+  let sorting = signals::signal(false)
+  let menu_on = fn() { !sorting.get() && row_menu_open(item()) }
   // (its title a field in its place, from a mouse's 重命名: rename_node)
   let renaming = fn() { row_renaming.get() == key() }
   let failed = fn() { row_failed(src, item()) }
@@ -179,10 +180,11 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
       sf::glass_lift_surface(slot, fn() { if menu_on() { 1.0 } else { lifted() } }, loc="src/sfpages/chat_row_node.pion@stillfail")
       slot
       .scale(.By(fn() { 1.0 - row_lift_inset * lifted() }), loc="src/sfpages/chat_row_node.pion@stillfail")
-      .over_scrim(.By(fn() { lifted() > 0.0 }), loc="src/sfpages/chat_row_node.pion@stillfail")
+      .over_scrim(.By(fn() { !sorting.get() && lifted() > 0.0 }), loc="src/sfpages/chat_row_node.pion@stillfail")
       |> ignore
     }
     let menu_now = fn(i : sfbase::ChatItem, x : Double, y : Double, from_row : Bool) {
+      sorting.set(false)
       let from = if from_row {
         let (x, y, w, h) = row.placed_window_now()
         sf::Beside::At(x, y, w, h)
@@ -193,7 +195,11 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
       if from_row {
         sf::menu_held_node()
       }
-      sf::menu(chat_menu_items(src, i, share_from=fn() { from }, here=kept is Some(_)), from=from, opener=row)
+      sf::menu(chat_menu_items(src, i, share_from=fn() { from }, here=kept is Some(_), open_order=fn() {
+        // A replacement sheet keeps its predecessor drawn. Sorting has its own selection.
+        sorting.set(true)
+        folder_order_sheet(src, i, order_from.unwrap_or(fn() { fn(_) { } }))
+      }), from=from, opener=row)
       rows.menu_for = sfbase::row_name(i)
       rows.menu_serial = sf::last_presented()
     }

@@ -294,12 +294,13 @@ HOST_E2E_ONLY_EXACT = frozenset({
 
 # The Pion core the side scripts drive (e2e/pion-core-driver.ts: login-peer-e2e.ts in the real-binary gate,
 # claude-token-e2e.ts in station-host-token): the driver, the client files it imports, the script that builds the
-# core's stdio driver and the natives only that driver links (the rest of the core is the core-station suite's).
+# core's stdio driver, the compiler it is built with (pion/app/TOOLCHAIN) and the natives only that driver links (the rest of the core is the core-station suite's).
 SIDE_CORE_EXACT = frozenset({
     "e2e/pion-core-driver.ts",
     "client/client-auth.ts",
     "client/delta-apply.ts",
     "pion/client-core/scripts/build-e2e-stdio.sh",
+    "pion/app/TOOLCHAIN",
     "pion/client-core/packages/core_runtime/native/core_runtime_stdio.c",
     "pion/client-core/packages/core_runtime/native/core_secure_e2e.c",
 })

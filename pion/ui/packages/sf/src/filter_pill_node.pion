@@ -19,7 +19,7 @@ import "view"
 /// concentric with the capsule's end; else edged alone, its words muted. Its words cut short before it runs past what
 /// holds it. The pill.
 
-pub fn filter_pill_node(parent : view::View, words : () -> String, open : (view::View) -> Unit, picked? : () -> Bool, lead? : (view::View) -> Unit, chevron? : Bool, clear? : () -> Unit, clear_label? : () -> String, loc~ : String = "") -> view::View {
+pub fn filter_pill_node(parent : view::View, words : () -> String, open : (view::View) -> Unit, picked? : () -> Bool, lead? : (view::View) -> Unit, label? : () -> String, chevron? : Bool, clear? : () -> Unit, clear_label? : () -> String, loc~ : String = "") -> view::View {
   let picked = match picked { Some(x) => x, None => fn() { true } }
   let chevron = match chevron { Some(x) => x, None => true }
   let clear_label = match clear_label { Some(x) => x, None => fn() { "" } }
@@ -43,7 +43,7 @@ pub fn filter_pill_node(parent : view::View, words : () -> String, open : (view:
     }), loc="src/controls/filter_pill_node.pion@ui") |> ignore
     let btn_lit : signals::Ref[() -> Bool] = signals::ref_new(fn() { false })
     let btn_focused : signals::Ref[() -> Bool] = signals::ref_new(fn() { false })
-    headless::button(pill, words, fn(_) { open(pill) }, fn(btn, b) {
+    headless::button(pill, label.unwrap_or(words), fn(_) { open(pill) }, fn(btn, b) {
       btn_lit.v = fn() { pill.opener_active() || b.hovered() || b.pressed() || b.focus_shown() }
       btn_focused.v = fn() { b.focus_shown() }
       style_node(btn, fn() { if clears() { filter_pill_button_cleared() } else { filter_pill_button() } }, in_row=true, loc="src/controls/filter_pill_node.pion@ui")
@@ -101,7 +101,9 @@ pub fn filter_pill_node(parent : view::View, words : () -> String, open : (view:
       pill.show(along_row=true, clears, fn(c) {
         style_node(c, fn() { filter_pill_clear_room() }, in_row=true, loc="src/controls/filter_pill_node.pion@ui")
         c.shrink(.Is(0.0), loc="src/controls/filter_pill_node.pion@ui") |> ignore
-        icon_button_node(c, "close", clear_label, f, size=filter_pill_clear, icon_size=filter_pill_clear_icon, loc="src/controls/filter_pill_node.pion@ui") |> ignore
+        let key = icon_button_node(c, "close", clear_label, f, size=filter_pill_clear, icon_size=filter_pill_clear_icon, loc="src/controls/filter_pill_node.pion@ui")
+        // The 20pt key sits 4pt inside the 28pt control.
+        if comma_look() { key.radius(.Is(comma_tab_corner), loc="src/controls/filter_pill_node.pion@ui") |> ignore }
       }, loc="src/controls/filter_pill_node.pion@ui")
       Option::None => ()
     }
