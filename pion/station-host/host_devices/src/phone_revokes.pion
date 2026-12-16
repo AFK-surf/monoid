@@ -37,34 +37,35 @@ pub fn DeviceEventsQueue::new() -> DeviceEventsQueue {
 
 pub fn DeviceEventsQueue::push(self : DeviceEventsQueue, ev : DeviceEvent) -> Unit {
   if self.closed.load() != 0 { return }
-  let arr = self.items.lock()
-  if self.closed.load() != 0 {
-    self.items.unlock()
-    return
-  }
-  // P2-3: coalesce by key first so repeated updates for the same grant/revoke never overflow.
-  let mut replaced = false
-  for i in 0..<arr.length() {
-    if arr[i].key == ev.key {
-      arr[i] = ev
-      replaced = true
-      break
-    }
-  }
-  if !replaced {
-    if arr.length() >= 256 {
-      let kept : Array[DeviceEvent] = []
-      for i in 1..<arr.length() {
-        kept.push(arr[i])
+  let need_wake = self.items.with_lock(fn(arr) {
+    if self.closed.load() != 0 {
+      false
+    } else {
+      // P2-3: coalesce by key first so repeated updates for the same grant/revoke never overflow.
+      let mut replaced = false
+      for i in 0..<arr.length() {
+        if arr[i].key == ev.key {
+          arr[i] = ev
+          replaced = true
+          break
+        }
       }
-      arr.clear()
-      for x in kept { arr.push(x) }
+      if !replaced {
+        if arr.length() >= 256 {
+          let kept : Array[DeviceEvent] = []
+          for i in 1..<arr.length() {
+            kept.push(arr[i])
+          }
+          arr.clear()
+          for x in kept { arr.push(x) }
+        }
+        arr.push(ev)
+      }
+      let need_wake = self.wake_pending.load() == 0
+      if need_wake { self.wake_pending.store(1) }
+      need_wake
     }
-    arr.push(ev)
-  }
-  let need_wake = self.wake_pending.load() == 0
-  if need_wake { self.wake_pending.store(1) }
-  self.items.unlock()
+  })
   if need_wake {
     let _ = self.wake.send(true)
   }
@@ -86,11 +87,11 @@ pub fn DeviceEventsQueue::push_notice(self : DeviceEventsQueue, session : String
 }
 
 pub fn DeviceEventsQueue::drain_notices(self : DeviceEventsQueue) -> Array[(String, String)] {
-  let ns = self.notices.lock()
   let out : Array[(String, String)] = []
-  for x in ns { out.push(x) }
-  ns.clear()
-  self.notices.unlock()
+  self.notices.with_lock(fn(ns) {
+    for x in ns { out.push(x) }
+    ns.clear()
+  })
   out
 }
 
@@ -661,47 +662,47 @@ fn sweep_expired_phone_tunnels(
   for pk in phones.keys() {
     match phones.get(pk) {
       Some(ph) => {
-        let tlist = ph.tunnel_tokens.lock()
-        let kept : Array[(String, String, host_runtime::CancelToken)] = []
         let to_end : Array[(String, grant_proto::PhoneRequestRecord)] = []
-        for item in tlist {
-          let (gid, sess, tok) = item
-          if host_runtime::cancelled(tok) { continue }
-          if gid != "" {
-            match grant_invalidation_reason(store, gid, sess, ph.owner_email, now_ms, now_secs) {
-              Some((why, opt_rec)) => {
-                let deferred = match phone_displays {
-                  Some(pd) => {
-                    if pd.close(gid) {
-                      pd.defer_revoke(gid, ascii_lower(ph.owner_email), ph.workspace)
-                      true
-                    } else {
-                      false
+        ph.tunnel_tokens.with_lock(fn(tlist) {
+          let kept : Array[(String, String, host_runtime::CancelToken)] = []
+          for item in tlist {
+            let (gid, sess, tok) = item
+            if host_runtime::cancelled(tok) { continue }
+            if gid != "" {
+              match grant_invalidation_reason(store, gid, sess, ph.owner_email, now_ms, now_secs) {
+                Some((why, opt_rec)) => {
+                  let deferred = match phone_displays {
+                    Some(pd) => {
+                      if pd.close(gid) {
+                        pd.defer_revoke(gid, ascii_lower(ph.owner_email), ph.workspace)
+                        true
+                      } else {
+                        false
+                      }
                     }
+                    None => false
                   }
-                  None => false
-                }
-                if deferred {
-                  has_active = true
-                  kept.push(item)
+                  if deferred {
+                    has_active = true
+                    kept.push(item)
+                    continue
+                  }
+                  host_runtime::cancel(tok)
+                  match opt_rec {
+                    Some(r) => to_end.push((why, r))
+                    None => ()
+                  }
                   continue
                 }
-                host_runtime::cancel(tok)
-                match opt_rec {
-                  Some(r) => to_end.push((why, r))
-                  None => ()
-                }
-                continue
+                None => ()
               }
-              None => ()
             }
+            has_active = true
+            kept.push(item)
           }
-          has_active = true
-          kept.push(item)
-        }
-        tlist.clear()
-        for item in kept { tlist.push(item) }
-        ph.tunnel_tokens.unlock()
+          tlist.clear()
+          for item in kept { tlist.push(item) }
+        })
         for pair in to_end {
           let (why, rec) = pair
           let ended = grant_proto::PhoneRequestRecord::{

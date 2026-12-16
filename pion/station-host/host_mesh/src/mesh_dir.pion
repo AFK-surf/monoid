@@ -49,14 +49,16 @@ fn HydrateSlot::new(alive : Bool) -> HydrateSlot {
 
 fn HydrateSlot::enqueue(self : HydrateSlot, sid : String, nodes_csv : String) -> Bool {
   if self.alive.load() == 0 { return false }
-  let p = self.pending.lock()
-  if self.alive.load() == 0 {
-    self.pending.unlock()
-    return false
-  }
-  let need_wake = p.length() == 0
-  p.set(sid, nodes_csv)
-  self.pending.unlock()
+  let queued = self.pending.with_lock(fn(p) {
+    if self.alive.load() == 0 {
+      None
+    } else {
+      let need_wake = p.length() == 0
+      p.set(sid, nodes_csv)
+      Some(need_wake)
+    }
+  })
+  let need_wake = match queued { Some(wake) => wake; None => return false }
   if need_wake { let _ = self.wake.send(true) }
   true
 }

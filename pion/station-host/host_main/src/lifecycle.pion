@@ -478,10 +478,10 @@ fn Launcher::poll_carried_deadline(self : Launcher, now_us : Int64, deadline_us 
 
 fn Launcher::attach_vault_hooks(self : Launcher, hooks : VaultHandoverHooks) -> Unit {
   self.vault = Some(hooks)
-  let cur = self.carried.lock()
-  apply_carried_vault_with(cur, hooks.import_carried)
-  self.carried.set(strip_carried_field(cur, "vault"))
-  self.carried.unlock()
+  self.carried.update(fn(cur) {
+    apply_carried_vault_with(cur, hooks.import_carried)
+    strip_carried_field(cur, "vault")
+  })
   if !self.expecting_carried() {
     self.finish_pending_vault()
   }
@@ -510,10 +510,10 @@ fn apply_carried_passwords(w : World, pw : host_passwords::PasswordsService, car
 
 fn Launcher::attach_passwords(self : Launcher, w : World, pw : host_passwords::PasswordsService) -> Unit {
   self.passwords = Some(pw)
-  let cur = self.carried.lock()
-  apply_carried_passwords(w, pw, cur)
-  self.carried.set(strip_passwords_field(cur))
-  self.carried.unlock()
+  self.carried.update(fn(cur) {
+    apply_carried_passwords(w, pw, cur)
+    strip_passwords_field(cur)
+  })
 }
 
 fn Launcher::announce(self : Launcher, w : World, ver : String) -> Result[Unit,String] {
@@ -553,45 +553,46 @@ fn Launcher::handle_control_line(
       // (the presence socket first, before the carry and the drains: the next process connects meanwhile)
       on_retire(true)
       if self.carries {
-        let cur = self.carried.lock()
-        let out_val = match cur {
-          JObj(fs) => {
-            let merged : Array[json::JsonField] = []
-            for f in fs {
-              if f.key == "passwords" { continue }
-              if f.key == "vault" && self.vault.is_some() { continue }
-              // (where the transcripts' readings stood as this host took over: the next station's, read on from there,
-              // would tell again all this host told since, so it is handed none and asks the readers)
-              if f.key == "live.plans" || f.key == "live.tails" {
-                merged.push(json::field(f.key, json::JsonValue::JArr([])))
-                continue
-              }
-              merged.push(f)
-            }
-            match on_freeze_passwords() {
-              Some(pv) => merged.push(json::field("passwords", pv))
-              None => ()
-            }
-            // Export live vault boxes, attributed grants, and unsaved secrets; keep empty `"vault": {}` for handover parity.
-            match self.vault {
-              Some(v) => match (v.export_carried)() {
-                Some(vj) => match json::parse(base_codec::json_stringify(vj)) {
-                  Ok(vv) => merged.push(json::field("vault", vv))
-                  Err(_) => {
-                    on_warn("vault handover export parse failed; falling back to empty vault")
-                    merged.push(json::field("vault", obj([])))
-                  }
+        let out = self.carried.with_lock(fn(cur) {
+          let out_val = match cur {
+            JObj(fs) => {
+              let merged : Array[json::JsonField] = []
+              for f in fs {
+                if f.key == "passwords" { continue }
+                if f.key == "vault" && self.vault.is_some() { continue }
+                // (where the transcripts' readings stood as this host took over: the next station's, read on from there,
+                // would tell again all this host told since, so it is handed none and asks the readers)
+                if f.key == "live.plans" || f.key == "live.tails" {
+                  merged.push(json::field(f.key, json::JsonValue::JArr([])))
+                  continue
                 }
-                None => merged.push(json::field("vault", obj([])))
+                merged.push(f)
               }
-              None => ()
+              match on_freeze_passwords() {
+                Some(pv) => merged.push(json::field("passwords", pv))
+                None => ()
+              }
+              // Export live vault boxes, attributed grants, and unsaved secrets; keep empty `"vault": {}` for handover parity.
+              match self.vault {
+                Some(v) => match (v.export_carried)() {
+                  Some(vj) => match json::parse(base_codec::json_stringify(vj)) {
+                    Ok(vv) => merged.push(json::field("vault", vv))
+                    Err(_) => {
+                      on_warn("vault handover export parse failed; falling back to empty vault")
+                      merged.push(json::field("vault", obj([])))
+                    }
+                  }
+                  None => merged.push(json::field("vault", obj([])))
+                }
+                None => ()
+              }
+              obj(merged)
             }
-            obj(merged)
+            _ => cur
           }
-          _ => cur
-        }
-        let out = json::stringify(obj([json::field("carry", out_val)]))
-        self.carried.unlock()
+          let out = json::stringify(obj([json::field("carry", out_val)]))
+          out
+        })
         on_say(out)?
       }
       self.handover.store(1)
@@ -601,18 +602,18 @@ fn Launcher::handle_control_line(
     "carried" => match field_value(m, "carried") {
       JObj(fs) => {
         let mut next_carried = obj(fs)
-        let _ = self.carried.lock()
-        on_apply_passwords(next_carried)
-        if self.passwords.is_some() { next_carried = strip_passwords_field(next_carried) }
-        match self.vault {
-          Some(v) => {
-            apply_carried_vault_with(next_carried, v.import_carried)
-            next_carried = strip_carried_field(next_carried, "vault")
+        self.carried.update(fn(_) {
+          on_apply_passwords(next_carried)
+          if self.passwords.is_some() { next_carried = strip_passwords_field(next_carried) }
+          match self.vault {
+            Some(v) => {
+              apply_carried_vault_with(next_carried, v.import_carried)
+              next_carried = strip_carried_field(next_carried, "vault")
+            }
+            None => ()
           }
-          None => ()
-        }
-        self.carried.set(next_carried)
-        self.carried.unlock()
+          next_carried
+        })
         self.handed_over.store(1)
         self.finish_pending_vault()
       }

@@ -118,10 +118,11 @@ fn AskMeter::path_said(self : AskMeter, json : String) -> Unit {
 
 // An answer to `meter_path`; false if `d` is none.
 fn Plane::meter_path_completed(self : Plane, d : host_shim::ShellDone) -> Bool {
-  let ms = self.inbox.peer_rtts.meters.lock()
-  let m = ms.get(d.id)
-  if m.is_some() { let _ = ms.remove(d.id) }
-  self.inbox.peer_rtts.meters.unlock()
+  let m = self.inbox.peer_rtts.meters.with_lock(fn(ms) {
+    let m = ms.get(d.id)
+    if m.is_some() { let _ = ms.remove(d.id) }
+    m
+  })
   match m {
     Some(m) => {
       if d.error == "" { m.path_said(d.json) }

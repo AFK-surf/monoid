@@ -20,12 +20,12 @@ pub fn UpdateHold::acquire() -> UpdateHold {
 pub fn UpdateHold::release(self : UpdateHold) -> Unit {
   if self.released.fetch_add(1) != 0 { return }
   if UPDATE_HOLDS.fetch_add(-1) == 1 {
-    let locked = UPDATE_HOLD_LISTENERS.lock()
     let cbs : Array[() -> Unit] = []
-    for pair in locked {
-      cbs.push(pair.1)
-    }
-    UPDATE_HOLD_LISTENERS.unlock()
+    UPDATE_HOLD_LISTENERS.with_lock(fn(locked) {
+      for pair in locked {
+        cbs.push(pair.1)
+      }
+    })
     for cb in cbs {
       cb()
     }
@@ -45,22 +45,22 @@ pub fn update_holds_count() -> Int {
 /// Register a callback invoked whenever the last active hold is released. Returns its listener id.
 pub fn on_update_holds_cleared(cb : () -> Unit) -> Int {
   let id = UPDATE_HOLD_NEXT_ID.fetch_add(1)
-  let locked = UPDATE_HOLD_LISTENERS.lock()
-  locked.push((id, cb))
-  UPDATE_HOLD_LISTENERS.unlock()
+  UPDATE_HOLD_LISTENERS.with_lock(fn(locked) {
+    locked.push((id, cb))
+  })
   id
 }
 
 /// Unregister a previously registered hold-cleared callback.
 pub fn off_update_holds_cleared(id : Int) -> Unit {
-  let locked = UPDATE_HOLD_LISTENERS.lock()
-  let kept : Array[(Int, () -> Unit)] = []
-  for pair in locked {
-    if pair.0 != id { kept.push(pair) }
-  }
-  locked.clear()
-  for pair in kept {
-    locked.push(pair)
-  }
-  UPDATE_HOLD_LISTENERS.unlock()
+  UPDATE_HOLD_LISTENERS.with_lock(fn(locked) {
+    let kept : Array[(Int, () -> Unit)] = []
+    for pair in locked {
+      if pair.0 != id { kept.push(pair) }
+    }
+    locked.clear()
+    for pair in kept {
+      locked.push(pair)
+    }
+  })
 }

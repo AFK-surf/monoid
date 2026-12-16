@@ -129,11 +129,11 @@ fn Works::put(self : Works, door : host_upkeep::UpdatesDoor, work : Work) -> Uni
 }
 
 fn Works::take(self : Works) -> Array[Work] {
-  let d = self.done.lock()
   let out : Array[Work] = []
-  for x in d { out.push(x) }
-  d.clear()
-  self.done.unlock()
+  self.done.with_lock(fn(d) {
+    for x in d { out.push(x) }
+    d.clear()
+  })
   out
 }
 

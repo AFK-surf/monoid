@@ -206,14 +206,11 @@ pub fn MemberQueue::put(self : MemberQueue, note : MemberNote) -> Bool {
   let mut told_to_key : Option[String] = None
   match note {
     Told(_, _, _, key) => {
-      let keys = self.told_keys.lock()
-      if keys.contains(key) {
-        self.told_keys.unlock()
-        // Coalesced with an already-queued untaken `Told` of the same key: return false so the caller skips a redundant wake.
-        return false
-      }
-      keys.set(key, true)
-      self.told_keys.unlock()
+      let added = self.told_keys.with_lock(fn(keys) {
+        if keys.contains(key) { false } else { keys.set(key, true); true }
+      })
+      // A queued Told with this key already has a wake.
+      if !added { return false }
       told_key = Some(key)
     }
     ToldTo(name, data, to_j, key) if key != "" => {

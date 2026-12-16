@@ -390,32 +390,33 @@ fn OnceBook::held(self : OnceBook, slots : Map[String, KeptWrite], ages : OnceAg
 pub fn OnceBook::take_up(self : OnceBook) -> Option[String] {
   if self.data == "" || self.taken_up.load() != 0 { return None }
   let (there, sends, said) = read_kept_sends(self.data)
-  let m = self.slots.lock()
-  let a = self.ages.lock()
-  let first = self.taken_up.load() == 0
-  if first {
-    self.taken_up.store(1)
-    if there {
-      self.held(m, a).merge_sends(sends)
-      let parsed : Array[(String, KeptWrite)] = []
-      for x in sends { match kept_send_of(x) { Some(k) => parsed.push(k); None => () } }
-      a.file_sends = parsed
-      a.file_read = true
-    }
-  }
-  self.ages.unlock()
-  self.slots.unlock()
+  let first = self.slots.with_lock(fn(m) {
+    self.ages.with_lock(fn(a) {
+      let first = self.taken_up.load() == 0
+      if first {
+        self.taken_up.store(1)
+        if there {
+          self.held(m, a).merge_sends(sends)
+          let parsed : Array[(String, KeptWrite)] = []
+          for x in sends { match kept_send_of(x) { Some(k) => parsed.push(k); None => () } }
+          a.file_sends = parsed
+          a.file_read = true
+        }
+      }
+      first
+    })
+  })
   if first { said } else { None }
 }
 
 // The station handing over, the sessions actor taking no more: its kept messages written for the next process once,
 // those taken up from the one before too (the file the next one reads, a Node station's as it is, before handover.json).
 pub fn OnceBook::stopping(self : OnceBook) -> Unit {
-  let m = self.slots.lock()
-  let a = self.ages.lock()
-  self.held(m, a).stopping(clock_now_ms_host())
-  self.ages.unlock()
-  self.slots.unlock()
+  self.slots.with_lock(fn(m) {
+    self.ages.with_lock(fn(a) {
+      self.held(m, a).stopping(clock_now_ms_host())
+    })
+  })
 }
 
 // Messages written under an idempotency key to local threads in `threads` (mapped local -> remote thread id),
@@ -425,42 +426,36 @@ pub fn OnceBook::stopping(self : OnceBook) -> Unit {
 pub fn OnceBook::kept_sends(self : OnceBook, threads : Map[Int64, Int64]) -> Result[Array[base_codec::Json], String] {
   let out : Array[base_codec::Json] = []
   let now = clock_now_ms_host()
-  let m = self.slots.lock()
-  let a = self.ages.lock()
-  if !a.ready {
-    self.ages.unlock()
-    self.slots.unlock()
-    return Err("kept sends not recovered from store yet")
-  }
-  if threads.length() == 0 {
-    self.ages.unlock()
-    self.slots.unlock()
-    return Ok(out)
-  }
-  for slot in m.keys() {
-    let k = m[slot]
-    a.work += 1L
-    if now - k.at >= ONCE_KEEP_MS || k.status < 200 || k.status >= 300 { continue }
-    let parts = slot.split("\u{0}")
-    if parts.length() != 5 || parts[2] != "POST" { continue }
-    let p = parts[3].split("/")
-    if p.length() != 4 || p[1] != "threads" || p[3] != "messages" { continue }
-    let local_tid = match sql_db::parse_int64_strict(p[2]) { Some(n) if n > 0L => n; _ => continue }
-    let there = match threads.get(local_tid) { Some(t) if t > 0L => t; _ => continue }
-    let fields : Array[(String, base_codec::Json)] = [
-      ("viewer", base_codec::json_str(parts[0])),
-      ("thread", base_codec::json_int64(there)),
-      ("key", base_codec::json_str(parts[4])),
-      ("at", base_codec::json_int64(k.at)),
-      ("status", base_codec::json_int(k.status)),
-      ("headers", base_codec::json_obj(told_headers(k.kind))),
-      ("body", base_codec::json_str(base_codec::base64_encode(k.body.to_bytes()))),
-    ]
-    if parts[1] != "" { fields.push(("workspace", base_codec::json_str(parts[1]))) }
-    out.push(base_codec::json_obj(fields))
-  }
-  self.ages.unlock()
-  self.slots.unlock()
+  let ready = self.slots.with_lock(fn(m) {
+    self.ages.with_lock(fn(a) {
+      if a.ready && threads.length() != 0 {
+        for slot in m.keys() {
+          let k = m[slot]
+          a.work += 1L
+          if now - k.at >= ONCE_KEEP_MS || k.status < 200 || k.status >= 300 { continue }
+          let parts = slot.split("\u{0}")
+          if parts.length() != 5 || parts[2] != "POST" { continue }
+          let p = parts[3].split("/")
+          if p.length() != 4 || p[1] != "threads" || p[3] != "messages" { continue }
+          let local_tid = match sql_db::parse_int64_strict(p[2]) { Some(n) if n > 0L => n; _ => continue }
+          let there = match threads.get(local_tid) { Some(t) if t > 0L => t; _ => continue }
+          let fields : Array[(String, base_codec::Json)] = [
+            ("viewer", base_codec::json_str(parts[0])),
+            ("thread", base_codec::json_int64(there)),
+            ("key", base_codec::json_str(parts[4])),
+            ("at", base_codec::json_int64(k.at)),
+            ("status", base_codec::json_int(k.status)),
+            ("headers", base_codec::json_obj(told_headers(k.kind))),
+            ("body", base_codec::json_str(base_codec::base64_encode(k.body.to_bytes()))),
+          ]
+          if parts[1] != "" { fields.push(("workspace", base_codec::json_str(parts[1]))) }
+          out.push(base_codec::json_obj(fields))
+        }
+      }
+      a.ready
+    })
+  })
+  if !ready { return Err("kept sends not recovered from store yet") }
   Ok(out)
 }
 
@@ -486,21 +481,21 @@ pub fn OnceBook::keep_sends(self : OnceBook, sends : Array[base_codec::Json], ws
   let fresh = self.not_kept(picked, now)
   if fresh.length() == 0 { return Ok(()) }
   if self.data != "" { self.store_kept(fresh, now)? }
-  let m = self.slots.lock()
-  let a = self.ages.lock()
-  let o = self.held(m, a)
-  self.under.with_lock(fn(u) {
-    for x in fresh {
-      let (slot, k) = x
-      if u.contains(slot) { continue }
-      match o.live(slot, now) { Some(had) if had.status >= 200 && had.status < 300 => continue; _ => () }
-      m.set(slot, k)
-      a.push(k.at, slot)
-    }
+  self.slots.with_lock(fn(m) {
+    self.ages.with_lock(fn(a) {
+      let o = self.held(m, a)
+      self.under.with_lock(fn(u) {
+        for x in fresh {
+          let (slot, k) = x
+          if u.contains(slot) { continue }
+          match o.live(slot, now) { Some(had) if had.status >= 200 && had.status < 300 => continue; _ => () }
+          m.set(slot, k)
+          a.push(k.at, slot)
+        }
+      })
+      a.prune(m, now)
+    })
   })
-  a.prune(m, now)
-  self.ages.unlock()
-  self.slots.unlock()
   Ok(())
 }
 
@@ -538,39 +533,40 @@ pub fn OnceBook::take(
     ""
   }
   let now = clock_now_ms_host()
-  let m = self.slots.lock()
-  let a = self.ages.lock()
-  let o = self.held(m, a)
-  // (by its own key and time alone: one past its ten minutes is none, and goes)
-  let slot = o.slot(ask.viewer, ask.method, ask.headers, path, now=now)
-  // (a message's key before the store's were read: none taken, so none is written twice)
-  let unread = slot != "" && !a.ready && send_slot_parts(slot).is_some()
-  let kept = if slot == "" || unread { None } else { o.live(slot, now) }
-  let mut waits = false
-  let mut body_mismatch = false
-  match kept {
-    Some(k) if req_hash != "" && k.body_hash != "" && k.body_hash != req_hash => body_mismatch = true
-    _ => ()
-  }
-  if slot != "" && kept.is_none() && !unread {
-    self.under.with_lock(fn(u) {
-      match u.get(slot) {
-        Some(in_hash) => {
-          if req_hash != "" && in_hash != "" && in_hash != req_hash {
-            body_mismatch = true
-          } else {
-            waits = true
-            self.waiting.with_lock(fn(w) {
-              w.set(ask.token, OnceWaiter::{ token: ask.token, slot: slot, path: ask.path, headers: ask.headers, body: ask.body })
-            })
-          }
-        }
-        None => u.set(slot, req_hash)
+  let (slot, unread, kept, waits, body_mismatch) = self.slots.with_lock(fn(m) {
+    self.ages.with_lock(fn(a) {
+      let o = self.held(m, a)
+      // (by its own key and time alone: one past its ten minutes is none, and goes)
+      let slot = o.slot(ask.viewer, ask.method, ask.headers, path, now=now)
+      // (a message's key before the store's were read: none taken, so none is written twice)
+      let unread = slot != "" && !a.ready && send_slot_parts(slot).is_some()
+      let kept = if slot == "" || unread { None } else { o.live(slot, now) }
+      let mut waits = false
+      let mut body_mismatch = false
+      match kept {
+        Some(k) if req_hash != "" && k.body_hash != "" && k.body_hash != req_hash => body_mismatch = true
+        _ => ()
       }
+      if slot != "" && kept.is_none() && !unread {
+        self.under.with_lock(fn(u) {
+          match u.get(slot) {
+            Some(in_hash) => {
+              if req_hash != "" && in_hash != "" && in_hash != req_hash {
+                body_mismatch = true
+              } else {
+                waits = true
+                self.waiting.with_lock(fn(w) {
+                  w.set(ask.token, OnceWaiter::{ token: ask.token, slot: slot, path: ask.path, headers: ask.headers, body: ask.body })
+                })
+              }
+            }
+            None => u.set(slot, req_hash)
+          }
+        })
+      }
+      (slot, unread, kept, waits, body_mismatch)
     })
-  }
-  self.ages.unlock()
-  self.slots.unlock()
+  })
   if slot == "" { return Some(ask) }
   if unread {
     ask.answer(503, "application/json", "{\"error\":\"the station is starting; try again shortly\",\"errorCode\":{\"key\":\"station.refused.station.starting\"}}", no_cache=true)
@@ -616,12 +612,13 @@ fn OnceBook::answered(
   project : Option[(String, String, String, Int, String, String) -> (Int, String, String)] = None,
   no_cache : Bool = false,
 ) -> Unit {
-  let m = self.slots.lock()
-  let a = self.ages.lock()
-  let (in_hash, waiting) = self.waiters_of_with_hash(slot)
-  self.held(m, a).keep(slot, host_http::Reply::{ status: status, body: body }, clock_now_ms_host(), kind=kind, body_hash=in_hash, no_cache=no_cache)
-  self.ages.unlock()
-  self.slots.unlock()
+  let waiting = self.slots.with_lock(fn(m) {
+    self.ages.with_lock(fn(a) {
+      let (in_hash, waiting) = self.waiters_of_with_hash(slot)
+      self.held(m, a).keep(slot, host_http::Reply::{ status: status, body: body }, clock_now_ms_host(), kind=kind, body_hash=in_hash, no_cache=no_cache)
+      waiting
+    })
+  })
   for waiter in waiting {
     let (ps, pk, pb) = project_once_reply(project, waiter.path, waiter.headers, waiter.body, status, kind, body)
     let message = PlaneMessage::Told(waiter.token, ps, pk, pb)

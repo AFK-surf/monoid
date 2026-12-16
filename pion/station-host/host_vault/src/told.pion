@@ -105,13 +105,13 @@ fn VaultDoor::grant_of(self : VaultDoor, db : sql_db::Db, ws : String, id : Stri
     let timeout = match base_codec::json_get(g, "timeout") { Some(t) => Some((field(t, "kind"), integer(t, "seconds").unwrap_or(0L))); None => None }
     return Some(Granted::{ mode: field(g, "mode"), hosts: arr(g, "hosts"), scope_name: field(g, "scope"), until: integer(stored, "until").unwrap_or(integer(g, "exp").unwrap_or(0L)), timeout: timeout, username: "" })
   }
-  let held = self.actor.held.lock()
-  let found = match held.get(held_key(ws, id)) {
-    Some(Granted(l, until, _)) => Some(Granted::{ mode: l.mode, hosts: l.hosts.to_array(), scope_name: l.scope_name, until: until, timeout: if l.idle_sec > 0L { Some(("idle", l.idle_sec)) } else if l.fixed_sec > 0L { Some(("fixed", l.fixed_sec)) } else { None }, username: l.username })
-    _ => None
-  }
-  self.actor.held.unlock()
-  found
+  self.actor.held.with_lock(fn(held) {
+    let found = match held.get(held_key(ws, id)) {
+      Some(Granted(l, until, _)) => Some(Granted::{ mode: l.mode, hosts: l.hosts.to_array(), scope_name: l.scope_name, until: until, timeout: if l.idle_sec > 0L { Some(("idle", l.idle_sec)) } else if l.fixed_sec > 0L { Some(("fixed", l.fixed_sec)) } else { None }, username: l.username })
+      _ => None
+    }
+    found
+  })
 }
 
 // The request `id` of `ws` as decided now: None while it waits (or there is none).
