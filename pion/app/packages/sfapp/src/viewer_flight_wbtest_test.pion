@@ -351,6 +351,8 @@ test "a picture opened whole over the chat: the chat under it not drawn at rest,
   t.touch(2, x, y)
   t.run_for(ui::move_most_ms + sf::dur_ms)
   if !(sfbase::viewer.get() is Some(_)) { panic("the viewer open") }
+  // (the frame after the one that drew its ground whole: invar's overlay occlusion leaves out what is under it)
+  t.draw()
   let (n, g) = flight_insts(t)
   // at rest, its ground whole: only the viewer's own drawn (its picture, its bars' glass)
   if !(n * 2 < chat_n) { panic("at rest \{n} instances drawn, the chat's \{chat_n} under it") }
@@ -372,6 +374,7 @@ test "a picture at rest over the chat taken down by a finger: the chat under it 
   t.touch(0, x, y)
   t.touch(2, x, y)
   t.run_for(ui::move_most_ms + sf::dur_ms)
+  t.draw()
   let (n, _) = flight_insts(t)
   if !(n * 2 < chat_n) { panic("at rest \{n} instances drawn, the chat's \{chat_n} under it") }
   let cx = 195.0

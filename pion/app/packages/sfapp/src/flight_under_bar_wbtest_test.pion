@@ -503,8 +503,8 @@ fn high_lift_faults(film : Bool) -> Array[String] {
   if fade < 0.99 {
     faults.push("open: its ground and bars at \{dmath::format_double_shortest(fade)}")
   }
-  // (the viewer's ground: a fill over all the window, whole, drawn over the page's words; or, at rest over all of it,
-  // nothing of the page under it drawn at all, sfbase::viewer_covers_whole)
+  // (the viewer's ground: a fill over all the window, whole, drawn over the page's words; or, once a frame drew it whole
+  // and opaque, nothing of the page under it drawn at all, invar's overlay occlusion)
   let inst = t.drawn_instances()
   let mut first_words = inst.length()
   for k, d in inst {
@@ -513,7 +513,7 @@ fn high_lift_faults(film : Bool) -> Array[String] {
       break
     }
   }
-  let page_drawn = !sfbase::viewer_covers_whole(collections::opt_unwrap(ui::view_tree()).root())
+  let page_drawn = first_words < inst.length()
   let mut ground = false
   for k, d in inst {
     if (k > first_words || !page_drawn) && d[5] == 0.0 && d[0] <= 0.0 && d[1] <= 0.0 && d[2] >= 389.0 && d[3] >= 843.0 && d[11] >= 0.99 {

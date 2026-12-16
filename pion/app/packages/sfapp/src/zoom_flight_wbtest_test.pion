@@ -418,7 +418,10 @@ fn zf_reopen_faults(t : ui::Tester, x : Double, y : Double, film : Bool, wide : 
   let others = collections::arr_filter(zf_drawn(t), fn(p) { !(p.0 <= x && x <= p.0 + p.2 && p.1 <= y && y <= p.1 + p.3) })
   let frame = fn(what : String, last : Option[ZfPic], flying : Bool) -> Option[ZfPic] {
     let n = zf_pics(t, others)
-    if n != 1 {
+    // (a film landed: its player's opaque ground drawn over the whole window after its still, its hole in it; invar's
+    // overlay occlusion may pass over the still that ground hides, so none of it drawn is as right as one)
+    let hidden_ok = film && !flying && n == 0 && !(t.holes() == [])
+    if n != 1 && !hidden_ok {
       faults.push("\{what}: \{n} pictures drawn")
     }
     // (a film's player shown only once it has come: none while it flies)
