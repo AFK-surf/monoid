@@ -754,6 +754,10 @@ def job_of(run_name: str) -> str:
     return run_name.split(" (", 1)[0]
 
 
+_JOB_LINE = re.compile(r"^  ([A-Za-z0-9_-]+):\s*$")
+_SPARSE_LINE = re.compile(r"^          sparse-checkout:\s*\|\s*$")
+
+
 def checkouts(text: str) -> dict[str, list[str]]:
     """Each job's sparse-checkout entries: the `sparse-checkout: |` block of its checkout step, as written (held to
     PyYAML's reading of pion-ui.yml by test_ci_plan_pion_ui.py)."""
@@ -761,7 +765,8 @@ def checkouts(text: str) -> dict[str, list[str]]:
     job = None
     block = None
     for line in text.split("\n"):
-        m = re.match(r"^  ([A-Za-z0-9_-]+):\s*$", line)
+        # (each regex tried only on a line that can match it: main_push reads the whole workflow, every line twice)
+        m = _JOB_LINE.match(line) if line[2:3] not in ("", " ") and line.startswith("  ") else None
         if m:
             job, block = m.group(1), None
             continue
@@ -772,7 +777,7 @@ def checkouts(text: str) -> dict[str, list[str]]:
                     block.append(e.rstrip("/"))
                 continue
             block = None
-        if job and re.match(r"^          sparse-checkout:\s*\|\s*$", line):
+        if job and line.startswith("          sparse-checkout:") and _SPARSE_LINE.match(line):
             if job in out:
                 raise ValueError(f"{job}: two sparse checkouts")
             block = out[job] = []
@@ -1616,11 +1621,10 @@ def main_push(workflow_path: str, log, now_epoch: float | None = None) -> dict[s
     if env.get("GITHUB_RUN_ATTEMPT") != "1":
         log(f"attempt {env.get('GITHUB_RUN_ATTEMPT')!r} of this run: all")
         return all_true
-    head = _git("rev-parse", "HEAD").decode().strip()
+    head, head_tree = _git("rev-parse", "HEAD", "HEAD^{tree}").decode().split()
     if head != env.get("GITHUB_SHA"):
         log(f"HEAD {head} is not GITHUB_SHA {env.get('GITHUB_SHA')!r}: all")
         return all_true
-    head_tree = _git("rev-parse", "HEAD^{tree}").decode().strip()
     with open(workflow_path, encoding="utf-8") as f:
         sparse: dict[str, list[str] | None] = dict(checkouts(f.read()))
     repo, token = env["GITHUB_REPOSITORY"], env["GITHUB_TOKEN"]

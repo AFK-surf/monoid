@@ -113,8 +113,24 @@ jobs:
       # (a SYN lost to github.com waits 135 s on Linux's 6 retries, most of a job's 5 minutes; 3 retries give up in 15 s and connect again)
       - if: runner.os == 'Linux' && runner.environment != 'self-hosted'
         run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
+      # Only what plan reads (the whole checkout's 15,000 files were 15 s of every plan): its scripts, the station-main
+      # planner, the Node pin, and what the win-updater cache's key hashes. The keys native.ts makes are the index's,
+      # its Cargo.lock read off the index where skip-worktree (test/native-missing-plan.test.ts); the inline guards
+      # below, which read the whole tree, fetch it first.
       - uses: actions/checkout@v7
-      - run: bash scripts/git-history.sh --tags main # (commits, trees, origin/main, deployed/beta without unretried promisor checkout)
+        with:
+          sparse-checkout: |
+            /.github/
+            /scripts/
+            /.node-version
+            /package.json
+            /pion/station-main/scripts/ci_plan_pion_station_main.py
+            /pion/updater/
+            /pion/base/packages/base_codec/
+            /pion/station/TOOLCHAIN
+          sparse-checkout-cone-mode: false
+      # (commits, trees, origin/main without unretried promisor checkout; main alone reads a tag, deployed/beta)
+      - run: if [ "$GITHUB_REF" = refs/heads/main ]; then bash scripts/git-history.sh --tags main; else bash scripts/git-history.sh main; fi
       - uses: ./.github/actions/node
       - id: plan
         run: |
@@ -164,6 +180,16 @@ jobs:
           STILLFAIL_NO_PREP: '1'
         run: |
           set -euo pipefail
+          # The whole tree, which plan's sparse checkout left out: the blobs of HEAD's tree it lacks, fetched at once
+          # and retried as a promisor's lazy fetch is not (a fetch of HEAD again, --depth=1, would cut the history
+          # git-history.sh fetched), then checked out with nothing more to fetch.
+          git rev-list --objects --no-walk --missing=print HEAD | sed -n 's/^?//p' > "$RUNNER_TEMP/plan-guard-blobs"
+          for i in 1 2 3; do
+            if git -c http.lowSpeedLimit=1024 -c http.lowSpeedTime=20 fetch -q --no-tags --no-write-fetch-head --filter=blob:none --stdin origin < "$RUNNER_TEMP/plan-guard-blobs"; then break; fi
+            [ "$i" -lt 3 ] || exit 1
+            sleep $((i * 2))
+          done
+          GIT_NO_LAZY_FETCH=1 git sparse-checkout disable
           p_stable="" p_changelog="" p_undone="" p_check=""
           if [ "${{ steps.plan.outputs.check_base }}" = "false" ]; then
             base=$(git merge-base HEAD origin/main)
