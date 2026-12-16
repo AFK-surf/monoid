@@ -261,6 +261,7 @@ pub fn ClientCore::attach_station_transport(
     self.local_outbox.flush_station_offline(self.rt, station)
   }
   self.retry_failed_chat_peeks_for_station(station)
+  self.retry_failed_linked_meta_for_station(station)
   self.search_station_attached(station)
   self.puts_rebind_station(station)
 }
@@ -501,6 +502,7 @@ fn ClientCore::ensure_confirmed_station_refresh_started(
           clear_flag()
           ev.handoff.confirm_refresh_active = None
           self.drain_confirmed_chats_rerun(station, ws, sy, ev)
+          self.retry_failed_linked_meta_for_station(station)
         }
         None => clear_flag()
       }

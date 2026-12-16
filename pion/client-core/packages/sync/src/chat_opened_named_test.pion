@@ -300,10 +300,10 @@ test "chat_opened_named: a cold open writes nothing before its view, keeps every
   let from = s.ran.length()
   let first = om_opened(co_chat(core, 7))
   om_must(om_writes(s, from).length() == 0, "nothing written before the view: " + om_writes(s, from).join(" | "))
-  // (20 opened: 15 listed read of chat, 4 on station b naming none, the archived one of the links: all 20 held; and
-  // the links' 4 listed ones on this station the list names on station b, their records read for their mentions'
-  // agents: 24 held)
-  om_must(core.opened_meta.misses == 19 && core.opened_meta.hits == 0 && core.opened_meta.held() == 24, "19 records read of chat, 24 held: " + core.opened_meta.misses.to_string() + "/" + core.opened_meta.held().to_string())
+  // (20 opened: 15 listed read of chat, 4 on station b naming none, the archived one of the links, its record read for
+  // its mention's agents as the links read it: all 20 held; and the links' 4 listed ones on this station the list
+  // names on station b, their records read for their mentions' agents: 24 held)
+  om_must(core.opened_meta.misses == 20 && core.opened_meta.hits == 0 && core.opened_meta.held() == 24, "20 records read of chat, 24 held: " + core.opened_meta.misses.to_string() + "/" + core.opened_meta.held().to_string())
   om_must(co_ran(s, from, store::sql_chat_opened_named_many()) + co_ran(s, from, store::sql_chat_opened_named_station()) == 2, "one read of chat_opened_named for the links, one for the list")
   // (chat 8 opened the first 10 of them too: read again, held once)
   let _ = co_chat(core, 8)
@@ -326,9 +326,10 @@ test "chat_opened_named: a cold open writes nothing before its view, keeps every
   om_must(co_ran(s, from2, store::sql_chat_named_many()) == OM_LINEAGE_READS && co_ran(s, from2, store::sql_chat_records_many()) == 0, "no candidate or record read of chat for the list: " + co_ran(s, from2, store::sql_chat_named_many()).to_string() + "/" + co_ran(s, from2, store::sql_chat_records_many()).to_string())
   om_must(om_writes(s, from2).length() == 0, "nothing written")
   om_must(first == second, "the same list, byte for byte:\n" + first + "\n" + second)
-  // (each kept is no more than what the list reads of it: a listed one's slim record, an archived one's columns, none's nothing)
+  // (each kept is no more than what the list and the links read of it: a listed one's slim record, an archived one's
+  // columns and its agents' runtime and model, none's nothing)
   om_must(om_int(again.db, "SELECT count(*) FROM chat_opened_named m JOIN chat c ON c.station = m.station AND c.archived = m.archived AND c.id = m.id WHERE m.found = 1 AND m.archived = 0 AND length(m.json) < length(c.json)") == 19, "slim")
-  om_must(om_int(again.db, "SELECT count(*) FROM chat_opened_named WHERE found = 1 AND archived = 1 AND archived_mark = 1 AND json IS NULL AND id = 'sub-5'") == 1, "the archived one's columns")
+  om_must(om_int(again.db, "SELECT count(*) FROM chat_opened_named WHERE found = 1 AND archived = 1 AND archived_mark = 1 AND json = '{\"~slim\":1,\"agents\":[{\"runtime\":\"claude\",\"model\":\"claude-opus-5-5\"}]}' AND id = 'sub-5'") == 1, "the archived one's columns and agents")
   om_must(om_int(again.db, "SELECT count(*) FROM chat_opened_named WHERE found = 0 AND station = 'ws/b'") == 4, "the four naming none")
   s.dispose()
 }

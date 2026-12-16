@@ -1071,6 +1071,14 @@ class Loopback {
       return this.#stationJson(req, res, p, raw, 200, overview, headers);
     }
     if (method === "GET" && p === "/chats") {
+      // (the chats a page's links name, many at once: `chats_read`'s scoped rows, archived ones too)
+      const scoped = url.searchParams.getAll("session").length + url.searchParams.getAll("thread").length > 0;
+      if (url.searchParams.get("archived") === "1" && scoped && this.linkedChats) {
+        const sessions = new Set(url.searchParams.getAll("session"));
+        const threads = new Set(url.searchParams.getAll("thread").map(Number));
+        const rows = this.linkedChats.filter(r => sessions.has(r.id) || sessions.has(r.session) || threads.has(r.thread));
+        return this.#stationJson(req, res, p, raw, 200, { rows, scope: rows.map(r => r.id) }, headers);
+      }
       if (url.searchParams.get("archived") === "1" && this.archive) {
         this.archive(url.searchParams.get("page") ?? "").then(
           page => this.#stationJson(req, res, p, raw, 200, page, headers),
@@ -2757,7 +2765,7 @@ for (const refused of [false, true]) {
 
 registerRestartTests({ Loopback, Core, signedIn, onAbort, settle, viewOf, untilFile, WS, STATION_ID, BUILD });
 registerBatchTest({ Loopback, Core, signedIn, onAbort, readAccountDb, STATION_ID, WS, BUILD });
-registerArchiveTest({ Loopback, Core, signedIn, onAbort, STATION_ID, WS, BUILD });
+registerArchiveTest({ Loopback, Core, signedIn, onAbort, STATION_ID, WS, BUILD, viewOf });
 registerMultiAccountTests({ Loopback, Core, signedIn, signedInToo, keepStorage, viewOf, onAbort, readAccountDb, settle, WS, WS_COMPANY, STATION_ID, BUILD });
 registerHubTests({ Core, viewOf, WS, BUILD });
 });

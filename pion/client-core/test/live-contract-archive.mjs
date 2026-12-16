@@ -33,7 +33,7 @@ function respondPages(station, pages, inspect = () => {}) {
   return () => requested;
 }
 
-export function registerArchiveTest({ Loopback, Core, signedIn, onAbort, STATION_ID, WS, BUILD }) {
+export function registerArchiveTest({ Loopback, Core, signedIn, onAbort, STATION_ID, WS, BUILD, viewOf }) {
   test("live contract: archive pages keep ordinal order and touch only page rows on real SQLite", { timeout: 30_000 }, async t => {
     const station = await new Loopback().listen();
     station.cloudDown = true;
@@ -213,5 +213,54 @@ export function registerArchiveTest({ Loopback, Core, signedIn, onAbort, STATION
         "precision fallback keeps the next page strictly after the current page");
       assert.ok(stored[2].ord < stored[3].ord, "precision fallback shifts the untouched tail before reading it");
     } finally { db.close(); }
+  });
+
+  test("live contract: a chat's links to archived chats ask their station once, many together, and say their agents' makers", { timeout: 60_000 }, async t => {
+    const station = await new Loopback().listen();
+    station.cloudDown = true;
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pion-live-linked-"));
+    signedIn(dir, station);
+    const agent = (runtime, model) => ({ key: runtime + "-1", runtime, model, process: "exited" });
+    station.linkedChats = [
+      { id: "arch-g", session: "arch-g", title: "G", thread: 41, archived: { at: AT, by: "lin@example.com" }, agents: [agent("agy", "gemini-4-neon")] },
+      { id: "arch-o", session: "arch-o", title: "O", thread: 42, archived: { at: AT, by: "lin@example.com" }, agents: [agent("codex", "gpt-6.3-astra")] },
+    ];
+    const core = new Core(dir, station.origin);
+    const state = { step: "connect" };
+    onAbort(t, core, station, state);
+    try {
+      await core.waitFor(m => m.id === 0 && m.auth);
+      await core.call(9, "client.device", { app: "desktop", build: BUILD });
+      assert.equal((await core.call(1, "station.connect", { station: STATION_ID })).ok?.connecting, true);
+      await station.heard(e => e.path === "/events");
+      // (a station's notice naming the chat it opened by its code, and an agent's message linking the others)
+      station.threadPage = { last: 2, entries: [
+        { thread: 1, n: 1, kind: "message", authorKind: "system", author: "station", text: "已创建对话：G", noticeCode: { key: "station.session.opened", args: { chat: "[G](/chats/arch-g)" } }, at: AT },
+        { thread: 1, n: 2, kind: "message", authorKind: "agent", author: "s-1", text: "[O](/chats/arch-o) [gone](/chats/arch-none)", at: AT + 1 },
+      ] };
+      state.step = "open the chat naming them";
+      core.send({ id: 10, subscribe: { topic: "chat", station: STATION_ID, thread: 1 } });
+      const linked = e => e.path === "/chats" && e.url.searchParams.get("archived") === "1" && e.url.searchParams.getAll("session").length > 0;
+      const asked = await station.heard(linked);
+      assert.deepEqual(asked.url.searchParams.getAll("session").sort(), ["arch-g", "arch-none", "arch-o"], "one request names every link");
+      state.step = "its agents said";
+      const chatsOf = () => {
+        const out = {};
+        for (const m of viewOf(core, 10)?.messages ?? []) for (const c of m.chats ?? []) out[c.href] = c;
+        return out;
+      };
+      await core.waitFor(m => m.id === 10 && chatsOf()["/chats/arch-g"]?.agents && chatsOf()["/chats/arch-o"]?.agents, state.step);
+      const chats = chatsOf();
+      assert.deepEqual(chats["/chats/arch-g"].agents, [{ runtime: "agy", maker: "gemini" }]);
+      assert.deepEqual(chats["/chats/arch-o"].agents, [{ runtime: "codex", maker: "openai" }]);
+      assert.equal(chats["/chats/arch-g"].archived, true);
+      assert.equal(chats["/chats/arch-none"], undefined, "a chat its station names none of says nothing");
+      assert.equal(station.seen.filter(linked).length, 1, "asked once");
+    } finally {
+      state.ended = true;
+      await core.stop();
+      await station.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 }

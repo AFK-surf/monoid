@@ -43,6 +43,7 @@ pub fn drop_workspace_optional_tables() -> Array[String] {
     "sync_tag",
     "letter",
     "profile_pace",
+    "chat_linked_meta",
   ]
 }
 
@@ -71,7 +72,7 @@ pub fn drop_workspace_sql_plan(
       has_profile_pace = true
     } else if ot == "file_kept" || ot == "md_kept" || ot == "log_use" ||
     ot == "slack_said" || ot == "slack_who" || ot == "shared_sidecar" || ot == "thread_digest" ||
-    ot == "shared_meta" || ot == "shared_mark" || ot == "sync_tag" || ot == "letter" {
+    ot == "shared_meta" || ot == "shared_mark" || ot == "sync_tag" || ot == "letter" || ot == "chat_linked_meta" {
       push_unique_str(opt_station_tables, opt_seen, ot)
     }
   }

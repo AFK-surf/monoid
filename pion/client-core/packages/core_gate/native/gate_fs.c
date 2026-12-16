@@ -3,6 +3,10 @@
  * a symbolic link out of it). */
 
 #define _XOPEN_SOURCE 700
+/* (macOS hides `mkdtemp` under a strict `_XOPEN_SOURCE` unless its own extensions are asked for too) */
+#if defined(__APPLE__)
+#define _DARWIN_C_SOURCE
+#endif
 #include <ftw.h>
 #include <stdint.h>
 #include <stdio.h>
