@@ -14,7 +14,9 @@
 //                 made; the end once FAKE_DUMP.<name>.b is (what the test lets happen when, not a time)
 // What the station hands it around a message (a hub's prompt) leaves these to be found anywhere in it: slow:, gate:.
 // thread/unsubscribe is answered once FAKE_DUMP.unsub.a (a fifo) is written, when there is one; thread/read once
-// FAKE_DUMP.read.a is.
+// FAKE_DUMP.read.a is. The first look at a thread's MCP status while FAKE_DUMP.mcp-stall.a (a fifo) is there is answered
+// once that is written, and as failed whatever the thread's is by then (a look that stalls, then fails); the looks
+// after it are answered as ever.
 // FAKE_MCP_BROKEN_ONCE=1: the first of these processes (the one that makes FAKE_DUMP.mcp-broken) reaches no MCP url,
 // as one whose environment or connections went wrong; the next ones reach them as said above.
 // FAKE_DUMP: its argv and env are appended there as a JSON line, and every line of stdin to FAKE_DUMP.stdin. The
@@ -46,6 +48,8 @@ const mcpBroken = (() => {
 let unsubHeld = null;
 let mcpHeld = null;
 let readHeld = null;
+/// Whether the one look at a thread's MCP status that FAKE_DUMP.mcp-stall.a holds was asked.
+let mcpStalled = false;
 // FAKE_TERM_MS: it takes that long to go once told to (SIGTERM).
 if (process.env.FAKE_TERM_MS) process.on("SIGTERM", () => setTimeout(() => process.exit(0), Number(process.env.FAKE_TERM_MS)));
 const say = (msg) => fs.writeSync(1, JSON.stringify(msg) + "\n");
@@ -245,6 +249,11 @@ function handle(msg) {
     if (dump && fs.existsSync(`${dump}.unsub.fail`)) return fail("not let go of");
     if (dump && fs.existsSync(`${dump}.unsub.a`)) return void (unsubHeld ??= gate(`${dump}.unsub.a`)).then(() => reply({ status: "unsubscribed" }));
     return reply({ status: "unsubscribed" });
+  }
+  if (method === "mcpServerStatus/list" && params?.threadId !== undefined && dump && !mcpStalled && fs.existsSync(`${dump}.mcp-stall.a`)) {
+    // The one held until FAKE_DUMP.mcp-stall.a (a fifo) is written, then said failed, whatever its thread's is by then.
+    mcpStalled = true;
+    return void gate(`${dump}.mcp-stall.a`).then(() => reply({ data: [{ name: "stillfail", runtimeStatus: "failed", tools: {} }], nextCursor: null }));
   }
   if (method === "mcpServerStatus/list" && params?.threadId !== undefined && dump && fs.existsSync(`${dump}.mcp.a`) && !params.held) {
     // Held until FAKE_DUMP.mcp.a (a fifo) is written, when the test made it.
