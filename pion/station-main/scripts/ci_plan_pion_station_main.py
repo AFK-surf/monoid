@@ -16,6 +16,7 @@ Given newline-separated (or `--nul`) changed repo-relative paths on stdin, emits
                       real client core against the host, tests/e2e/core-station.test.ts)
   host_engines        station-host-engines (cross-engine handover/move/stall suites)
   host_rows_parity    station-host-rows-parity (Node vs Pion rows_parity side-by-side and handover suites)
+  host_linux_bin_cache  Run station-host-linux-bin alone on push: main to refresh its shared CAS slot when no consumer runs
   portable_targets    JSON array of targets for station-host-portable matrix
 
 Modes:
@@ -784,6 +785,13 @@ SOFT_CACHE_MAX_AGE_S = 1800
 SCHEDULE_CACHE_MAX_AGE_S = 5 * 86400
 MAIN_DEADLINE_S = 45.0
 
+HOST_LINUX_BIN_CONSUMERS = (
+    "host_e2e",
+    "host_engines",
+    "host_rows_parity",
+    "host_token",
+)
+
 MAIN_CACHE_GROUPS = (
     "main_unit",
     "test_harness",
@@ -791,9 +799,8 @@ MAIN_CACHE_GROUPS = (
     "host_upkeep",
     "host_portable_x64",
     "host_portable_arm64",
-    "host_e2e",
+    "host_linux_bin",
     "host_token",
-    "host_engines",
 )
 
 # Match the host and station scopes in .github/actions/pion-cas/action.yml.
@@ -857,6 +864,7 @@ GROUP_RUNS: dict[str, dict[str, tuple[str, ...]]] = {
     "host_token": {"station-host-token": ()},
     "host_engines": {"station-host-engines": ()},
     "host_rows_parity": {"station-host-rows-parity": ()},
+    "host_linux_bin": {"station-host-linux-bin": ()},
 }
 
 
@@ -889,7 +897,7 @@ def group_evidence(api_jobs: list[dict]) -> dict[str, str | None]:
     for a in api_jobs:
         by_name.setdefault(str(a.get("name")), []).append(a)
     out: dict[str, str | None] = {}
-    for g in ALL_BOOL_KEYS:
+    for g in GROUP_RUNS:
         for run, gated in GROUP_RUNS[g].items():
             out[g] = _job_problem(by_name.get(run, []), run, gated)
             if out[g]:
@@ -1591,7 +1599,7 @@ def main_push(log, now_epoch: float | None = None) -> dict[str, bool]:
     deadline = time.monotonic() + MAIN_DEADLINE_S
     now = time.time() if now_epoch is None else now_epoch
     env = os.environ
-    all_true = {k: True for k in ALL_BOOL_KEYS}
+    all_true = {**{k: True for k in ALL_BOOL_KEYS}, "host_linux_bin_cache": False}
     if env.get("GITHUB_RUN_ATTEMPT") != "1":
         log(f"attempt {env.get('GITHUB_RUN_ATTEMPT')!r} of this run: all")
         return all_true
@@ -1733,16 +1741,38 @@ def main_push(log, now_epoch: float | None = None) -> dict[str, bool]:
                         tree_reused.add(k)
                         remaining.discard(k)
 
+    out["host_linux_bin_cache"] = False
+    why["host_linux_bin_cache"] = "not needed"
+
     stale_check = {k for k in tree_reused if not out[k] and k in MAIN_CACHE_GROUPS}
+    if (
+        not any(out[k] for k in HOST_LINUX_BIN_CONSUMERS)
+        and any(k in tree_reused for k in HOST_LINUX_BIN_CONSUMERS)
+    ):
+        stale_check.add("host_linux_bin")
     if stale_check:
         fresh = _fresh_main_cache_groups(raw_runs, repo, run_id, run_number, jobs_of, stale_check, now, deadline, log,
                                          paths_by_sha)
-        for k in sorted(stale_check - fresh):
+        stale = stale_check - fresh
+        for k in sorted(stale):
+            if k == "host_linux_bin":
+                continue
             out[k] = True
             why[k] = "refreshing main CAS cache (no fresh push: main cache within 4h)"
+        if "host_linux_bin" in stale:
+            if any(out[k] for k in HOST_LINUX_BIN_CONSUMERS):
+                why["host_linux_bin_cache"] = "covered by consumer running station-host-linux-bin"
+            else:
+                out["host_linux_bin_cache"] = True
+                why["host_linux_bin_cache"] = (
+                    "refreshing main CAS cache via station-host-linux-bin (no fresh push: main cache within 4h)"
+                )
+        elif "host_linux_bin" in fresh:
+            why["host_linux_bin_cache"] = "station-host-linux-bin CAS cache is fresh on main"
 
     for k in ALL_BOOL_KEYS:
         log(f"{k}: {'run' if out[k] else 'skip'} ({why[k]})")
+    log(f"host_linux_bin_cache: {'run' if out['host_linux_bin_cache'] else 'skip'} ({why['host_linux_bin_cache']})")
     return out
 
 
@@ -1765,7 +1795,7 @@ def schedule_plan(log, now_epoch: float | None = None) -> dict[str, bool]:
     deadline = time.monotonic() + MAIN_DEADLINE_S
     now = time.time() if now_epoch is None else now_epoch
     env = os.environ
-    all_true = {k: True for k in ALL_BOOL_KEYS}
+    all_true = {**{k: True for k in ALL_BOOL_KEYS}, "host_linux_bin_cache": False}
     head = _git("rev-parse", "HEAD").decode().strip()
     if head != env.get("GITHUB_SHA"):
         log(f"schedule: HEAD {head} is not GITHUB_SHA {env.get('GITHUB_SHA')!r}: all")
@@ -1801,7 +1831,7 @@ def schedule_plan(log, now_epoch: float | None = None) -> dict[str, bool]:
         ev = group_evidence(jobs)
         if all(ev.get(k) is None and _exact_runs(k, jobs) for k in ALL_WORK_KEYS):
             log(f"schedule: full-pass {r['event']} run {r['id']} succeeded at HEAD {head[:12]} ({int(age // 3600)}h ago); skipping all")
-            return {k: False for k in ALL_BOOL_KEYS}
+            return {**{k: False for k in ALL_BOOL_KEYS}, "host_linux_bin_cache": False}
     log(f"schedule: no fresh full-pass main run at HEAD {head[:12]} within 5 days: running all")
     return all_true
 
@@ -1822,6 +1852,13 @@ def read_paths_from_stream(nul: bool) -> list[str]:
     return sys.stdin.read().splitlines()
 
 
+def _emit_result(res: dict[str, bool]) -> None:
+    for k in ALL_BOOL_KEYS:
+        print(f"{k}={'true' if res[k] else 'false'}")
+    print(f"host_linux_bin_cache={'true' if res.get('host_linux_bin_cache') else 'false'}")
+    print(f"portable_targets={json.dumps(portable_targets_of(res), separators=(',', ':'))}")
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--all", action="store_true", help="Enable every job including c-sys-shims")
@@ -1838,10 +1875,8 @@ def main(argv: list[str] | None = None) -> int:
             res = schedule_plan(log)
         except Exception as e:
             log(f"schedule plan failed ({type(e).__name__}: {e}): all")
-            res = {k: True for k in ALL_BOOL_KEYS}
-        for k in ALL_BOOL_KEYS:
-            print(f"{k}={'true' if res[k] else 'false'}")
-        print(f"portable_targets={json.dumps(portable_targets_of(res), separators=(',', ':'))}")
+            res = {**{k: True for k in ALL_BOOL_KEYS}, "host_linux_bin_cache": False}
+        _emit_result(res)
         return 0
 
     if args.main:
@@ -1851,17 +1886,13 @@ def main(argv: list[str] | None = None) -> int:
             res = main_push(log)
         except Exception as e:
             log(f"main plan failed ({type(e).__name__}: {e}): all")
-            res = {k: True for k in ALL_BOOL_KEYS}
-        for k in ALL_BOOL_KEYS:
-            print(f"{k}={'true' if res[k] else 'false'}")
-        print(f"portable_targets={json.dumps(portable_targets_of(res), separators=(',', ':'))}")
+            res = {**{k: True for k in ALL_BOOL_KEYS}, "host_linux_bin_cache": False}
+        _emit_result(res)
         return 0
 
     paths = [] if args.all else read_paths_from_stream(args.nul)
     res = plan_paths(paths, force_all=args.all, pr=args.pr)
-    for k in ALL_BOOL_KEYS:
-        print(f"{k}={'true' if res[k] else 'false'}")
-    print(f"portable_targets={json.dumps(portable_targets_of(res), separators=(',', ':'))}")
+    _emit_result(res)
     return 0
 
 

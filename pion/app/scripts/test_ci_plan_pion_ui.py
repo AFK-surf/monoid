@@ -2732,6 +2732,106 @@ class MainPushTest(unittest.TestCase):
         )
         self.assertEqual(got, set(), logs)
 
+    def test_main_cache_prior_warmed_skips_unrelated_baseline_failure(self) -> None:
+        # 1. Baseline failed on an unrelated job (fullstack) and skipped all cache-seeding groups,
+        #    while an earlier attempt-1 push:main run within 24h actually warmed them with no hard/soft seed changes.
+        #    Same-tree merge_group passed everything -> all cache-seeding groups stay skipped!
+        now_epoch = 1800000000.0  # 2027-01-15T08:00:00Z
+        prior_sha = self.git("rev-parse", "HEAD")
+        base_sha = self.commit("docs/unrelated-base.md")
+        self.commit("docs/head-after-flake.md")
+        tree = self.git("rev-parse", "HEAD^{tree}")
+        base_jobs = _history_jobs("ui_check", "host_win", "web_build", "client_core_test")
+        for j in base_jobs:
+            if j["name"] in GROUP_RUNS["fullstack"]:
+                j["conclusion"] = "failure"
+        mg_sha = "c3" * 20
+        mg = self.base(mg_sha, id=110, run_number=110, event="merge_group", head_branch="gh-readonly-queue/main/pr-u1")
+        got, logs = self.run_main(
+            [
+                self.base(base_sha, id=70, run_number=70, conclusion="failure", updated_at="2027-01-15T07:50:00Z"),
+                self.base(prior_sha, id=69, run_number=69, conclusion="success", updated_at="2027-01-15T06:00:00Z"),
+            ],
+            jobs={70: base_jobs, 69: _history_jobs(), 110: _history_jobs()},
+            mg_runs=[mg],
+            mg_trees={mg_sha: tree},
+            now_epoch=now_epoch,
+        )
+        self.assertEqual(got, set(), logs)
+        self.assertIn("host_win: main cache still clean (warmed in prior main run 69", "\n".join(logs))
+
+        # 2. The cache-seeding group itself failed in baseline (not skipped) -> still fail-open and refreshes it
+        #    even though prior run 69 warmed it.
+        base_fail_self = _history_jobs("ui_check", "host_win", "web_build")
+        for j in base_fail_self:
+            if j["name"] in GROUP_RUNS["client_core_test"]:
+                j["conclusion"] = "failure"
+        got, logs = self.run_main(
+            [
+                self.base(base_sha, id=71, run_number=71, conclusion="failure", updated_at="2027-01-15T07:50:00Z"),
+                self.base(prior_sha, id=69, run_number=69, conclusion="success", updated_at="2027-01-15T06:00:00Z"),
+            ],
+            jobs={71: base_fail_self, 69: _history_jobs(), 110: _history_jobs()},
+            mg_runs=[mg],
+            mg_trees={mg_sha: tree},
+            now_epoch=now_epoch,
+        )
+        self.assertEqual(got, {"client_core_test"}, logs)
+        self.assertIn("baseline run 71 did not finish client_core_test", "\n".join(logs))
+
+        # 3. Prior main run warmed groups, baseline failed on an unrelated job and skipped them,
+        #    AND a hard cache seed input (pion/ui/pion.lock) changed between prior_sha and HEAD -> refreshes affected groups!
+        prior_sha_3 = self.git("rev-parse", "HEAD")
+        base_sha_3 = self.commit("pion/ui/pion.lock")
+        self.commit("docs/after-lock.md")
+        tree_3 = self.git("rev-parse", "HEAD^{tree}")
+        mg_sha_3 = "c4" * 20
+        mg_3 = self.base(mg_sha_3, id=111, run_number=111, event="merge_group", head_branch="gh-readonly-queue/main/pr-u2")
+        got, logs = self.run_main(
+            [
+                self.base(base_sha_3, id=72, run_number=72, conclusion="failure", updated_at="2027-01-15T07:50:00Z"),
+                self.base(prior_sha_3, id=68, run_number=68, conclusion="success", updated_at="2027-01-15T06:00:00Z"),
+            ],
+            jobs={72: base_jobs, 68: _history_jobs(), 111: _history_jobs()},
+            mg_runs=[mg_3],
+            mg_trees={mg_sha_3: tree_3},
+            now_epoch=now_epoch,
+        )
+        self.assertEqual(got, {"ui_check", "host_win", "web_build"}, logs)
+
+        # 4. Prior main run warmed client_core_test > 30m ago (within 24h) and a soft cache seed input changed
+        #    between prior_sha and HEAD -> refreshes client_core_test; when warmed < 30m ago -> throttled (skipped).
+        prior_sha_4 = self.git("rev-parse", "HEAD")
+        base_sha_4 = self.commit("pion/client-core/packages/sync/src/soft_drift.pion")
+        self.commit("docs/after-soft.md")
+        tree_4 = self.git("rev-parse", "HEAD^{tree}")
+        mg_sha_4 = "c5" * 20
+        mg_4 = self.base(mg_sha_4, id=112, run_number=112, event="merge_group", head_branch="gh-readonly-queue/main/pr-u3")
+        got_stale, logs_stale = self.run_main(
+            [
+                self.base(base_sha_4, id=73, run_number=73, conclusion="failure", updated_at="2027-01-15T07:55:00Z"),
+                self.base(prior_sha_4, id=67, run_number=67, conclusion="success", updated_at="2027-01-15T07:15:00Z"),
+            ],
+            jobs={73: base_jobs, 67: _history_jobs(), 112: _history_jobs()},
+            mg_runs=[mg_4],
+            mg_trees={mg_sha_4: tree_4},
+            now_epoch=now_epoch,
+        )
+        self.assertEqual(got_stale, {"client_core_test"}, logs_stale)
+
+        got_fresh, logs_fresh = self.run_main(
+            [
+                self.base(base_sha_4, id=74, run_number=74, conclusion="failure", updated_at="2027-01-15T07:55:00Z"),
+                self.base(prior_sha_4, id=66, run_number=66, conclusion="success", updated_at="2027-01-15T07:50:00Z"),
+            ],
+            jobs={74: base_jobs, 66: _history_jobs(), 112: _history_jobs()},
+            mg_runs=[mg_4],
+            mg_trees={mg_sha_4: tree_4},
+            now_epoch=now_epoch,
+        )
+        self.assertEqual(got_fresh, set(), logs_fresh)
+        self.assertIn("soft main cache drift after 'pion/client-core/packages/sync/src/soft_drift.pion' throttled", "\n".join(logs_fresh))
+
     def test_schedule_lazy_skip_and_warm(self) -> None:
         import ci_plan_pion_ui as m
         head = self.git("rev-parse", "HEAD")

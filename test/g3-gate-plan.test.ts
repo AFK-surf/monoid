@@ -232,7 +232,7 @@ test("station-host-linux-bin builds the shared host once with slot station-host-
   const [restore, save] = steps;
   assert.ok(restore && save);
   assert.doesNotMatch(restore, /^\s*(?:- )?if:/m, "builder always restores");
-  assert.match(restore, /^        with: \{ slot: station-host-e2e-faults-0, seed: station-host-engines \}$/m);
+  assert.match(restore, /^        with: \{ slot: station-host-e2e-faults-0, seed: station-host \}$/m);
   assert.match(save, /^        with: \{ mode: save, slot: station-host-e2e-faults-0, key: "\$\{\{ steps\.pion-cas\.outputs\.key \}\}", hit: "\$\{\{ steps\.pion-cas\.outputs\.hit \}\}" \}$/m);
   assert.equal(save.split("\n")[0]?.trim(), "- if: always() && !cancelled() && github.ref == 'refs/heads/main'");
   for (const consumer of ["station-host-e2e", "station-host-engines", "station-host-rows-parity"]) {
