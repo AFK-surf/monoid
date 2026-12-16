@@ -433,7 +433,7 @@ fn build_host_cli_ports(w : World, data : String, default_app : String, process_
     }),
     heap_stats: Some(fn() -> station_cli::HeapDiagSnapshot {
       let pid = getpid()
-      let (rss, cpu_ns) = host_parse_process_usage_entry(station_sys::process_usage_json([pid]), host_rss_bytes())
+      let (rss, cpu_ns) = host_parse_process_usage_entry(station_sys::process_usage_json([pid]), host_rss_bytes(w))
       let up = clock_now_ms(w) - start_ms
       station_cli::HeapDiagSnapshot::{
         pid: pid,

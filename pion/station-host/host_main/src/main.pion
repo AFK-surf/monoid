@@ -1,5 +1,6 @@
 import "builders_replica"
 import "net"
+import "os"
 import "host_native"
 import "host_vault"
 import "host_passwords"
@@ -21,8 +22,6 @@ import "station_sys"
 extern "C" fn host_move_admin_history(old : Ptr, dest : Ptr) -> Int
 extern "C" fn host_exec_builder(bin : Ptr, nul_args : Ptr, count : Int) -> Int
 extern "C" fn host_local_mode() -> Int
-extern "C" fn host_tune_allocator(arena_max : Int) -> Int
-extern "C" fn host_pin_malloc_thresholds(mmap_threshold : Int, trim_threshold : Int) -> Int
 extern "C" fn host_signal_fd() -> Int
 extern "C" fn host_run_lock(path : Ptr) -> Int
 extern "C" fn host_status_listener(path : Ptr) -> Int
@@ -210,9 +209,9 @@ pub fn main(w : World) -> Int {
   let cli_args = normalize_cli_args(raw_cli_args)
   match find_main_subcommand(cli_args) {
     Some("run") => {
-      let _ = host_tune_allocator(2)
-      // 128 KiB, glibc's own default, kept: never raised to a freed block's size (see lifecycle.c).
-      let _ = host_pin_malloc_thresholds(131072, 131072)
+      // Two glibc arenas; mmap and trim thresholds at 128 KiB, glibc's own default, kept: never raised to a freed
+      // block's size, so an arena's freed pages can go back to the kernel.
+      let _ = os::tune_c_allocator(w, arena_max=2, mmap_threshold=131072, trim_threshold=131072)
       // Configure SQLite before it initializes and before the host starts threads.
       // If SQLite has already initialized, keep its settings and continue.
       let _ = sqlite_ffi::disable_memstatus()
@@ -882,7 +881,6 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
 }
 
 extern "C" fn host_open_fds() -> Int
-extern "C" fn host_rss_bytes() -> Int64
 
 fn standalone_mcp_ports(data : String, home_dir : String) -> Result[Array[Int], String] {
   let named_mcp = match host_native::config_snapshot(data) {
