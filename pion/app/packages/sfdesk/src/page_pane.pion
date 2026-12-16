@@ -170,7 +170,7 @@ fn pane_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
             let here = fn() { settings::here_of(core, w.id, w.name) }
             settings::frame(core, signals::untracked(here))
             // (a dialog a fixture's mode puts up over its page, before the page is made: setting_page's)
-            settings_fixture(src, core)
+            run_settings_fixture(src, core)
             pane_made_host(p, src, k)
             // (back over it only under another settings page or a place of the rail's: setting_page's; a place of the
             // rail's itself, none, whatever is under it: place_page's; its words read as they are said, in the

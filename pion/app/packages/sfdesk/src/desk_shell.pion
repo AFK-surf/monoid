@@ -56,6 +56,7 @@ fn wide_new() -> WideFrame {
     tape_back_last: (0.0, 0.0),
     tape_back_v: 0.0,
     tape_pick: signals::signal("", same=fn(a, b) { a == b }),
+    on_settings_fixture: fn(_, _) { },
   }
 }
 
@@ -100,8 +101,9 @@ fn context_new() -> ContextMenu {
 ///|
 /// The shell in place's wide made what `from` holds (its shell's, put back: window_shell.pion).
 fn wide_put(from : WideFrame) -> Unit {
-  // (every field: the literal names them all, so a field added to WideFrame fails to build here till it is put too)
-  let all = WideFrame::{ side_w: from.side_w, folded: from.folded, edge_held: from.edge_held, peeking: from.peeking, crowded: from.crowded, peek_next: from.peek_next, peek_top: from.peek_top, side_place: from.side_place, side_key: from.side_key, kept_w: from.kept_w, kept_folded: from.kept_folded, in_bar: from.in_bar, closed: from.closed, brand_h: from.brand_h, band: from.band, mark: from.mark, bar_pl: from.bar_pl, bar_ml: from.bar_ml, bar_mr: from.bar_mr, landed: from.landed, rail_menu: from.rail_menu, rail_drag: from.rail_drag, editing: from.editing, attention_open: from.attention_open, attention_tab: from.attention_tab, settings_origin: from.settings_origin, attention_ws: from.attention_ws, attention_snoozed_open: from.attention_snoozed_open, attention_pick: from.attention_pick, jobs_open: from.jobs_open, keys_open: from.keys_open, tape: from.tape, tape_at: from.tape_at, tape_ask: from.tape_ask, tape_chat: from.tape_chat, tape_panel: from.tape_panel, tape_last_side: from.tape_last_side, tape_pull: from.tape_pull, tape_drag: from.tape_drag, tape_backing: from.tape_backing, tape_back_x0: from.tape_back_x0, tape_back_last: from.tape_back_last, tape_back_v: from.tape_back_v, tape_pick: from.tape_pick }
+  // (every field: the literal names them all, so a field added to WideFrame fails to build here till it is put too;
+  // `on_settings_fixture` is the sole process-wide test hook exception and is intentionally preserved across resets below)
+  let all = WideFrame::{ side_w: from.side_w, folded: from.folded, edge_held: from.edge_held, peeking: from.peeking, crowded: from.crowded, peek_next: from.peek_next, peek_top: from.peek_top, side_place: from.side_place, side_key: from.side_key, kept_w: from.kept_w, kept_folded: from.kept_folded, in_bar: from.in_bar, closed: from.closed, brand_h: from.brand_h, band: from.band, mark: from.mark, bar_pl: from.bar_pl, bar_ml: from.bar_ml, bar_mr: from.bar_mr, landed: from.landed, rail_menu: from.rail_menu, rail_drag: from.rail_drag, editing: from.editing, attention_open: from.attention_open, attention_tab: from.attention_tab, settings_origin: from.settings_origin, attention_ws: from.attention_ws, attention_snoozed_open: from.attention_snoozed_open, attention_pick: from.attention_pick, jobs_open: from.jobs_open, keys_open: from.keys_open, tape: from.tape, tape_at: from.tape_at, tape_ask: from.tape_ask, tape_chat: from.tape_chat, tape_panel: from.tape_panel, tape_last_side: from.tape_last_side, tape_pull: from.tape_pull, tape_drag: from.tape_drag, tape_backing: from.tape_backing, tape_back_x0: from.tape_back_x0, tape_back_last: from.tape_back_last, tape_back_v: from.tape_back_v, tape_pick: from.tape_pick, on_settings_fixture: from.on_settings_fixture }
   wide.side_w = all.side_w
   wide.folded = all.folded
   wide.edge_held = all.edge_held
@@ -146,6 +148,8 @@ fn wide_put(from : WideFrame) -> Unit {
   wide.tape_back_last = all.tape_back_last
   wide.tape_back_v = all.tape_back_v
   wide.tape_pick = all.tape_pick
+  // Keep `wide.on_settings_fixture` across shell resets (`wide_put(wide_new())`) so test/fixture hooks stay wired.
+  let _ = all.on_settings_fixture
 }
 
 ///|

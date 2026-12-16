@@ -295,7 +295,7 @@ fn tape_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
                 let here = fn() { settings::here_of(core, w.id, w.name) }
                 settings::frame(core, signals::untracked(here))
                 // (a dialog a fixture's mode puts up over its page, before the page is made: setting_page's)
-                settings_fixture(src, core)
+                run_settings_fixture(src, core)
                 // (made in a panel of its own: lent to all it makes, however late, its cards the panel's: @sf.pane_lent)
                 p.grow(.Is(1.0), loc="src/sfdesk/tape_page.pion@stillfail").shrink(.Is(1.0), loc="src/sfdesk/tape_page.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfdesk/tape_page.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/tape_page.pion@stillfail").lends(sf::pane_lent, true) |> ignore
                 p.covered_box(fn() { wide.tape_at.get() != Page }, fn(a) {

@@ -88,6 +88,8 @@ LONGER = {
     ("stable.yml", "android"): 10,
     ("stable.yml", "desktop-build"): 10,
     ("stable.yml", "desktop"): 10,
+    # Two serial packWeb q11 runs (still.fail + monoid) on a cache miss plus upload retries (daily/manual release only).
+    ("stable.yml", "web"): 8,
     # main's beta station waiting on the natives pipeline.yml and main-natives-linux.yml publish (push to main only; blocks
     # no PR or merge): a cold publisher takes its whole 5 minutes plus the upload, so 5 cut the wait short (2026-12-13:
     # runs 49138085322, 49138992842). It ends at once once published, and within 30 s once no publisher is active.

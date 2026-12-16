@@ -1613,3 +1613,10 @@ let ws_flung_ms : Double = 3000.0
 
 // origin: zoom_flight_wbtest.mbt:74:1:56:68
 let zf_thumb : signals::Ref[(Double, Double, Double, Double)] = signals::ref_new((0.0, 0.0, 0.0, 0.0))
+
+// Test-only fixture hooks (kept out of production init so fixture code is DCE'd from shipped builds).
+let init_fixture_hooks_test : Unit = {
+  settings::register_fixture_reset()
+  sfdesk::register_settings_fixture()
+  sfpages::register_screen_fixture()
+}

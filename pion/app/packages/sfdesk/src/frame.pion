@@ -92,6 +92,7 @@ pub struct WideFrame {
   pub mut tape_back_last : (Double, Double)
   pub mut tape_back_v : Double
   pub mut tape_pick : signals::Signal[String]
+  pub mut on_settings_fixture : (sfbase::Source, settings::Core) -> Unit
 }
 
 ///|

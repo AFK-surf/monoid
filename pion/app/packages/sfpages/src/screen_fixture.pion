@@ -128,6 +128,7 @@ pub fn screen_fixture_input(params : codec::Json) -> Unit {
 ///|
 /// MBUI_FIXTURE=screen-…: the screen's viewer over the chats.
 pub fn open_screen_fixture(mode : String) -> Unit {
+  register_screen_fixture()
   screen_fix_by_screen.v = mode.starts_with("place-remote")
   // (a chat's side panel showing it, as fixture_tabs_shown keeps it)
   if mode == "chat-screen-tab" {
@@ -203,6 +204,14 @@ pub fn open_screen_fixture(mode : String) -> Unit {
     }
     _ => ()
   }
+}
+
+///|
+/// Wires the fixture screen stream and input handlers into `sfbase` for tests and fixture tools (kept out of
+/// production package init so `screen_fixture_stream` is dead-code-eliminated from shipped builds).
+pub fn register_screen_fixture() -> Unit {
+  sfbase::screen_made_stream.v = screen_fixture_stream
+  sfbase::screen_made_input.v = screen_fixture_input
 }
 
 ///|

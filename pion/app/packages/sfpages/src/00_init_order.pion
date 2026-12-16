@@ -6540,8 +6540,6 @@ let init_pages : Unit = {
   sfbase::on_workspace_owner_change(fn(ws, _, _) { pb_reports.remove(ws) })
   ui::on_reset(fn() { pb_reports.clear() })
   sfbase::share_card_of.v = share_card_open
-  sfbase::screen_made_stream.v = screen_fixture_stream
-  sfbase::screen_made_input.v = screen_fixture_input
   sf::picture_out_now_by.v = fn(png, said) { picture_out_now(png, copy_said=said) }
   sfbase::on_account_revoked(screen_revoke_account)
   // (side chats' memory, an account's alone: gone as it signs out or is switched from, as their tabs are)
