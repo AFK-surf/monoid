@@ -166,9 +166,9 @@ pub fn list_row_start(at : ListAt) -> Double {
 
 ///|
 /// How high a row of its first line alone is in `v`'s tree (list_row_node's `compact`): that line's height at the
-/// system's size of words there and room round it, a finger's (32 at the default size) more than a pointer's (26).
+/// system's size of words there and room round it, a finger's (32 at the default size) more than a pointer's (28).
 pub fn list_row_compact_h(v : view::View) -> Double {
-  list_looks(v).head_h + (if pointer_rests() { 6.0 } else { 10.0 })
+  list_looks(v).head_h + (if pointer_rests() { 8.0 } else { 10.0 })
 }
 
 ///|

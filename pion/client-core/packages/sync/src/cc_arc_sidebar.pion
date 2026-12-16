@@ -1,9 +1,5 @@
-// A `chats` topic's list made (`views::project_chats`), and the Arc sidebar's (`groupBy: "arc"`, the experimental
-// `arcSidebar`), 1:1 with `client/core-ts/src/views/views.ts` `#chatsOf` / `#chatsMade` / `#arcPins`: its pinned read
-// apart, by time (the first rows of its list by time, which are its pinned first, newest pinned first, a few more at a
-// time till one is not pinned), each a group of its own; its folders' windows each read past as many rows as its
-// pinned take of them, in the order its top puts them (views' arc_top.pion), its pinned out of them; then the pinned put
-// among the folders as its top says (`arc_groups`). The top as kept: the workspace's `choice:arcTopOrder` pref.
+// Arc mixes unclassified pins with folders in choice:arcTopOrder. Filed pins stay in their
+// project, including its counts. Always read the grouped window to account for its remaining rows.
 
 import "base_codec"
 import "i18n"
@@ -116,13 +112,7 @@ fn ClientCore::chats_project_arc(
   let window = match window { Some(n) => n; None => self.chats_window_for(topic) }
   if !arc { return self.chats_project(a, filter, window, paging, changed_keys, header_only, working, unknown, None) }
   let top = self.arc_top_of(a.ws)
-  // (its pinned read to its window: those past it are its window's more. Its window all pinned: it shows them alone,
-  // the list's rest past it, `more`; else every pinned is read, its folders taking what is left of its window)
-  let (first_pins, by_time) = match self.arc_pins(a, filter, window) { sql::SqlResult::Ok(p) => p; sql::SqlResult::Err(e) => return sql::SqlResult::Err(e) }
-  // (no order put by hand and its window all pinned: it shows them alone, the list's rest past it, `more`)
-  if top.length() == 0 && window > 0 && first_pins.length() >= window {
-    match by_time { Some(body) => return sql::SqlResult::Ok(arc_pins_alone(body, first_pins, window, top)); None => () }
-  }
+  let first_pins = match self.arc_pins(a, filter, window) { sql::SqlResult::Ok(p) => p; sql::SqlResult::Err(e) => return sql::SqlResult::Err(e) }
   // (its top put by hand: the pinned it names within its window read too, older ones further back, so a window shows
   // what a wider one begins with; read twice as far each time, ARC_TOP_MOST at most)
   let pins = match self.arc_pins_named(a, filter, window, top, first_pins) { sql::SqlResult::Ok(p) => p; sql::SqlResult::Err(e) => return sql::SqlResult::Err(e) }
@@ -142,7 +132,9 @@ fn ClientCore::chats_project_arc(
       let groups = match base_codec::json_get(body, "groups") { Some(base_codec::Json::Arr(gs)) => gs; _ => return sql::SqlResult::Ok(body) }
       let more = match base_codec::json_get(body, "more") { Some(base_codec::Json::Num(m, _)) => m.to_int(); _ => 0 }
       // (its groups to its window in the order its top puts them: a narrower window shows what a wider one begins with)
-      let (shown, past) = views::arc_paged(views::arc_groups(pins, groups, top), window, more)
+      // Keep the rows added by opening a folder when folding pins back into the list.
+      let limit = match paging { Some(pg) if pg.first_made > window => pg.first_made; _ => window }
+      let (shown, past) = views::arc_paged(views::arc_groups(pins, groups, top), limit, more)
       sql::SqlResult::Ok(arc_body_with(body, shown, past))
     }
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
@@ -206,7 +198,7 @@ fn ClientCore::arc_pins_named(self : ClientCore, a : ChatsAsk, filter : views::C
     }
   }
   if threads.length() + sessions.length() == 0 { return sql::SqlResult::Ok(pins) }
-  match self.arc_pins(a, filter, window, apart=(threads, sessions)) { sql::SqlResult::Ok((p, _)) => sql::SqlResult::Ok(p); sql::SqlResult::Err(e) => sql::SqlResult::Err(e) }
+  self.arc_pins(a, filter, window, apart=(threads, sessions))
 }
 
 /// The chat an Arc top's `pin:<station>/<id>` key names (its station, its record, its row), by its id, else its session.
@@ -235,14 +227,7 @@ fn ClientCore::arc_shown(self : ClientCore, a : ChatsAsk, filter : views::ChatFi
     sql::SqlResult::Ok(rs) => if rs.length() == 0 { return false }
     sql::SqlResult::Err(_) => return false
   }
-  let over : Array[(String, base_codec::Json)] = []
-  match store::changing_for_chat_row(self.db, station) {
-    sql::SqlResult::Ok(rows) => {
-      let (by_id, _) = views::collect_changing_overlays(rows)
-      match by_id.get(rec.id) { Some(o) => { for c in o.classify { over.push(c) } }; None => () }
-    }
-    sql::SqlResult::Err(_) => ()
-  }
+  let over = self.arc_overlay(station, rec.id, row).classify
   let unread = match rec.unread { Some(u) => u != 0; None => base_codec::json_get(row, "unread") is Some(base_codec::Json::Bool(true)) }
   let fields : Array[(String, base_codec::Json)] = [("unread", base_codec::json_bool(unread))]
   for c in over { fields.push(c) }
@@ -256,39 +241,13 @@ fn ClientCore::arc_shown(self : ClientCore, a : ChatsAsk, filter : views::ChatFi
     }
     _ => ()
   }
-  views::chat_row_matches(base_codec::json_obj(fields), views::ChatFilter::{ ..filter, unread: filter.unread || a.unread_only })
+  views::chat_row_matches(base_codec::json_obj(fields), views::ChatFilter::{ ..filter, unclassified: true, unread: filter.unread || a.unread_only })
 }
 
-/// An Arc list whose window its pinned fill (`#chatsMade`'s `pinsOnly`): the list by time they were read of (`body`), its
-/// days none, its groups its first `window` pinned put as `top` says, the rest of the list its more.
-fn arc_pins_alone(body : base_codec::Json, pins : Array[base_codec::Json], window : Int, top : Array[String]) -> base_codec::Json {
-  let mut shown = 0
-  for d in present::cj_arr(body, "days") { shown += present::cj_arr(d, "items").length() }
-  let more = shown + (match base_codec::json_get(body, "more") { Some(base_codec::Json::Num(m, _)) => m.to_int(); _ => 0 }) - window
-  let first : Array[base_codec::Json] = []
-  for i in 0..<pins.length() { if i < window { first.push(pins[i]) } }
-  let fields : Array[(String, base_codec::Json)] = []
-  match body {
-    base_codec::Json::Obj(fs) => {
-      for f in fs {
-        if f.0 == "days" {
-          fields.push(("days", base_codec::json_arr([])))
-          fields.push(("groups", base_codec::json_arr(views::arc_groups(first, [], top))))
-        } else if f.0 != "more" && f.0 != "groups" { fields.push(f) }
-      }
-    }
-    _ => ()
-  }
-  if more > 0 { fields.push(("more", base_codec::json_int(more))) }
-  base_codec::json_obj(fields)
-}
-
-/// The pinned chats of an Arc sidebar's list (`#arcPins`): the first rows of the list by time, which are its pinned
-/// first (newest pinned first), read a few more at a time till one is not pinned, at most `limit` (none where it is
-/// none); and the list by time they were read of last.
-fn ClientCore::arc_pins(self : ClientCore, a : ChatsAsk, filter : views::ChatFilter, limit : Int, apart~ : (Array[String], Array[String]) = ([], [])) -> sql::SqlResult[(Array[base_codec::Json], Option[base_codec::Json])] {
-  if limit <= 0 { return sql::SqlResult::Ok(([], None)) }
-  let by_time = views::ChatFilter::{ ..filter, group_by_project: false }
+/// Read unclassified pins by time, doubling the window up to limit.
+fn ClientCore::arc_pins(self : ClientCore, a : ChatsAsk, filter : views::ChatFilter, limit : Int, apart~ : (Array[String], Array[String]) = ([], [])) -> sql::SqlResult[Array[base_codec::Json]] {
+  if limit <= 0 { return sql::SqlResult::Ok([]) }
+  let by_time = views::ChatFilter::{ ..filter, group_by_project: false, unclassified: true }
   let mut n = if ARC_PINS_FIRST < limit { ARC_PINS_FIRST } else { limit }
   while true {
     let body = match self.chats_project(a, by_time, n, None, None, false, [], [], None, arc_apart=apart) {
@@ -306,11 +265,11 @@ fn ClientCore::arc_pins(self : ClientCore, a : ChatsAsk, filter : views::ChatFil
     if pins.length() < rows.length() || more <= 0 || n >= limit {
       let out : Array[base_codec::Json] = []
       for i in 0..<pins.length() { if i < limit || apart.0.length() + apart.1.length() > 0 { out.push(pins[i]) } }
-      return sql::SqlResult::Ok((out, Some(body)))
+      return sql::SqlResult::Ok(out)
     }
     n = if n * 2 < limit { n * 2 } else { limit }
   }
-  sql::SqlResult::Ok(([], None))
+  sql::SqlResult::Ok([])
 }
 /// Workspace `ws`'s Arc top as kept, to write over (`arcTopKept`): `Err` where it could not be read or is not of its
 /// shape, so nothing is written over it.
@@ -364,7 +323,10 @@ fn ClientCore::arc_pinned(self : ClientCore, st : String, params : base_codec::J
     _ => if session.length() > 0 { store::get_chat_by_session(self.db, st, session) } else { sql::SqlResult::Ok(None) }
   }
   let keys = match rec {
-    sql::SqlResult::Ok(Some(r)) => match base_codec::json_parse(r.json) { base_codec::JsonParseResult::Ok(j) => views::pin_keys_of(st, j); _ => [] }
+    sql::SqlResult::Ok(Some(r)) => match base_codec::json_parse(r.json) { base_codec::JsonParseResult::Ok(j) => {
+      if pinned && !arc_unclassified(j, self.arc_overlay(st, r.id, j)) { return None }
+      views::pin_keys_of(st, j)
+    }; _ => [] }
     _ => if session.length() > 0 { ["pin:" + st + "/" + session] } else { [] }
   }
   if keys.length() == 0 { return None }
@@ -476,6 +438,28 @@ fn ClientCore::arc_folder_names(self : ClientCore, ws : String) -> Array[String]
   names
 }
 
+fn ClientCore::arc_overlay(self : ClientCore, station : String, row_id : String, row : base_codec::Json) -> views::ChatChangeOverlay {
+  let mut overlay = views::empty_change_overlay()
+  match store::changing_for_chat_row(self.db, station) {
+    sql::SqlResult::Ok(rows) => {
+      let (by_id, by_thread) = views::collect_changing_overlays(rows)
+      match by_id.get(row_id) {
+        Some(o) => overlay = o
+        None => match base_codec::json_get(row, "thread") { Some(base_codec::Json::Num(n, _)) => match by_thread.get(n.to_int()) { Some(o) => overlay = o; None => () }; _ => () }
+      }
+    }
+    sql::SqlResult::Err(_) => ()
+  }
+  overlay
+}
+
+fn arc_unclassified(row : base_codec::Json, overlay : views::ChatChangeOverlay) -> Bool {
+  for c in overlay.classify {
+    if c.0 == "project" { return match c.1 { base_codec::Json::Str(p) => p == ""; _ => true } }
+  }
+  present::cj_string(row, "project").unwrap_or("") == ""
+}
+
 /// Whether a key of workspace `ws`'s Arc top still names something (`arcKeyLive`, as its top is full), each read by
 /// itself whatever the top holds: a folder PROJECTS.jsonl says or a chat is in; a chat there, not archived, pinned (as
 /// what is asked of it here says, over its station's word).
@@ -486,30 +470,12 @@ fn ClientCore::arc_key_live(self : ClientCore, ws : String) -> (String) -> Bool 
       if names.length() == 0 { names.push(self.arc_folder_names(ws)) }
       return names[0].contains(key.slice(8, key.length()))
     }
-    if !key.starts_with("pin:") { return false }
-    let mut cut = -1
-    for i in 0..<key.length() { if key.code_unit_at(i) == 47 { cut = i } }
-    if cut <= 4 { return false }
-    let station = key.slice(4, cut)
-    let id = key.slice(cut + 1, key.length())
-    let rec = match store::get_chat_by_key(self.db, station, 0, id) {
-      sql::SqlResult::Ok(Some(r)) => Some(r)
-      _ => match store::get_chat_by_session(self.db, station, id) { sql::SqlResult::Ok(r) => r; _ => None }
-    }
-    let (row_id, row) = match rec { Some(r) => match base_codec::json_parse(r.json) { base_codec::JsonParseResult::Ok(j) => (r.id, j); _ => return false }; None => return false }
+    let (station, rec, row) = match self.arc_chat_of(key) { Some(r) => r; None => return false }
+    let row_id = rec.id
     // (pinned as its list says it: its row's, its column's, the viewer's own mark, what is asked here: listed_pinned_at)
     let (db_pinned_at, db_last_active) = match store::get_chat_pinned_cols(self.db, station, row_id) { sql::SqlResult::Ok(Some(c)) => c; _ => (None, 0L) }
-    let mut overlay = views::empty_change_overlay()
-    match store::changing_for_chat_row(self.db, station) {
-      sql::SqlResult::Ok(rows) => {
-        let (by_id, by_thread) = views::collect_changing_overlays(rows)
-        match by_id.get(row_id) {
-          Some(o) => overlay = o
-          None => match base_codec::json_get(row, "thread") { Some(base_codec::Json::Num(n, _)) => match by_thread.get(n.to_int()) { Some(o) => overlay = o; None => () }; _ => () }
-        }
-      }
-      sql::SqlResult::Err(_) => ()
-    }
+    let overlay = self.arc_overlay(station, row_id, row)
+    if !arc_unclassified(row, overlay) { return false }
     let archived = match overlay.archive_override { Some(b) => b; None => base_codec::json_get(row, "archived") is Some(base_codec::Json::Bool(true)) }
     !archived && views::listed_pinned_at(row, db_pinned_at, db_last_active, self.viewer_marks.pins.get(station + ":" + row_id), overlay).is_some()
   }

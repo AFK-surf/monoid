@@ -1,7 +1,4 @@
-// The Arc sidebar's list (`groupBy: "arc"`, the experimental `arcSidebar`), 1:1 with
-// `client/core-ts/test/arc-sidebar.test.ts`: its pinned chats each a group of its own at the top, among the folders as
-// its top order puts them, out of their folders (counted there no more, the folders' windows filled past them);
-// `project.reorder` `top`, `chat.pin`, a folder renamed, merged or let go of keeping that order.
+// Only unclassified pins participate in the Arc top order.
 
 import "base_codec"
 import "effect"
@@ -10,17 +7,17 @@ import "sql"
 import "store"
 import "views"
 
-fn arc_rows() -> Array[base_codec::Json] {
+fn arc_rows(loose_beta~ : Bool = false) -> Array[base_codec::Json] {
   let now = 1790000000000L
   let out : Array[base_codec::Json] = []
   let mut th = 1
   let next_th = fn() -> Int { let v = th; th += 1; v }
-  out.push(gp_chat("a0", next_th(), "alpha", now - 50000L, pinned=Some(now - 1000L)))
-  out.push(gp_chat("a1", next_th(), "alpha", now - 60000L, pinned=Some(now - 3000L)))
+  out.push(gp_chat("a0", next_th(), "", now - 50000L, pinned=Some(now - 1000L)))
+  out.push(gp_chat("a1", next_th(), "", now - 60000L, pinned=Some(now - 3000L)))
   for i in 2..<6 { out.push(gp_chat("a" + i.to_string(), next_th(), "alpha", now - 10000L - i.to_int64() * 1000L, running=true)) }
   for i in 6..<10 { out.push(gp_chat("a" + i.to_string(), next_th(), "alpha", now - 30000L - i.to_int64() * 1000L)) }
-  out.push(gp_chat("b0", next_th(), "beta", now - 100000L, running=true))
-  for i in 1..<3 { out.push(gp_chat("b" + i.to_string(), next_th(), "beta", now - 100000L - i.to_int64() * 1000L)) }
+  out.push(gp_chat("b0", next_th(), if loose_beta { "" } else { "beta" }, now - 100000L, running=true))
+  for i in 1..<3 { out.push(gp_chat("b" + i.to_string(), next_th(), if loose_beta && i == 2 { "" } else { "beta" }, now - 100000L - i.to_int64() * 1000L)) }
   out.push(gp_chat("g0", next_th(), "gamma", now - 200000L))
   out.push(gp_chat("u0", next_th(), "", now - 300000L, pinned=Some(now - 2000L)))
   out.push(gp_chat("u1", next_th(), "", now - 5000L, running=true))
@@ -81,12 +78,12 @@ test "arcSidebar is an experimental switch, off by default" {
   gp_must(store::is_experimental_feature("arcSidebar"), "experimental")
 }
 
-test "an Arc list: its pinned each a group at the top, newest pinned first, out of their folders, counted there no more" {
+test "an Arc list: unclassified pins first in pin order" {
   let core = gp_core_with(effect::Runtime::new(), FileStation::new(), arc_rows())
   let v = arc_groups_of(core, 1, 40)
   let want = arc_k("a0") + "=a0 " + arc_k("u0") + "=u0 " + arc_k("a1") + "=a1 project:alpha=a5,a4,a3,a2 project:beta=b0 project:gamma= unclassified=u1"
   gp_must(arc_shape(v) == want, "got " + arc_shape(v))
-  gp_must(arc_n(arc_group(v, "project:alpha"), "chatCount") == 8 && arc_n(arc_group(v, "project:alpha"), "runningCount") == 4, "its pinned counted no more")
+  gp_must(arc_n(arc_group(v, "project:alpha"), "chatCount") == 8 && arc_n(arc_group(v, "project:alpha"), "runningCount") == 4, "folder counts unchanged")
   gp_must(arc_n(arc_group(v, "unclassified"), "chatCount") == 2, "unclassified")
   let pin = arc_group(v, arc_k("a0"))
   gp_must(present::cj_string(pin, "kind") == Some("pin") && arc_n(pin, "chatCount") == 1 && present::cj_string(pin, "label") == Some(""), "a pin group")
@@ -100,19 +97,19 @@ test "an Arc list's top as put by hand: those it names first as it names them, t
   gp_must(keys.join(" ") == "project:gamma " + arc_k("a1") + " project:beta " + arc_k("a0") + " " + arc_k("u0") + " project:alpha unclassified", "got " + keys.join(" "))
 }
 
-test "an Arc list's folder windows: its pinned take their place of its window, each folder read past its own, a collapsed one's pinned still at the top" {
+test "an Arc list's folder windows: loose pins take their place even as folders collapse" {
   let core = gp_core_with(effect::Runtime::new(), FileStation::new(), arc_rows())
   let _ = gp_call(core, 1, "prefs.set", "{\"groupCollapsed\":{\"" + OPS_WS + "\":\"{\\\"d\\\":false,\\\"x\\\":[\\\"project:beta\\\"]}\"}}")
   let s = arc_shape(arc_groups_of(core, 2, 6))
-  // (its window 6: its 3 pinned take 3 of it, alpha the 3 left, read past its own pinned; nothing after it)
+  // (its window 6: its 3 pinned take 3 of it, alpha the 3 left, nothing after it)
   gp_must(s == arc_k("a0") + "=a0 " + arc_k("u0") + "=u0 " + arc_k("a1") + "=a1 project:alpha=a5,a4,a3", "got " + s)
   let _ = gp_call(core, 4, "prefs.set", "{\"groupCollapsed\":{\"" + OPS_WS + "\":\"{\\\"d\\\":false,\\\"x\\\":[\\\"project:alpha\\\"]}\"}}")
   let again = arc_shape(arc_groups_of(core, 5, 6))
-  gp_must(again.starts_with(arc_k("a0") + "=a0 " + arc_k("u0") + "=u0 " + arc_k("a1") + "=a1 project:alpha= "), "a collapsed folder's pinned still at the top: " + again)
+  gp_must(again.starts_with(arc_k("a0") + "=a0 " + arc_k("u0") + "=u0 " + arc_k("a1") + "=a1 project:alpha= "), "loose pins still at the top: " + again)
 }
 
 test "a chat pinned goes first at the top at once, over every folder and pinned before; unpinned, out of it; refused, as it was" {
-  let core = gp_core_with(effect::Runtime::new(), FileStation::new(), arc_rows())
+  let core = gp_core_with(effect::Runtime::new(), FileStation::new(), arc_rows(loose_beta=true))
   arc_set_top(core, ["project:gamma", arc_k("a1"), "project:beta"])
   let pin = fn(thread : Int, pinned : Bool) -> Option[ArcPinWas] {
     core.arc_pinned(DL_ST, base_codec::json_obj([("thread", base_codec::json_int(thread)), ("pinned", base_codec::json_bool(pinned))]))
@@ -155,8 +152,7 @@ test "project.reorder with top puts a pinned chat or a folder among the others, 
   gp_must(keys.join(" ") == arc_k("a0") + " " + arc_k("u0") + " " + arc_k("a1") + " project:alpha project:gamma project:beta unclassified", "shown " + keys.join(" "))
 }
 
-test "chat.pin, called as a person pins: first at the Arc top at once over every folder and pinned, out of its folder, its project kept; refused, the top as it was" {
-  // (alpha: x0, x1; beta: b0, p0 pinned; the top put by hand: beta, p0, then alpha)
+test "chat.pin keeps filed pins inside their folder and leaves the top order intact" {
   let now = 1790000000000L
   let rt = effect::Runtime::new()
   let st = FileStation::new()
@@ -164,7 +160,7 @@ test "chat.pin, called as a person pins: first at the Arc top at once over every
     gp_chat("x0", 11, "alpha", now - 500L),
     gp_chat("x1", 12, "alpha", now - 600L),
     gp_chat("b0", 13, "beta", now - 700L),
-    gp_chat("p0", 14, "beta", now - 800L, pinned=Some(now - 100L)),
+    gp_chat("p0", 14, "", now - 800L, pinned=Some(now - 100L)),
   ])
   let _ = gp_call(core, 1, "project.reorder", "{\"workspace\":\"" + OPS_WS + "\",\"top\":true,\"move\":\"project:beta\",\"at\":\"first\"}")
   let _ = gp_call(core, 2, "project.reorder", "{\"workspace\":\"" + OPS_WS + "\",\"top\":true,\"move\":\"" + arc_k("p0") + "\",\"after\":\"project:beta\"}")
@@ -191,22 +187,22 @@ test "chat.pin, called as a person pins: first at the Arc top at once over every
   }
   pin(10, "x1", 12)
   let v = arc_groups_of(core, 11, 40)
-  gp_must(keys(13) == arc_k("x1") + " project:beta " + arc_k("p0") + " project:alpha", "first at once: " + keys(15))
-  gp_must(arc_n(arc_group(v, "project:alpha"), "chatCount") == 1, "out of its folder")
-  gp_must(present::cj_string(present::cj_arr(arc_group(v, arc_k("x1")), "items")[0], "project") == Some("alpha"), "its project kept")
+  gp_must(keys(13) == before && !core.arc_key_live(OPS_WS)(arc_k("x1")), "filed pin escaped")
+  gp_must(arc_n(arc_group(v, "project:alpha"), "chatCount") == 2, "filed pin counted")
+  gp_must(arc_shape(v).contains("project:alpha=x1"), "pin in folder: " + arc_shape(v))
   fr_answer(st, fr_put_at(st, 0), 200, "{\"ok\":true}")
   let _ = rt.run_ready()
   let was = keys(17)
-  gp_must(was.starts_with(arc_k("x1") + " "), "taken: still first " + was)
+  gp_must(was == before, "filed pin moved to top")
   pin(20, "x0", 11)
-  gp_must(keys(21).starts_with(arc_k("x0") + " "), "x0 first at once")
+  gp_must(keys(21) == before, "second pin stays in folder")
   fr_answer(st, fr_put_at(st, 1), 400, "{\"error\":\"refused\"}")
   let _ = rt.run_ready()
   gp_must(keys(23) == was, "refused: the top as it was " + keys(25))
 }
 
 test "an unpin refused while another is pinned: it is put back where it was beside its neighbours, the other kept, as kept and as shown" {
-  let core = gp_core_with(effect::Runtime::new(), FileStation::new(), arc_rows())
+  let core = gp_core_with(effect::Runtime::new(), FileStation::new(), arc_rows(loose_beta=true))
   arc_set_top(core, ["project:gamma", arc_k("a1"), "project:beta"])
   let pin = fn(thread : Int, pinned : Bool) -> Option[ArcPinWas] {
     core.arc_pinned(DL_ST, base_codec::json_obj([("thread", base_codec::json_int(thread)), ("pinned", base_codec::json_bool(pinned))]))
@@ -218,7 +214,7 @@ test "an unpin refused while another is pinned: it is put back where it was besi
   gp_must(arc_top_now(core) == arc_text([arc_k("b0"), "project:gamma", arc_k("a1"), "project:beta"]), "put back: " + arc_top_now(core))
   // (b0's pin taken by its station: its rows say so)
   let rows : Array[base_codec::Json] = []
-  for r in arc_rows() { if present::cj_string(r, "id") == Some("b0") { rows.push(gp_chat("b0", 11, "beta", 1790000000000L - 100000L, running=true, pinned=Some(1790000000000L - 500L))) } else { rows.push(r) } }
+  for r in arc_rows(loose_beta=true) { if present::cj_string(r, "id") == Some("b0") { rows.push(gp_chat("b0", 11, "", 1790000000000L - 100000L, running=true, pinned=Some(1790000000000L - 500L))) } else { rows.push(r) } }
   match core.station_events(DL_ST) { Some(ev) => { let _ = ev.apply_snapshot(base_codec::json_obj([("chats", base_codec::json_arr(rows))])) }; None => panic("no stream") }
   let keys : Array[String] = []
   for g in present::cj_arr(arc_groups_of(core, 1, 40), "groups") { if keys.length() < 4 { keys.push(present::cj_string(g, "key").unwrap_or("?")) } }
@@ -226,7 +222,7 @@ test "an unpin refused while another is pinned: it is put back where it was besi
 }
 
 test "a top as full as is kept takes no new pin, letting none go: the last pinned stays last" {
-  let core = gp_core_with(effect::Runtime::new(), FileStation::new(), arc_rows())
+  let core = gp_core_with(effect::Runtime::new(), FileStation::new(), arc_rows(loose_beta=true))
   let full : Array[String] = []
   for i in 0..<399 { full.push("project:f" + i.to_string()) }
   full.push(arc_k("a0"))
@@ -251,8 +247,8 @@ test "a top as full as is kept takes no new pin, letting none go: the last pinne
 test "an Arc list of more pinned than its window: its window its pinned alone, the rest its more; widened, every one of them" {
   let now = 1790000000000L
   let rows : Array[base_codec::Json] = []
-  for i in 0..<257 { rows.push(gp_chat("p" + i.to_string(), i + 1, "alpha", now - i.to_int64() * 1000L, pinned=Some(now - i.to_int64() * 10L))) }
-  rows.push(gp_chat("x", 900, "alpha", now))
+  for i in 0..<257 { rows.push(gp_chat("p" + i.to_string(), i + 1, "", now - i.to_int64() * 1000L, pinned=Some(now - i.to_int64() * 10L))) }
+  rows.push(gp_chat("x", 900, "alpha", now, running=true))
   let core = gp_core_with(effect::Runtime::new(), FileStation::new(), rows)
   let v = arc_groups_of(core, 1, 1)
   gp_must(arc_shape(v) == arc_k("p0") + "=p0", "its window its first pinned: " + arc_shape(v))
@@ -272,8 +268,8 @@ test "chat.pin with no top put by hand and a pin from before: the new one first,
   let st = FileStation::new()
   let core = gp_core_with(rt, st, [
     gp_chat("x0", 11, "alpha", now - 500L),
-    gp_chat("x1", 12, "alpha", now - 600L),
-    gp_chat("p0", 14, "alpha", now - 800L, pinned=Some(now - 100L)),
+    gp_chat("x1", 12, "", now - 600L),
+    gp_chat("p0", 14, "", now - 800L, pinned=Some(now - 100L)),
   ])
   core.set_online(true)
   let keys = fn(id : Int) -> String {
@@ -318,7 +314,7 @@ test "a full top lets go only of what names nothing any more, each read by itsel
     let rows : Array[base_codec::Json] = []
     for i in 0..<401 {
       let id = "p" + i.to_string()
-      let row = gp_chat(id, i + 1, "alpha", now - i.to_int64() * 1000L, pinned=if id == unpinned { None } else { Some(now - i.to_int64() * 10L) })
+      let row = gp_chat(id, i + 1, "", now - i.to_int64() * 1000L, pinned=if id == unpinned { None } else { Some(now - i.to_int64() * 10L) })
       // (unpinned as a station says it: `pinned` null)
       if id == unpinned {
         let fs : Array[(String, base_codec::Json)] = []
@@ -327,7 +323,7 @@ test "a full top lets go only of what names nothing any more, each read by itsel
         rows.push(base_codec::json_obj(fs))
       } else { rows.push(row) }
     }
-    rows.push(gp_chat("p401", 402, "alpha", now))
+    rows.push(gp_chat("p401", 402, "", now))
     rows
   }
   let core = gp_core_with(effect::Runtime::new(), FileStation::new(), rows_with(""))
@@ -366,8 +362,8 @@ test "an Arc list's top naming a folder no more first: the pinned it names next 
 test "an Arc list's top naming its pinned longest ago, past 400 others: first in every window" {
   let now = 1790000000000L
   let rows : Array[base_codec::Json] = []
-  for i in 0..<401 { rows.push(gp_chat("p" + i.to_string(), i + 1, "alpha", now - i.to_int64() * 1000L, pinned=Some(now - 100L - i.to_int64() * 10L))) }
-  rows.push(gp_chat("p401", 402, "alpha", now, pinned=Some(now)))
+  for i in 0..<401 { rows.push(gp_chat("p" + i.to_string(), i + 1, "", now - i.to_int64() * 1000L, pinned=Some(now - 100L - i.to_int64() * 10L))) }
+  rows.push(gp_chat("p401", 402, "", now, pinned=Some(now)))
   let core = gp_core_with(effect::Runtime::new(), FileStation::new(), rows)
   arc_set_top(core, [arc_k("p400")])
   let mut id = 1
@@ -383,8 +379,8 @@ test "an Arc list's top naming its pinned longest ago: read as much at 3x as man
   let now = 1790000000000L
   let read = fn(n : Int) -> (String, Int, Int) {
     let rows : Array[base_codec::Json] = []
-    for i in 0..<n { rows.push(gp_chat("p" + i.to_string(), i + 1, "alpha", now - i.to_int64() * 1000L, pinned=Some(now - 100L - i.to_int64() * 10L))) }
-    rows.push(gp_chat("top", n + 1, "alpha", now, pinned=Some(now)))
+    for i in 0..<n { rows.push(gp_chat("p" + i.to_string(), i + 1, "", now - i.to_int64() * 1000L, pinned=Some(now - 100L - i.to_int64() * 10L))) }
+    rows.push(gp_chat("top", n + 1, "", now, pinned=Some(now)))
     let core = gp_core_with(effect::Runtime::new(), FileStation::new(), rows)
     arc_set_top(core, [arc_k("p" + (n - 1).to_string())])
     let made = core.rows_memo.rows_made
@@ -405,9 +401,9 @@ test "an Arc list filtered: a pinned its top names that the filter leaves out ta
   let now = 1790000000000L
   for which in ["mine", "unread"] {
     let core = gp_core_with(effect::Runtime::new(), FileStation::new(), [
-      gp_chat("a0", 1, "alpha", now - 1000L, pinned=Some(now - 1000L), mine=true, unread=true),
+      gp_chat("a0", 1, "", now - 1000L, pinned=Some(now - 1000L), mine=true, unread=true),
       gp_chat("u0", 2, "", now - 2000L, pinned=Some(now - 2000L), mine=false, unread=false),
-      gp_chat("a1", 3, "alpha", now - 3000L, pinned=Some(now - 3000L), mine=true, unread=true),
+      gp_chat("a1", 3, "", now - 3000L, pinned=Some(now - 3000L), mine=true, unread=true),
     ])
     arc_set_top(core, [arc_k("u0"), arc_k("a1")])
     let keys_at = fn(id : Int, rows : Int) -> Array[String] {

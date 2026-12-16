@@ -335,7 +335,7 @@ pub fn row_agents_node(parent : view::View, tips : sf::TipLayer, agents : () -> 
 ///|
 /// Who is in a chat (row_aside's) in `parent`, as the core says it now: its agents' marks (past three, +N) and its
 /// people's faces (each 3 over the one before with a pixel of `ground` round it as it is now; who started it, of more
-/// than one, ringed in ink a pixel past that, over the others), those that lead first, 6 apart; their tips in `tips`.
+/// than one, ringed in ink a pixel past that, over the others), faces first, 6 apart; their tips in `tips`.
 /// `stint`: the page's time on top, what the faces' pictures are asked for on.
 /// `reach`: how far it reaches past the end of `parent` (its last part in the column of the row's end), set with its style.
 pub fn row_aside_node(parent : view::View, src : sfbase::Source, tips : sf::TipLayer, item : () -> sfbase::ChatItem, lead : String, ground : () -> Int64, stint : () -> Int, reach? : () -> Double) -> Unit {
@@ -452,13 +452,8 @@ pub fn row_aside_node(parent : view::View, src : sfbase::Source, tips : sf::TipL
       Option::None => aside_row()
     }
   }, loc="src/sfpages/chat_mark_node.pion@stillfail")
-  if lead == "people" {
-    faces(row)
-    agents(row)
-  } else {
-    agents(row)
-    faces(row)
-  }
+  faces(row)
+  agents(row)
 }
 
 ///|

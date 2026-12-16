@@ -77,6 +77,7 @@ export type NewChat = {
   createdBySub?: string | null;
   /// Explicit project override (`""` or `null` unclassified, non-empty project name); undefined defers to preset preference / agent.
   project?: string | null;
+  autoProject?: boolean;
   /// The key the asking client knows it by until it is made (`clientKey`): the sidebar's rows say it for a while.
   clientKey?: string | null;
   /// The workspace its chat is in (the asker's, or the opening session's); absent: the station's home one.
@@ -155,7 +156,7 @@ export function ensureConversationChat(hub: Hub, session: string, createdBy: str
 /// Opens a chat on the station's pages with a session in it. More sessions can join it later (addToThread).
 /// `lockProject`: the project was named by whoever opened it (`POST /sessions` `project`), kept from agents as a member's
 /// own choice is (`project_locked`).
-export function openChat(hub: Hub, session: string, createdBy: string, title: string | null, initialProject?: string | null, lockProject = false): ThreadRow {
+export function openChat(hub: Hub, session: string, createdBy: string, title: string | null, initialProject?: string | null, lockProject = false, autoProject = true): ThreadRow {
   if (!hub.internal) throw new Error("still.fail chat is not available");
   const row = hub.store.getSession(session);
   if (!row) throw new Error(`unknown session ${session}`);
@@ -163,7 +164,7 @@ export function openChat(hub: Hub, session: string, createdBy: string, title: st
   const home = hub.store.homeChat(session) !== null ? null : session;
   // Its own chat keeps the name the session was given before it had one.
   const name = title ?? (home !== null ? row.title : null);
-  return hub.store.openChatAtomic(STILLFAIL_SURFACE, INTERNAL_CHANNEL, hub.nextTs(), name, createdBy, home, session, INTERNAL_CONNECT, initialProject, lockProject);
+  return hub.store.openChatAtomic(STILLFAIL_SURFACE, INTERNAL_CHANNEL, hub.nextTs(), name, createdBy, home, session, INTERNAL_CONNECT, initialProject, lockProject, autoProject);
 }
 
 function stillfailChat(hub: Hub, thread: number): ThreadRow {
@@ -242,6 +243,7 @@ function resolveInitialProject(hub: Hub, options: NewChat, preset: string | null
   if (options.project !== undefined) {
     return options.project === null ? null : normalizeProject(options.project);
   }
+  if (options.autoProject === false) return undefined;
   const presetId = preset ?? trimmed(options.presetCopy?.id);
   const sub = trimmed(options.createdBySub);
   if (presetId !== null && sub !== null) {
@@ -297,7 +299,7 @@ async function sessionMade(hub: Hub, key: string, client: string | null, options
     if (client !== null) hub.clientKeysMade.set(key, [client, hub.now()]);
     let thread = hub.store.homeChat(key);
     if (thread === null) {
-      thread = openChat(hub, key, options.createdBy, existing.title, initialProject, lockedByOpener(options, initialProject));
+      thread = openChat(hub, key, options.createdBy, existing.title, initialProject, lockedByOpener(options, initialProject), options.autoProject);
       registerInitialProjectSoon(hub, options.ws ?? null, initialProject);
     } else if (thread.project !== undefined && thread.project !== "") {
       // Strictly idempotent retry: never mutate an already-created thread's classification; only ensure PROJECTS.jsonl registration.
@@ -419,7 +421,7 @@ async function sessionMade(hub: Hub, key: string, client: string | null, options
   if (wantedProfiles?.length !== 1 && billedPerUse(profile) && candidatePool.some((p) => !billedPerUse(p))) {
     hub.noteBilledFallback({ session: key, workspace: options.ws ?? null, runtime, profile });
   }
-  const thread = openChat(hub, key, options.createdBy, title, initialProject, lockedByOpener(options, initialProject));
+  const thread = openChat(hub, key, options.createdBy, title, initialProject, lockedByOpener(options, initialProject), options.autoProject);
   registerInitialProjectSoon(hub, options.ws ?? null, initialProject);
   return [key, thread];
 }

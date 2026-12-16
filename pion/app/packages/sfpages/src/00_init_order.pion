@@ -19278,7 +19278,7 @@ let folder_loose_head_at : ui::Style = ui::style(radius=.Exact(0.0))
 
 // (a folder's heading's height on a desktop: a line of the tree as high as a chat's a line high (Arc's), the
 // unclassified's quieter words held to it where its 一键整理 is)
-let folder_head_least : Double = 26.0
+let folder_head_least : Double = 28.0
 
 // (the hairline over the unclassified, apart from the folders over it and from its heading)
 let folder_rule_side : ui::Style = ui::css("w=Full pt=S1_5 pb=S1")
@@ -19371,9 +19371,6 @@ let folder_head_whole : ui::Style = ui::css("row w=Full pt=S1_5 pb=S1_5 align=AC
 // origin: folder_heading_node.pion
 let folder_head_gap : Double = 6.0
 
-// origin: folder_heading_node.pion
-let folder_name_past : Double = 20.0
-
 // origin: folder_tree.pion
 let folder_section_at : ui::Style = ui::css("row w=Full pt=S1 pb=S1 align=ACenter")
 
@@ -19400,4 +19397,5 @@ let folder_none_side : ui::Style = ui::style(pt=.S0, pb=.S1)
 let folder_none_whole : ui::Style = ui::style(pt=.S0, pb=.S1)
 
 // origin: chat_row_node.pion
-let compact_row_apart : ui::Style = ui::style(mb=sf::room_of(0.0))
+let compact_row_gap : Double = 2.0
+let compact_row_apart : ui::Style = ui::style(mb=sf::room_of(compact_row_gap))

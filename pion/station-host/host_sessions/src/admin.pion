@@ -24,6 +24,7 @@ fn resolve_initial_project(
     Some(_) => return Err("project must be a string or null")
     None => ()
   }
+  if base_codec::json_get(asked, "autoProject") is Some(Bool(false)) { return Ok(None) }
   let pid = preset_id.trim()
   let sub = creator_sub.trim()
   if pid == "" || sub == "" { return Ok(None) }
@@ -470,6 +471,9 @@ fn open_local(w : World, db : sql_db::Db, owner : TurnOwner, body : String, crea
       let ids : Array[base_codec::Json] = []
       for id in wanted { ids.push(base_codec::json_str(id)) }
       let _ = t.run("UPDATE sessions SET profile_pinned=?,profiles=? WHERE key=?",[base_codec::json_int(if wanted.length()==1 { 1 } else { 0 }),base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(ids))),base_codec::json_str(key)])?
+    }
+    if base_codec::json_get(asked, "autoProject") is Some(Bool(false)) {
+      let _ = t.run("UPDATE threads SET auto_project = 0 WHERE id = ?1", [sql_db::int64_to_json(tid)])?
     }
     match initial_project {
       Some(p) => {

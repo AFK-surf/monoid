@@ -585,6 +585,7 @@ fn Harness::sql(self : Harness, op : String, args : base_codec::Json) -> shell::
 }
 
 fn Harness::new(
+  sql_shell : Option[shell::Shell] = None,
   hub_key : Bool = false,
   hold_damage : Bool = false,
   verify : (base_codec::Json) -> Option[Bool] = fn(_args) { None },
@@ -652,6 +653,7 @@ fn Harness::new(
           None => shell::AskResult::Err(shell::ShellError::{ message: "no native verifier" })
         }
       }
+      if op.starts_with("sql.") && sql_shell is Some(db) { return db.ask(op, args) }
       holder[0].sql(op, args)
     },
     fn(n : Int) -> Bytes { Bytes::new(n) },

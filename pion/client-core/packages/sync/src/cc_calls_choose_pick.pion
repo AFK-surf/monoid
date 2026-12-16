@@ -8,6 +8,8 @@ import "effect"
 import "i18n"
 import "protocol"
 import "present"
+import "sql"
+import "store"
 
 /// `drafts.get(key)`'s fields as they are.
 fn ClientCore::choose_draft(self : ClientCore, key : String) -> Option[base_codec::Json] {
@@ -1131,14 +1133,13 @@ fn ClientCore::call_choose(self : ClientCore, id : Int64, call_name : String, ra
 /// `project`: the folder it is opened in (choose-calls.ts): asked beside what was picked, kept from agents there, before a
 /// preset's default project; never in what is remembered of the picks (`choose_used`).
 fn ClientCore::choose_create_made(self : ClientCore, id : Int64, station : String, of_name : String, key : String, picked : base_codec::Json, project~ : Option[String] = None) -> protocol::CoreEvent {
-  let ask = match (project, picked) {
-    (Some(p), base_codec::Json::Obj(fs)) => {
-      let out : Array[(String, base_codec::Json)] = []
-      for kv in fs { if kv.0 != "project" { out.push(kv) } }
-      out.push(("project", base_codec::json_str(p.trim())))
-      base_codec::json_obj(out)
+  let ask = match project {
+    Some(p) if p.trim() != "" => j_set_field(picked, "project", base_codec::json_str(p.trim()))
+    _ => match self.current_prefs_doc() {
+      sql::SqlResult::Ok(prefs) if store::feature_enabled("arcSidebar", prefs, cloud_channel_is_beta()) =>
+      j_set_field(picked, "autoProject", base_codec::json_bool(false))
+      _ => picked
     }
-    _ => picked
   }
   match self.write_refused(station) {
     Some(e) => return protocol::CoreEvent::Err(id, e)

@@ -521,6 +521,7 @@ export const routes = (tools: Tools): Route[] => {
                 title: typeof i.title === "string" ? chars(i.title, 120) : null,
                 createdBy: r.viewer.email,
                 createdBySub: r.viewer.sub || null,
+                autoProject: i.autoProject !== false,
                 ...("project" in i
                   ? {
                       project:

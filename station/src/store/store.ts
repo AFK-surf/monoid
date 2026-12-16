@@ -2391,6 +2391,7 @@ export class Store {
     connect: string,
     initialProject?: string | null,
     lockProject = false,
+    autoProject = true,
   ): ThreadRow {
     const ownSurface = ownName(surface);
     const ownConnect = ownName(connect);
@@ -2399,9 +2400,10 @@ export class Store {
       const pending: StoreChange[] = [];
       const out = this.#tx(() => {
         const now = this.now();
-        this.#run(THREAD_INSERT_IF_ABSENT, ownSurface, channel, threadTs, title, createdBy, now, home);
+        const created = this.#run(THREAD_INSERT_IF_ABSENT, ownSurface, channel, threadTs, title, createdBy, now, home);
         const thread = this.threadAt(ownSurface, channel, threadTs);
         if (thread === null) throw new Error(`thread ${ownSurface} ${channel}/${threadTs} not made`);
+        if (created && !autoProject) this.#run("UPDATE threads SET auto_project = 0 WHERE id = ?", thread.id);
         const joined = this.#run(MEMBER_JOIN_IF_NEEDED, thread.id, session, ownConnect, now) > 0;
         if (joined) {
           pending.push({ type: "session", key: session });
@@ -3538,6 +3540,11 @@ export class Store {
       session,
     );
     return r ? toThread(r) : null;
+  }
+
+  /// The opener's choice stays with the chat when an agent restarts or its folder changes.
+  sessionAutoProject(session: string): boolean {
+    return this.#one("SELECT auto_project FROM threads WHERE home = COALESCE((SELECT NULLIF(conv, '') FROM sessions WHERE key = ?1), ?1) ORDER BY id LIMIT 1", session)?.auto_project !== 0;
   }
 
   /// The folder (project) of a session's chat: its home chat's, else that of the first thread it joined; null for none.

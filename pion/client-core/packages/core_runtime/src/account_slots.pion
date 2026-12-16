@@ -395,10 +395,7 @@ fn new_slot_session(dev : RuntimeSession, account_db : Option[sql::Sql] = None) 
         sql::SqlResult::Ok(j) => j
         sql::SqlResult::Err(e) => return Err("sql_error:" + e.to_string())
       }
-      let open_before = d.prefs.get("openChat")
-      let last_before = d.prefs.get("lastChat")
-      if merge_secondary_prefs_into_device(d, prev_prefs, next_prefs) {
-        let dev_doc = prefs_map_to_json(d.prefs)
+      if merge_secondary_prefs_into_device(d, prev_prefs, next_prefs) is Some((before, dev_doc)) {
         let _ = sync_device_prefs_into_account_db(
           d.db,
           d.prefs,
@@ -412,7 +409,8 @@ fn new_slot_session(dev : RuntimeSession, account_db : Option[sql::Sql] = None) 
         d.core.device_touch("prefs")
         // The primary already reads the new place from its mirror or override. Its own focus
         // call will see no change. The peer shadow need not include this workspace.
-        merged_places_changed(d, open_before, last_before)
+        merged_places_changed(d, base_codec::json_get(before, "openChat"), base_codec::json_get(before, "lastChat"))
+        d.core.refresh_chat_prefs(before, dev_doc)
       }
       return Ok(())
     }
@@ -1122,10 +1120,16 @@ fn merge_secondary_prefs_into_device(
   dev : RuntimeSession,
   prev_prefs : base_codec::Json,
   next_prefs : base_codec::Json,
-) -> Bool {
+) -> Option[(base_codec::Json, base_codec::Json)] {
   let before = prefs_map_to_json(dev.prefs)
   match next_prefs {
     base_codec::Json::Obj(pairs) => {
+      // A top-level null removes the field from the saved document altogether.
+      for key in ["groupCollapsed", "archiveHint", "failsGone"] {
+        if base_codec::json_get(prev_prefs, key).is_some() && base_codec::json_get(next_prefs, key).is_none() {
+          dev.prefs.remove(key)
+        }
+      }
       for i in 0..<pairs.length() {
         let (k, v) = pairs[i]
         if k == "workspace" {
@@ -1196,5 +1200,6 @@ fn merge_secondary_prefs_into_device(
     }
     _ => ()
   }
-  !json_value_equal(before, prefs_map_to_json(dev.prefs))
+  let after = prefs_map_to_json(dev.prefs)
+  if json_value_equal(before, after) { None } else { Some((before, after)) }
 }

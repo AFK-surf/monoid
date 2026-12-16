@@ -131,6 +131,7 @@ CREATE TABLE IF NOT EXISTS threads (
   links TEXT,
   project TEXT,
   project_locked INTEGER NOT NULL DEFAULT 0,
+  auto_project INTEGER NOT NULL DEFAULT 1,
   tags TEXT,
   default_hidden INTEGER NOT NULL DEFAULT 0, cloud_evicted_at INTEGER,
   UNIQUE (surface, channel, thread_ts)
@@ -1833,6 +1834,7 @@ export function addProjectColumns(db: DatabaseSync): void {
   if (hasRenameEventsTbl && !has(db, "project_rename_events", "remote_updated")) db.exec("ALTER TABLE project_rename_events ADD COLUMN remote_updated INTEGER NOT NULL DEFAULT 0");
   if (hasRenameEventsTbl) db.exec("CREATE INDEX IF NOT EXISTS project_rename_events_ws_at ON project_rename_events (workspace, renamed_at)");
   if (!has(db, "threads", "project")) db.exec("ALTER TABLE threads ADD COLUMN project TEXT");
+  if (!has(db, "threads", "auto_project")) db.exec("ALTER TABLE threads ADD COLUMN auto_project INTEGER NOT NULL DEFAULT 1");
   if (!has(db, "threads", "project_locked")) db.exec("ALTER TABLE threads ADD COLUMN project_locked INTEGER NOT NULL DEFAULT 0");
   if (!has(db, "threads", "tags")) db.exec("ALTER TABLE threads ADD COLUMN tags TEXT");
   // (how often its project was written: one more each write, so a device tells a newer word on it from an older one)

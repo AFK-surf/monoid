@@ -17,6 +17,8 @@ test "parity(preset-projects): resolve_initial_project applies carried preset_pr
 
   // 1) Named project preference -> Some("monoid")
   debug_assert(resolve_initial_project(db, Some("ws-1"), Some("ws-1"), base_codec::json_obj([]), "p-monoid", "u-alice") == Ok(Some("monoid")), "named preset pref applied")
+  let manual = base_codec::json_obj([("autoProject", base_codec::json_bool(false))])
+  debug_assert(resolve_initial_project(db, Some("ws-1"), Some("ws-1"), manual, "p-monoid", "u-alice") == Ok(None), "manual chat skips preset")
   // 2) Cross-project ("") preference -> Some("")
   debug_assert(resolve_initial_project(db, Some("ws-1"), Some("ws-1"), base_codec::json_obj([]), "p-cross", "u-alice") == Ok(Some("")), "cross-project preset pref applied")
   // 3) null (auto) preference -> None

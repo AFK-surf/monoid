@@ -843,7 +843,7 @@ fn launch_instructions(db : sql_db::Db, data : String, row : Map[String, base_co
     let mem = station_drivers::read_memory(mp, raw, launch_skills_beside(agent), own_name, machine, person, personal, "/")
     (mp, mem)
   }
-  let instructions = station_drivers::session_instructions(room, project, repos, mem_path, memory, site, own_name, true, true, person, comma_memory=comma)
+  let instructions = station_drivers::session_instructions(room, project, repos, mem_path, memory, site, own_name, true, true, person, auto_project=session_auto_project(db, key), comma_memory=comma)
   let preset = if project.is_none() {
     match station_sys::read_file_strict(cwd + "/.stillfail-preset.json") { Ok(b) => preset_copy_instructions(b.to_string()); Err(_) => "" }
   } else { "" }

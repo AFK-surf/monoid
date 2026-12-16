@@ -1261,7 +1261,7 @@ let fx_arc_sessions : collections::OrderedMap[String, String] = collections::ord
 pub let fx_arc_top : collections::OrderedMap[String, Array[String]] = collections::ordered_map_new()
 let fx_arc_top_shown : collections::OrderedMap[String, Array[String]] = collections::ordered_map_new()
 let fx_arc_pinned : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
-let fx_arc_ids : collections::OrderedMap[String, String] = collections::ordered_map_new()
+let fx_arc_ids : collections::OrderedMap[String, (String, String)] = collections::ordered_map_new()
 pub let fx_arc_pin_titles : Array[String] = []
 pub let fx_arc_pins : Array[codec::Json] = []
 // (each folder's own mark, and each project.updateInfo asked)

@@ -152,7 +152,7 @@ pub fn flip_arm_pin(i : sfbase::ChatItem, pinned : Bool) -> Unit {
   match v {
     // (the list's own way: the row goes from where it stood to where it is shown, the rest making room, as a chat let go
     // there by a mouse does)
-    Some(line) => flip_arm(line, [(sfbase::row_name(i), if pinned { flip_pinned } else { i.project.unwrap_or("") })], lines_go=false)
+    Some(line) => flip_arm(line, [(sfbase::row_name(i), if pinned && i.project.unwrap_or("") == "" { flip_pinned } else { i.project.unwrap_or("") })], lines_go=false)
     Option::None => ()
   }
 }

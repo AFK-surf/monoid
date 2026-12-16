@@ -184,8 +184,7 @@ pub fn fdrag_said() -> String {
   let g = fd().over.get()
   // (over its own folder: nowhere new to go, its seam saying where among them)
   let own = match fd().item.get() {
-    // (a pinned chat goes back into its own folder too)
-    Some(i) if i.pinned == Some(true) => ""
+    Some(i) if i.pinned == Some(true) && i.project.unwrap_or("") == "" => ""
     Some(i) =>
     match i.project {
       Some(p) if p != "" => "project:" + p
@@ -299,7 +298,7 @@ fn fdrag_top_of(t : Option[FTarget], y : Double) -> Option[(String, Bool)] {
   guard t is Some(t) else { return Option::None }
   let folder = fd().folder.untracked()
   let pinned = match fd().item.untracked() {
-    Some(i) => i.pinned == Some(true)
+    Some(i) => i.pinned == Some(true) && i.project.unwrap_or("") == ""
     Option::None => false
   }
   let half = fn(cut : Double) -> Option[Bool] {
@@ -365,16 +364,18 @@ fn fdrag_drop_top(v : view::View, src : sfbase::Source, ws : String, key : Strin
   }
   guard fd().item.untracked() is Some(i) else { return }
   let moved = sfbase::arc_pin_key(i)
-  if i.pinned == Some(true) {
-    flip_arm(v, [(sfbase::row_name(i), flip_pinned)], lines_go=false)
+  let filed = i.project.unwrap_or("") != ""
+  if filed && i.thread.is_none() { return }
+  flip_arm(v, [(sfbase::row_name(i), flip_pinned)], lines_go=false)
+  // The core applies classification and pin overlays in call order, before the top reorder.
+  if filed && i.thread is Some(thread) {
+    sfbase::chat_classify(src, i.station, thread, project=Some(Some("")), on_done=fn(c) {
+      if !c.ok { sfbase::toast_later(c.error) }
+    })
+  }
+  if i.pinned != Some(true) { sfbase::chat_pin(src, i, true) }
+  if i.pinned == Some(true) || anchor != "" {
     sfbase::project_reorder(src, ws, moved, at?=at, before?=before, after?=after, top=true)
-  } else {
-    flip_arm(v, [(sfbase::row_name(i), flip_pinned)], lines_go=false)
-    // (pinned first at once by the core, then put where it was let go, in the order asked: one change the list shows)
-    sfbase::chat_pin(src, i, true)
-    if anchor != "" {
-      sfbase::project_reorder(src, ws, moved, before?=before, after?=after, top=true)
-    }
   }
 }
 
@@ -446,13 +447,10 @@ fn fdrag_drop(v : view::View, src : sfbase::Source, ws : String, i : sfbase::Cha
   let (at, before, after) = fslot_anchor(slot)
   // (a chat pinned at the Arc sidebar's top let go in a folder, or the unclassified: unpinned (out of the top at once),
   // then put there as any)
-  if i.pinned == Some(true) {
+  if from == "" && i.pinned == Some(true) {
     sfbase::chat_pin(src, i, false)
-    if folder == from {
+    if folder == "" {
       flip_arm(v, [(row, folder)], lines_go=false)
-      if folder != "" {
-        sfbase::project_reorder(src, ws, name, folder=folder, at?=at, before?=before, after?=after, aliases=folder_aliases([i]))
-      }
       return
     }
   }
@@ -489,6 +487,7 @@ fn fdrag_drop(v : view::View, src : sfbase::Source, ws : String, i : sfbase::Cha
   let aliases = folder_aliases([i])
   // (into none: put there alone, its folder's order letting it go as the core files it; refused, nothing moved)
   if folder == "" {
+    if from != "" && i.pinned == Some(true) { sfbase::chat_pin(src, i, false) }
     flip_arm(v, [(row, "")], lines_go=false)
     sfbase::chat_classify(src, i.station, thread, project=Some(Some("")), on_done=fn(c) {
       if !c.ok {
@@ -661,11 +660,10 @@ pub fn fdrag_layer_node(host : view::View) -> Unit {
             Some((line, _)) if line.alive() => {
               let (ox, oy) = origin()
               let (rx, ry, rw, rh) = line.placed_window_now()
-              // (as far in as the rows' grounds are, within the folder lit round them)
-              // (a folder's row's: as far in as its ground stands under its heading, clear of the hairline beside it)
+              // Only a drop inside a folder follows the child indent.
               let lat = fd().list_at
               let inside = top || (fd().group_of)(k).starts_with("project:")
-              let start = if inside { sf::list_line_in(lat) + folder_kid_in(lat) } else { 2.0 * fdrag_lit_in }
+              let start = if inside { sf::list_line_in(lat) + (if top { 0.0 } else { folder_row_in }) } else { 2.0 * fdrag_lit_in }
               let end = if inside { sf::list_line_in(lat) } else { 2.0 * fdrag_lit_in }
               Some((rx - ox + start, (if above { ry } else { ry + rh }) - oy, sf::dmax(0.0, rw - start - end)))
             }

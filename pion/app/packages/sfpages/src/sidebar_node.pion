@@ -298,6 +298,7 @@ fn chats_pane_node(v : view::View, src : sfbase::Source, id : String, filter : S
   // (the Arc sidebar (实验性功能's arcSidebar): its pinned chats and folders mixed at its top, what folders offer (a
   // folder made, the tidy-up, a chat dragged into one) its alone; the list grouped by project as it was otherwise)
   let arc = signals::untracked(fn() { query().group_by == "arc" })
+  let pane_sticky = pane_grouped && !arc
   let read = fn() { sfbase::chats_of_query(src, id, query()) }
   let scroll = list_scroll(key)
   let curtain_plan : signals::Ref[Option[CurtainPlan]] = signals::ref_new(Option::None)
@@ -720,7 +721,13 @@ fn chats_pane_node(v : view::View, src : sfbase::Source, id : String, filter : S
     if pane_grouped { collections::ordered_map_get_mapkey(folder_kids.get(), k) } else { Option::None }
   }
   // Both est_by and the scrollbar follow changes to the font scale and theme.
-  let step = fn() { sf::list_row_step(v, frame.at) }
+  let step = fn() {
+    if frame.at != .Whole && sf::pointer_rests() && sfbase::list_compact(src) {
+      sf::list_row_compact_h(v) + compact_row_gap
+    } else {
+      sf::list_row_step(v, frame.at)
+    }
+  }
   // (how tall a heading, a day under a project and a project's 还有 N 个对话 are counted never measured: SidebarEstKept)
   let est_kept = sidebar_est_kept(v, fn() { pane_grouped && is_grouped.get() }, frame.at)
   // During a hover, a page can replace unloaded rows with rows that the held order hides.
@@ -1053,7 +1060,7 @@ fn chats_pane_node(v : view::View, src : sfbase::Source, id : String, filter : S
     }
     // (a mouse's row dragged into a folder: folder_drag's)
     // (a line each where the list says so: the list made again as that changes, its lane's key: chats_node's)
-    chat_row_node(line, src, tips, item, signals::untracked(lead), on, frame.at, stint, list_ground=frame.ground, more=true, kept=fn() { motion.kept_line(key()) }, show_project?=show_proj, compact=fn() { sfbase::list_compact(src) }, in_folder?=if pane_grouped { Some(fn() { kid_of(key()) is Some(_) || (arc && collections::ordered_map_contains_mapkey(pin_rows.get(), key())) }) } else { Option::None }, drags=fn(slot) {
+    chat_row_node(line, src, tips, item, signals::untracked(lead), on, frame.at, stint, list_ground=frame.ground, more=true, kept=fn() { motion.kept_line(key()) }, show_project?=show_proj, compact=fn() { sfbase::list_compact(src) }, top_pin?=if arc { Some(fn() { collections::ordered_map_contains_mapkey(pin_rows.get(), key()) }) } else { Option::None }, in_folder?=if pane_grouped { Some(fn() { kid_of(key()) is Some(_) }) } else { Option::None }, drags=fn(slot) {
       fdrag_source_node(slot, src, id, item, fn() { arc && is_grouped_now(read) && motion.gone_item(signals::untracked(key)) is Option::None }, line_group, v, scroll, at=frame.at)
     })
     |> ignore
@@ -1100,7 +1107,7 @@ fn chats_pane_node(v : view::View, src : sfbase::Source, id : String, filter : S
   }
   // Register virtualized bidirectional section stacking ONLY in project-grouped mode so flat mode keeps
   // zero extra nodes, zero extra bindings, and zero NodeId shift.
-  if pane_grouped {
+  if pane_sticky {
     list_place.set_sections(fn(k) { k.starts_with("h/") }, tail=fn(k) { k == "foot" }, top_edge=frame.top, bottom_edge=frame.foot, rows=frame.section_rows, air=fn(_) { 0.0 }, chrome=fn(host, read_chrome) {
       section_chrome_node(host, read_chrome, frame, days, fn() { is_grouped.get() }, list_place, top_edge_key, bot_edge_key, top_push_key, top_push_by, bot_push_key, bot_push_by, sticky_docked?=sticky_docked)
     })
@@ -1165,7 +1172,7 @@ fn chats_pane_node(v : view::View, src : sfbase::Source, id : String, filter : S
       } else {
         sf::style_node(line, fn() { sf::list_line(frame.at) }, loc="src/sfpages/sidebar_node.mbt:1151:7-1151:61@stillfail")
       }
-      flip_line_node(line, fn() { k }, frame.ground, docked=fn() { heading_docked(list_place, k) })
+      flip_line_node(line, fn() { k }, frame.ground, docked=if pane_sticky { fn() { heading_docked(list_place, k) } } else { fn() { false } })
       match k {
         "top" => line.height(.By(fn() { Some((frame.top)() + sf::theme().chat_list.top_in) }), loc="src/sfpages/sidebar_node.mbt:1153:18-1153:94@stillfail") |> ignore
         "foot" =>
@@ -1235,7 +1242,7 @@ fn chats_pane_node(v : view::View, src : sfbase::Source, id : String, filter : S
             }
             None
           }
-          list_group_more_node(line, fn() {
+          list_group_more_node(line, folder_at?=if gkey.starts_with("project:") { Some(frame.at) } else { Option::None }, fn() {
             match day_of() {
               Some(d) => {
                 let rem = d.chat_count - d.items.length()
@@ -1288,11 +1295,11 @@ fn chats_pane_node(v : view::View, src : sfbase::Source, id : String, filter : S
         if !pane_grouped {
           sf::list_heading_node(line, fn() { utf16::exact_view(k, start=2) }, frame.at, loc="src/sfpages/sidebar_node.mbt:1275:13-1275:93@stillfail")
         } else {
-          if frame.at != .Whole {
+          if pane_sticky && frame.at != .Whole {
             line.sticky_section().ground(.By(frame.ground), loc="src/sfpages/sidebar_node.mbt:1278:15-1278:61@stillfail") |> ignore
             sticky_heading_rules_node(line, fn() { k }, top_edge_key, bot_edge_key)
           }
-          list_day_or_group_heading_node(line, src, id, fn() { utf16::exact_view(k, start=2) }, days, fn() { is_grouped.get() }, frame.at, tips, on_press_group_heading, push_alpha?=if frame.at != .Whole { Some(push_alpha_of(fn() { k })) } else { Option::None }, docked=fn() { heading_docked(list_place, k) }, organizes=filter == "all" && arc, drags?=if arc { Some(fn(b, name) { fdrag_folder_source_node(b, src, id, name, fn() { is_grouped_now(read) }, line_group, v, scroll, at=frame.at) }) } else { Option::None })
+          list_day_or_group_heading_node(line, src, id, fn() { utf16::exact_view(k, start=2) }, days, fn() { is_grouped.get() }, frame.at, tips, on_press_group_heading, push_alpha?=if pane_sticky && frame.at != .Whole { Some(push_alpha_of(fn() { k })) } else { Option::None }, docked=if pane_sticky { fn() { heading_docked(list_place, k) } } else { fn() { false } }, organizes=filter == "all" && arc, drags?=if arc { Some(fn(b, name) { fdrag_folder_source_node(b, src, id, name, fn() { is_grouped_now(read) }, line_group, v, scroll, at=frame.at) }) } else { Option::None })
         }
         _ if k.starts_with("sub/") => list_group_day_sub_heading_node(line, fn() { sub_heading_label(k) }, frame.at)
         // (a row of the list's, or one archived from it whose line is kept, its 撤销 there)
@@ -1326,16 +1333,16 @@ fn chats_pane_node(v : view::View, src : sfbase::Source, id : String, filter : S
       } else {
         sf::style_node(line, fn() { sf::list_line(frame.at) }, loc="src/sfpages/sidebar_node.mbt:1327:9-1327:63@stillfail")
       }
-      flip_line_node(line, key, frame.ground, docked=fn() { heading_docked(list_place, key()) })
+      flip_line_node(line, key, frame.ground, docked=if pane_sticky { fn() { heading_docked(list_place, key()) } } else { fn() { false } })
       if b.reused_kind() == Some(100) || b.reused_kind() == Some(102) {
         if !pane_grouped {
           sf::list_heading_node(line, fn() { utf16::exact_view(key(), start=2) }, frame.at, loc="src/sfpages/sidebar_node.mbt:1330:13-1330:97@stillfail")
         } else {
-          if frame.at != .Whole {
+          if pane_sticky && frame.at != .Whole {
             line.sticky_section().ground(.By(frame.ground), loc="src/sfpages/sidebar_node.mbt:1333:15-1333:61@stillfail") |> ignore
             sticky_heading_rules_node(line, key, top_edge_key, bot_edge_key)
           }
-          list_day_or_group_heading_node(line, src, id, fn() { utf16::exact_view(key(), start=2) }, days, fn() { is_grouped.get() }, frame.at, tips, on_press_group_heading, push_alpha?=if frame.at != .Whole { Some(push_alpha_of(key)) } else { Option::None }, docked=fn() { heading_docked(list_place, key()) }, organizes=filter == "all" && arc, drags?=if arc { Some(fn(b, name) { fdrag_folder_source_node(b, src, id, name, fn() { is_grouped_now(read) }, line_group, v, scroll, at=frame.at) }) } else { Option::None })
+          list_day_or_group_heading_node(line, src, id, fn() { utf16::exact_view(key(), start=2) }, days, fn() { is_grouped.get() }, frame.at, tips, on_press_group_heading, push_alpha?=if pane_sticky && frame.at != .Whole { Some(push_alpha_of(key)) } else { Option::None }, docked=if pane_sticky { fn() { heading_docked(list_place, key()) } } else { fn() { false } }, organizes=filter == "all" && arc, drags?=if arc { Some(fn(b, name) { fdrag_folder_source_node(b, src, id, name, fn() { is_grouped_now(read) }, line_group, v, scroll, at=frame.at) }) } else { Option::None })
         }
       } else if b.reused_kind() == Some(101) {
         // (a day under a project, its words as the key it is put back for says)
@@ -1976,7 +1983,8 @@ fn sidebar_est(grouped : Bool, scale : Double, at : sf::ListAt) -> SidebarEst {
   let l = sf::theme().chat_list
   let pad = sidebar_pad_y(if at == .Whole { folder_head_whole } else { folder_head_side })
   let head = if grouped {
-    pad + sf::dmax(sf::dmax(folder_mark, folder_acts_h), sidebar_words_line(folder_heading_words, scale))
+    let natural = pad + sf::dmax(sf::dmax(folder_mark, folder_acts_h), sidebar_words_line(folder_heading_words, scale))
+    if at == .Whole { natural } else { sf::dmax(folder_head_least, natural) }
   } else {
     sidebar_pad_y(l.heading) + sidebar_words_line(l.heading_words, scale)
   }
@@ -2093,9 +2101,10 @@ fn sidebar_pad_y(st : ui::Style) -> Double {
 
 ///|
 /// A project's 还有 N 个对话 under its rows in an open group (`gmore/`): `more` its words, `press` showing more of it.
-fn list_group_more_node(line : view::View, more : () -> String, press : () -> Unit) -> Unit {
+fn list_group_more_node(line : view::View, more : () -> String, press : () -> Unit, folder_at? : sf::ListAt) -> Unit {
   sf::action_box_node(line, fn() { sf::t("web-pages.projects.load_more") }, fn(_) { press() }, fn(r) {
-    r.row(.Is(true), loc="src/sfpages/sidebar_node.mbt:1244:13-1244:28@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/sidebar_node.mbt:1244:13-1244:55@stillfail").padding(.Is((proj_pad_x, proj_s1_5, proj_pad_x, proj_s1_5)), loc="src/sfpages/sidebar_node.mbt:1244:13-1244:115@stillfail") |> ignore
+    let start = match folder_at { Some(at) => sf::list_row_start(at) + folder_row_in; None => proj_pad_x }
+    r.row(.Is(true), loc="src/sfpages/sidebar_node.mbt:1244:13-1244:28@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/sidebar_node.mbt:1244:13-1244:55@stillfail").padding(.Is((start, proj_s1_5, proj_pad_x, proj_s1_5)), loc="src/sfpages/sidebar_node.mbt:1244:13-1244:115@stillfail") |> ignore
     sf::words_node(r, more, fn() { proj_summary_words }, loc="src/sfpages/sidebar_node.mbt:1245:13-1257:14@stillfail") |> ignore
   }, loc="src/sfpages/sidebar_node.mbt:1229:11-1259:13@stillfail")
   |> ignore
