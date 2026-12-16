@@ -41,6 +41,20 @@ pub fn MarksMemo::kept_station_rank(self : MarksMemo, ws : String, address : Str
   }
 }
 
+/// The fields of a chat's record `marks_kept_build_item` reads, its state line's (`marks_state_what`: `row_state_line`'s
+/// `thread`, `card`, `decision`, `need`, `agents` and `unread`) among them: never its `opened` and the like, which can be
+/// tens of KB a chat.
+let MARKS_KEPT_KEYS : Array[String] = ["session", "thread", "origin", "title", "autoTitle", "archived", "opener", "unread", "muted", "lastActiveAt", "agents", "card", "decision", "need", "last"]
+
+/// Chat record `json` as `marks_kept_build_item` reads it: an object of `MARKS_KEPT_KEYS` alone, the rest of it only
+/// checked; any other text parsed whole as ever (none where it is no JSON).
+fn marks_kept_record(json : String) -> base_codec::Json {
+  match base_codec::json_parse_fields(json, MARKS_KEPT_KEYS) {
+    Some(j) => j
+    None => parse_json_or_null(json)
+  }
+}
+
 fn marks_kept_thread_of(named : String) -> Option[Int] {
   if !named.starts_with("thread:") || named.length() <= 7 { return None }
   let digits = named.slice(7, named.length())
@@ -169,7 +183,7 @@ fn marks_kept_build_item(
     Some(n) => n
     None => return sql::SqlResult::Ok(None)
   }
-  let raw = parse_json_or_null(r.json)
+  let raw = marks_kept_record(r.json)
   if json_is_archived(raw) || j_bool(raw, "muted") || is_led_subchat(raw) { return sql::SqlResult::Ok(None) }
   let thread = j_opt_int(raw, "thread")
   let changing = match memo.changing_map(db) {
