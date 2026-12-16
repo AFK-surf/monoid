@@ -13,6 +13,8 @@ struct AppAssetState {
   mut inter_failed : Bool
   mut share_files_provider : () -> Array[(Bytes, Int)]
   mut share_files_cached : Option[Array[(Bytes, Int)]]
+  mut share_files_failed : Bool
+  share_files_ver : signals::Signal[Int]
   mut mermaid_script_provider : () -> Option[Bytes]
 }
 
@@ -36,6 +38,8 @@ let app_asset_state : signals::Ref[AppAssetState] = signals::ref_new(
     inter_failed: false,
     share_files_provider: empty_share_files,
     share_files_cached: None,
+    share_files_failed: false,
+    share_files_ver: signals::signal(0),
     mermaid_script_provider: no_mermaid_script,
   },
 )
@@ -61,6 +65,14 @@ pub fn register_inter_face_raw(provider : () -> Bytes) -> Unit {
 pub fn register_share_files(provider : () -> Array[(Bytes, Int)]) -> Unit {
   app_asset_state.v.share_files_provider = provider
   app_asset_state.v.share_files_cached = None
+  app_asset_state.v.share_files_failed = false
+  app_asset_state.v.share_files_ver.update(fn(n) { n + 1 })
+}
+
+/// Mark that deferred share card font downloads failed so exports can fall back instead of hanging.
+pub fn mark_share_files_failed() -> Unit {
+  app_asset_state.v.share_files_failed = true
+  app_asset_state.v.share_files_ver.update(fn(n) { n + 1 })
 }
 
 /// Register an optional Mermaid script provider (pure-Pion builds default to None / zero Hermes).
@@ -141,4 +153,26 @@ pub fn has_inter_face() -> Bool {
 /// Number of registered share card font files (for startup/tests).
 pub fn share_file_count() -> Int {
   share_files().length()
+}
+
+/// Whether the carried share card font files are ready to be used/exported.
+/// Empty list means this host does not supply carried share files (e.g. unit tests without assets);
+/// non-empty list with any empty payload means Web is still fetching deferred share weights.
+pub fn share_face_carried_ready() -> Bool {
+  let _ = app_asset_state.v.share_files_ver.get()
+  if app_asset_state.v.share_files_failed {
+    return true
+  }
+  let files = share_files()
+  if files.length() == 0 {
+    return true
+  }
+  let mut i = 0
+  while i < files.length() {
+    if files[i].0.length() == 0 {
+      return false
+    }
+    i += 1
+  }
+  true
 }

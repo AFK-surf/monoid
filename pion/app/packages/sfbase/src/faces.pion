@@ -837,9 +837,21 @@ pub fn share_face_whole(src : Source, drawing : Int) -> Unit {
 }
 
 ///|
+/// Give the app's carried default code face to `face_code` when no custom code face is loaded yet
+/// (e.g. deferred `jetbrains_mono.ttf` arriving on the web before `prefs` or with no custom code font).
+pub fn give_default_code_face_if_unset() -> Unit {
+  if faces_in[hostapi::face_code] == "" &&
+  !ui::face_given(hostapi::face_code) &&
+  default_code_face().length() > 0 {
+    ignore(ui::face_add_bytes(hostapi::face_code, default_code_face()))
+    ui::face_set_ligatures(hostapi::face_code, code_ligatures_on.v)
+  }
+}
+
+///|
 /// The host face the fonts page's 默认 for code is in: the app's own code face, given to one of its own once.
 fn own_code_preview() -> Int {
-  if !ui::face_given(own_code_face) {
+  if !ui::face_given(own_code_face) && sf::code_face().length() > 0 {
     ignore(ui::face_add_bytes(own_code_face, sf::code_face()))
     ui::face_set_ligatures(own_code_face, code_ligatures_on.v)
   }

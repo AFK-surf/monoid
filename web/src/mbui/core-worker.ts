@@ -18,10 +18,25 @@ export class CoreWorker<W extends WorkerLike> {
   #suspended = false;
   #handover = new Handover();
   #readyResolve: (() => void) | null = null;
+  #isReady = false;
+  #readyListeners = new Set<() => void>();
   /** The handover to the worker last started, answered or not: what the app's script waits for. */
   handOver: Promise<void> = Promise.resolve();
   /** Wait for the worker to signal ready or end, so the app can restart one that failed. */
   ready: Promise<void> = Promise.resolve();
+
+  /** Whether a live current worker has signalled ready (`markReady` or `rejoin === true`). */
+  get isReady(): boolean {
+    return this.#isReady && this.#current !== null;
+  }
+
+  /** Subscribe to live worker ready transitions (called synchronously if already ready when `cb` runs on next transition). */
+  onReady(cb: () => void): () => void {
+    this.#readyListeners.add(cb);
+    return () => {
+      this.#readyListeners.delete(cb);
+    };
+  }
 
   /** The worker running, if one is. */
   get current(): W | null {
@@ -34,6 +49,7 @@ export class CoreWorker<W extends WorkerLike> {
     const w = make();
     this.#make = make;
     this.#current = w;
+    this.#isReady = false;
     this.ready = new Promise<void>((resolve) => {
       this.#readyResolve = resolve;
     });
@@ -43,12 +59,16 @@ export class CoreWorker<W extends WorkerLike> {
 
   /** Mark the current worker ready once its core is up (or followed another tab's leader). */
   markReady(from: W): void {
-    if (from === this.#current) this.#resolveReady();
+    if (from === this.#current) {
+      this.#markLiveReady();
+      this.#resolveReady();
+    }
   }
 
   /** Release the worker and its open files. Keep the same wait for any accounts still in transit. */
   suspend(): void {
     this.#suspended = true;
+    this.#isReady = false;
     const w = this.#current;
     this.#current = null;
     w?.terminate();
@@ -79,6 +99,7 @@ export class CoreWorker<W extends WorkerLike> {
     }
     if (d.fatal !== undefined) this.ended(from);
     if (d.rejoin === true && from === this.#current) {
+      this.#markLiveReady();
       this.#resolveReady();
       this.#handover.rejoin((m) => from.postMessage(m));
     }
@@ -96,7 +117,14 @@ export class CoreWorker<W extends WorkerLike> {
     resolve?.();
   }
 
+  #markLiveReady(): void {
+    if (this.#isReady) return;
+    this.#isReady = true;
+    for (const cb of [...this.#readyListeners]) cb();
+  }
+
   #end(): void {
+    this.#isReady = false;
     const w = this.#current;
     this.#current = null;
     this.#make = null;
