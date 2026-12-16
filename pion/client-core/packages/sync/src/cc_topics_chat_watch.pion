@@ -156,10 +156,14 @@ fn ClientCore::evaluate_chat_watch_topic(self : ClientCore, id : Int64, topic : 
   }
   let mut route_known = true
   let mut dest = st
+  // (where it moved, kept as its route before it is read there: its first change there is told to it)
   match store::resolve_chat_now(self.db, st, session) {
-    sql::SqlResult::Ok(Some(loc)) => dest = loc.station
+    sql::SqlResult::Ok(Some(loc)) => {
+      dest = loc.station
+      self.row_route(id, topic, Some(loc))
+    }
+    sql::SqlResult::Ok(None) => self.row_route(id, topic, None)
     sql::SqlResult::Err(_) => route_known = false
-    _ => ()
   }
   let dest_ws = self.membership.station_workspace(dest, fallback_ws=self.workspace)
   if dest_ws != ws && dest_ws.length() > 0 {

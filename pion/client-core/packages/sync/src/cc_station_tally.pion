@@ -159,15 +159,17 @@ pub fn ClientCore::tally_station_event(self : ClientCore, s : StationTally, t : 
         // `beingArchived`)
         t.marks = true
         // (its row whole says it did not go, its menu then offered: `views.ts` `#wholeRow`'s `#unsentRow`)
-        if kind == "chat.send" || kind == "session.new" {
+        if kind == "session.new" {
           s.now.push(("chatRow", fn(topic : protocol::Topic) -> Bool { topic_text(topic, "station") == at }))
         }
-        // (an answer that did not go puts back what its chat asks: its watch says so, of its thread where it is known)
+        // (a send that did not go: its chat's row, of its station, and its row and watch where they read its chat now,
+        // its thread where it is known, a chat moved too)
         if kind == "chat.send" {
-          s.now.push(("chatWatch", fn(topic : protocol::Topic) -> Bool {
-            // (a watch asked of the station a chat moved from reads it where it is: `row_may_read_thread`'s target)
+          let reads = fn(topic : protocol::Topic) -> Bool {
             match hint { Some(th) => self.row_may_read_thread(topic, at, th); None => self.chat_topic_at(topic, at) }
-          }))
+          }
+          s.now.push(("chatRow", fn(topic : protocol::Topic) -> Bool { topic_text(topic, "station") == at || reads(topic) }))
+          s.now.push(("chatWatch", reads))
         }
       }
       true

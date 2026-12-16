@@ -1145,6 +1145,11 @@ fn ClientCore::evaluate_chat_row_topic(self : ClientCore, id : Int64, topic : pr
     sql::SqlResult::Err(_) => None
   }
   let final_st = match resolved { Some(Some(loc)) => loc.station; _ => st }
+  // (where it moved, kept as its route before it is read there: its first change there is told to it)
+  match resolved {
+    Some(route) => self.row_route(id, topic, route)
+    None => ()
+  }
   let src_ws = self.membership.station_workspace(st, fallback_ws=self.workspace)
   let dest_ws = self.membership.station_workspace(final_st, fallback_ws=self.workspace)
   if dest_ws.length() > 0 && dest_ws != src_ws {
