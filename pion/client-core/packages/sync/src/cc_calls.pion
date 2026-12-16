@@ -7,14 +7,14 @@ import "words"
 
 /// Handle a `protocol::CoreRequest` across both Slice 1 read-only queries and Slice 2 sync/outbox commands.
 /// Enforces the single unified `MembershipAuthority` O(1) read gate on ALL direct-read and mutation RPCs.
-pub fn ClientCore::handle_request(self : ClientCore, req : protocol::CoreRequest) -> Option[protocol::CoreEvent] {
+pub fn ClientCore::handle_request(self : ClientCore, req : protocol::CoreRequest, read_unchanged : Option[() -> Unit] = None) -> Option[protocol::CoreEvent] {
   match req {
     protocol::CoreRequest::Call(id, call_name, params, bytes) => {
       // A synchronously dispatched call (e.g. find) can read another chat.
       let deps = self.chat_page_reads.deps
       let outer = deps.reading
       deps.reading = None
-      let answer = self.trace_call(req, id, call_name, params, bytes)
+      let answer = self.trace_call(req, id, call_name, params, bytes, read_unchanged)
       deps.reading = outer
       answer
     }
@@ -100,7 +100,7 @@ pub fn ClientCore::sub_gen_ok(self : ClientCore, topic : protocol::Topic, gen : 
 /// Answers a call: local reads first, then operations (cloud, station reads, station writes queued in the
 /// outbox), then the rest of the local calls, then the router. Each call has its own function, grouped by
 /// domain in the `cc_calls_*.pion` files.
-fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : Int64, call_name : String, params : base_codec::Json, bytes : Option[Bytes]) -> Option[protocol::CoreEvent] {
+fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : Int64, call_name : String, params : base_codec::Json, bytes : Option[Bytes], read_unchanged : Option[() -> Unit]) -> Option[protocol::CoreEvent] {
   let original = params
   let params = if call_name == "copies.handoff" { params } else { self.aim_moved_call(params) }
   // (a write of a chat going to another station now: refused, saying where it goes; and a move of one chat asked,
@@ -140,7 +140,7 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
     "client.focus" => return self.call_client_focus(req, id, call_name, params)
     "chat.send" => return self.call_chat_send(req, id, call_name, params)
     "decision.answer" => return self.call_decision_answer(req, id, call_name, params)
-    "chat.read" => return self.call_chat_read(req, id, call_name, params)
+    "chat.read" => return self.call_chat_read(req, id, call_name, params, read_unchanged)
     "profile.put" if is_profile_models_call(call_name, params) => return self.call_profile_models(id, params)
     "profiles.reorder" => return self.call_profiles_reorder(id, params)
     "station.join" => return self.call_station_join(id, params)

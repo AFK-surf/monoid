@@ -515,6 +515,7 @@ pub fn ClientCore::read_thread_reconciled(
   from_attend : Bool = false,
   keep : Bool = true,
   on_settled : Option[(Result[Int, protocol::CoreError]) -> Unit] = None,
+  read_unchanged : Option[() -> Unit] = None,
 ) -> sql::SqlResult[Unit] {
   let st = if station.length() > 0 { station } else { self.station }
   let ws = self.membership.station_workspace(st, fallback_ws=self.workspace)
@@ -534,6 +535,7 @@ pub fn ClientCore::read_thread_reconciled(
   }
   match self.effective_read_position(st, thread) {
     Some(pos) if pos >= read_seq && !held_covers && !offline_or_unmounted => {
+      if read_unchanged is Some(note) { note() }
       match on_settled {
         Some(cb) => cb(Ok(pos))
         None => ()
@@ -607,6 +609,8 @@ pub fn ClientCore::read_thread_reconciled(
     None => false
   }
 
+  // Only the waiter changes. Report this to this call alone, before any later settlement.
+  if already_covered_in_flight && read_unchanged is Some(note) { note() }
   if !already_covered_in_flight {
     // Shown read as it is asked, not once the station answers (`sync.ts` `read` → `putRead` → `readRows`): the rows'
     // `chat.unread` is written now (`show_read_asked`), so every page showing the chat shows it read however long the

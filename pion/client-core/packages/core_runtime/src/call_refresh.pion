@@ -3,7 +3,13 @@ import "base_codec"
 import "protocol"
 import "sync"
 
+struct ReadRefresh {
+  lists : Array[RuntimeSub]
+  mut unchanged : Bool
+}
+
 struct CallRefresh {
+  read : Option[ReadRefresh]
   name : String
   auth : Int
   mut lists : Option[OverlayLists]
@@ -30,6 +36,9 @@ fn chat_call_refresh(sess : RuntimeSession, req : protocol::CoreRequest) -> Opti
       }
       let box = sess.core.outbox
       Some(CallRefresh::{
+        read: if name == "chat.read" {
+          Some(ReadRefresh::{ lists: sess.runtime_subs.named("chats"), unchanged: false })
+        } else { None },
         name, auth: sess.core.auth.aggregate_auth_gen(), lists: None, epoch: sess.core.account_epoch, moved: sess.db.table_generation("moved"),
         writes: sess.db.write_generation(), takes: box.takes(), watch: sess.core.watch_chat_call(name, p),
         empty: box.waiting() == 0 && sess.refreshes.left() == 0, chat: sess.db.table_generation("chat"), agent: sess.db.table_generation("chat_agent"),
@@ -57,9 +66,11 @@ fn CallRefresh::unchanged_refusal(self : CallRefresh, sess : RuntimeSession, rep
   }
 }
 
-// One list pass owned by an overlay. Its identity is copied only to that pass's
-// continuation. Grouped lists, header updates and other calls keep their own places.
+// One list pass and its continuation share this record. Only an overlay may filter
+// workspaces or finish a partial pass. A read must match the exact key and finish in one pass.
 struct OverlayLists {
+  read_key : Option[(String, String)]
+  writes : Int64
   epoch : Int64
   ws : String
   auth : Int
@@ -83,7 +94,7 @@ fn OverlayLists::current(self : OverlayLists, sess : RuntimeSession) -> Bool {
 }
 
 fn OverlayLists::filter(self : OverlayLists, sess : RuntimeSession) -> (protocol::Topic) -> Bool {
-  if !self.current(sess) { return fn(_) { true } }
+  if self.read_key.is_some() || !self.current(sess) { return fn(_) { true } }
   let ws = self.ws
   let membership = sess.core.membership
   fn(topic) {
@@ -98,6 +109,7 @@ fn overlay_lists(sess : RuntimeSession, ws : String, ev : sync::CoreEvent, call 
   if !sess.live_sync_enabled || !is_primary_slot(sess) || slots_multi(sess) || sess.db.is_read_only() || sess.refreshes.own_from > 0 ||
   !sess.core.attend_shown() || sess.core.router.active_subs_named("chats").length() > 0 { return None }
   let lists = OverlayLists::{
+    read_key: None, writes: 0L,
     ws, epoch: sess.core.account_epoch, auth: sess.core.auth.aggregate_auth_gen(), moved: sess.db.table_generation("moved"),
     chat: sess.db.table_generation("chat"), agent: sess.db.table_generation("chat_agent"),
     readers: sess.runtime_subs.named("chats"), complete: false,
@@ -114,7 +126,7 @@ fn overlay_lists(sess : RuntimeSession, ws : String, ev : sync::CoreEvent, call 
 // order, before followers, even when its frame gave way before the first list.
 fn CallRefresh::finish_overlay_lists(self : CallRefresh, sess : RuntimeSession) -> Bool {
   let lists = match self.lists { Some(l) => l; None => return false }
-  if !lists.current(sess) || !self.current(sess) { return false }
+  if lists.read_key.is_some() || !lists.current(sess) || !self.current(sess) { return false }
   if lists.complete { return true }
   let q = sess.refreshes
   for i in q.head..<q.waiting.length() {
@@ -129,4 +141,45 @@ fn CallRefresh::finish_overlay_lists(self : CallRefresh, sess : RuntimeSession) 
     }
   }
   false
+}
+
+fn read_lists_ready(sess : RuntimeSession, readers : Array[RuntimeSub]) -> Bool {
+  if sess.core.router.active_subs_named("chats").length() > 0 { return false }
+  let now = sess.runtime_subs.named("chats")
+  if now.length() != readers.length() { return false }
+  for i in 0..<now.length() {
+    let sub = now[i]
+    if !physical_equal(sub, readers[i]) || sub.unseen_change || sub.last_val.is_none() || sub.last_err.is_some() { return false }
+    let (ag, vg) = runtime_gens(sess, sub.topic)
+    if sub.auth_gen != ag || sub.vault_gen != vg { return false }
+  }
+  true
+}
+
+// A previous rollback or automatic read can still owe a row update. Keep both row followers.
+fn CallRefresh::unchanged_read(self : CallRefresh, sess : RuntimeSession) -> Bool {
+  self.read is Some(r) && r.unchanged && self.single && self.empty && self.current(sess) &&
+  self.writes == sess.db.write_generation() && self.auth == sess.core.auth.aggregate_auth_gen() &&
+  sess.refreshes.left() == 0 && sess.live_sync_enabled && sess.core.attend_shown() && !slots_multi(sess) && is_primary_slot(sess) &&
+  read_lists_ready(sess, r.lists)
+}
+
+// Keep keyed coverage local to one call. The unfiltered list pass still visits every workspace.
+fn CallRefresh::read_lists(self : CallRefresh, sess : RuntimeSession, key : (String, String)) -> Option[OverlayLists] {
+  if self.read.is_none() || !self.no_prior || !self.single || self.events != 1 || !self.current(sess) ||
+  self.auth != sess.core.auth.aggregate_auth_gen() || sess.refreshes.own_from > 0 || sess.core.router.active_subs_named("chats").length() > 0 { return None }
+  let lists = OverlayLists::{
+    read_key: Some(key), writes: sess.db.write_generation(), ws: "", epoch: self.epoch, auth: self.auth, moved: self.moved,
+    chat: sess.db.table_generation("chat"), agent: sess.db.table_generation("chat_agent"),
+    readers: sess.runtime_subs.named("chats"), complete: false,
+  }
+  if !lists.current(sess) { return None }
+  self.lists = Some(lists)
+  Some(lists)
+}
+
+fn CallRefresh::read_lists_done(self : CallRefresh, sess : RuntimeSession, keys : Option[Array[(String, String)]]) -> Bool {
+  self.lists is Some(l) && l.complete && self.current(sess) && l.read_key is Some(key) && keys is Some(ks) && ks.length() == 1 &&
+  ks[0].0 == key.0 && ks[0].1 == key.1 && l.writes == sess.db.write_generation() && l.current(sess) &&
+  sess.refreshes.left() == 0 && read_lists_ready(sess, l.readers)
 }
