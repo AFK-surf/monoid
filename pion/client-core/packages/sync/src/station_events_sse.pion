@@ -835,6 +835,7 @@ fn StationEvents::write_overview(
   let fit_prior = match self.last_fit_readable { Some((_, _, _, v)) => Some(v); None => db_fit_prior }
   let spp_gen_before = store::station_part_row_gen_sync(b.db, self.station, true)
   let (was_proven, profiles_checked) : (Bool, Array[Bool]) = (self.profiles_part_proven(b.db, spp_gen_before), [])
+  let cold_proven = was_proven && self.rd.cold_pair && store::row_cache_trusted(b.db) && before.contains("profiles") && before.contains("profiled")
   let prior = if b.db.verified_tables.contains("profile_row") { self.profile_key_before(b, spp_gen_before) } else { "" }
   // The trigger also protects other writers. Only undo a mark created by this patch.
   let pc_edit = match moved_edits { Some(ed) => edits_touch_any(ed, store::PC_OVERVIEW_FIELDS); None => true }
@@ -871,7 +872,7 @@ fn StationEvents::write_overview(
     }
     _ => self.rd.prepared
   }
-  match store::upsert_overview_with_parts(b, self.station, value, json_text, before, text_edits, prior_fields, sql_station_overview_upsert(), profiles_checked=Some(profiles_checked), pre=match value {
+  match store::upsert_overview_with_parts(b, self.station, value, json_text, before, text_edits, prior_fields, sql_station_overview_upsert(), profiles_checked=Some(profiles_checked), cold_proven~, reordered=whole_diff.is_some() && !whole_ordered, pre=match value {
     base_codec::Json::Obj(_) => Some(store::OverviewTexts::{ fields: json_fields, profiles: json_profiles })
     _ => None
   }) {
@@ -938,7 +939,10 @@ fn StationEvents::write_overview(
       if pc_edit || clear_mark { self.rd.pc_reloaded = false }
       let rewrite = prior != "" && before.get("profiled") != after.get("profiled")
       if rewrite {
-        match self.rewrite_profile_rows(b.db, value, prior, after.get("profiled"), prepared) {
+        // The revision was read back after this direct write, with the same burst still open.
+        let locked = if direct && cold_proven && profiles_checked.length() > 0 &&
+        store::station_part_row_gen_sync(b.db, self.station, true) != spp_gen_before { Some(b) } else { None }
+        match self.rewrite_profile_rows(b.db, value, prior, after.get("profiled"), prepared, locked) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           _ => ()
         }

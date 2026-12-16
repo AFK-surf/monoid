@@ -308,7 +308,7 @@ fn project_part(column : String, v : base_codec::Json) -> base_codec::Json {
 fn same_part_value(a : base_codec::Json, b : base_codec::Json) -> Bool {
   if physical_equal(a, b) { return true }
   match (a, b) {
-    (base_codec::Json::Num(x, r), base_codec::Json::Num(y, s)) => x == y && r == s
+    (base_codec::Json::Num(x, r), base_codec::Json::Num(y, s)) => (x == y && r == s) || base_codec::json_num_repr(x, r) == base_codec::json_num_repr(y, s)
     (base_codec::Json::Arr(xs), base_codec::Json::Arr(ys)) => {
       if xs.length() != ys.length() { return false }
       for i in 0..<xs.length() {
@@ -327,15 +327,10 @@ fn same_part_value(a : base_codec::Json, b : base_codec::Json) -> Bool {
   }
 }
 
-fn same_profile_inputs(prev : Array[(String, base_codec::Json)], value : base_codec::Json) -> Bool {
-  for key in part_inputs("profiled") {
-    match (base_codec::json_obj_get(prev, key), base_codec::json_get(value, key)) {
-      (None, None) => ()
-      (Some(a), Some(b)) if same_part_value(a, b) => ()
-      _ => return false
-    }
-  }
-  true
+// Compare the projections in source order. The id map used for cache invalidation drops
+// entries and cannot decide whether the text of a column changed.
+fn same_cold_part(col : String, prev : Array[(String, base_codec::Json)], value : base_codec::Json) -> Bool {
+  same_part_value(project_part(col, base_codec::Json::Obj(prev)), project_part(col, value))
 }
 
 fn part_edited(col : String, edits : Map[String, Option[base_codec::Json]]) -> Bool {
@@ -470,6 +465,8 @@ fn write_parts(
   edits : Option[Map[String, Option[base_codec::Json]]],
   texts : Option[OverviewTexts],
   prev : Option[Array[(String, base_codec::Json)]] = None,
+  cold_proven : Bool = false,
+  reordered : Bool = false,
 ) -> (sql::SqlResult[Int], Option[Bool]) {
   let args = [sql::SqlParam::Text(station)]
   let names = ["address"]
@@ -479,9 +476,10 @@ fn write_parts(
   // (the columns set, each read again once the row changed: `station_part_cols_written`)
   let written : Array[String] = []
   let mut alerts_same : Option[Bool] = None
+  let exact = cold && cold_proven && prev.is_some() && edits.is_some()
   for col in part_fields(cold) {
     match edits {
-      Some(ed) if !part_edited(col, ed) => continue
+      Some(ed) if !part_edited(col, ed) && !(reordered && col == "profiled") => continue
       _ => ()
     }
     if !cold {
@@ -497,6 +495,10 @@ fn write_parts(
         _ => ()
       }
     }
+    match prev {
+      Some(fs) if exact && same_cold_part(col, fs, value) => continue
+      _ => ()
+    }
     let made = match texts { Some(t) => part_text(col, value, t); None => None }
     args.push(match made {
       Some(text) => sql::SqlParam::Text(text)
@@ -508,18 +510,23 @@ fn write_parts(
     })
     let p = "?" + args.length().to_string()
     let rev = col + "_rev"
-    let differs = col + " IS NOT " + p
     written.push(col)
+    let set = col + " = " + p + ", " + rev + " = coalesce(" + rev + ", 0) + "
+    if exact {
+      sets.push(set + "1")
+      continue
+    }
+    let differs = col + " IS NOT " + p
     names.push(col + ", " + rev)
     values.push(p + ", 0")
-    sets.push(col + " = " + p + ", " + rev + " = coalesce(" + rev + ", 0) + (" + differs + ")")
+    sets.push(set + "(" + differs + ")")
     changed.push(differs)
     if edits.is_none() { changed.push(rev + " IS NULL") }
   }
   if sets.length() == 0 { return (sql::SqlResult::Ok(0), alerts_same) }
   let where_changed = "(" + changed.join(" OR ") + ")"
   let stmt = if edits.is_some() {
-    let tail = sets.join(", ") + " WHERE address = ?1 AND " + where_changed
+    let tail = sets.join(", ") + " WHERE address = ?1" + (if exact { "" } else { " AND " + where_changed })
     if cold { "UPDATE station_part_profiles SET " + tail } else { "UPDATE station_part SET " + tail }
   } else {
     let tail = "(" + names.join(", ") + ") VALUES (" + values.join(", ") +
@@ -546,8 +553,8 @@ fn write_parts(
 /// Only this writer changes made. The triggers still project every write by an older core.
 /// Return the station change count even when none of the projections changed. `pre`: the texts `json_text` was made
 /// of (`OverviewTexts`), which the projections that take fields or profiles whole are joined of. `profiles_checked`
-/// is told `true` where its `profiles` part was written, or found as it projects, by this write (never where the part
-/// was left as it stood, its inputs taken as unmoved, nor where the triggers project it).
+/// is told `true` only when both cold columns are known after the write. A prior proof covers the column a
+/// single-column update leaves untouched. A trigger write supplies no proof.
 pub fn upsert_overview_with_parts(
   b : sql::Burst,
   station : String,
@@ -559,6 +566,8 @@ pub fn upsert_overview_with_parts(
   fallback : String,
   pre : Option[OverviewTexts] = None,
   profiles_checked : Option[Array[Bool]] = None,
+  cold_proven : Bool = false,
+  reordered : Bool = false,
 ) -> sql::SqlResult[Int] {
   let args = [sql::SqlParam::Text(station), sql::SqlParam::Text(json_text)]
   if !b.db.verified_tables.contains("station_part_made") || !(value is base_codec::Json::Obj(_)) {
@@ -605,19 +614,22 @@ pub fn upsert_overview_with_parts(
   if alerts_kept { station_alerts_preserved(b.db, alerts_ov_gen, alerts_sp_gen) }
   if edits.is_none() && cold_ready {
     match prev_fields {
-      Some(fs) if same_profile_inputs(fs, value) => return sql::SqlResult::Ok(n)
+      Some(fs) if same_cold_part("profiled", fs, value) => return sql::SqlResult::Ok(n)
       _ => ()
     }
   }
   // (the overview before told only where the cold part is known made of it, so a profile alike is kept as read)
   let prev_cold = if cold_ready && profiles_part_clean(b.db, station) { prev_fields } else { None }
-  match write_parts(b, station, value, true, edits, texts, prev=prev_cold).0 {
+  // A whole overview can reorder keys without editing any of their values.
+  let order_changed = reordered && (match prev_fields { Some(fs) => !same_cold_part("profiled", fs, value); None => true })
+  let exact = cold_proven && edits.is_some() && prev_cold.is_some()
+  match write_parts(b, station, value, true, edits, texts, prev=prev_cold, cold_proven=exact, reordered=order_changed).0 {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     _ => {
       // (its `profiles` part written or found as it projects, in this write: said where asked)
       match (profiles_checked, edits) {
         (Some(out), None) => out.push(true)
-        (Some(out), Some(ed)) if part_edited("profiles", ed) => out.push(true)
+        (Some(out), Some(ed)) if part_edited("profiles", ed) || (exact && (order_changed || part_edited("profiled", ed))) => out.push(true)
         _ => ()
       }
       sql::SqlResult::Ok(n)

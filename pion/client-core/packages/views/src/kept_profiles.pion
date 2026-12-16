@@ -144,8 +144,53 @@ fn profiled_meta_of(src : String) -> String {
   "json_object(" + fields.join(",") + ")"
 }
 
-let SQL_UPSERT_PROFILE_ROW : String = "INSERT OR REPLACE INTO profile_row(address,key,profiled,profiled_rev,meta,rows) SELECT address,?,?,profiled_rev," +
+let PROFILE_ROW_INSERT : String = "INSERT OR REPLACE INTO profile_row(address,key,profiled,profiled_rev,meta,rows) "
+let SQL_UPSERT_PROFILE_ROW : String = PROFILE_ROW_INSERT + "SELECT address,?,?,profiled_rev," +
 profiled_meta_of("profiled") + ",? FROM station_part_profiles WHERE address=? AND profiled_rev=?"
+
+// SQLite -> reads the first duplicate key. The parser keeps the last. After a
+// successful parse, require each present key to occur only once, literally, and
+// its value to match the source. Reject Unicode escapes (even in other fields)
+// since they can spell the same key. This avoids serializing the profiles array.
+fn profiled_meta(doc : base_codec::Json, raw : Option[String] = None) -> Option[String] {
+  let fs = match doc { base_codec::Json::Obj(fs) => fs; _ => return None }
+  match raw {
+    Some(text) if text.contains("\\u") => return None
+    _ => ()
+  }
+  let fields : Array[(String, base_codec::Json)] = []
+  for k in PROFILED_META {
+    let value = base_codec::json_obj_get(fs, k)
+    match (raw, value) {
+      (Some(text), Some(v)) => {
+        let at = text.index_of(k)
+        if at < 1 || text.slice(at + k.length(), text.length()).contains(k) { return None }
+        let pair = "\"" + k + "\":" + base_codec::json_stringify(v)
+        let end = at - 1 + pair.length()
+        if end >= text.length() || text.slice(at - 1, end) != pair { return None }
+        let next = text.code_unit_at(end)
+        if next != 44 && next != 125 { return None }
+      }
+      _ => ()
+    }
+    fields.push((k, value.unwrap_or(base_codec::Json::Null)))
+  }
+  Some(base_codec::json_stringify(base_codec::json_obj(fields)))
+}
+
+// Only the writer that still holds the burst after reading back this revision can
+// omit the lookup. Backfills must check the revision again when they write.
+fn profile_row_write(address : String, key : String, digest : String, revision : sql::SqlParam, rows : String, meta : Option[String], locked : Bool = false) -> (String, Array[sql::SqlParam]) {
+  let a = sql::SqlParam::Text(address)
+  let k = sql::SqlParam::Text(key)
+  let d = sql::SqlParam::Text(digest)
+  let r = sql::SqlParam::Text(rows)
+  match meta {
+    Some(m) if locked => (PROFILE_ROW_INSERT + "VALUES (?1,?2,?3,?4,?5,?6)", [a,k,d,revision,sql::SqlParam::Text(m),r])
+    Some(m) => (PROFILE_ROW_INSERT + "SELECT address,?1,?2,profiled_rev,?3,?4 FROM station_part_profiles WHERE address=?5 AND profiled_rev=?6", [k,d,sql::SqlParam::Text(m),r,a,revision])
+    None => (SQL_UPSERT_PROFILE_ROW, [k,d,r,a,revision])
+  }
+}
 
 /// A station's part as the accounts' list reads it (its id, name and whether online, of its brief; its sharing, reach and
 /// machine's logins, of what is kept beside its rows): what `kept_stations_for_profiles`' statement makes of an overview
@@ -289,7 +334,7 @@ fn kept_stations_for_profiles(
   let overviews : Array[store::StationDocRow] = []
   let seen : Map[String, Bool] = Map::new()
   let pending_digests : Array[(String, String, base_codec::Json, Array[base_codec::Json])] = []
-  let pending_inserts : Array[(String, String, String, base_codec::Json, Array[base_codec::Json])] = []
+  let pending_inserts : Array[(String, String, String, base_codec::Json, Array[base_codec::Json], Option[String])] = []
   for r in rows {
     let address = sql::col_text(r,0)
     let rows_key = if memo.is_some() { ppm_rows_key(r[5], sql::col_opt_text(r,6)) } else { None }
@@ -373,14 +418,16 @@ fn kept_stations_for_profiles(
       }
       None => match memo { Some(m) => m.rows.remove(address); None => () }
     }
-    let profs = j_arr(parse_json_or_null(sql::col_text(r,4)), "profiles")
+    let raw = sql::col_text(r,4)
+    let doc = parse_json_or_null(raw)
+    let profs = j_arr(doc, "profiles")
     if profs.length() == 0 { continue }
     let items : Array[base_codec::Json] = Array::with_capacity(profs.length())
     let (texts, digests, _) = prepare_profile_items(db.id, address, profs, lang, key, served, decorate, None, collect=Some(items))
     if !db.is_read_only() {
       let rows_json = rows_text_of(texts)
       let digest = rows_digest_of(digests)
-      pending_inserts.push((address, rows_json, digest, r[5], items))
+      pending_inserts.push((address, rows_json, digest, r[5], items, profiled_meta(doc, raw=Some(raw))))
     }
     prepared.set(address, items)
   }
@@ -402,11 +449,9 @@ fn kept_stations_for_profiles(
         }
       }
       for i in 0..<pending_inserts.length() {
-        let (address, rows_json, digest, rev, items) = pending_inserts[i]
-        match run(
-          SQL_UPSERT_PROFILE_ROW,
-          [sql::SqlParam::Text(key), sql::SqlParam::Text(digest), sql::SqlParam::Text(rows_json), sql::SqlParam::Text(address), sql::param_of_json(rev)],
-        ) {
+        let (address, rows_json, digest, rev, items, meta) = pending_inserts[i]
+        let (stmt, args) = profile_row_write(address, key, digest, sql::param_of_json(rev), rows_json, meta)
+        match run(stmt, args) {
           // (kept as written, at the revision it was made of: held by the memo as a read of it would hold it)
           sql::SqlResult::Ok(n) if n > 0 => match ppm_rows_key(rev, Some(digest)) {
             Some(k) => committed_digests.push((address, k, items))
@@ -529,9 +574,14 @@ pub fn rewrite_kept_profiles_parsed(
   db : sql::Sql, address : String, key : String, lang : String,
   profiles : Array[base_codec::Json], revision : Int64, previous : Option[PreparedProfiles],
   served : (String) -> Bool, decorate : (base_codec::Json) -> base_codec::Json,
+  locked_overview : Option[(sql::Burst, base_codec::Json)] = None,
 ) -> sql::SqlResult[Option[PreparedProfiles]] {
   if key != profile_rows_key(lang) || profiles.length() == 0 { return sql::SqlResult::Ok(None) }
-  let (item_texts, item_digests, rows_digest, written) = keep_prepared_profiles(db,address,profiles,lang,key,sql::SqlParam::Int64(revision),served,decorate,previous=previous)
+  let meta = match locked_overview {
+    Some((b, doc)) if b.is_open() && physical_equal(b.db, db) => profiled_meta(doc)
+    _ => None
+  }
+  let (item_texts, item_digests, rows_digest, written) = keep_prepared_profiles(db,address,profiles,lang,key,sql::SqlParam::Int64(revision),served,decorate,previous~,meta~,locked=meta.is_some())
   match written {
     // (its own copy of the profiles: one the caller put another profile in, in place, is never taken as the same)
     sql::SqlResult::Ok(n) if n > 0 => sql::SqlResult::Ok(Some(PreparedProfiles::{ db_id: db.id,address,key,profiles: profiles.copy(),item_texts,item_digests,rows_digest }))
@@ -649,7 +699,11 @@ fn rows_text_of(texts : Array[String]) -> String {
 
 // (the row is always written, even where its text came out the same: a write to `station_part_profiles` may have
 // dropped it by its trigger)
-fn keep_prepared_profiles(db : sql::Sql,address : String,profs : Array[base_codec::Json],lang : String,key : String,revision : sql::SqlParam,served : (String) -> Bool,decorate : (base_codec::Json) -> base_codec::Json,previous : Option[PreparedProfiles] = None) -> (Array[String], Array[Bytes], String, sql::SqlResult[Int]) {
+fn keep_prepared_profiles(
+  db : sql::Sql, address : String, profs : Array[base_codec::Json], lang : String, key : String, revision : sql::SqlParam,
+  served : (String) -> Bool, decorate : (base_codec::Json) -> base_codec::Json, previous : Option[PreparedProfiles] = None,
+  meta : Option[String] = None, locked : Bool = false,
+) -> (Array[String], Array[Bytes], String, sql::SqlResult[Int]) {
   let (texts, digests, all_taken) = prepare_profile_items(db.id, address, profs, lang, key, served, decorate, previous)
   if db.is_read_only() { return (texts, digests, "", sql::SqlResult::Ok(0)) }
   let rows_json = rows_text_of(texts)
@@ -658,8 +712,8 @@ fn keep_prepared_profiles(db : sql::Sql,address : String,profs : Array[base_code
     Some(old) if all_taken && profs.length() > 0 && old.profiles.length() == profs.length() && old.rows_digest.length() == 64 => old.rows_digest
     _ => rows_digest_of(digests)
   }
-  let result = db.run_typed(SQL_UPSERT_PROFILE_ROW,
-    params=[sql::SqlParam::Text(key),sql::SqlParam::Text(digest),sql::SqlParam::Text(rows_json),sql::SqlParam::Text(address),revision])
+  let (stmt, args) = profile_row_write(address, key, digest, revision, rows_json, meta, locked~)
+  let result = db.run_typed(stmt, params=args)
   (texts, digests, digest, result)
 }
 
@@ -668,8 +722,9 @@ pub fn rewrite_kept_profiles(db : sql::Sql,address : String,key : String,lang : 
   // (its revision bound back as it is kept: `param_as_read`)
   match store::rows_typed(db,"SELECT profiled,profiled_rev FROM station_part_profiles WHERE address=?",[sql::SqlParam::Text(address)],fn(r : sql::SqlRow) -> (String, sql::SqlParam) { (r.col_text(0), store::param_as_read(r,1)) }) {
     sql::SqlResult::Ok(rs) if rs.length() == 1 => {
-      let profs = j_arr(parse_json_or_null(rs[0].0),"profiles")
-      if profs.length() > 0 { return keep_prepared_profiles(db,address,profs,lang,key,rs[0].1,served,decorate).3 }
+      let doc = parse_json_or_null(rs[0].0)
+      let profs = j_arr(doc,"profiles")
+      if profs.length() > 0 { return keep_prepared_profiles(db,address,profs,lang,key,rs[0].1,served,decorate,meta=profiled_meta(doc,raw=Some(rs[0].0))).3 }
     }
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     _ => ()

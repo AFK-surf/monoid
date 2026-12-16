@@ -1083,13 +1083,16 @@ fn read_overview_fit_prior(db : sql::Sql, station : String, cached : Option[Bool
 }
 
 /// The profile revision was read back in this burst. Discard these rows on rollback.
-fn StationEvents::rewrite_profile_rows(self : StationEvents, db : sql::Sql, value : base_codec::Json, key : String, revision : Option[Int64], previous : Option[views::PreparedProfiles]) -> sql::SqlResult[Unit] {
+fn StationEvents::rewrite_profile_rows(self : StationEvents, db : sql::Sql, value : base_codec::Json, key : String, revision : Option[Int64], previous : Option[views::PreparedProfiles], locked : Option[sql::Burst]) -> sql::SqlResult[Unit] {
   let parts = key.split("/")
   if parts.length() != 4 { return sql::SqlResult::Ok(()) }
   let lang = parts[2]
   let decorate = fn(p : base_codec::Json) -> base_codec::Json { present::profile_kept(p, lang) }
   match revision {
-    Some(rev) => match views::rewrite_kept_profiles_parsed(db, self.station, key, lang, present::cj_arr(value,"profiles"), rev, previous, present::fm_served, decorate) {
+    Some(rev) => match views::rewrite_kept_profiles_parsed(
+      db, self.station, key, lang, present::cj_arr(value,"profiles"), rev, previous, present::fm_served, decorate,
+      locked_overview=match locked { Some(b) => Some((b, value)); None => None },
+    ) {
       sql::SqlResult::Ok(next) => self.rd.prepared = next
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     }
