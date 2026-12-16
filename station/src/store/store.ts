@@ -192,6 +192,19 @@ export const HAS_RUN_IN_CONTEXT = `SELECT 1 FROM sessions s
 export const FAILED_TURN_NEAR = `SELECT * FROM turns INDEXED BY turns_by_end
   WHERE session_key = ?1 AND ended_at >= ?2 AND ended_at <= ?3 AND outcome = 'failed'
   ORDER BY ABS(ended_at - ?4), started_at, rowid LIMIT 1`;
+export const RUNTIME_SESSION_ROWS = "SELECT id, runtime, profile, at, rowid FROM runtime_sessions WHERE session_key = ?";
+
+function sqlOrder(a: unknown, b: unknown): number {
+  if (a === b) return 0;
+  if (a == null) return -1;
+  if (b == null) return 1;
+  if (typeof a === "number") return typeof b === "number" ? a - b : -1;
+  if (typeof b === "number") return 1;
+  if (typeof a === "string") return typeof b === "string" ? Buffer.compare(Buffer.from(a), Buffer.from(b)) : -1;
+  if (typeof b === "string") return 1;
+  return Buffer.compare(a as Uint8Array, b as Uint8Array);
+}
+
 export const PROCESS_BY_GROUP = "SELECT * FROM processes WHERE pgid = ?";
 export const SESSION_THREAD_BY_ID = `SELECT t.*, ts.connect FROM thread_sessions ts JOIN threads t ON t.id = ts.thread
   WHERE ts.thread = ?1 AND ts.session = ?2`;
@@ -3035,9 +3048,27 @@ export class Store {
   runtimeSessionSources(key: string, known?: SessionRow): { id: string; runtime: string; profile: string | null }[] {
     const row = known ?? this.getSession(key);
     if (!row) return [];
-    const sources = this.#all(`SELECT r.id, COALESCE(r.runtime, s.original_runtime, s.runtime) AS runtime, r.profile
-      FROM sessions s CROSS JOIN runtime_sessions r ON r.session_key = s.key WHERE s.key = ? ORDER BY r.at, r.rowid`, key)
-      .map((r) => ({ id: r.id as string, runtime: r.runtime as string, profile: (r.profile ?? null) as string | null }));
+    let rows: Json[];
+    try {
+      rows = this.#all(RUNTIME_SESSION_ROWS, key);
+    } catch (error) {
+      if (!(error instanceof Error)) throw error;
+      if (error.message.includes("no such table: runtime_sessions")) rows = [];
+      else if (error.message.includes("no such column")) {
+        rows = this.#all("SELECT id, at, rowid FROM runtime_sessions WHERE session_key = ?", key)
+          .map((r) => ({ ...r, runtime: row.runtime, profile: row.profile }));
+      } else throw error;
+    }
+    let fallback = row.runtime;
+    if (rows.some((r) => r.runtime == null)) {
+      try {
+        fallback = this.#one("SELECT COALESCE(original_runtime, runtime) AS runtime FROM sessions WHERE key = ?", key)?.runtime ?? row.runtime;
+      } catch (error) {
+        if (!(error instanceof Error) || !error.message.includes("no such column: original_runtime")) throw error;
+      }
+    }
+    if (rows.length > 1) rows.sort((a, b) => sqlOrder(a.at, b.at) || a.rowid - b.rowid);
+    const sources = rows.map((r) => ({ id: r.id as string, runtime: (r.runtime ?? fallback) as string, profile: (r.profile ?? null) as string | null }));
     const current = row.runtimeSessionId;
     if (current === null) return sources;
     const entry = sources.find((s) => s.id === current) ?? { id: current, runtime: row.runtime, profile: row.profile };
