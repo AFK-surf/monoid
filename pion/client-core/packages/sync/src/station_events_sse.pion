@@ -849,7 +849,7 @@ fn StationEvents::write_overview(
   let direct = b.db.verified_tables.contains("station_part_made") && value is base_codec::Json::Obj(_)
   let sp_gen_before = store::station_part_row_gen_sync(b.db, self.station, false)
   let (json_text, json_fields, json_index, json_profiles) = match value {
-    base_codec::Json::Obj(fs) => serialize_overview_fields(fs, self.overview_json_kept(b.db), text_edits)
+    base_codec::Json::Obj(fs) => serialize_overview_fields(fs, self.overview_json_kept(b.db), text_edits, raw=if edited.is_none() { raw } else { None })
     _ => (base_codec::json_stringify(value), [], Map::new(), None)
   }
   let prepared = match (self.rd.prepared, prior_fields, before.get("profiled")) {
@@ -878,6 +878,12 @@ fn StationEvents::write_overview(
         store::station_overview_row_preserved(b.db, st_gen_before)
         store::station_doc_val_preserved(b.db, st_gen_before)
         self.keep_overview_json(b.db, value, json_fields, json_index, json_profiles)
+        if edited.is_none() && store::row_cache_trusted(b.db) {
+          self.rd.kept = match value {
+            base_codec::Json::Obj(fs) => Some((b.db.id, store::station_overview_row_gen_sync(b.db, self.station), fs))
+            _ => None
+          }
+        }
         return sql::SqlResult::Ok(0)
       }
       if clear_mark {
