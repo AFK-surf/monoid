@@ -190,6 +190,18 @@ int main(void) {
   set("");
   check("the default asked as empty", strcmp(J.set_arg, "") == 0 && J.sets == before + 2);
 
+  // bound, then no environment to call it in: refused and nothing said, bound again as one comes back
+  J.have_vm = 0;
+  set("05");
+  check("bound but no VM: refused", strcmp(J.posted, "{\"current\":\"\",\"error\":\"unbound\"}") == 0);
+  replied[0] = 0;
+  snprintf(J.state, sizeof J.state, "{\"icons\":[\"01\"]}");
+  check("bound but no VM: no state", sf_icon_said_utf8("appIcon.state", 13, reply, NULL) == 1 && replied[0] == 0);
+  J.have_vm = 1;
+  set("06");
+  check("the VM back: 06 asked", strcmp(J.set_arg, "06") == 0 && J.posted[0] == 0);
+  J.state[0] = 0;
+
   // Java throws: refused, the exception cleared
   J.throw_in_set = 1;
   set("07");
