@@ -92,17 +92,15 @@ test "managed MCP view, catalog persistence, and peer sync preserve 512 cap and 
   ])
   let ok = m2.peer_server_pulled("ws-1", "aaaa1111", "Host-A", "remote_over", "h", (Ok(pull_ans), false), 1000L)
   debug_assert(ok, "peer_server_pulled ok")
-  let pc = m2.peer_catalog.lock()
-  let ws_raw = pc.get("ws-1").unwrap_or("{}")
-  m2.peer_catalog.unlock()
-  let ws_map = parse_ws_peers_map(ws_raw)
-  match ws_map.get("aaaa1111") {
-    Some((_, _, srvs)) => match srvs.get("remote_over") {
-      Some((_, ts, tr)) => debug_assert(ts.length() == 512 && tr, "peer server capped at 512 with toolsTruncated=true")
+  let mut found = false
+  for e in m2.peer_entries("ws-1") {
+    if e.id != "aaaa1111" { continue }
+    match e.server("remote_over") {
+      Some(srv) => { found = true; debug_assert(srv.tools.length() == 512 && srv.truncated, "peer server capped at 512 with toolsTruncated=true") }
       None => panic("missing remote_over")
     }
-    None => panic("missing peer aaaa1111")
   }
+  debug_assert(found, "peer aaaa1111 kept")
 
   let _ = station_sys::unlink(tmp + "/mcp-catalog.json")
   let _ = station_sys::rmdir(tmp)

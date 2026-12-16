@@ -75,8 +75,8 @@ pub struct ManagedMcp {
   local_snapshots : Mutex[Map[String, (String, Bool)]]
   // Last-known local tools per workspace-scoped dynamic server (`ws -> JSON object { name: { shared, tools } }`).
   dynamic_snapshots : Mutex[Map[String, String]]
-  // Cached peer-shared catalogs strictly partitioned by `ws -> JSON object { peerId: { peerName, servers: { srv: { hash, tools } } } }`.
-  peer_catalog : Mutex[Map[String, String]]
+  // Cached peer-shared catalogs strictly partitioned by `ws -> peerId -> PeerEntry` (managed_mcp_peer_catalog.pion).
+  peer_catalog : Mutex[Map[String, Map[String, PeerEntry]]]
   // Peers whose digest sync has succeeded at least once (`"ws\0peerId" -> true`).
   peer_synced : Mutex[Map[String, Bool]]
   priv refresh : Option[host_runtime::WorkerPool[PeerWork]]
