@@ -200,7 +200,13 @@ function runShard(t: TestContext, mode: "pass" | "hang" | "fail" | "wrong-count"
   writeFileSync(join(dir, "node"), `#!/bin/bash
 if [[ "$1" == --import ]]; then
   case "$FIXTURE" in
-    hang) exec "$REAL_NODE" "$@" >/dev/null ;;
+    hang)
+      # A missed hook and a malformed record must not hide the real hung child or change the exit code.
+      cat >>"$STILLFAIL_TEST_HUNG/files" <<'EOF'
+{"event":"start","file":"early","pid":0,"runner":0,"born":"0","ready":false}
+{"event":"start","file":"bad","pid":1,"runner":0,"born":"0"}
+EOF
+      exec "$REAL_NODE" "$@" >/dev/null ;;
     fail) echo 'not ok 1 - fixture failure'; exit 37 ;;
   esac
 fi
@@ -208,7 +214,8 @@ exec "$REAL_NODE" "$@"
 `, { mode: 0o755 });
   const trap = e2e.match(/^ +trap .*ci-node-tmp\.sh --leave .* EXIT$/m)![0];
   const body = e2e.slice(e2e.indexOf('            rescue_bin=""'), e2e.indexOf('      - name: Keep the shard'));
-  assert.match(body, /bash scripts\/with-timeout\.sh "@\$\(\(JOB_END - 5\)\)"/);
+  assert.ok(body.includes('monitor=(python3 "$progress.py" "$((JOB_END - 10))")'));
+  assert.match(body, /bash scripts\/with-timeout\.sh "@\$\(\(JOB_END - 10\)\)"/);
   assert.match(body, /--test-reporter=tap --test-concurrency=3/);
   const result = runShell(dir, dir, `
     unset NODE_TEST_CONTEXT
@@ -219,7 +226,8 @@ exec "$REAL_NODE" "$@"
     ${trap}
     at() { :; }
     load_suite e2e:fixture
-    JOB_END=$(( $(date +%s) + 5 + ${mode === "hang" ? 5 : 30} ))
+    # The monitor samples two seconds before timeout. Allow ten seconds for a loaded runner to start Node.
+    JOB_END=$(( $(date +%s) + 10 + ${mode === "hang" ? 12 : 30} ))
     if false; then :; else
     ${body}`, process.execPath, mode);
   assert.equal(existsSync(join(dir, "unit")), false, result.stderr);
@@ -227,6 +235,43 @@ exec "$REAL_NODE" "$@"
 }
 
 const linux = { skip: process.platform !== "linux" };
+test("station e2e starts files in manifest order and resolves imports at their original paths", linux, t => {
+  const dir = scratch(t);
+  const progress = resolve("pion/station-host/tests/e2e/ci-progress");
+  const files = ["z-first.test.ts", "a-second.test.ts"];
+  mkdirSync(join(dir, "suite"));
+  writeFileSync(join(dir, "package.json"), '{"type":"module"}');
+  writeFileSync(join(dir, "suite", "value.ts"), "export const value: number = 42;");
+  for (const file of files) {
+    writeFileSync(join(dir, "suite", file), `import test from "node:test";
+      import assert from "node:assert/strict";
+      import { appendFileSync } from "node:fs";
+      import { pathToFileURL } from "node:url";
+      import { value } from "./value.ts";
+      appendFileSync("starts", "${file}\\n");
+      test("${file}", () => {
+        assert.equal(value, 42);
+        assert.equal(import.meta.dirname, process.cwd() + "/suite");
+        assert.equal(import.meta.url, pathToFileURL(process.cwd() + "/suite/${file}").href);
+      });
+      test("Comma's socket refused", () => assert.fail("lost skip pattern"));`);
+  }
+  const env: NodeJS.ProcessEnv = { ...process.env, RUNNER_TEMP: dir };
+  delete env.NODE_TEST_CONTEXT;
+  const result = spawnSync("python3", [progress + ".py", String(Math.floor(Date.now() / 1000) + 30),
+    "bash", resolve("scripts/with-timeout.sh"), "30", process.execPath, "--import", progress + ".mjs",
+    "--test", "--test-reporter=tap", "--test-concurrency=1", "--test-skip-pattern=Comma.s socket refused",
+    ...files.map(file => "suite/" + file)], {
+    cwd: dir, encoding: "utf8", env,
+  });
+  assert.equal(result.status, 0, result.stderr + result.stdout);
+  assert.deepEqual(readFileSync(join(dir, "starts"), "utf8").trim().split("\n"), files);
+  assert.match(result.stdout, /# pass 2\n/);
+  assert.doesNotMatch(result.stdout, /e2e suite/);
+  for (const file of files) assert.ok(result.stderr.includes(`e2e suite/${file} `), result.stderr);
+  assert.ok(!result.stderr.includes(dir), result.stderr);
+});
+
 test("station e2e reports file times separately and still checks the TAP counts", linux, t => {
   const good = runShard(t, "pass");
   assert.equal(good.status, 0, good.stderr);
@@ -250,6 +295,8 @@ test("station e2e names a hung case and stops it even with empty TAP", linux, t 
   assert.equal(hung.status, 124, hung.stderr);
   assert.equal(hung.tap, "");
   assert.match(hung.stderr, /test "fixture case" running/);
+  assert.match(hung.stderr, /e2e sample skipped pid=0: handler not ready/);
+  assert.match(hung.stderr, /e2e sample unavailable pid=1: .*ready/);
   assert.match(hung.stderr, /resources:/);
   assert.match(hung.stderr, /e2e PID PPID COMM/);
   assert.doesNotMatch(hung.stderr, /--test-concurrency|STILLFAIL_TEST_HUNG=/);
