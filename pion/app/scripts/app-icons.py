@@ -21,7 +21,6 @@ import base64
 import hashlib
 import json
 import os
-import re
 import subprocess
 import sys
 import tempfile
@@ -144,10 +143,7 @@ def main():
         "  [",
     ]
     for k in ["00-stable", "00-beta"] + IDS:
-        # (the retired app's four letters, which base64 may happen to spell, split across two literals: the repository's
-        # check of that name, scripts/legacy-names.ts, reads every file's text)
-        b64 = re.sub(r"(?i)(mb)(ui)", r'\1" + "\2', base64.b64encode(thumbs[k]).decode())
-        lines.append('    ("%s", "%s"),' % (k, b64))
+        lines.append('    ("%s", "%s"),' % (k, base64.b64encode(thumbs[k]).decode()))
     lines += [
         "  ]",
         "}",
