@@ -588,6 +588,19 @@ pub fn ClientCore::init_client_reporting(self : ClientCore, prefs : base_codec::
   }
 }
 
+/// A new account uses the device's trace clock and consent. Its spans stay with its own account.
+pub fn ClientCore::init_client_reporting_from(self : ClientCore, other : ClientCore) -> Unit {
+  if !other.client_reports.enabled {
+    return
+  }
+  self.client_reports.enabled = true
+  self.client_reports.trace_clock = other.client_reports.trace_clock
+  self.client_reports.on = other.client_reports.on
+  if other.client_reports.on == Some(false) {
+    self.stop_client_reporting()
+  }
+}
+
 pub fn ClientCore::client_personal_loaded(self : ClientCore, done : () -> Unit) -> Unit {
   if self.lock_writes.personal_host.is_none() || self.membership.effective_sub() == "" {
     done()
