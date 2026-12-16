@@ -93,23 +93,44 @@ pub fn ClientCore::tally_chat_event(self : ClientCore, t : ChatTally, ev : CoreE
         }
         _ => ()
       }
+      // (a person's words, or what the station took of what was sent here, may answer what its row asks however late
+      // its row is told: its whole row and 待处理 read it again by its key, whatever else of its thread this tally took)
+      let person = match ev {
+        CoreEvent::EntryAdded(_, _, entry, _) => entry.kind == "message" && entry.author_kind == "person"
+        CoreEvent::OutboxResolved(_, _, _, _) => true
+        _ => false
+      }
       let tk = chat_thread_key(st, th)
       // (its pages said by this tally, not again by what was told since: `touched_refresh`)
       self.frame_touched.threads.remove(chat_thread_key(self.page_station(st), th))
-      if t.seen_entry_threads.get(tk).is_none() {
-        t.seen_entry_threads.set(tk, true)
-        self.page_thread_changed(st, th)
-        // (a thread caught up on whose latest came, by a page shown or its stream: one less left to bring)
-        self.history_caught_up(st, th, false)
-        t.chat = true
-        t.non_row_touch = true
-        t.subchats_unscoped = true
-        t.threads.set(tk, true)
-        t.chats = true
-        t.marks = true
-        match store::get_chat_id_by_thread(self.db, st, th) {
-          sql::SqlResult::Ok(Some(id)) => t.key(st, id)
-          _ => t.all_dirty = true
+      let first = t.seen_entry_threads.get(tk).is_none()
+      if first || person {
+        let id = store::get_chat_id_by_thread(self.db, st, th)
+        if person {
+          match id {
+            sql::SqlResult::Ok(Some(k)) => {
+              self.workspace_marks_changed(st, [k])
+              t.key(st, k)
+              t.rows_meta = true
+            }
+            _ => ()
+          }
+        }
+        if first {
+          t.seen_entry_threads.set(tk, true)
+          self.page_thread_changed(st, th)
+          // (a thread caught up on whose latest came, by a page shown or its stream: one less left to bring)
+          self.history_caught_up(st, th, false)
+          t.chat = true
+          t.non_row_touch = true
+          t.subchats_unscoped = true
+          t.threads.set(tk, true)
+          t.chats = true
+          t.marks = true
+          match id {
+            sql::SqlResult::Ok(Some(k)) => t.key(st, k)
+            _ => t.all_dirty = true
+          }
         }
       }
       true

@@ -1,0 +1,23 @@
+// Whether a person's message reached a chat after what it asked, as the station settles a card or need by it
+// (`pion/station/packages/readops_core/src/cards.pion` `answer_after_sql`): in a still.fail chat (`surface` `chat`) any
+// person's message after it; elsewhere only one the station delivered, which this device knows of only for what it sent
+// itself (`views` `answered_after`).
+
+import "sql"
+
+/// How far past what was asked a held log is walked where `entry_person` is not made yet.
+let ANSWER_WALK_MOST : Int = 256
+
+/// Whether `station`'s still.fail chat `thread` holds a person's message numbered after `seq`, in one statement: of
+/// `entry_person` (one key), else of the log after `seq`, `ANSWER_WALK_MOST` entries at most. A thread of no other
+/// surface answers no.
+pub fn person_said_after(db : sql::Sql, station : String, thread : Int, seq : Int) -> sql::SqlResult[Bool] {
+  let params = [sql::SqlParam::Text(station), sql::SqlParam::Int(thread), sql::SqlParam::Int(seq)]
+  let said = "SELECT 1 FROM thread t CROSS JOIN entry e INDEXED BY entry_person WHERE t.station = ?1 AND t.id = ?2 AND t.surface = 'chat' AND e.station = ?1 AND e.thread = ?2 AND e.n > ?3 AND json_extract(e.json, '$.kind') = 'message' AND json_extract(e.json, '$.authorKind') = 'person' LIMIT 1"
+  match held_any(db, said, params~) {
+    sql::SqlResult::Err(e) if e.message.contains("no such index") =>
+    held_any(db, "SELECT 1 FROM thread t CROSS JOIN entry e WHERE t.station = ?1 AND t.id = ?2 AND t.surface = 'chat' AND e.station = ?1 AND e.thread = ?2 AND e.n > ?3 AND e.n <= ?4 AND json_extract(e.json, '$.kind') = 'message' AND json_extract(e.json, '$.authorKind') = 'person' LIMIT 1",
+      params=[sql::SqlParam::Text(station), sql::SqlParam::Int(thread), sql::SqlParam::Int(seq), sql::SqlParam::Int(seq + ANSWER_WALK_MOST)])
+    other => other
+  }
+}

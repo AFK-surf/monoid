@@ -94,6 +94,7 @@ pub fn project_chat_row_with_source(
   archive_hint : Option[String] = None,
   fails_gone : Option[(String) -> Array[String]] = None,
   places : Option[Array[(String, Option[String])]] = None,
+  answered : Option[(String, Int, Int) -> Bool] = None,
 ) -> sql::SqlResult[(base_codec::Json, base_codec::Json)] {
   match allow_station {
     Some(pred) => if !pred(station) { return sql::SqlResult::Ok((base_codec::Json::Null, base_codec::Json::Null)) }
@@ -125,7 +126,7 @@ pub fn project_chat_row_with_source(
     Some(r) => r
   }
   let gone = match fails_gone { Some(of) => of(cur_st); None => [] }
-  project_chat_row_of_record(db, cur_st, cur_sess, rec.id, rec.unread, parse_json_or_null(rec.json), briefs, marks, now_ms, lang, menu, archive_hint=archive_hint, fails_gone=gone, places~)
+  project_chat_row_of_record(db, cur_st, cur_sess, rec.id, rec.unread, parse_json_or_null(rec.json), briefs, marks, now_ms, lang, menu, archive_hint=archive_hint, fails_gone=gone, places~, answered~)
 }
 
 /// One chat's row whole (`views.ts` `#wholeOf`) of `raw`, its record `rec_id` of `cur_st` as asked by `cur_sess`
@@ -163,10 +164,13 @@ pub fn project_chat_row_of_record(
   places : Option[Array[(String, Option[String])]] = None,
   changing : Option[(Map[String, ChatChangeOverlay], Map[Int, ChatChangeOverlay])] = None,
   has_draft : Option[Bool] = None,
+  answered : Option[(String, Int, Int) -> Bool] = None,
 ) -> sql::SqlResult[(base_codec::Json, base_codec::Json)] {
   if j_bool(raw, "archived") {
     return sql::SqlResult::Ok((base_codec::Json::Null, raw))
   }
+  // (what it asks as the station settles it, answered from anywhere: `answered_here.pion`)
+  let raw = row_answered_by(raw, cur_st, answered)
   // Load and apply local `changing` overlays (rename / pin / archive) just like `project_chats` (`changing`: those of
   // `cur_st` as read already, `collect_changing_overlays`).
   let (cid_map, cth_map) = match changing {
