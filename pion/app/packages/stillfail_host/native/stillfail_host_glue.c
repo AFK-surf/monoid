@@ -141,6 +141,11 @@ extern void stillfail_host_apple_init_env(void);
 extern void stillfail_host_station_apple_init(void);
 /* `stillfail_move_applications_mac.m`: prompt to move into /Applications before starting core/window. */
 extern void stillfail_host_mac_maybe_move_to_applications(void);
+/* `stillfail_app_icon_apple.m`: the app's icon chosen put on the Dock before its first window. */
+extern void stillfail_host_app_icon_mac_init(void);
+#else
+/* `stillfail_app_icon_apple.m`: the defaults set right from the system's alternate icon. */
+extern void stillfail_host_app_icon_ios_init(void);
 #endif
 /* `stillfail_reports_apple.m` (pure-UTF-8 `host_tell`). */
 extern int64_t pion_sf_apple_tell(
@@ -371,6 +376,11 @@ static const char *stillfail_host_data_dir(void) {
 #endif
 }
 
+#if defined(_WIN32)
+/* `stillfail_app_icon_win.c`: the app's icon chosen given each window as it shows. */
+extern void stillfail_host_app_icon_win_init(void);
+#endif
+
 #if defined(__GNUC__) || defined(__clang__)
 /* Run before `main()` (single-threaded, before any `pion_pkg_*_init_consts()` or `host::install()`):
  * carry the environment's old names to their new ones (`env_renamed.h`), then populate default `STILLFAIL_LOCALE` /
@@ -408,6 +418,10 @@ void pion_stillfail_host_attach(void) {
 #if defined(__APPLE__) && !TARGET_OS_IPHONE
     /* Prompt to move into /Applications before starting the core, or opening the window. */
     stillfail_host_mac_maybe_move_to_applications();
+    stillfail_host_app_icon_mac_init();
+#endif
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+    stillfail_host_app_icon_ios_init();
 #endif
 #if !defined(__GNUC__) && !defined(__clang__)
     /* Plain MSVC lacks `__attribute__((constructor))`: fallback init before the core is started. */
@@ -465,6 +479,7 @@ void pion_stillfail_host_attach(void) {
     pion_stillfail_set_tell_fn(pion_sf_win_tell);
     pion_stillfail_set_detail_fn(pion_sf_win_detail);
     stillfail_host_station_win_init();
+    stillfail_host_app_icon_win_init();
 #elif defined(__ANDROID__)
     pion_stillfail_set_tell_fn(pion_sf_android_tell);
     pion_stillfail_set_detail_fn(pion_sf_android_detail);

@@ -1982,6 +1982,11 @@ jobs:
             if clang -fobjc-arc -Wall -Wextra -Werror -Wno-unused-parameter -Wno-unused-function -fsanitize=address,undefined -framework Foundation -framework AppKit pion/app/packages/stillfail_host/native/stillfail_move_applications_mac_test.m -o "$RUNNER_TEMP/stillfail_move_applications_mac_test" > "$RUNNER_TEMP/apple-move.log" 2>&1 && "$RUNNER_TEMP/stillfail_move_applications_mac_test" >> "$RUNNER_TEMP/apple-move.log" 2>&1; then echo "· macOS Move to Applications test … ok"
             else echo "· macOS Move to Applications test … FAILED"; sed 's/^/    /' "$RUNNER_TEMP/apple-move.log"; status=1; fi
           fi
+          # (monoid's app icons on the Dock: offered, chosen, kept, put on again, refused; Foundation+AppKit + ASan/UBSan)
+          if touches '^pion/app/packages/stillfail_host/native/(stillfail_app_icon_apple(_test)?\.m|app_icon_calls_utf8\.h)$'; then
+            if mkdir -p "$RUNNER_TEMP/app_icon" && clang -fobjc-arc -Wall -Wextra -Werror -fsanitize=address,undefined -framework Foundation -framework AppKit -Ipion/app/packages/stillfail_host/native pion/app/packages/stillfail_host/native/stillfail_app_icon_apple_test.m -o "$RUNNER_TEMP/app_icon/app_icon_test" > "$RUNNER_TEMP/apple-icon.log" 2>&1 && "$RUNNER_TEMP/app_icon/app_icon_test" >> "$RUNNER_TEMP/apple-icon.log" 2>&1; then echo "· macOS app icon test … ok"
+            else echo "· macOS app icon test … FAILED"; sed 's/^/    /' "$RUNNER_TEMP/apple-icon.log"; status=1; fi
+          fi
           exit $status
 
   # The part of the full check that needs no Mac (ts) on a Linux runner of its own,

@@ -320,7 +320,7 @@ pub fn settings_everywhere(core : settings::Core, here : settings::Here, project
 /// The row of the list a settings page is under (lit beside it): a page under one of them, that one's.
 pub fn settings_row_of(r : settings::Route) -> settings::Route {
   match r {
-    .Fonts => .Appearance
+    .Fonts | .AppIcons => .Appearance
     .SecurityOpen => .Security
     .VaultItems | .VaultItem(_, _) | .VaultGrants => settings::Route::Vault
     .AdbShare(_) => .AdbShare("")
@@ -615,6 +615,10 @@ fn settings_children_of(row : SettingsRow, core : settings::Core, here : setting
       let a : Array[(String, String, settings::Route, String)] = [("theme", sf::t("web-pages.appearance.theme.title"), .Appearance, "深色 浅色 跟随系统 暗黑 亮色 夜间 theme dark light system"), ("accent", sf::t("web-pages.appearance.accent.title"), .Appearance, "强调色 主题色 颜色 配色 橙 蓝 绿 紫 粉 五彩 随机 accent color hue rainbow multicolor"), ("tint", sf::t("web-pages.appearance.tint.title"), .Appearance, "背景色 底色 纯白 白色 灰色 中性 无色相 不着色 background tint neutral white grey gray plain"), ("fonts", sf::t("web-pages.appearance.fonts.title"), .Fonts, "正文字体 代码字体 等宽 字号 字体大小 font typeface monospace size"), ("glass", sf::t("web-pages.appearance.glass.title"), .Appearance, "界面材质 液态玻璃 磨砂玻璃 实色 玻璃 磨砂 毛玻璃 透明 清晰度 surfaces material liquid glass frosted solid"), ("motion", sf::t("web-pages.appearance.motion.title"), .Appearance, "动效 动画 减弱动态效果 过渡 animation motion reduce"), ("haptics", sf::t("web-pages.appearance.haptics.title"), .Appearance, "触感 震动 振动 反馈 haptic vibration")]
       if ui::window_zoom_supported() {
         a.push(("zoom", sf::t("desktop.menu.zoom"), .Appearance, "界面缩放 窗口缩放 放大 缩小 比例 zoom scale"))
+      }
+      // (monoid's icons, where the host offers them: sfbase's app_icon_choice.pion)
+      if sfbase::app_icon_offered() {
+        a.push(("appIcon", sf::t("web-pages.appearance.appIcon.title"), .AppIcons, "应用图标 换图标 图标 程序坞 启动器 app icon dock launcher"))
       }
       // (the rail's own, beside the settings' sidebar alone, not an iPhone Duo's)
       if wide && !sf::native_on() {

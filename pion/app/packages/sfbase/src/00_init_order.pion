@@ -5527,7 +5527,17 @@ let init_app_frame : Unit = {
   ui::on_message("local_station", fn(_, _) { settings::local_station_posted() })
   // what the microphone and the system's dictation hear, as the host posts it (speech_input.pion)
   ui::on_message("speech", speech_heard)
+  // the app's icon as the host made it, asked or refused (app_icon_choice.pion)
+  ui::on_message("app_icon", app_icon_heard)
 }
+
+// app_icon_choice.pion: what the host said it offers, as last read; the icon asked and not answered; the thumbnails
+// monoid-process-global: the app's icon is the process's (its host's), one for every window
+let app_icon_said_now : signals::Signal[String] = signals::signal("", same=fn(a, b) { a == b })
+// monoid-process-global: one change asked of the host at a time, whichever window asked it
+let app_icon_asking : signals::Signal[Option[String]] = signals::signal(Option::None)
+// monoid-process-global: where the build's thumbnails are, registered once as the app starts
+let app_icon_thumbs : signals::Ref[(String) -> String] = signals::ref_new(fn(_) { "" })
 
 // origin: source_owner.mbt:32:1:61:73
 let parked_owners : signals::Ref[Array[(Source, ViewSourceOwner)]] = signals::ref_new([])
@@ -8207,6 +8217,25 @@ let words_keys : String =
 "web-pages.addProfile.region\u{1e}" +
 "web-pages.addProfile.station\u{1e}" +
 "web-pages.admin.hub\u{1e}" +
+"web-pages.appearance.appIcon.default\u{1e}" +
+"web-pages.appearance.appIcon.failed\u{1e}" +
+"web-pages.appearance.appIcon.name.01\u{1e}" +
+"web-pages.appearance.appIcon.name.02\u{1e}" +
+"web-pages.appearance.appIcon.name.03\u{1e}" +
+"web-pages.appearance.appIcon.name.04\u{1e}" +
+"web-pages.appearance.appIcon.name.05\u{1e}" +
+"web-pages.appearance.appIcon.name.06\u{1e}" +
+"web-pages.appearance.appIcon.name.07\u{1e}" +
+"web-pages.appearance.appIcon.name.08\u{1e}" +
+"web-pages.appearance.appIcon.name.09\u{1e}" +
+"web-pages.appearance.appIcon.name.10\u{1e}" +
+"web-pages.appearance.appIcon.restore\u{1e}" +
+"web-pages.appearance.appIcon.title\u{1e}" +
+"web-pages.appearance.appIcon.way.dock\u{1e}" +
+"web-pages.appearance.appIcon.way.home\u{1e}" +
+"web-pages.appearance.appIcon.way.launcher\u{1e}" +
+"web-pages.appearance.appIcon.way.tab\u{1e}" +
+"web-pages.appearance.appIcon.way.window\u{1e}" +
 "web-pages.appearance.theme.title\u{1e}" +
 "web-pages.appearance.title\u{1e}" +
 "web-pages.archive.about\u{1e}" +
@@ -13690,6 +13719,25 @@ let en_packed : String =
 "Region\u{1e}" +
 "Add to station\u{1e}" +
 "Monoid Hub\u{1e}" +
+"Default\u{1e}" +
+"Couldn't change the icon. The previous icon is kept; try again.\u{1e}" +
+"Daybreak\u{1e}" +
+"Summit\u{1e}" +
+"Risograph\u{1e}" +
+"Moss\u{1e}" +
+"Lacquer\u{1e}" +
+"Glacier\u{1e}" +
+"Bathymetry\u{1e}" +
+"Relay\u{1e}" +
+"Tiles\u{1e}" +
+"Ink\u{1e}" +
+"Restore default\u{1e}" +
+"App icon\u{1e}" +
+"Shown in the Dock and the app switcher while the app is open. After you quit, the Dock shows the default icon until you open it again.\u{1e}" +
+"Changes the icon on your Home Screen. iOS tells you once when it changes.\u{1e}" +
+"Changes the icon in your launcher. Some launchers remove the icon already on your home screen; drag it out again from the app list.\u{1e}" +
+"Changes the icon of this browser tab only.\u{1e}" +
+"Changes the icon of open windows and their taskbar button. Pinned shortcuts keep the default icon.\u{1e}" +
 "Theme\u{1e}" +
 "Appearance\u{1e}" +
 "Chats archived manually, plus finished chats idle for over a day (not running, not blocked, no unread messages). A chat returns to the list when it gets a new message.\u{1e}" +
@@ -19161,6 +19209,25 @@ let ja_packed : String =
 "リージョン\u{1e}" +
 "station に追加\u{1e}" +
 "Monoid Hub\u{1e}" +
+"デフォルト\u{1e}" +
+"アイコンを変更できませんでした。元のアイコンのままです。もう一度お試しください。\u{1e}" +
+"昼夜\u{1e}" +
+"雪峰\u{1e}" +
+"孔版画\u{1e}" +
+"苔\u{1e}" +
+"朱漆\u{1e}" +
+"氷海\u{1e}" +
+"海底等深線\u{1e}" +
+"リレー\u{1e}" +
+"積み木\u{1e}" +
+"水墨\u{1e}" +
+"デフォルトに戻す\u{1e}" +
+"アプリアイコン\u{1e}" +
+"アプリを開いている間、Dock とアプリスイッチャーに表示されます。終了すると、次に開くまで Dock にはデフォルトのアイコンが表示されます。\u{1e}" +
+"ホーム画面のアイコンを変更します。変更時にシステムから一度通知があります。\u{1e}" +
+"ランチャーのアイコンを変更します。一部のランチャーではホーム画面に置いたアイコンが消えるため、アプリ一覧からもう一度ドラッグしてください。\u{1e}" +
+"このブラウザタブのアイコンだけを変更します。\u{1e}" +
+"開いているウインドウとタスクバーボタンのアイコンを変更します。ピン留めしたショートカットはデフォルトのアイコンのままです。\u{1e}" +
 "テーマ\u{1e}" +
 "外観\u{1e}" +
 "手動でアーカイブしたチャット、および完了後に 1 日以上アイドル状態のチャット（実行中でない・ブロックされていない・未読なし）が表示されます。新しいメッセージが届くと自動的に一覧へ戻ります。\u{1e}" +
@@ -24632,6 +24699,25 @@ let ko_packed : String =
 "리전\u{1e}" +
 "station에 추가\u{1e}" +
 "Monoid Hub\u{1e}" +
+"기본값\u{1e}" +
+"아이콘을 바꾸지 못했습니다. 원래 아이콘이 유지됩니다. 다시 시도해 주세요.\u{1e}" +
+"낮과 밤\u{1e}" +
+"설봉\u{1e}" +
+"리소그래프\u{1e}" +
+"이끼\u{1e}" +
+"주칠\u{1e}" +
+"빙해\u{1e}" +
+"해저 등고선\u{1e}" +
+"릴레이\u{1e}" +
+"블록\u{1e}" +
+"수묵\u{1e}" +
+"기본값으로 복원\u{1e}" +
+"앱 아이콘\u{1e}" +
+"앱이 열려 있는 동안 Dock과 앱 전환기에 표시됩니다. 앱을 종료하면 다시 열 때까지 Dock에 기본 아이콘이 표시됩니다.\u{1e}" +
+"홈 화면의 아이콘을 바꿉니다. 바꿀 때 시스템 알림이 한 번 표시됩니다.\u{1e}" +
+"런처의 아이콘을 바꿉니다. 일부 런처에서는 홈 화면에 둔 아이콘이 사라지므로 앱 목록에서 다시 끌어다 놓으세요.\u{1e}" +
+"이 브라우저 탭의 아이콘만 바꿉니다.\u{1e}" +
+"열려 있는 창과 작업 표시줄 버튼의 아이콘을 바꿉니다. 고정된 바로 가기는 기본 아이콘을 유지합니다.\u{1e}" +
 "테마\u{1e}" +
 "모양\u{1e}" +
 "직접 보관한 대화와, 완료된 후 하루 이상 유휴 상태인 대화(실행 중 아님, 대기 중 아님, 읽지 않은 메시지 없음)가 여기에 표시됩니다. 새 메시지가 오면 자동으로 목록으로 돌아옵니다.\u{1e}" +
@@ -30103,6 +30189,25 @@ let zh_packed : String =
 "区域\u{1e}" +
 "添加到 station\u{1e}" +
 "Monoid Hub\u{1e}" +
+"默认\u{1e}" +
+"未能更换图标，仍是原来的图标。请再试一次。\u{1e}" +
+"昼夜\u{1e}" +
+"雪峰\u{1e}" +
+"孔版画\u{1e}" +
+"青苔\u{1e}" +
+"朱漆\u{1e}" +
+"冰海\u{1e}" +
+"深海等高线\u{1e}" +
+"接力\u{1e}" +
+"积木\u{1e}" +
+"水墨\u{1e}" +
+"恢复默认\u{1e}" +
+"应用图标\u{1e}" +
+"应用打开时显示在程序坞和应用切换器中；退出后程序坞恢复默认图标，下次打开时再换上。\u{1e}" +
+"更换主屏幕上的应用图标，系统会提示一次。\u{1e}" +
+"更换启动器中的应用图标。部分桌面会移除已放在主屏幕上的图标，需从应用列表重新拖出。\u{1e}" +
+"只更换这个浏览器标签页的图标。\u{1e}" +
+"更换打开的窗口和任务栏按钮上的图标；固定的快捷方式仍是默认图标。\u{1e}" +
 "主题\u{1e}" +
 "外观\u{1e}" +
 "手动归档的对话，以及空闲超过一天且已完成的对话（未在运行、未停在 block、无未读）。对话收到新消息时会自动回到列表。\u{1e}" +
@@ -35574,6 +35679,25 @@ let zh_tw_packed : String =
 "區域\u{1e}" +
 "新增至 station\u{1e}" +
 "Monoid Hub\u{1e}" +
+"預設\u{1e}" +
+"無法更換圖示，仍保留原本的圖示。請再試一次。\u{1e}" +
+"晝夜\u{1e}" +
+"雪峰\u{1e}" +
+"孔版畫\u{1e}" +
+"青苔\u{1e}" +
+"朱漆\u{1e}" +
+"冰海\u{1e}" +
+"深海等高線\u{1e}" +
+"接力\u{1e}" +
+"積木\u{1e}" +
+"水墨\u{1e}" +
+"恢復預設\u{1e}" +
+"應用程式圖示\u{1e}" +
+"應用程式開啟時顯示在 Dock 與應用程式切換器中；結束後 Dock 會恢復預設圖示，下次開啟時再換上。\u{1e}" +
+"更換主畫面上的應用程式圖示，系統會提示一次。\u{1e}" +
+"更換啟動器中的應用程式圖示。部分桌面會移除已放在主畫面上的圖示，需從應用程式列表重新拖出。\u{1e}" +
+"只更換這個瀏覽器分頁的圖示。\u{1e}" +
+"更換開啟中視窗與工作列按鈕上的圖示；已釘選的捷徑仍是預設圖示。\u{1e}" +
 "主題\u{1e}" +
 "外觀\u{1e}" +
 "手動封存的對話，以及閒置超過一天且已完成的對話（未在執行、未停在 block、無未讀）。對話收到新訊息時會自動回到列表。\u{1e}" +

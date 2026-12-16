@@ -1259,6 +1259,7 @@ fn setting_kind(r : settings::Route) -> String {
     .Projects => "Projects"
     .Project(_) => "Project"
     .Fonts => "Fonts"
+    .AppIcons => "AppIcons"
     .Workspace => "Workspace"
     .Security => "Security"
     .SecurityOpen => "SecurityOpen"
@@ -1789,6 +1790,9 @@ pub fn reset() -> Unit {
   app.nav = new_nav()
   chat_remote_caps_reset()
   chat_move_watch_reset()
+  // (no icon asked, the host's word read again as a run's host says it)
+  app_icon_asking.set(None)
+  app_icon_said_now.set("")
   profile_moves_reset()
   interaction_reset()
   // (the core given no mermaid: a run's core is a new one)

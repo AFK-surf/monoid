@@ -92,7 +92,16 @@ CC="$(xcrun --sdk $IOS_SDK -f clang) -arch arm64 $MIN -isysroot $SDK"
 # the asset catalog: the icon (scripts/mac-icon.swift, still.fail's black face and, for a dark Home Screen, its white
 # one; made once for each version of its script) and the launch screen's ground (Paper: the page's paper, light and
 # dark, as Android's windowBackground is, so opening does not flash white or black)
-ASSETS=$A/out/ios-assets-$(cat "$D/mac-icon.swift" "$D/ios.sh" | shasum -a 256 | cut -c1-12)/Assets.xcassets
+# monoid's (STILLFAIL_IOS_PRODUCT=monoid) also carries its app icons a person may pick as the catalog's alternates
+# (AppIcon<id>, each master of assets/app-icons as icons.json lists them, made a 1024-pixel PNG: 外观 › 应用图标,
+# stillfail_app_icon_apple.m); the catalog is kept apart by product and by the masters' version.
+ICONS_DIR=$A/assets/app-icons
+ICON_IDS=
+if [ "${STILLFAIL_IOS_PRODUCT:-stillfail}" = monoid ]; then
+  ICON_IDS=$(python3 -c 'import json, sys; print(" ".join(json.load(open(sys.argv[1]))["icons"]))' "$ICONS_DIR/icons.json")
+fi
+ASSETS=$A/out/ios-assets-$({ cat "$D/mac-icon.swift" "$D/ios.sh"; echo "${STILLFAIL_IOS_PRODUCT:-stillfail}"
+  [ -z "$ICON_IDS" ] || cat "$ICONS_DIR/icons.json" "$ICONS_DIR"/*.webp; } | shasum -a 256 | cut -c1-12)/Assets.xcassets
 if [ ! -f "$ASSETS/AppIcon.appiconset/icon.png" ]; then
   mkdir -p "$ASSETS/AppIcon.appiconset" "$ASSETS/Paper.colorset"
   echo '{"info":{"author":"xcode","version":1}}' > "$ASSETS/Contents.json"
@@ -103,7 +112,21 @@ if [ ! -f "$ASSETS/AppIcon.appiconset/icon.png" ]; then
     > "$ASSETS/Paper.colorset/Contents.json"
   swift "$D/mac-icon.swift" --ios "$ASSETS/AppIcon.appiconset/icon.png" > /dev/null
   swift "$D/mac-icon.swift" --ios stable-dark "$ASSETS/AppIcon.appiconset/icon-dark.png" > /dev/null
+  # (each at the Home Screen's sizes alone, the iPhone's and the iPad's: an alternate has no App Store icon, and a
+  # 1024-pixel one is kept whole in Assets.car, 22 MB for ten)
+  for id in $ICON_IDS; do
+    set=$ASSETS/AppIcon$id.appiconset
+    mkdir -p "$set"
+    echo '{"images":[{"filename":"120.png","idiom":"iphone","scale":"2x","size":"60x60"},{"filename":"180.png","idiom":"iphone","scale":"3x","size":"60x60"},{"filename":"152.png","idiom":"ipad","scale":"2x","size":"76x76"},{"filename":"167.png","idiom":"ipad","scale":"2x","size":"83.5x83.5"}],"info":{"author":"xcode","version":1}}' \
+      > "$set/Contents.json"
+    for px in 120 152 167 180; do
+      sips -s format png -Z $px "$ICONS_DIR/$id.webp" --out "$set/$px.png" > /dev/null ||
+        { echo "ios.sh: the app icon $id could not be made of $ICONS_DIR/$id.webp" >&2; exit 1; }
+    done
+  done
 fi
+ALTERNATES=()
+for id in $ICON_IDS; do ALTERNATES+=(--alternate-app-icon "AppIcon$id"); done
 T0=$(python3 -c 'import time;print(time.time())')
 rm -rf $APPDIR && mkdir -p $APPDIR
 # the core's one part of its own for this target: the shell's .a
@@ -133,7 +156,7 @@ if [ -n "${STILLFAIL_IOS_BUILD:-}" ]; then
   plutil -replace CFBundleShortVersionString -string "${STILLFAIL_IOS_VERSION:-0.1.$STILLFAIL_IOS_BUILD}" $APPDIR/Info.plist
 fi
 xcrun actool --compile $APPDIR --platform $IOS_SDK --minimum-deployment-target 17.0 --target-device iphone --target-device ipad \
-  --app-icon AppIcon --output-partial-info-plist $OUT/assets-info.plist --errors --warnings \
+  --app-icon AppIcon ${ALTERNATES[@]+"${ALTERNATES[@]}"} --output-partial-info-plist $OUT/assets-info.plist --errors --warnings \
   "$ASSETS" > $OUT/actool.log 2>&1 || { cat $OUT/actool.log; exit 1; }
 /usr/libexec/PlistBuddy -c "Merge $OUT/assets-info.plist" $APPDIR/Info.plist > /dev/null
 # the share extension: its own small program (NSExtensionMain its entry), its Info.plist the app's id and version, the

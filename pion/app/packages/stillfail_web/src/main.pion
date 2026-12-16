@@ -53,6 +53,8 @@ fn install_web_assets() -> Unit {
       None => ()
     }
   })
+  // (monoid's app icons' thumbnails: the files beside the page, web/public/app-icons, scripts/app-icons.py's)
+  sfbase::register_app_icon_thumbs(fn(id) { "/app-icons/" + id + "-thumb.jpg" })
   let carried = CarriedFaces::{ inter: "".to_bytes(), regular: "".to_bytes(), semibold: "".to_bytes() }
   sfbase::register_share_files(fn() { share_files_of(carried) })
   // (the web's own Inter, WOFF2 as the page fetched it: sfbase gives it to the host's UI face the frame it comes)

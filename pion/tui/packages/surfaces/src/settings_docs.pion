@@ -65,6 +65,10 @@ fn Settings::rebuild_doc(self : Settings) -> Unit {
       lines.push("The terminal emulator controls the font and fallback faces.")
       lines.push("Open your terminal preferences to change them, or open Fonts in Monoid desktop or mobile.")
     }
+    Route::AppIcons => {
+      lines.push("A terminal has no app icon of its own.")
+      lines.push("Open Appearance → App icon in Monoid desktop or mobile to choose one there.")
+    }
     Route::BarSettings => {
       lines.push("Monoid desktop and mobile settings control the graphical navigation bars.")
       lines.push("Use Settings → Terminal shortcuts to customize navigation here.")
