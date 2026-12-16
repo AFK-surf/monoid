@@ -608,7 +608,7 @@ fn chats_pane_node(v : view::View, src : sfbase::Source, id : String, filter : S
     disarm_curtain_later()
   }
   let on_set_all_collapsed = fn(collapsed : Bool) {
-    arm_curtain(fn(_) { collapsed })
+    arm_curtain(fn(k) { collapsed && k != "unclassified" && !k.starts_with("pin:") })
     view::transition(within=v, fn() {
       sfbase::set_all_groups_collapsed(src, id, collapsed)
     })
@@ -1985,7 +1985,7 @@ fn sidebar_est(grouped : Bool, scale : Double, at : sf::ListAt) -> SidebarEst {
   let head = if grouped {
     let finger = ui::pointing() is .Finger
     let pad = sidebar_pad_y(if at == .Whole && finger { folder_head_whole } else { folder_head_side })
-    let natural = pad + sf::dmax(sf::dmax(if finger && at == .Whole { 18.0 } else { folder_mark }, folder_acts_h), sidebar_words_line(folder_heading_words, scale))
+    let natural = pad + sf::dmax(sf::dmax(compact_mark_w_of(finger), folder_acts_h), sidebar_words_line(folder_heading_words, scale))
     let floor = if finger { folder_head_touch_least } else { folder_head_least }
     sf::dmax(floor, natural) + (if at == .Whole { 0.0 } else { compact_row_gap })
   } else {
@@ -2106,7 +2106,7 @@ fn sidebar_pad_y(st : ui::Style) -> Double {
 /// A project's 还有 N 个对话 under its rows in an open group (`gmore/`): `more` its words, `press` showing more of it.
 fn list_group_more_node(line : view::View, more : () -> String, press : () -> Unit, folder_at? : sf::ListAt) -> Unit {
   sf::action_box_node(line, fn() { sf::t("web-pages.projects.load_more") }, fn(_) { press() }, fn(r) {
-    let start = match folder_at { Some(at) => sf::list_row_start(at) + folder_title_in(at); None => proj_pad_x }
+    let start = match folder_at { Some(at) => sf::list_row_start(at) + folder_title_in(); None => proj_pad_x }
     r.row(.Is(true), loc="src/sfpages/sidebar_node.mbt:1244:13-1244:28@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/sidebar_node.mbt:1244:13-1244:55@stillfail").padding(.Is((start, proj_s1_5, proj_pad_x, proj_s1_5)), loc="src/sfpages/sidebar_node.mbt:1244:13-1244:115@stillfail") |> ignore
     sf::words_node(r, more, fn() { proj_summary_words }, loc="src/sfpages/sidebar_node.mbt:1245:13-1257:14@stillfail") |> ignore
   }, loc="src/sfpages/sidebar_node.mbt:1229:11-1259:13@stillfail")

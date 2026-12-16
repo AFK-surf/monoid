@@ -833,20 +833,19 @@ pub fn project_rows_remaining(src : Source, ws : String, ordered : Array[ChatDay
 }
 
 ///|
-/// True iff every group in `group_keys` is currently collapsed (or `def` when empty).
+/// Whether every collapsible group is closed, or `def` when none can collapse.
 pub fn all_groups_collapsed(src : Source, ws : String, group_keys : Array[String]) -> Bool {
   let st = collapse_state_of(src, ws)
-  if group_keys.is_empty() {
-    return st.def
-  }
+  let mut any = false
   for gk in group_keys {
     if gk == "unclassified" || gk.starts_with("pin:") { continue }
+    any = true
     let exc = collapse_state_has_exc(st, gk)
     if st.def == exc {
       return false
     }
   }
-  true
+  if any { true } else { st.def }
 }
 
 ///|

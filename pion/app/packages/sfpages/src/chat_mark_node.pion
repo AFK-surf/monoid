@@ -20,10 +20,9 @@ import "view"
 /// second line led by the breathing waiting arc), so a waiting ring stands still and is not read out (one waiting image,
 /// one thing breathing, per row). One that comes while it shows fades in over @sf.dur_ms (140 ms Out, no scale); one
 /// there as it is made does not.
-pub fn chat_mark_node(parent : view::View, tone : () -> String, filled_done? : Bool, echoed? : () -> Bool) -> Unit {
-  let touch = signals::untracked(fn() { ui::pointing() is .Finger })
-  let dot = if touch { 9.5 } else { chat_mark_dot }
-  let ring = if touch { 1.75 } else { chat_mark_ring }
+pub fn chat_mark_node(parent : view::View, tone : () -> String, filled_done? : Bool, echoed? : () -> Bool, touch_row~ : Bool = false) -> Unit {
+  let dot = if touch_row { 9.5 } else { chat_mark_dot }
+  let ring = if touch_row { 1.75 } else { chat_mark_ring }
   let filled_done = match filled_done { Some(v) => v, None => false }
   let echoed = match echoed { Some(f) => f, None => fn() { false } }
   let pop = motion::NodeWay::new(1.0)
@@ -77,7 +76,7 @@ pub fn chat_mark_node(parent : view::View, tone : () -> String, filled_done? : B
         .radius(.Is(1.0e6), loc="src/sfpages/chat_mark_node.pion@stillfail")
         .edge(.By(fn() { (ring, ui::tree_theme().color(sf::mark_blue)) }), loc="src/sfpages/chat_mark_node.pion@stillfail")
         |> ignore
-        3 => sf::spokes_node(k, if touch { 14.0 } else { mark_busy_side }, sf::mark_yellow, loc="src/sfpages/chat_mark_node.pion@stillfail") |> ignore
+        3 => sf::spokes_node(k, if touch_row { 14.0 } else { mark_busy_side }, sf::mark_yellow, loc="src/sfpages/chat_mark_node.pion@stillfail") |> ignore
         // (waiting on work it started or a colleague: a yellow ring, distinct from active spokes; breathing unless its
         // line beside it breathes already)
         5 | 6 => waiting_ring_node(k, dot, ring, breathes=which == 5)

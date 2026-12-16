@@ -66,7 +66,7 @@ test "expand-all from all collapsed keeps every header and shows each open group
   let _ = gp_window(core, 2, "", 14)
   let (s1, m1) = gp_groups(core, 3, "")
   gp_must(
-    s1 == "project:alpha= project:beta= project:delta= project:gamma= project:zeta= unclassified=" && m1 == 0,
+    s1 == "project:alpha= project:beta= project:delta= project:gamma= project:zeta= unclassified=u0,u1,u2" && m1 == 0,
     "all collapsed: got " + s1 + " more " + m1.to_string(),
   )
   go_collapse(core, 4, false, [])
@@ -125,27 +125,32 @@ test "a collapsed group carries collapsed:true, an open group none" {
   gp_must(seen.length() == 6, "all six groups")
 }
 
-// A chat asked for here and not sent (`chat.create` + `chat.send`, in the unclassified group) is in the group's totals
+fn go_pending_alpha(core : ClientCore, station : String) -> String {
+  let made = gp_call(core, 1, "newChat.create", "{\"station\":\"" + station + "\",\"project\":\"alpha\"}")
+  let key = match base_codec::json_get(made, "ok") {
+    Some(ok) => match base_codec::json_get(ok, "key") { Some(base_codec::Json::Str(k)) => k; _ => "" }
+    None => ""
+  }
+  gp_must(key.starts_with("new:"), "pending key: " + base_codec::json_stringify(made))
+  key
+}
+
+// A chat asked for here and not sent in alpha is in the group's totals
 // only after the rows are made, so opening that group still counted its share: the group after it lost its rows.
 test "opening a group holding a pending unsent chat costs the next group none of its rows" {
   let rt = effect::Runtime::new()
   let b : Array[base_codec::Json] = [gp_chat("b0", 1, "beta", 1790000000000L - 1000L, running=true)]
   let core = gp_core_with(rt, FileStation::new(), b)
   let station = OPS_WS + "/st1"
-  let made = gp_call(core, 1, "chat.create", "{\"station\":\"" + station + "\",\"runtime\":\"codex\"}")
-  let key = match base_codec::json_get(made, "ok") {
-    Some(ok) => match base_codec::json_get(ok, "key") { Some(base_codec::Json::Str(k)) => k; _ => "" }
-    None => ""
-  }
-  gp_must(key.starts_with("new:"), "pending key: " + base_codec::json_stringify(made))
+  let key = go_pending_alpha(core, station)
   let _ = gp_call(core, 2, "chat.send", "{\"station\":\"" + station + "\",\"session\":\"" + key + "\",\"text\":\"hi\"}")
-  go_collapse(core, 3, false, ["unclassified"])
-  let _ = gp_window(core, 4, "", 1, group=("unclassified", 1))
+  go_collapse(core, 3, false, ["project:alpha"])
+  let _ = gp_window(core, 4, "", 1, group=("project:alpha", 1))
   let (s1, _) = gp_groups(core, 5, "")
-  gp_must(s1.contains("project:beta=b0"), "collapsed: beta shows b0: " + s1)
+  gp_must(s1.contains("project:beta=b0") && !s1.contains("new:"), "collapsed: beta shows b0: " + s1)
   go_collapse(core, 6, false, [])
   let (s2, _) = gp_groups(core, 7, "")
-  gp_must(s2.contains("project:beta=b0") && s2.contains("unclassified=new:"), "opened: beta keeps b0 and the pending shows: " + s1 + " | " + s2)
+  gp_must(s2.contains("project:beta=b0") && s2.contains("project:alpha=new:"), "opened: beta keeps b0 and the pending shows: " + s1 + " | " + s2)
 }
 
 // The same chat with its first message failed: its row says `unsent` only after the group's totals were counted, so at
@@ -155,24 +160,19 @@ test "opening a group holding a failed pending first send at the default groupRo
   let b : Array[base_codec::Json] = [gp_chat("b0", 1, "beta", 1790000000000L - 1000L, running=true)]
   let core = gp_core_with(rt, FileStation::new(), b)
   let station = OPS_WS + "/st1"
-  let made = gp_call(core, 1, "chat.create", "{\"station\":\"" + station + "\",\"runtime\":\"codex\"}")
-  let key = match base_codec::json_get(made, "ok") {
-    Some(ok) => match base_codec::json_get(ok, "key") { Some(base_codec::Json::Str(k)) => k; _ => "" }
-    None => ""
-  }
-  gp_must(key.starts_with("new:"), "pending key: " + base_codec::json_stringify(made))
+  let key = go_pending_alpha(core, station)
   let _ = gp_call(core, 2, "chat.send", "{\"station\":\"" + station + "\",\"session\":\"" + key + "\",\"text\":\"hi\"}")
   match core.local_outbox.pending_of(key) {
     Some(op) => core.local_outbox.pending_failed(op, "boom", false)
     None => panic("no pending op for " + key)
   }
-  go_collapse(core, 3, false, ["unclassified"])
+  go_collapse(core, 3, false, ["project:alpha"])
   let _ = gp_window(core, 4, "", 1)
   let (s1, _) = gp_groups(core, 5, "")
   gp_must(s1.contains("project:beta=b0") && !s1.contains("new:"), "collapsed: beta shows b0, the pending none: " + s1)
   go_collapse(core, 6, false, [])
   let (s2, _) = gp_groups(core, 7, "")
-  gp_must(s2.contains("project:beta=b0") && s2.contains("unclassified=new:"), "opened: the failed pending and beta's b0 both show: " + s2)
+  gp_must(s2.contains("project:beta=b0") && s2.contains("project:alpha=new:"), "opened: the failed pending and beta's b0 both show: " + s2)
 }
 
 // A chat made by its station but not listed yet (session and thread known, `is_pending` false) whose first send failed in
@@ -183,12 +183,7 @@ test "opening a group holding a made, unlisted chat whose first send failed keep
   let b : Array[base_codec::Json] = [gp_chat("b0", 1, "beta", 1790000000000L - 1000L, running=true)]
   let core = gp_core_with(rt, FileStation::new(), b)
   let station = OPS_WS + "/st1"
-  let made = gp_call(core, 1, "chat.create", "{\"station\":\"" + station + "\",\"runtime\":\"codex\"}")
-  let key = match base_codec::json_get(made, "ok") {
-    Some(ok) => match base_codec::json_get(ok, "key") { Some(base_codec::Json::Str(k)) => k; _ => "" }
-    None => ""
-  }
-  gp_must(key.starts_with("new:"), "pending key: " + base_codec::json_stringify(made))
+  let key = go_pending_alpha(core, station)
   let _ = gp_call(core, 2, "chat.send", "{\"station\":\"" + station + "\",\"session\":\"" + key + "\",\"text\":\"hi\"}")
   match core.local_outbox.pending_of(key) {
     Some(op) => {
@@ -204,13 +199,13 @@ test "opening a group holding a made, unlisted chat whose first send failed keep
   let msgs = core.local_outbox.thread_messages(station, 99)
   gp_must(msgs.length() == 1, "one message in the thread outbox: " + msgs.length().to_string())
   core.local_outbox.set_message_state(msgs[0], "failed")
-  go_collapse(core, 3, false, ["unclassified"])
+  go_collapse(core, 3, false, ["project:alpha"])
   let _ = gp_window(core, 4, "", 1)
   let (s1, _) = gp_groups(core, 5, "")
   gp_must(s1.contains("project:beta=b0") && !s1.contains("sess-99"), "collapsed: beta shows b0, the made chat none: " + s1)
   go_collapse(core, 6, false, [])
   let (s2, _) = gp_groups(core, 7, "")
-  gp_must(s2.contains("project:beta=b0") && s2.contains("unclassified=sess-99"), "opened: the failed made chat and beta's b0 both show: " + s2)
+  gp_must(s2.contains("project:beta=b0") && s2.contains("project:alpha=sess-99"), "opened: the failed made chat and beta's b0 both show: " + s2)
 }
 
 // A list subscribed live with no `chats.window` told before is held only after its first value is made, so its basis was

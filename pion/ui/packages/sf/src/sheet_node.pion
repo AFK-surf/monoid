@@ -1118,7 +1118,7 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
                 }
                 return view::GroundShape::{ dx: -bleed, dy: 0.0, dw: 2.0 * bleed, dh: dh + h - placed_h, corners: corners }
               } else {
-                return view::ground_as_laid
+                return if h != placed_h { view::GroundShape::{ ..view::ground_as_laid, dh: h - placed_h } } else { view::ground_as_laid }
               }
             }
             let inset = float_inset() * float_t

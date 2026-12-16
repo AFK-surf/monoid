@@ -789,7 +789,7 @@ fn group_first_of(pg : GroupPaging, totals : Map[String, GroupCounts], window_li
     let (count, active) = match totals.get(k) { Some(c) => (c.chat_count, c.active_count); None => (0, 0) }
     let cap = group_cap(pg, k, count, active)
     if !pg.collapsed(k) { open_cap += cap }
-    let was_collapsed = match pg.basis { Some((all, except)) => all != except.contains(k); None => false }
+    let was_collapsed = match pg.basis { Some((all, except)) => k != "unclassified" && (all != except.contains(k)); None => false }
     if pg.opened(k) {
       if !stopped { bonus += cap }
     } else if !was_collapsed && !stopped && cap > 0 {

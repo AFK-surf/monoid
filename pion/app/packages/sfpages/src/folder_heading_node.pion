@@ -67,7 +67,7 @@ fn list_day_or_group_heading_node(line : view::View, src : sfbase::Source, ws : 
       }, loc="src/sfpages/folder_heading_node.pion@stillfail")
       // (its end column's width: a key's where its end holds keys (a mouse's, where folders may be changed), its chevron's
       // otherwise; what stands last at its end (a key, its chevron) as wide, its middle in the rows' end column)
-      let touch = at == .Whole && signals::untracked(finger)
+      let touch = signals::untracked(finger)
       let mark = if touch { 18.0 } else { folder_mark }
       let dot_side = if touch { 8.0 } else { 6.0 }
       let ring = if touch { 1.5 } else { proj_mark_ring }
@@ -268,13 +268,14 @@ fn list_day_or_group_heading_node(line : view::View, src : sfbase::Source, ws : 
 fn folder_none_node(line : view::View, at : sf::ListAt) -> Unit {
   line.box(fn(h) {
     // (where the folder's name is: past its chevron and its mark)
-    sf::style_node(h, fn() { (if at == .Whole { folder_none_whole } else { folder_none_side }).then(sf::list_row_in(at)).then(ui::style(pl=sf::room_of(sf::list_row_start(at) + folder_title_in(at)))) }, loc="src/sfpages/folder_heading_node.pion@stillfail")
+    sf::style_node(h, fn() { (if at == .Whole { folder_none_whole } else { folder_none_side }).then(sf::list_row_in(at)).then(ui::style(pl=sf::room_of(sf::list_row_start(at) + folder_title_in()))) }, loc="src/sfpages/folder_heading_node.pion@stillfail")
     sf::words_node(h, fn() { sf::t(if ui::pointing() is .Finger { "web-main.folders.empty_hint_touch" } else { "web-main.folders.empty_hint" }) }, fn() { folder_empty_words }, loc="src/sfpages/folder_heading_node.pion@stillfail") |> ignore
   }, loc="src/sfpages/folder_heading_node.pion@stillfail")
   |> ignore
 }
 
 ///|
-fn folder_title_in(at : sf::ListAt) -> Double {
-  if at == .Whole && ui::pointing() is .Finger { compact_mark_w_of(true) + compact_mark_gap(true) } else { folder_row_in }
+fn folder_title_in() -> Double {
+  let touch = ui::pointing() is .Finger
+  compact_mark_w_of(touch) + compact_mark_gap(touch)
 }
