@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - "pion/runner/**"
+      - "pion/launcher/**"
       - "pion/station-main/**"
       - "pion/station-host/**"
       - "pion/cli/**"
@@ -254,6 +255,7 @@ jobs:
             pion/station-test-harness
             pion/cli
             pion/runner
+            pion/launcher
             pion/sched
             pion/rules
             pion/base
@@ -284,7 +286,7 @@ jobs:
         run: |
           set -euo pipefail
           # The step's tokens are kept unexported and handed only to what needs them: GH_TOKEN to the natives' downloads,
-          # PION_TOKEN to the toolchain's bootstrap and to a cli built here from Pion, its git credentials (git_auth) to
+          # PION_TOKEN to the toolchain's bootstrap and to local CLI and launcher builds, its git credentials (git_auth) to
           # the Pion commands alone. Nothing else here (pnpm, the suites, the binaries they start) sees any of them.
           gh_token=${GH_TOKEN:-} pion_token=${PION_TOKEN:-}
           unset GH_TOKEN PION_TOKEN
@@ -302,8 +304,7 @@ jobs:
           # Phase 1 (fmt, codecgen, slab RSS, the workspace unit tests it runs, host_main's build) reads none of
           # runner, mesh, cli or launcher: only Phase 3's suites do (given as they start), so they are acquired and
           # ensured from an inbox of their own beside Phase 1, not before it. native.ts locks each part's directory and
-          # its pruning. (PION_TOKEN goes with it: a cli not prebuilt for this tree is built here from Pion, whose pins
-          # it fetches.)
+          # its pruning. (PION_TOKEN goes with it: the CLI and launcher need private pins when built here.)
           (
             set -euo pipefail
             export GH_TOKEN="$gh_token" PION_TOKEN="$pion_token"
@@ -565,7 +566,7 @@ jobs:
           rm -f "$lane_ev"
           mkfifo "$lane_ev"
           exec 9<>"$lane_ev"
-          # (PION_TOKEN goes with it: a cli not prebuilt for this tree is built here from Pion, whose pins it fetches.
+          # (The local CLI build needs PION_TOKEN for its private pins.
           # That build is a pionc one: run_lanes counts p_other among the two it lets run at once.)
           (
             set +e
@@ -830,6 +831,7 @@ jobs:
             pion/station-test-harness
             pion/cli
             pion/runner
+            pion/launcher
             pion/sched
             pion/rules
             pion/base
@@ -894,7 +896,7 @@ jobs:
               pnpm --dir station install --frozen-lockfile --prefer-offline
               pnpm --dir cloud install --frozen-lockfile --prefer-offline
             ' > "$RUNNER_TEMP/pnpm.log" 2>&1 & p_pnpm=$!
-            env -u PION_TOKEN -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 \
+            env -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 \
               bash scripts/acquire-pipeline-natives.sh linux-x64 85 "$RUNNER_TEMP/natives-e2e" mesh runner launcher shell > "$RUNNER_TEMP/acq-e2e.log" 2>&1 & p_e2e_nat=$!
           fi
           bin="$RUNNER_TEMP/stillfail-station-host-${{ matrix.target }}"
@@ -931,13 +933,9 @@ jobs:
             ) || { cat "$RUNNER_TEMP/core-e2e-build.log"; exit 1; }
             echo "E2E_PION_CORE_BIN=$core_bin" >> "$GITHUB_ENV"
             echo "E2E_PION_SHELL_LIB_DIR=$(printf '%s\n' "$core_out" | sed -n 's/^SHELL_LIB_DIR=//p' | tail -1)" >> "$GITHUB_ENV"
-            if env -u PION_TOKEN -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 \
+            env -u PION_TOKEN -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 \
               STILLFAIL_NATIVE_INBOX="$RUNNER_TEMP/natives-e2e" \
-              node scripts/native.ts fetch launcher > "$RUNNER_TEMP/launcher-fetch.log" 2>&1; then
-              echo "launcher_fetched=true" >> "$GITHUB_OUTPUT"
-            else
-              echo "launcher_fetched=false" >> "$GITHUB_OUTPUT"
-            fi
+              node scripts/native.ts fetch launcher > "$RUNNER_TEMP/launcher-fetch.log" 2>&1 || { cat "$RUNNER_TEMP/launcher-fetch.log"; exit 1; }
           fi
       - name: Run real-binary Pion station E2E gate (linux-x64)
         if: matrix.target == 'linux-x64'
@@ -945,12 +943,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          # The launcher prebuilt for this commit's sources, else (a change to station/native/launcher, published only
-          # once it merges) built here as launcher-guards-and-harness builds it: the gate's own resolve would need cargo-zigbuild.
-          if [ "${{ steps.build-portable.outputs.launcher_fetched }}" != "true" ]; then
-            cargo build --manifest-path station/native/launcher/Cargo.toml
-            export STILLFAIL_LAUNCHER="$GITHUB_WORKSPACE/station/native/launcher/target/debug/stillfail-station"
-          fi
           STILLFAIL_NATIVE_INBOX="$RUNNER_TEMP/natives-e2e" \
             bash scripts/with-timeout.sh @$((JOB_END - 12)) node scripts/pion-station-e2e-gate.mjs --bin "$RUNNER_TEMP/stillfail-station-host-linux-x64"
       - name: Pack merge_group station-pion artifact
@@ -1302,7 +1294,7 @@ jobs:
         run: |
           set -euo pipefail
           # The step's tokens are kept unexported and handed only to what needs them: GH_TOKEN to the natives' downloads,
-          # PION_TOKEN to the toolchain's bootstrap alone, its git credentials (git_auth) to
+          # PION_TOKEN to the toolchain bootstrap and local launcher build, its git credentials (git_auth) to
           # the Pion commands alone. Nothing else here (pnpm, the suites, the binaries they start) sees any of them.
           gh_token=${GH_TOKEN:-} pion_token=${PION_TOKEN:-}
           unset GH_TOKEN PION_TOKEN
@@ -1318,7 +1310,7 @@ jobs:
           # toolchain setup; host_bin is downloaded from station-host-linux-bin.
           (
             set -euo pipefail
-            export GH_TOKEN="$gh_token"
+            export GH_TOKEN="$gh_token" PION_TOKEN="$pion_token"
             bash scripts/acquire-pipeline-natives.sh linux-x64 70 "$RUNNER_TEMP/natives-other" runner mesh launcher shell > "$RUNNER_TEMP/acq-other.log" 2>&1
             mkdir -p "$RUNNER_TEMP/natives-other"
             STILLFAIL_NATIVE_INBOX="$RUNNER_TEMP/natives-other" \
@@ -1671,20 +1663,26 @@ jobs:
         with:
           name: station-host-linux-x64-${{ github.sha }}
           path: ${{ runner.temp }}
+      - uses: actions/cache/restore@v6
+        with:
+          path: ~/.cache/pion-station-toolchain
+          key: pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN') }}
+          restore-keys: pion-station-toolchain-linux-x64-v1-
       - name: Hand stations between the engines
         env:
           GH_TOKEN: ${{ github.token }}
+          PION_TOKEN: ${{ secrets.PION_TOKEN }}
         run: |
           set -euo pipefail
-          gh_token=${GH_TOKEN:-}
-          unset GH_TOKEN
+          gh_token=${GH_TOKEN:-} pion_token=${PION_TOKEN:-}
+          unset GH_TOKEN PION_TOKEN
           p_pnpm="" p_other=""
           trap 'kill ${p_pnpm:-} ${p_other:-} 2>/dev/null || true' EXIT
           pnpm --dir station install --frozen-lockfile --prefer-offline > "$RUNNER_TEMP/pnpm.log" 2>&1 & p_pnpm=$!
           # launcher, mesh and runner are acquired and ensured beside pnpm install; host_bin comes from station-host-linux-bin.
           (
             set -euo pipefail
-            export GH_TOKEN="$gh_token"
+            export GH_TOKEN="$gh_token" PION_TOKEN="$pion_token"
             bash scripts/acquire-pipeline-natives.sh linux-x64 70 "$RUNNER_TEMP/natives-other" launcher mesh runner > "$RUNNER_TEMP/acq-other.log" 2>&1
             mkdir -p "$RUNNER_TEMP/natives-other"
             STILLFAIL_NATIVE_INBOX="$RUNNER_TEMP/natives-other" \
@@ -1774,20 +1772,26 @@ jobs:
         with:
           name: station-host-linux-x64-${{ github.sha }}
           path: ${{ runner.temp }}
+      - uses: actions/cache/restore@v6
+        with:
+          path: ~/.cache/pion-station-toolchain
+          key: pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN') }}
+          restore-keys: pion-station-toolchain-linux-x64-v1-
       - name: Compare Node and Pion rows
         env:
           GH_TOKEN: ${{ github.token }}
+          PION_TOKEN: ${{ secrets.PION_TOKEN }}
         run: |
           set -euo pipefail
-          gh_token=${GH_TOKEN:-}
-          unset GH_TOKEN
+          gh_token=${GH_TOKEN:-} pion_token=${PION_TOKEN:-}
+          unset GH_TOKEN PION_TOKEN
           p_pnpm="" p_other=""
           trap 'kill ${p_pnpm:-} ${p_other:-} 2>/dev/null || true' EXIT
           pnpm --dir station install --frozen-lockfile --prefer-offline > "$RUNNER_TEMP/pnpm.log" 2>&1 & p_pnpm=$!
           # launcher, mesh and runner are acquired and ensured beside pnpm install; host_bin comes from station-host-linux-bin.
           (
             set -euo pipefail
-            export GH_TOKEN="$gh_token"
+            export GH_TOKEN="$gh_token" PION_TOKEN="$pion_token"
             bash scripts/acquire-pipeline-natives.sh linux-x64 70 "$RUNNER_TEMP/natives-other" launcher mesh runner > "$RUNNER_TEMP/acq-other.log" 2>&1
             mkdir -p "$RUNNER_TEMP/natives-other"
             STILLFAIL_NATIVE_INBOX="$RUNNER_TEMP/natives-other" \
@@ -1922,7 +1926,7 @@ jobs:
             elif [ -n "$changed_z" ] && python3 - "$changed_z" <<'PY'
           import re, sys
           data = open(sys.argv[1], "rb").read()
-          pat = re.compile(r"^(station/test/w10-0-station-pion-guards\.test\.ts|scripts/(check\.sh|mesh-base\.ts|ci-timeouts\.py|native\.ts|i18n-words\.ts)|pion/app/scripts/check-hygiene\.sh|station/native/launcher/|station/src/(cli|ops/launcher)\.ts|station/src/mesh/|pion/station-main/packages/mesh_(wire|door|accept)/|\.github/workflows/[^/]+\.yml|\.node-version)$")
+          pat = re.compile(r"^(station/test/w10-0-station-pion-guards\.test\.ts|scripts/(check\.sh|mesh-base\.ts|ci-timeouts\.py|native\.ts|i18n-words\.ts)|pion/app/scripts/check-hygiene\.sh|(?:station/native/launcher|pion/launcher)/[\s\S]+|station/src/(cli|ops/launcher)\.ts|station/src/mesh/|pion/station-main/packages/mesh_(wire|door|accept)/|\.github/workflows/[^/]+\.yml|\.node-version)$")
           paths = [p.decode("utf-8", errors="surrogateescape") for p in data.split(b"\0") if p]
           sys.exit(0 if any(pat.match(p) for p in paths) else 1)
           PY
@@ -2336,6 +2340,8 @@ jobs:
             station
             client/i18n
             pion/app/scripts
+            pion/launcher
+            pion/cli/scripts
             pion/station
             pion/station-main
             pion/station-test-harness
@@ -2348,7 +2354,6 @@ jobs:
         with: { pnpm-cache-scope: station, pnpm-save: 'false' }
 
       - name: Cache pinned Pion toolchain
-        if: env.RUN_HARNESS == 'true'
         uses: actions/cache@v6
         with:
           path: ~/.cache/pion-station-toolchain
@@ -2389,13 +2394,12 @@ jobs:
 
       - name: Run the launcher's tests and static guards beside station-test-harness --all (linux-x64)
         env:
-          HARNESS_PION_TOKEN: ${{ env.RUN_HARNESS == 'true' && secrets.PION_TOKEN || '' }}
+          HARNESS_PION_TOKEN: ${{ secrets.PION_TOKEN }}
           GH_TOKEN: ${{ github.token }}
           MERGE_GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
         run: |
           set -euo pipefail
-          # (the token kept in this shell's variable alone, out of the environment: the harness's half exports it, with
-          # the private packages' git header in its own git config, and the launcher's processes never see it)
+          # Pass the token to the harness and launcher build only. Keep it out of the launcher tests.
           harness_token="${HARNESS_PION_TOKEN:-}"
           unset HARNESS_PION_TOKEN
           harness() {
@@ -2438,13 +2442,13 @@ jobs:
                 fi
               fi
             fi
-            if [ "$need_rust_test" = false ] && dir="$(node scripts/native.ts fetch launcher)"; then
-              launcher_bin="$dir/stillfail-station"
-            else
-              bash scripts/with-timeout.sh @$((JOB_END - 25)) cargo test --manifest-path station/native/launcher/Cargo.toml
-              bash scripts/with-timeout.sh @$((JOB_END - 25)) cargo build --manifest-path station/native/launcher/Cargo.toml
-              launcher_bin="$GITHUB_WORKSPACE/station/native/launcher/target/debug/stillfail-station"
+            if [ "$need_rust_test" = true ]; then
+              bash scripts/with-timeout.sh @$((JOB_END - 25)) cargo test --manifest-path station/native/launcher/Cargo.toml --locked
             fi
+            inbox="$RUNNER_TEMP/launcher-inbox"
+            PION_TOKEN="$harness_token" bash scripts/acquire-pipeline-natives.sh linux-x64 70 "$inbox" launcher
+            dir="$(STILLFAIL_NATIVE_INBOX="$inbox" node scripts/native.ts fetch launcher)"
+            launcher_bin="$dir/stillfail-station"
             test -x "$launcher_bin"
             export STILLFAIL_LAUNCHER="$launcher_bin"
             # W10-0 isolation, workflow paths, cross-engine parity, and static guard tests

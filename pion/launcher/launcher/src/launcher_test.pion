@@ -249,3 +249,32 @@ test "Windows renew waits for confirmed lock or recovers after release" {
   debug_assert(match after_recovery(false, 5) { LockStep::Lost => true
     _ => false }, "fail closed")
 }
+
+test "strict selection identifies the missing role or command" {
+  let parts = words("stillfail-station-pion 1 roles:rig commands:id")
+  debug_assert(advertised(parts, "run", "whole").contains("required role 'whole'"), "whole")
+  debug_assert(advertised(parts, "run", "rig") == "", "rig")
+  debug_assert(advertised(parts, "status", "").contains("command 'status'"), "status")
+  debug_assert(advertised([], "run", "whole").contains("not usable"), "probe")
+}
+
+test "engine config errors never print input values" {
+  for raw in ["{", "[\"secret\"]", "{\"engine\":[\"secret\"]}", "{\"engine\":null}", "{\"engine\":\"  \"}"] {
+    match config_engine(parse(raw)) {
+      Ok(_) => debug_assert(false, "invalid config")
+      Err(reason) => debug_assert(reason.starts_with("could not read engine from config.json") && !reason.contains("secret"), "redacted")
+    }
+  }
+}
+
+test "the current and last good Pion share a startup label" {
+  debug_assert(engine_label("node") == "Node", "node")
+  debug_assert(engine_label("pion") == "Pion", "pion")
+  debug_assert(engine_label("pion-prev") == "Pion", "last good")
+}
+
+test "a retired engine and an unavailable engine give distinct notices" {
+  debug_assert(node_notice("node", "") == "", "explicit Node")
+  debug_assert(node_notice("moonbit", "") == "the station engine \"moonbit\" is retired; starting Node instead", "retired")
+  debug_assert(node_notice("pion", "not usable") == "not usable; falling back to Node", "fallback")
+}
