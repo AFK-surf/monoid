@@ -2342,7 +2342,7 @@ jobs:
             pion/sched
 
       - uses: ./.github/actions/setup
-        with: { pnpm-cache-scope: station }
+        with: { pnpm-cache-scope: station, pnpm-save: 'false' }
 
       - name: Cache pinned Pion toolchain
         if: env.RUN_HARNESS == 'true'
@@ -2445,9 +2445,22 @@ jobs:
             test -x "$launcher_bin"
             export STILLFAIL_LAUNCHER="$launcher_bin"
             # W10-0 isolation, workflow paths, cross-engine parity, and static guard tests
-            bash scripts/with-timeout.sh @$((JOB_END - 25)) node --experimental-strip-types --test station/test/w10-0-station-pion-guards.test.ts
-            node scripts/mesh-base.ts
-            python3 scripts/ci-timeouts.py
+            # (overlap read-only mesh-base and ci-timeouts with w10, collecting every exit code and log)
+            node scripts/mesh-base.ts > "$RUNNER_TEMP/mesh-base.log" 2>&1 &
+            pid_mesh=$!
+            python3 scripts/ci-timeouts.py > "$RUNNER_TEMP/ci-timeouts.log" 2>&1 &
+            pid_timeouts=$!
+            rc_w10=0; rc_mesh=0; rc_timeouts=0
+            bash scripts/with-timeout.sh @$((JOB_END - 25)) node --experimental-strip-types --test station/test/w10-0-station-pion-guards.test.ts || rc_w10=$?
+            wait "$pid_mesh" || rc_mesh=$?
+            wait "$pid_timeouts" || rc_timeouts=$?
+            echo "== mesh-base.ts"
+            cat "$RUNNER_TEMP/mesh-base.log" 2>/dev/null || true
+            echo "== ci-timeouts.py"
+            cat "$RUNNER_TEMP/ci-timeouts.log" 2>/dev/null || true
+            test "$rc_w10" -eq 0
+            test "$rc_mesh" -eq 0
+            test "$rc_timeouts" -eq 0
           }
           # (each half in a background subshell: errexit holds there, never under `||` or `if !`, which would let a
           # half's failed command pass unless its last one failed too)
