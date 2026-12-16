@@ -200,6 +200,9 @@ test "chat_opened_slim_json: what a chat's opened list shows of it is the same o
     let fields : Array[(String, base_codec::Json)] = [
       ("key", base_codec::json_str(key)), ("runtime", base_codec::json_str("claude")), ("model", base_codec::json_str("claude-opus-5-5")),
       ("effort", base_codec::json_str("high")), ("transcript", base_codec::json_str(om_repeat("x", 3000))),
+      ("cwd", base_codec::json_str("/w/" + om_repeat("d", 200))), ("profiles", base_codec::json_arr([base_codec::json_str("lin@example.com")])),
+      ("compactionTimes", base_codec::json_arr([base_codec::json_int(1), base_codec::json_int(2)])), ("usage", base_codec::json_obj([("in", base_codec::json_int(9))])),
+      ("runtimeSessionId", base_codec::json_str("rs-1")), ("watch", base_codec::json_obj([("names", base_codec::json_arr([base_codec::json_str("ci")]))])),
     ]
     for f in extra { fields.push(f) }
     base_codec::json_obj(fields)
@@ -211,6 +214,7 @@ test "chat_opened_slim_json: what a chat's opened list shows of it is the same o
       ("outcome", if outcome.length() > 0 { base_codec::json_str(outcome) } else { base_codec::json_null() }),
       ("need", base_codec::json_str(need)),
       ("about", base_codec::json_obj([("seq", base_codec::json_int(4)), ("thread", base_codec::json_int(7))])),
+      ("usage", base_codec::json_obj([("in", base_codec::json_int(3))])), ("done", base_codec::json_str(om_repeat("y", 400))), ("error", base_codec::json_str("e")),
     ])
   }
   let heavy : Array[(String, base_codec::Json)] = [
@@ -233,10 +237,12 @@ test "chat_opened_slim_json: what a chat's opened list shows of it is the same o
   let raws : Array[String] = [
     row([("id", base_codec::json_str("r0")), ("title", base_codec::json_str("运行中")), ("thread", base_codec::json_int(100)),
       ("agents", base_codec::json_arr([agent("a0", [("process", base_codec::json_str("running")), ("lastTurn", turn(false, "", ""))])])),
-      ("last", base_codec::json_obj([("seq", base_codec::json_int(9)), ("text", base_codec::json_str("**一段** 很长的最后一句话，超过四十个字符的时候要被截断，并且带有 `代码` 与 [链接](https://example.com)"))]))]),
+      ("last", base_codec::json_obj([("seq", base_codec::json_int(9)), ("text", base_codec::json_str("**一段** 很长的最后一句话，超过四十个字符的时候要被截断，并且带有 `代码` 与 [链接](https://example.com)")),
+        ("quotes", base_codec::json_arr([msg(om_repeat("q", 500))])), ("attachments", base_codec::json_arr([base_codec::json_obj([("path", base_codec::json_str("a.png"))])])),
+        ("author", base_codec::json_str("lin@example.com")), ("ts", base_codec::json_str("1.2"))]))]),
     row([("id", base_codec::json_str("r1")), ("title", base_codec::json_str("等卡片")), ("thread", base_codec::json_int(101)), ("state", base_codec::json_str("block")),
       ("agents", base_codec::json_arr([agent("a1", [("lastTurn", turn(true, "all_done", "请拍板"))])])),
-      ("card", base_codec::json_obj([("seq", base_codec::json_int(3)), ("card", base_codec::json_obj([("kind", base_codec::json_str("options"))])), ("message", msg("要不要合入这个 PR？"))]))]),
+      ("card", base_codec::json_obj([("seq", base_codec::json_int(3)), ("card", base_codec::json_obj([("kind", base_codec::json_str("options")), ("options", base_codec::json_arr([msg(om_repeat("o", 300)), msg("b")]))])), ("message", msg("要不要合入这个 PR？"))]))]),
     row([("id", base_codec::json_str("r2")), ("title", base_codec::json_str("")), ("thread", base_codec::json_int(102)),
       ("agents", base_codec::json_arr([agent("a2", [("lastTurn", turn(true, "failed", ""))]), agent("a3", [("pending", base_codec::json_int(2))])])),
       ("decision", base_codec::json_obj([("seq", base_codec::json_int(5)), ("dismissed", base_codec::json_bool(true)), ("message", msg("旧的决定"))])),
@@ -264,8 +270,14 @@ test "chat_opened_slim_json: what a chat's opened list shows of it is the same o
       om_must(st(whole_row) == st(slim_row), "opened_state: " + st(whole_row) + " vs " + st(slim_row))
     }
     // (what the sub-chats' search reads of it: its id, its thread, its last words)
-    for k in ["id", "thread", "last", "title"] {
+    for k in ["id", "thread", "title"] {
       om_must(base_codec::json_stringify(present::hw_at(whole_row, k)) == base_codec::json_stringify(present::hw_at(slim_row, k)), k + " kept as it stood")
+    }
+    for k in ["seq", "text"] {
+      om_must(base_codec::json_stringify(present::hw_at(present::hw_at(whole_row, "last"), k)) == base_codec::json_stringify(present::hw_at(present::hw_at(slim_row, "last"), k)), "last." + k + " kept as it stood")
+    }
+    for k in ["quotes", "attachments", "author", "ts"] {
+      om_must(base_codec::json_get(present::hw_at(slim_row, "last"), k).is_none(), "last." + k + " left out")
     }
     for k in ["opened", "people", "slack", "project", "tags", "clientKey", "pinnedAt", "hidden", "muted", "opener", "moved", "mine"] {
       om_must(base_codec::json_get(slim_row, k).is_none(), k + " left out")
