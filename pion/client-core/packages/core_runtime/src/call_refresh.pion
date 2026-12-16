@@ -183,3 +183,41 @@ fn CallRefresh::read_lists_done(self : CallRefresh, sess : RuntimeSession, keys 
   ks[0].0 == key.0 && ks[0].1 == key.1 && l.writes == sess.db.write_generation() && l.current(sess) &&
   sess.refreshes.left() == 0 && read_lists_ready(sess, l.readers)
 }
+
+/// A single dispatch owns this check, including the drain between its reply and its followers.
+fn composer_call_refresh(sess : RuntimeSession, req : protocol::CoreRequest) -> Option[(Option[protocol::CoreEvent]) -> Option[(protocol::Topic) -> Bool]] {
+  let edit = match req {
+    protocol::CoreRequest::Call(_, name, p, _) => match name {
+      "composer.text" | "composer.append" | "composer.quote" | "composer.take" | "draft.put" => sess.core.composers.watch_edit(name, p)
+      _ => None
+    }
+    _ => None
+  }
+  let watched = match edit { Some(w) => w; None => return None }
+  let core = sess.core
+  let stable = fn() {
+    !sess.stopped && !slots_multi(sess) && is_primary_slot(sess) && !sess.db.is_read_only() &&
+    !core.membership.is_session_invalidated() && !core.membership.is_unauthenticated() &&
+    core.outbox.waiting() == 0 && sess.refreshes.left() == 0
+  }
+  if !stable() { return None }
+  let names = ["composer", "draft"]
+  let subs = core.router.settled_subscriptions(names)
+  if subs.is_none() { return None }
+  let epoch = core.account_epoch
+  let auth = core.auth.aggregate_auth_gen()
+  let vault = core.auth.vault_global_gen()
+  let conn = core.auth.conn_seq()
+  let takes = core.outbox.takes()
+  let moved = sess.db.table_generation("moved")
+  let pending = sess.db.table_generation("pending")
+  let chat = sess.db.table_generation("chat")
+  Some(fn(reply) {
+    if !stable() || core.account_epoch != epoch || core.auth.aggregate_auth_gen() != auth ||
+    core.auth.vault_global_gen() != vault || core.auth.conn_seq() != conn ||
+    core.outbox.takes() != takes + 1 || sess.db.table_generation("moved") != moved ||
+    sess.db.table_generation("pending") != pending || sess.db.table_generation("chat") != chat ||
+    core.router.settled_subscriptions(names) != subs { return None }
+    watched.remaining(core.composers, reply)
+  })
+}

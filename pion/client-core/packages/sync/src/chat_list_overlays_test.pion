@@ -102,7 +102,7 @@ test "moves with no row left on their origin keep the list on its one-statement 
   let touch = fn() -> Unit { mt_run(db, "UPDATE chat SET last_active = last_active + 1 WHERE station = 'ws/s05' AND id = 'c-2'") }
   // (none of the ten moves leaves a row: one window statement, no counts apart, each side table read once)
   let _ = step("cold", false, false, 50, fn(r : OvReads) -> Bool {
-    r.visible == 0 && r.recent == 1 && r.apart == 0 && r.moved == 1 && r.listed == 1 && r.pending == 1 && r.draft == 1 && r.changing == 1
+    r.visible == 0 && r.recent == 1 && r.apart == 0 && r.moved == 1 && r.listed == 1 && r.pending == 1 && r.draft == 0 && r.changing == 1
   })
   let _ = step("mine", true, false, 50, fn(r : OvReads) -> Bool { r.visible == 0 && r.recent == 1 && r.apart == 0 && r.moved == 0 && r.pending == 0 })
   let _ = step("groups", false, true, 50, fn(r : OvReads) -> Bool { r.apart == 0 && r.moved == 0 && r.listed == 0 })
@@ -143,18 +143,18 @@ test "moves with no row left on their origin keep the list on its one-statement 
   mt_run(db, "INSERT INTO pending (key, station, json) VALUES ('p-1', 'ws/s02', '{\"op\":\"chat.create\",\"params\":{\"text\":\"hi\"}}')")
   let _ = step("pending", false, false, 50, fn(r : OvReads) -> Bool { r.pending == 1 && r.moved == 0 && r.draft == 0 && r.changing == 0 && r.listed == 0 })
   mt_run(db, "INSERT INTO draft (station, chat, json) VALUES ('ws/s02', 'c-3', '{\"text\":\"later\"}')")
-  let _ = step("draft", false, false, 50, fn(r : OvReads) -> Bool { r.draft == 1 && r.moved == 0 && r.pending == 0 && r.changing == 0 && r.listed == 0 })
+  let _ = step("draft", false, false, 50, fn(r : OvReads) -> Bool { r.draft == 0 && r.moved == 0 && r.pending == 0 && r.changing == 0 && r.listed == 0 })
   ov_move(db, "ws/s11", "gone-11")
   let _ = step("moved", false, false, 50, fn(r : OvReads) -> Bool { r.moved == 1 && r.listed == 1 && r.pending == 0 && r.draft == 0 && r.changing == 0 })
   mt_run(db, "DELETE FROM pending")
   mt_run(db, "DELETE FROM draft")
-  let _ = step("overlays gone", false, false, 50, fn(r : OvReads) -> Bool { r.pending == 1 && r.draft == 1 && r.moved == 0 && r.visible == 0 && r.apart == 0 })
+  let _ = step("overlays gone", false, false, 50, fn(r : OvReads) -> Bool { r.pending == 1 && r.draft == 0 && r.moved == 0 && r.visible == 0 && r.apart == 0 })
   // A rolled back write lets go of all held.
   let _ = db.flush_soon()
   s.fail_commits = 1
   let failed = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] { b.run("DELETE FROM moved") })
   ts_must(failed is sql::SqlResult::Err(_), "failed commit")
-  let _ = step("rollback", false, false, 50, fn(r : OvReads) -> Bool { r.moved == 1 && r.listed == 1 && r.pending == 1 && r.draft == 1 && r.changing == 1 })
+  let _ = step("rollback", false, false, 50, fn(r : OvReads) -> Bool { r.moved == 1 && r.listed == 1 && r.pending == 1 && r.draft == 0 && r.changing == 1 })
   // Read-only: nothing held, every read reads.
   db.set_read_only(true)
   let _ = step("read-only", false, false, 50, fn(r : OvReads) -> Bool { r.moved == 1 && r.pending == 1 })

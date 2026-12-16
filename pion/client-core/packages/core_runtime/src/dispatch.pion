@@ -285,8 +285,10 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest, quiet : 
     _ => None
   }
   let call = chat_call_refresh(sess, req)
+  let composer = if quiet { None } else { composer_call_refresh(sess, req) }
   let read_unchanged : Option[() -> Unit] = if call is Some(c) && c.read is Some(r) { Some(fn() { r.unchanged = true }) } else { None }
   let reply = sess.core.handle_request(req, read_unchanged=read_unchanged)
+  let edit_write = if composer.is_some() && sess.core.outbox.waiting() == 0 { Some(sess.db.write_generation()) } else { None }
   if call is Some(c) {
     c.events = sess.core.outbox.waiting()
     c.empty = c.empty && c.events == 0
@@ -388,6 +390,11 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest, quiet : 
   }
   match refresh_info {
     Some((tname, ck)) => {
+      if composer is Some(check) && edit_write == Some(sess.db.write_generation()) && check(reply) is Some(remaining) {
+        emit_topic_refresh(sess, tname, only=remaining)
+        for follower in call_refresh_followers(tname) { emit_topic_refresh(sess, follower, only=remaining) }
+        return
+      }
       let lang_changed = sess.core.lang != previous_lang
       let current = call is Some(c) && c.current(sess)
       if current && call is Some(c) && c.unchanged_refusal(sess, reply) { return }

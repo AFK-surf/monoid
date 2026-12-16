@@ -1,5 +1,5 @@
 // Chat list projection (`chats` topic) with incremental `RowsMemo`, moved-chat filtering,
-// local optimistic overlays (`pending`, `changing`, `draft`), and viewer-only marks
+// local optimistic overlays (`pending`, `changing`), and viewer-only marks
 // (`unread`, `mine`, `quoted`, `pinned`, `hidden`, `dismissed`).
 // Strictly aligned with `client/core-ts/src/shapes/chat.ts` (`ChatsView`, `ChatDay`, `ListedChat`)
 // and `client/core-ts/src/station/rows-made.ts` (`RowsMemo`).
@@ -354,7 +354,6 @@ fn build_listed_chat(
   db_pinned_at : Option[Int64],
   db_last_active : Int64,
   overlay : ChatChangeOverlay,
-  has_draft : Bool,
   marks : ViewerMarks,
   db_unread : Option[Int] = None,
   archive_hint : String = "done",
@@ -550,7 +549,6 @@ fn build_listed_chat(
   } else if base_codec::json_get(raw, "pinned").is_some() {
     out.push(("pinned", base_codec::json_bool(false)))
   }
-  let _ = has_draft
   let _ = quoted
   if !j_bool(raw,"pending") { out.push(("swipeArchive", base_codec::json_bool(true))) }
   for field in stood.fields { out.push(field) }
@@ -763,7 +761,6 @@ pub fn project_chats(
   let changed_sessions : Array[String] = []
   let moved_set : Map[String, Bool] = Map::new()
   let pending_by_station : Map[String, Array[store::PendingRow]] = Map::new()
-  let draft_set : Map[String, Bool] = Map::new()
   let changing_id_map : Map[String, Map[String, ChatChangeOverlay]] = Map::new()
   let changing_th_map : Map[String, Map[Int, ChatChangeOverlay]] = Map::new()
 
@@ -785,12 +782,6 @@ pub fn project_chats(
     let at = pending_by_station.get(row.station).unwrap_or([])
     at.push(row)
     pending_by_station.set(row.station, at)
-  }
-  for row in sides.drafts {
-    let dj = parse_json_or_null(row.json)
-    if j_str(dj, "text").length() > 0 || j_arr(dj, "attachments").length() > 0 {
-      draft_set.set(memo_key(row.station, row.chat), true)
-    }
   }
   let changing_by_station : Map[String, Array[store::ChangingRow]] = Map::new()
   for row in sides.changing {
@@ -926,10 +917,6 @@ pub fn project_chats(
   // (the rows whose record was read on this handle at this generation, `row_gen`)
   let fresh_rows : Map[String, Bool] = Map::new()
   let kept_entries : Map[String, MemoEntry] = Map::new()
-  let eligible = fn(wr : store::ChatWindowRow, session : String) -> Bool {
-    !changing_by_station.contains(wr.station) && !draft_set.contains(memo_key(wr.station, wr.id)) &&
-    !draft_set.contains(memo_key(wr.station, session))
-  }
   for cand in cands {
     let (wr, apart) = cand
     let dk = memo_key(wr.station, wr.id)
@@ -963,7 +950,7 @@ pub fn project_chats(
       } else {
         let prefix = match listed_prefixes.get(wr.station) { Some(v) => v; None => continue }
         let session = j_opt_str(prev.row, "session").unwrap_or(wr.id)
-        if eligible(wr, session) && !moved_set.contains(memo_key(wr.station, session)) &&
+        if !changing_by_station.contains(wr.station) && !moved_set.contains(memo_key(wr.station, session)) &&
         listed_key(prefix, wr, j_opt_int(prev.row, "thread"), marks) == prev.row_fp {
           kept_entries.set(dk, prev)
           memo.rows_reused += 1
@@ -996,7 +983,7 @@ pub fn project_chats(
           let last = j_opt_int64(state, "lastActive").unwrap_or(wr.last_active)
           let prefix = match listed_prefixes.get(wr.station) { Some(v) => v; None => continue }
           let key = listed_key(prefix, wr, j_opt_int(saved, "thread"), marks)
-          if !eligible(wr, session) || key != r.key || j_str(saved, "id") != wr.id {
+          if changing_by_station.contains(wr.station) || key != r.key || j_str(saved, "id") != wr.id {
             need.push(wr)
             continue
           }
@@ -1071,14 +1058,12 @@ pub fn project_chats(
           (Some(th), Some(m)) => match m.get(th) { Some(x) => { ov = merge_overlays(ov, x) }; None => () }
           _ => ()
         }
-        let has_draft = draft_set.get(wr.station + "\u{01}" + wr.id).is_some() ||
-        draft_set.get(wr.station + "\u{01}" + session).is_some()
 
         let st_emoji_s = match st_brief.emoji { Some(e) => e; None => "" }
         let st_icon_s = match st_brief.icon { Some(ic) => ic; None => "" }
         let db_unread_s = match db_unread { Some(u) => u.to_string(); None => "-" }
         let st_fails_gone = gone_at(fails_gone_by_station, wr.station, no_gone)
-        let rfp = raw_json_str + "\u{02}" + db_unread_s + "\u{02}" + overlay_fingerprint(ov, has_draft) + "\u{02}" +
+        let rfp = raw_json_str + "\u{02}" + db_unread_s + "\u{02}" + overlay_fingerprint(ov) + "\u{02}" +
         marks_fingerprint(wr.station, wr.id, thread_opt, marks, slack_keys.get(wr.station).unwrap_or("")) +
         "\u{02}" + st_brief.name + "\u{02}" + st_emoji_s + "\u{02}" + st_icon_s + "\u{02}" + archive_hint
         let rfp = if st_fails_gone.length() > 0 { rfp + "\u{02}" + st_fails_gone.join("\u{03}") } else { rfp }
@@ -1094,7 +1079,6 @@ pub fn project_chats(
             wr.pinned_at,
             wr.last_active,
             ov,
-            has_draft,
             marks,
             db_unread=db_unread,
             archive_hint=archive_hint,
@@ -1132,7 +1116,7 @@ pub fn project_chats(
           }
           _ => made()
         }
-        if db.verified_tables.contains("chat_row") && eligible(wr, session) && by_source.contains(memo_key(wr.station, wr.id)) {
+        if db.verified_tables.contains("chat_row") && !changing_by_station.contains(wr.station) && by_source.contains(memo_key(wr.station, wr.id)) {
           match listed_prefixes.get(wr.station) {
             Some(prefix) => memo.queue_listed(wr, listed_key(prefix, wr, thread_opt, marks), entry)
             None => ()
@@ -1205,7 +1189,6 @@ pub fn project_chats(
         continue
       }
       seen_rows.set(dk, true)
-      let has_draft = draft_set.get(st_brief.address + "\u{01}" + rid).is_some() || draft_set.get(st_brief.address + "\u{01}" + r_sess).is_some()
       let r_last = j_opt_int64(restore_raw, "lastActiveAt").unwrap_or(now_ms)
       let r_pin = match base_codec::json_get(restore_raw, "pinned") {
         Some(base_codec::Json::Num(n, _)) => Some(n.to_int64())
@@ -1219,7 +1202,6 @@ pub fn project_chats(
         r_pin,
         r_last,
         ov,
-        has_draft,
         marks,
         db_unread=None,
         archive_hint=archive_hint,

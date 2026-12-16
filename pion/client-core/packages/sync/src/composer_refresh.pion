@@ -1,0 +1,66 @@
+// Which reads can a synchronous edit leave to composer_told?
+import "base_codec"
+import "protocol"
+
+pub struct ComposerEdit {
+  key : String
+  station : String
+  chat : String
+  edits : Int
+  writes : Int64
+  name : String
+}
+
+fn ComposerManager::single_draft(self : ComposerManager, key : String) -> Bool {
+  if self.telling || self.unseen_read_err.length() > 0 || self.states.length() >= COMPOSER_MAX_STATES { return false }
+  if key == "" { return true }
+  match self.states.get(key) {
+    Some(s) => s.joined.is_none() && s.files.length() == 0
+    None => false
+  }
+}
+
+/// Only follow a draft already held by its own key. Loading or joining a state
+/// can recover another name's words. Releasing a file can call out to the host.
+pub fn ComposerManager::watch_edit(self : ComposerManager, name : String, params : base_codec::Json) -> Option[ComposerEdit] {
+  let key = match proto_str(params, "key") {
+    Some(k) => k
+    None => if name == "draft.put" { draft_key_for(proto_str(params, "station").unwrap_or(""), proto_str(params, "chat").unwrap_or("")) } else { "" }
+  }
+  if !self.single_draft(key) { return None }
+  let (station, chat) = draft_at_key(key).unwrap_or(("", ""))
+  if key != "" && (station == "" || chat == "" || chat.starts_with("new:") || chat.starts_with("board:")) { return None }
+  Some(ComposerEdit::{ key, station, chat, edits: self.edits, writes: self.db.write_generation(), name })
+}
+
+/// changed increments the manager's edit number and stamps exactly the state
+/// it tells before returning. A second edit, a join or a recovery needs the full pass.
+pub fn ComposerEdit::remaining(
+  self : ComposerEdit, manager : ComposerManager, reply : Option[protocol::CoreEvent],
+) -> Option[(protocol::Topic) -> Bool] {
+  if !manager.single_draft(self.key) { return None }
+  let unchanged = manager.edits == self.edits && manager.db.write_generation() == self.writes
+  match reply {
+    Some(protocol::CoreEvent::Err(_, e)) if e.code == "bad_params" && unchanged && self.key == "" => return Some(fn(_) { false })
+    Some(protocol::CoreEvent::Ok(_, _, _)) => ()
+    _ => return None
+  }
+  let s = match manager.states.get(self.key) { Some(state) => state; None => return None }
+  if unchanged && self.name == "composer.text" { return Some(fn(_) { false }) }
+  if manager.edits != self.edits + 1 || s.edited != manager.edits { return None }
+  // The station in a draft subscription can be the origin of a move.
+  // Keep that read after the reply, in the same order as the full pass.
+  Some(fn(t) {
+    if t.name == "composer" {
+      let raw = topic_text(t, "key")
+      if raw == self.key { return false }
+      return match draft_at_key(raw) {
+        Some(pair) => pair.1 == self.chat || pair.1.starts_with("new:")
+        None => true
+      }
+    }
+    let st = topic_text(t, "station")
+    let chat = topic_text(t, "chat")
+    st == "" || chat == "" || chat.starts_with("new:") || (chat == self.chat && st != self.station)
+  })
+}

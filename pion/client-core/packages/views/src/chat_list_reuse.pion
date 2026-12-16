@@ -14,7 +14,7 @@ import "store"
 /// their other inputs, checked as each is read), and the list's own reads write it after each turn (`flush_listed`),
 /// so it moves while no row does. `meta` is read only for whether the tag index is whole (`ListReads::count`), which
 /// changes how a count is read, never what it counts.
-let BODY_TABLES : Array[String] = ["chat", "chat_tag", "chat_counts", "moved", "pending", "draft", "changing"]
+let BODY_TABLES : Array[String] = ["chat", "chat_tag", "chat_counts", "moved", "pending", "changing"]
 
 /// What a list's held body was made of.
 struct ListMade {

@@ -103,7 +103,6 @@ test "chat list reuse: a list read again with nothing told reuses its body until
     ("chat_tag", "UPDATE chat_tag SET tag = tag WHERE 0"),
     ("chat_counts", "UPDATE chat_counts SET n = n WHERE 0"),
     ("moved", "INSERT INTO moved (station, session, there_station, came) VALUES ('ws/a', 'c-57', 'ws/b', 0)"),
-    ("draft", "INSERT INTO draft (station, chat, json) VALUES ('ws/a', 'c-50', '{\"text\":\"half a thought\"}')"),
   ]
   for w in writes {
     let (table, q) = w
@@ -111,6 +110,10 @@ test "chat list reuse: a list read again with nothing told reuses its body until
     lr_must(lr_again(s, db, memo, marks, 40, table), "a write to " + table + " reads again")
     lr_must(!lr_again(s, db, memo, marks, 40, table + " again"), "after " + table + " read again reads nothing")
   }
+  mt_run(db, "INSERT INTO draft (station, chat, json) VALUES ('ws/a', 'c-50', '{\"text\":\"half a thought\"}')")
+  let at_draft = s.ran.length()
+  lr_must(!lr_again(s, db, memo, marks, 40, "draft"), "a draft keeps the list body")
+  lr_must(lr_ran(s, at_draft, "FROM draft") == 0, "neither the held nor the cold list reads drafts")
   // (marks kept in memory alone, changed with nothing told)
   marks.pins.set(LR_ST + ":c-30", 8000L)
   lr_must(lr_again(s, db, memo, marks, 40, "pin"), "a pin reads again")
