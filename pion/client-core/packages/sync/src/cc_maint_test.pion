@@ -19,6 +19,7 @@ fn mt_must(cond : Bool, what : String) -> Unit {
 }
 
 fn mt_core(rt : effect::Runtime, s : sqlite_shell::SqliteShell) -> ClientCore {
+  seed_empty_account(s, MT_ACCT)
   let h = match store::open_account_db(s.sh, MT_ACCT) {
     sql::SqlResult::Ok(h) => h
     sql::SqlResult::Err(e) => panic("maint: open: " + e.message)

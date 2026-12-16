@@ -19,6 +19,7 @@ fn ok_must(cond : Bool, msg : String) -> Unit {
 
 fn ok_core(rt : effect::Runtime, chats : Array[base_codec::Json]) -> (ClientCore, sqlite_shell::SqliteShell) {
   let shell = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(shell, "acct-open-kept")
   let db = match store::open_account_db(shell.sh, "acct-open-kept") {
     sql::SqlResult::Ok(h) => h.db
     sql::SqlResult::Err(e) => panic("sql open failed: " + e.message)

@@ -216,7 +216,7 @@ fn cw_multi(core : ClientCore, n : Int) -> Array[views::StationBrief] {
     // Disjoint common terms make "alpha beta" walk many candidates without a hit.
     let title = (if i % 4 < 2 { "alpha " } else { "beta " }) + (if i % 5 == 0 { "deploy " } else { "迁移 " }) + id
     let doc = "{\"id\":\"" + id + "\",\"session\":\"" + id + "\",\"thread\":" + i.to_string() + ",\"title\":\"" + title + "\",\"lastActiveAt\":" + (1000 + i).to_string() + "}"
-    match core.db.run(sql_chat_upsert(), params=[
+    match core.db.run(SIM_CHAT_UPSERT, params=[
       base_codec::json_str(st), base_codec::json_str(id), base_codec::json_int(0), base_codec::json_int(i),
       base_codec::json_int(i), base_codec::json_str(id), base_codec::json_null(), base_codec::json_int(1000 + i),
       base_codec::json_null(), base_codec::json_int(0), base_codec::json_int(0), base_codec::json_int(0), base_codec::json_null(),

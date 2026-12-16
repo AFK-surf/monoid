@@ -200,7 +200,7 @@ test "chat_find gram: P1 #1 regression - 1,000 vs 3,000 tied last_active high-fr
     while i >= 0 {
       let id = "c-" + (10000 + i).to_string()
       let doc = "{\"id\":\"" + id + "\",\"session\":\"" + id + "\",\"thread\":" + i.to_string() + ",\"title\":\"Deploy tied " + id + "\",\"agents\":[{\"key\":\"" + id + "\",\"runtime\":\"claude\"}],\"lastActiveAt\":1000}"
-      let _ = core.db.run(sql_chat_upsert(), params=[
+      let _ = core.db.run(SIM_CHAT_UPSERT, params=[
         base_codec::json_str(st), base_codec::json_str(id), base_codec::json_int(0), base_codec::json_int(i),
         base_codec::json_int(i), base_codec::json_str(id), base_codec::json_null(), base_codec::json_int(1000),
         base_codec::json_null(), base_codec::json_int(0), base_codec::json_int(0), base_codec::json_int(0), base_codec::json_null(),
@@ -243,7 +243,7 @@ test "chat_find gram: P1 #2 regression - fizzbuzz/zzz, cross-workspace high-freq
   for i in 0..<120 {
     let id = "fb-" + (1000 + i).to_string()
     let doc = "{\"id\":\"" + id + "\",\"session\":\"" + id + "\",\"thread\":" + i.to_string() + ",\"title\":\"fizzbuzz item " + i.to_string() + "\",\"agents\":[{\"key\":\"" + id + "\",\"runtime\":\"claude\"}],\"lastActiveAt\":" + (2000 + i).to_string() + "}"
-    let _ = core.db.run(sql_chat_upsert(), params=[
+    let _ = core.db.run(SIM_CHAT_UPSERT, params=[
       base_codec::json_str(st_cur), base_codec::json_str(id), base_codec::json_int(0), base_codec::json_int(i),
       base_codec::json_int(i), base_codec::json_str(id), base_codec::json_null(), base_codec::json_int(2000 + i),
       base_codec::json_null(), base_codec::json_int(0), base_codec::json_int(0), base_codec::json_int(0), base_codec::json_null(),
@@ -255,7 +255,7 @@ test "chat_find gram: P1 #2 regression - fizzbuzz/zzz, cross-workspace high-freq
   for i in 0..<120 {
     let id = "ot-" + (1000 + i).to_string()
     let doc = "{\"id\":\"" + id + "\",\"session\":\"" + id + "\",\"thread\":" + (400 + i).to_string() + ",\"title\":\"迁 任务 " + i.to_string() + "\",\"agents\":[{\"key\":\"" + id + "\",\"runtime\":\"claude\"}],\"lastActiveAt\":" + (3000 + i).to_string() + "}"
-    let _ = core.db.run(sql_chat_upsert(), params=[
+    let _ = core.db.run(SIM_CHAT_UPSERT, params=[
       base_codec::json_str(st_other), base_codec::json_str(id), base_codec::json_int(0), base_codec::json_int(400 + i),
       base_codec::json_int(400 + i), base_codec::json_str(id), base_codec::json_null(), base_codec::json_int(3000 + i),
       base_codec::json_null(), base_codec::json_int(0), base_codec::json_int(0), base_codec::json_int(0), base_codec::json_null(),
@@ -268,7 +268,7 @@ test "chat_find gram: P1 #2 regression - fizzbuzz/zzz, cross-workspace high-freq
   while k >= 0 {
     let id = "sc-" + (100 + k).to_string()
     let doc = "{\"id\":\"" + id + "\",\"session\":\"" + id + "\",\"thread\":" + (900 + k).to_string() + ",\"title\":\"scarcehit " + id + "\",\"agents\":[{\"key\":\"" + id + "\",\"runtime\":\"claude\"}],\"lastActiveAt\":5000}"
-    let _ = core.db.run(sql_chat_upsert(), params=[
+    let _ = core.db.run(SIM_CHAT_UPSERT, params=[
       base_codec::json_str(st_cur), base_codec::json_str(id), base_codec::json_int(0), base_codec::json_int(900 + k),
       base_codec::json_int(900 + k), base_codec::json_str(id), base_codec::json_null(), base_codec::json_int(5000),
       base_codec::json_null(), base_codec::json_int(0), base_codec::json_int(0), base_codec::json_int(0), base_codec::json_null(),

@@ -12,12 +12,20 @@ pub fn schema_version() -> Int { 1 }
 
 /// Forward-only migrations taking a database from version `i` to `i + 1` (schema.ts `MIGRATIONS`).
 pub fn migrations() -> Array[String] {
+  account_migrations(false)
+}
+
+// On account open, create new tables with the columns that the same open adds to older tables.
+// SQLite reparses the entire schema for each ALTER. Keep the original migration for callers that
+// need the version-one schema alone. CREATE IF NOT EXISTS leaves existing tables to the upgrade.
+fn account_migrations(whole : Bool) -> Array[String] {
   [
     "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);\n" +
     "CREATE TABLE IF NOT EXISTS account_doc (name TEXT PRIMARY KEY, json TEXT NOT NULL, confirmed INTEGER);\n" +
     "CREATE TABLE IF NOT EXISTS workspace (id TEXT PRIMARY KEY, json TEXT NOT NULL, confirmed INTEGER);\n" +
     "CREATE TABLE IF NOT EXISTS station (\n" +
     "  address TEXT NOT NULL, kind TEXT NOT NULL, json TEXT NOT NULL, confirmed INTEGER,\n" +
+    (if whole { "  made INTEGER,\n" } else { "" }) +
     "  PRIMARY KEY (address, kind)\n" +
     ");\n" +
     "CREATE TABLE IF NOT EXISTS slack_app (station TEXT NOT NULL, connect TEXT NOT NULL, json TEXT NOT NULL, confirmed INTEGER, PRIMARY KEY (station, connect));\n" +
@@ -29,6 +37,7 @@ pub fn migrations() -> Array[String] {
     "  unread INTEGER, mine INTEGER NOT NULL DEFAULT 0, running INTEGER NOT NULL DEFAULT 0,\n" +
     "  tone TEXT, asks INTEGER NOT NULL DEFAULT 0, desk INTEGER NOT NULL DEFAULT 0,\n" +
     "  json TEXT NOT NULL,\n" +
+    (if whole { "  " + chat_added_columns().join(", ") + ",\n" } else { "" }) +
     "  PRIMARY KEY (station, archived, id)\n" +
     ");\n" +
     "CREATE INDEX IF NOT EXISTS chat_recent ON chat (archived, pinned_at DESC, last_active DESC);\n" +
@@ -820,13 +829,13 @@ pub fn migrate(db : sql::Sql) -> sql::SqlResult[Bool] {
   migrate_from(db, found)
 }
 
-fn migrate_from(db : sql::Sql, found : Int) -> sql::SqlResult[Bool] {
+fn migrate_from(db : sql::Sql, found : Int, whole : Bool = false) -> sql::SqlResult[Bool] {
   let mut version = found
   let target = schema_version()
   if version > target {
     return sql::SqlResult::Ok(false)
   }
-  let migs = migrations()
+  let migs = if version < target { account_migrations(whole) } else { [] }
   while version < target {
     let sql_step = migs[version]
     let next_v = version + 1
@@ -893,7 +902,7 @@ pub fn open_account_db(sh : shell::Shell, name : String, slack_read : Option[(In
     }
     sql::SqlResult::Ok(v) => v
   }
-  let writable = match migrate_from(db, found) {
+  let writable = match migrate_from(db, found, true) {
     sql::SqlResult::Err(e) => {
       db.close()
       return sql::SqlResult::Err(e)

@@ -42,14 +42,16 @@ fn b6b1_crowd_chain(keys : LwKeys, fixture : MvFixture, moved : Bool) -> (Array[
   let members : Array[form::Json] = [
     form::Json::Obj([("sub", lw_s("u-alice")), ("email", lw_s("alice@example.com")), ("role", lw_s("owner"))]),
   ]
+  let signers = [hc_kp(keys.a1_sign)]
   for n in 1..<300 {
     let sub = "member-" + n.to_string()
     let seed = b6b1_crowd_seed(5000 + n)
     let id = lw_pub_hex(b6b1_crowd_seed(6000 + n))
-    let key = ed25519_key_id(seed)
+    let (kp, key) = hc_kp(seed)
+    signers.push((kp, key))
     members.push(form::Json::Obj([("sub", lw_s(sub)), ("email", lw_s(sub + "@example.com")), ("role", lw_s("member"))]))
     devices.push(form::Json::Obj([("id", lw_s(id)), ("sub", lw_s(sub)), ("kind", lw_s("app")), ("label", lw_s(sub)), ("sign_key", lw_s(key))]))
-    logs.push([lw_entry(seed, lock::person_ws(sub), 0, None, 0.0, "genesis", form::Json::Obj([
+    logs.push([hc_entry_kp(kp, key, lock::person_ws(sub), 0, None, 0.0, "genesis", form::Json::Obj([
       ("sub", lw_s(sub)),
       ("device", form::Json::Obj([("key", lw_s(key)), ("id", lw_s(id)), ("label", lw_s(sub)), ("sign_key", lw_s(key))])),
     ]))])
@@ -69,9 +71,9 @@ fn b6b1_crowd_chain(keys : LwKeys, fixture : MvFixture, moved : Bool) -> (Array[
   let chain = [g]
   for n in 0..<logs.length() {
     let sub = if n == 0 { "u-alice" } else { "member-" + n.to_string() }
-    let seed = if n == 0 { keys.a1_sign } else { b6b1_crowd_seed(5000 + n) }
+    let (kp, key) = signers[n]
     let tail = chain[chain.length() - 1]
-    chain.push(lw_entry(seed, LW_WS, chain.length(), Some(lw_hash(tail)), 1.0, "person", form::Json::Obj([
+    chain.push(hc_entry_kp(kp, key, LW_WS, chain.length(), Some(lw_hash(tail)), 1.0, "person", form::Json::Obj([
       ("sub", lw_s(sub)), ("person", lw_s(lw_hash(logs[n][0]))),
     ])))
   }
