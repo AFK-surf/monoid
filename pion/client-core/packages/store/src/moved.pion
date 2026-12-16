@@ -422,6 +422,48 @@ fn moved_hops_of(edges : Map[String, String], order : Array[(String, String)]) -
   out
 }
 
+/// The most moves of one station a snapshot holds (`moved_station_snapshots`): of one holding more, none.
+pub let MOVED_STATION_MOST : Int = 64
+
+/// One move of a station's snapshot: the station its session went to, the thread it had here and the one it has there.
+pub struct MovedHop {
+  pub there_station : String
+  pub thread : Option[Int]
+  pub there : Option[Int]
+}
+
+/// `moved_station_snapshots`' statement, `?1` the stations as JSON: each one's first `MOVED_STATION_MOST + 1` moves by
+/// its key (`SEARCH moved USING PRIMARY KEY (station=? AND session<?)`), bounded by its 65th session (none where it holds
+/// fewer: a text is below any blob), so a station of thousands reads 65 rows and one of none reads none.
+pub fn sql_moved_station_snapshots() -> String {
+  "SELECT k.value, m.session, m.thread, m.there_station, m.there FROM json_each(?1) AS k CROSS JOIN moved AS m WHERE m.station = k.value AND m.session <= coalesce((SELECT s.session FROM moved AS s WHERE s.station = k.value ORDER BY s.session LIMIT 1 OFFSET 64), x'')"
+}
+
+/// Every move of each of `stations` (by session) where it holds at most `MOVED_STATION_MOST`, none where it holds more,
+/// in one statement; a station holding none has an empty one.
+pub fn moved_station_snapshots(db : sql::Sql, stations : Array[String]) -> sql::SqlResult[Map[String, Option[Map[String, MovedHop]]]] {
+  let rows : Map[String, Map[String, MovedHop]] = Map::new()
+  for st in stations { rows.set(st, Map::new()) }
+  let asked : Array[base_codec::Json] = []
+  for st in rows.keys() { asked.push(base_codec::json_str(st)) }
+  match db.query_each(sql_moved_station_snapshots(), [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(asked)))], fn(r : sql::SqlRow) -> Bool {
+    match rows.get(r.col_text(0)) {
+      Some(of) => of.set(r.col_text(1), MovedHop::{ there_station: r.col_text(3), thread: opt_row_int(r, 2), there: opt_row_int(r, 4) })
+      None => ()
+    }
+    true
+  }) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => ()
+  }
+  let out : Map[String, Option[Map[String, MovedHop]]] = Map::new()
+  for st in rows.keys() {
+    let of = rows.get(st).unwrap_or(Map::new())
+    out.set(st, if of.length() > MOVED_STATION_MOST { None } else { Some(of) })
+  }
+  sql::SqlResult::Ok(out)
+}
+
 /// Nonempty, distinct misses. Only mixed batches need a station on every key.
 fn opened_key_params(keys : Array[(String, String)]) -> (Bool, Array[sql::SqlParam]) {
   let station = keys[0].0

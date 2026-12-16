@@ -12,6 +12,8 @@
 // write its triggers leave (a place alone) could change what it names: its one candidate, its listed chat by that id,
 // or none. A chat's links (`columns_only`) keep their listed ones too, of their columns alone (`json` none): the opened
 // list reads such a row as not kept and keeps its record over it, and a links' row put never takes a record kept away.
+// A read of it takes an archived one's record only where the links read records (`opened_records_param`), so the
+// archived ones an opened list names stay on their overflow pages, and what is held never loses a record so left unread.
 // A record kept before its nested fields were cut (no `OPENED_SLIM_MARK`, longer than `OPENED_SLIM_AGAIN_ABOVE`) is shown
 // cut and held to be written so after the view as a fill is: no schema or table made again for it.
 // This core's alone: what it reads is what `chat` would give.
@@ -66,14 +68,23 @@ pub fn sql_chat_records_many() -> String {
 /// `chat_opened_named`'s table and its name in `verified_tables`.
 pub let CHAT_OPENED_NAMED : String = "chat_opened_named"
 
-/// What `chat_opened_named` keeps of the targets `?1` (`[[station, req_id], …]` as JSON), by its key alone.
+/// What `chat_opened_named` keeps of the targets `?1` (`[[station, req_id], …]` as JSON), by its key alone; an archived
+/// one's record only where `?2` is 1 (`opened_records_param`): one left unasked is never read off its overflow pages.
 pub fn sql_chat_opened_named_many() -> String {
-  "SELECT m.station, m.req_id, m.found, m.archived, m.id, m.title, m.thread, m.archived_mark, m.mine, m.json FROM json_each(?1) AS k CROSS JOIN chat_opened_named AS m WHERE m.station = json_extract(k.value, '$[0]') AND m.req_id = json_extract(k.value, '$[1]')"
+  "SELECT m.station, m.req_id, m.found, m.archived, m.id, m.title, m.thread, m.archived_mark, m.mine, CASE WHEN m.archived = 0 OR ?2 = 1 THEN m.json END FROM json_each(?1) AS k CROSS JOIN chat_opened_named AS m WHERE m.station = json_extract(k.value, '$[0]') AND m.req_id = json_extract(k.value, '$[1]')"
 }
 
-/// One station and a flat list of sessions, both bound directly to the primary key.
+/// One station and a flat list of sessions, both bound directly to the primary key; an archived one's record only where
+/// `?3` is 1.
 pub fn sql_chat_opened_named_station() -> String {
-  "SELECT m.station, m.req_id, m.found, m.archived, m.id, m.title, m.thread, m.archived_mark, m.mine, m.json FROM json_each(?2) AS k CROSS JOIN chat_opened_named AS m WHERE m.station = ?1 AND m.req_id = k.value"
+  "SELECT m.station, m.req_id, m.found, m.archived, m.id, m.title, m.thread, m.archived_mark, m.mine, CASE WHEN m.archived = 0 OR ?3 = 1 THEN m.json END FROM json_each(?2) AS k CROSS JOIN chat_opened_named AS m WHERE m.station = ?1 AND m.req_id = k.value"
+}
+
+/// Whether a read of `chat_opened_named` takes an archived one's record (1) or leaves it unread (0): only the links read
+/// with their records take it (what its agents are); an opened list never shows it, and most of a leader's are
+/// archived. A listed one's is read for the links' columns too, as the opened list after them takes it held.
+pub fn opened_records_param(columns_only : Bool, archived_records : Bool) -> sql::SqlParam {
+  sql::SqlParam::Int(if archived_records && !columns_only { 1 } else { 0 })
 }
 
 /// A target found, kept after the view only where its chat still stands as it was read (its triggers drop it with any
@@ -710,6 +721,8 @@ fn read_opened_named(
   if pairs.length() > 0 {
     let (single, params) = opened_key_params(pairs)
     let stmt = if single { sql_chat_opened_named_station() } else { sql_chat_opened_named_many() }
+    // (an archived one's record read only where it is taken)
+    params.push(opened_records_param(columns_only, archived_records))
     match db.query_each(stmt, params, fn(r : sql::SqlRow) -> Bool {
       let k = r.col_text(0) + "\u{1}" + r.col_text(1)
       if hit_keys.contains(k) {
@@ -737,7 +750,8 @@ fn read_opened_named(
       } else {
         None
       }
-      pending.cache_put(k, kept)
+      // (one whose record was left unread held with the record held of the same chat, never held without it)
+      pending.cache_fill(k, kept)
       if opened_named_take(k, kept, columns_only, archived_records, pending, out) { hit_keys.set(k, true) }
       true
     }) {

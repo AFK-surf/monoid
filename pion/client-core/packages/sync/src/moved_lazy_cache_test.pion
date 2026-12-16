@@ -1,5 +1,6 @@
 // Where a chat's opened chats are now (`moved_stations_cached`, `cc_moved_cached.pion`) on real SQLite (`sqlite_shell`)
-// where `moved` holds 3,000 rows: each asked by its key once (its walk's steps those of a table of forty rows'),
+// where `moved` holds 3,000 rows: each station asked read whole where it holds few moves, the rest asked by key once
+// (the steps those of a table three times as large),
 // never the table read whole, as `store::moved_stations_for` answers (none moved, one hop, two, a loop); asked again,
 // no statement; a move written or taken back asked again; past `MOVED_CACHE_LIMIT` still answered whole; a read that
 // fails holds nothing of what it asked.
@@ -46,21 +47,23 @@ test "moved lazy cache: 3,000 moves kept, five chats asked by key at the cost of
   let from = s.ran.length()
   let got = core.moved_stations_cached(keys)
   let asked = s.ran.length() - from
-  let walked = asked == 1 && s.ran[from].starts_with("WITH RECURSIVE opened_path(")
+  // (the stations asked read whole where they hold few, `ws/m3` holding more; those reaching a station not held walked
+  // by key)
+  let walked = asked == 2 && s.ran[from] == store::sql_moved_station_snapshots() && s.ran[from + 1].starts_with("WITH RECURSIVE opened_path(")
   let big_steps = mlz_steps(s, from)
   mlz_must(mlz_text(got, keys) == mlz_truth(core, keys), "as moved_stations_for: " + mlz_text(got, keys))
   mlz_must(got.get("ws/a\u{1}hop1") == Some("ws/b") && got.get("ws/a\u{1}hop2") == Some("ws/c") && got.get("ws/m3\u{1}other-3") == Some("ws/n3"), "hops followed")
   mlz_must(got.get("ws/a\u{1}never").is_none() && got.get("ws/a\u{1}loop").is_none(), "none moved and a loop: none")
-  mlz_must(walked, "one walk by key: " + asked.to_string())
+  mlz_must(walked, "stations read whole, the rest walked by key: " + asked.to_string())
   mlz_must(co_ran(s, 0, store::sql_moved_all_bounded()) == 0, "moved never read whole")
-  // (the same walk of a table of forty rows: of the same order)
+  // (the same reads of a table three times as large: the same steps, at most 65 rows of a station read whole)
   let rt2 = effect::Runtime::new()
   let s2 = sqlite_shell::SqliteShell::new(rt2)
-  let small = mlz_moved_core(rt2, s2, "mlc-small", 3)
+  let larger = mlz_moved_core(rt2, s2, "mlc-larger", 9000)
   let from2 = s2.ran.length()
-  let _ = small.moved_stations_cached(keys)
-  let small_steps = mlz_steps(s2, from2)
-  mlz_must(big_steps <= 2L * small_steps && big_steps < 400L, "steps not of the table's rows: " + big_steps.to_string() + " vs " + small_steps.to_string())
+  let _ = larger.moved_stations_cached(keys)
+  let larger_steps = mlz_steps(s2, from2)
+  mlz_must(larger_steps <= big_steps + big_steps / 10L && big_steps < 1500L, "steps not of the table's rows: " + big_steps.to_string() + " vs " + larger_steps.to_string())
   s2.dispose()
   // (asked again, and a list of some of them: nothing asked)
   let from3 = s.ran.length()

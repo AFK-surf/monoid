@@ -158,6 +158,10 @@ fn ClientCore::purge_workspace_memory(self : ClientCore, ws : String, stations :
     if of_ws(st) { self.chat_rows_moved.remove(st) }
   }
   self.forget_drawn_workspace(ws)
+  // (what every page found of its stations' moves, links and files let go of with it, whatever its rows say after)
+  self.moved_cache.clear()
+  self.linked_meta_asks.kept.clear()
+  self.file_kept_cache.clear()
   self.opened_kept_forget_workspace(ws, stations)
   self.forget_chat_pages_for_stations(ws + "/", station_set, soh_prefixes)
   for k in self.pending_drawn_pages_by_station.keys() {
