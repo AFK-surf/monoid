@@ -754,9 +754,35 @@ static void test_hash_resume(const uint8_t *data, int64_t n, const char *want) {
 }
 #endif
 
+#ifdef __linux__
+#include "station_sha256.h"
+
+static void check_scalar_sha(const uint8_t *data, size_t n, const char *hex) {
+    uint32_t st[8] = {0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,
+                      0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19};
+    size_t padded = (n + 9 + 63) & ~(size_t)63;
+    uint8_t *msg = calloc(padded, 1);
+    if (!msg) abort();
+    memcpy(msg, data, n);
+    msg[n] = 0x80;
+    for (int i = 0; i < 8; ++i) msg[padded-1-i] = (uint8_t)(((uint64_t)n * 8) >> (8*i));
+    for (size_t i = 0; i < padded; i += 64) sth_sha256_block(st, msg + i);
+    free(msg);
+    char ref[65];
+    for (int i = 0; i < 8; ++i) snprintf(ref + 8*i, 9, "%08x", st[i]);
+    if (memcmp(ref, hex, sizeof(ref))) {
+        fprintf(stderr, "SHA-256 mismatch at %zu bytes: scalar %s, dispatch %s\n", n, ref, hex);
+        abort();
+    }
+}
+#endif
+
 static void test_sha256_hex(void) {
     char hex[65];
     sth_sha256_hex((const uint8_t *)"abc", 3, hex);
+#ifdef __linux__
+    check_scalar_sha((const uint8_t *)"abc", 3, hex);
+#endif
     if (strcmp(hex, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad") != 0) { fprintf(stderr, "sha256(abc) = %s\n", hex); abort(); }
     static const struct { int64_t n; const char *want; } cases[] = {
         {0, "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"},
@@ -779,6 +805,9 @@ static void test_sha256_hex(void) {
         test_hash_resume(buf, cases[c].n, cases[c].want);
 #endif
         sth_sha256_hex(buf, cases[c].n, hex);
+#ifdef __linux__
+        check_scalar_sha(buf, cases[c].n, hex);
+#endif
         if (strcmp(hex, cases[c].want) != 0) { fprintf(stderr, "sha256 of %lld bytes = %s\n", (long long)cases[c].n, hex); abort(); }
     }
     free(buf);

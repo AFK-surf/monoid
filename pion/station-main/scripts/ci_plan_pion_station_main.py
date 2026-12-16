@@ -1084,6 +1084,7 @@ MAIN_IGNORED_PREFIXES: tuple[str, ...] = (
     ".github/actions/setup-mac/",
     ".github/actions/setup-native-linux/",
     "pion/ui/",
+    "pion/org-console/",
     "pion/app/",
     "pion/updater/",
     "pion/tui/",

@@ -276,65 +276,6 @@ int sth_dd_file(int root, const char *path, int64_t dev, int64_t ino, int64_t si
     return fd;
 }
 
-#ifdef __x86_64__
-#include <immintrin.h>
-static int sd_has_sha(void) {
-    static atomic_int available = -1;
-    int ok = atomic_load_explicit(&available, memory_order_relaxed);
-    if (ok != -1) return ok;
-    unsigned a, b, c, d;
-    __asm__ volatile("cpuid" : "=a"(a), "=b"(b), "=c"(c), "=d"(d) : "a"(0), "c"(0));
-    ok = 0;
-    if (a >= 7) {
-        __asm__ volatile("cpuid" : "=a"(a), "=b"(b), "=c"(c), "=d"(d) : "a"(1), "c"(0));
-        unsigned required = (1u << 9) | (1u << 19); // SSSE3, SSE4.1
-        if ((c & required) == required) {
-            __asm__ volatile("cpuid" : "=a"(a), "=b"(b), "=c"(c), "=d"(d) : "a"(7), "c"(0));
-            ok = (b >> 29) & 1;
-        }
-    }
-    atomic_store_explicit(&available, ok, memory_order_relaxed);
-    return ok;
-}
-
-// SHA256RNDS2 uses ABEF/CDGH lanes. Rotate four message vectors in place.
-__attribute__((target("sha,ssse3,sse4.1")))
-static void sd_accel(uint32_t *st, const uint8_t *p, size_t blocks) {
-    __m128i x = _mm_set_epi32(st[0], st[1], st[4], st[5]);
-    __m128i y = _mm_set_epi32(st[2], st[3], st[6], st[7]);
-    const __m128i swap = _mm_set_epi8(12,13,14,15,8,9,10,11,4,5,6,7,0,1,2,3);
-    while (blocks--) {
-        __m128i a = x, b = y, msg[4];
-        // Keep the four schedule vectors in registers, with constant indices.
-#ifdef __clang__
-#pragma clang loop unroll(full)
-#elif defined(__GNUC__)
-#pragma GCC unroll 16
-#endif
-        for (int i = 0; i < 16; ++i) {
-            int j = i & 3;
-            if (i < 4) {
-                msg[j] = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i *)p), swap);
-                p += 16;
-            } else {
-                __m128i t = _mm_sha256msg1_epu32(msg[j], msg[(j+1)&3]);
-                __m128i last = msg[(j+3)&3];
-                t = _mm_add_epi32(t, _mm_alignr_epi8(last, msg[(j+2)&3], 4));
-                msg[j] = _mm_sha256msg2_epu32(t, last);
-            }
-            __m128i k = _mm_loadu_si128((const __m128i *)&sth_sha256_k[i*4]);
-            __m128i w = _mm_add_epi32(k, msg[j]);
-            y = _mm_sha256rnds2_epu32(y, x, w);
-            x = _mm_sha256rnds2_epu32(x, y, _mm_shuffle_epi32(w, 0x0e));
-        }
-        x = _mm_add_epi32(x, a);
-        y = _mm_add_epi32(y, b);
-    }
-    _mm_storeu_si128((__m128i *)st, _mm_shuffle_epi32(_mm_unpackhi_epi64(y, x), 0x1b));
-    _mm_storeu_si128((__m128i *)(st+4), _mm_shuffle_epi32(_mm_unpacklo_epi64(y, x), 0x1b));
-}
-#endif
-
 // The caller yields only at 256 KiB boundaries. The eight chaining words and
 // offset therefore fully describe a partial hash, with no tail to retain.
 int sth_dd_hash(int fd, uint8_t *buf, uint8_t *state, int64_t off, int64_t size) {
@@ -348,11 +289,7 @@ int sth_dd_hash(int fd, uint8_t *buf, uint8_t *state, int64_t off, int64_t size)
         if (n <= 0) return -1;
         got += (size_t)n;
     }
-#ifdef __x86_64__
-    if (sd_has_sha()) sd_accel(st, buf, len / 64);
-    else
-#endif
-    for (size_t i = 0; i < len / 64; i++) sth_sha256_block(st, buf + 64*i);
+    sth_sha256_blocks(st, buf, len / 64);
     if (off + (int64_t)len == size) {
         uint8_t tail[128] = {0};
         size_t rem = len % 64, end = rem < 56 ? 64 : 128;
