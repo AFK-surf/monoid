@@ -78,7 +78,7 @@ import { platform } from "../platform/index.ts";
 import { started } from "../platform/processes.ts";
 import { callbackError, loopbackOf, poolCallbackPort, tailLines, urlsIn, webPage } from "../ops/command-output.ts";
 import type { PoolBrowserEnd } from "../browser/pool-browser-wire.ts";
-import type { PoolBrowser } from "../browser/pool-browser.ts";
+import type { PoolBrowserLike } from "../browser/pool-browser.ts";
 import type { LoginPages } from "../logins/pages.ts";
 
 export type LoginState = "starting" | "needs_code" | "needs_project" | "needs_approval" | "verifying" | "done" | "failed" | "cancelled";
@@ -407,11 +407,11 @@ export class LoginManager {
 
   browserAvailable(): boolean { return this.pages?.can() ?? false; }
 
-  poolBrowser(profile: string): PoolBrowser | null {
+  poolBrowser(profile: string): PoolBrowserLike | null {
     return this.pages?.poolBrowser(pageKey(profile)) ?? null;
   }
 
-  async openPoolPage(profile: string, run: number | undefined): Promise<PoolBrowser> {
+  async openPoolPage(profile: string, run: number | undefined): Promise<PoolBrowserLike> {
     const running = this.jobs.get(profile);
     if (!running?.job.pool || running.job.run !== run) throw new Error("the pool sign-in has changed");
     await this.#openPage(profile, running.lang, null, true);

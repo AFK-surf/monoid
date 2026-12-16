@@ -21,7 +21,7 @@
 
 import { readFile, rename } from "node:fs/promises";
 import { LoginCommitting, type LoginJob, type LoginState } from "../accounts/login.ts";
-import type { PoolBrowser } from "../browser/pool-browser.ts";
+import type { PoolBrowserLike } from "../browser/pool-browser.ts";
 import type { PoolBrowserEnd } from "../browser/pool-browser-wire.ts";
 import type { Viewer } from "../mesh/credential.ts";
 import { writePrivateSoon } from "../ops/files.ts";
@@ -324,8 +324,8 @@ export type PoolLoginDeps = {
   pending(key: string): { created: string | null; error: string | null } | null;
   submitCode(key: string, code: string): Promise<LoginJob>;
   browserAvailable?(): boolean;
-  browser?(key: string): PoolBrowser | null;
-  openBrowser?(key: string, run: number | undefined): Promise<PoolBrowser>;
+  browser?(key: string): PoolBrowserLike | null;
+  openBrowser?(key: string, run: number | undefined): Promise<PoolBrowserLike>;
   changes?: (listener: () => void) => () => void;
   file?: string;
   /// How `file` is read (tests hold a read back; none: from disk).
@@ -775,7 +775,7 @@ export class PoolLogins {
     return e;
   }
 
-  async openBrowser(id: string, gen = this.leftGen()): Promise<PoolBrowser> {
+  async openBrowser(id: string, gen = this.leftGen()): Promise<PoolBrowserLike> {
     return this.#serial(async () => {
       const e = this.#browserEntry(id, gen, true);
       if (!this.deps.browserAvailable?.() || !this.deps.openBrowser) throw new PoolLoginRefused(409, "the station browser is unavailable");
@@ -796,7 +796,7 @@ export class PoolLogins {
     });
   }
 
-  browserForStream(id: string, gen: number): PoolBrowser {
+  browserForStream(id: string, gen: number): PoolBrowserLike {
     const e = this.#browserEntry(id, gen, false);
     const browser = this.deps.browser?.(e.key);
     if (!browser?.open) throw new PoolLoginRefused(409, "open the pool login browser first");
