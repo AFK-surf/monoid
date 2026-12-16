@@ -1274,7 +1274,7 @@ fn found_line_node(b : view::View, src : sfbase::Source, combo : sf::SearchCombo
       match signals::untracked(now) {
         FindLine::Chat(ch) if ch.outside == "" && !ch.archived && row_menu_offered(ch.item) => {
           let from = sf::at_point(m.wx, m.wy)
-          sf::menu(chat_menu_items(src, ch.item, share_from=fn() { from }, asks_rename=true), from=from)
+          sf::menu(chat_menu_items(src, ch.item, share_from=fn() { from }), from=from)
         }
         _ => ()
       }

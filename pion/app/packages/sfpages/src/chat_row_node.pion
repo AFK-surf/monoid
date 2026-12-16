@@ -195,12 +195,14 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
       if from_row {
         sf::menu_held_node()
       }
-      sf::menu(chat_menu_items(src, i, share_from=fn() { from }, here=kept is Some(_), open_order=fn() {
+      // The list can keep a locally created chat's clientKey even when chatRow omits it.
+      let row_key = signals::untracked(key)
+      sf::menu(chat_menu_items(src, i, share_from=fn() { from }, here=kept is Some(_), inline_row=row_key, open_order=fn() {
         // A replacement sheet keeps its predecessor drawn. Sorting has its own selection.
         sorting.set(true)
         folder_order_sheet(src, i, order_from.unwrap_or(fn() { fn(_) { } }))
       }), from=from, opener=row)
-      rows.menu_for = sfbase::row_name(i)
+      rows.menu_for = row_key
       rows.menu_serial = sf::last_presented()
     }
     // (its menu is its whole row's: opened once that is answered, whole)
