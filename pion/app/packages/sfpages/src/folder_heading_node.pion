@@ -53,8 +53,8 @@ fn list_day_or_group_heading_node(line : view::View, src : sfbase::Source, ws : 
       }
       let loose = fn() { kind == 1 }
       let finger = fn() { ui::pointing() is .Finger }
-      let loose_offers = fn() { organizes && loose() && (finger() || folder_has_top(days())) && folders_writable(src, ws) && !fdrag_holding() }
-      let loose_plus = fn() { new_chat && loose() && !fdrag_holding() && !finger() }
+      let loose_offers = fn() { organizes && loose() && (finger() || folder_has_top(days())) && folders_writable(src, ws) && !fdrag_actions_hidden() }
+      let loose_plus = fn() { new_chat && loose() && !fdrag_actions_hidden() && !finger() }
       let loose_end = fn() { loose_plus() || loose_offers() }
       let faded = fn() {
         match push_alpha {
@@ -84,7 +84,7 @@ fn list_day_or_group_heading_node(line : view::View, src : sfbase::Source, ws : 
       let contents = fn(row : view::View) {
         let arc = drags is Some(_)
         let actions = fn() { !finger() && folder() != "" && folders_writable(src, ws) }
-        let offers = fn() { !fdrag_holding() && sf::lit_in_node(row) }
+        let offers = fn() { !fdrag_actions_hidden() && sf::lit_in_node(row) }
         // (its chevron centred in the rows' end column, where their last marks stand)
         // (a line of its own as Linear's sidebar has it: its folder's mark at its start, open or closed as it is, then its
         // name; its end quiet but for what a pointer is offered, or a closed folder's count)
@@ -114,7 +114,7 @@ fn list_day_or_group_heading_node(line : view::View, src : sfbase::Source, ws : 
         }), loc="src/sfpages/folder_heading_node.pion@stillfail")
         // (a folder's line pointed at on a desktop lit as a chat's is, its corners the list's rows' (Arc's); none while a
         // chat is held over it, which draws its own)
-        .ground(.By(fn() { if at != .Whole && folder() != "" && !fdrag_holding() && !finger() && sf::lit_in_node(row) { sf::theme().p.hover } else { 0L } }), loc="src/sfpages/folder_heading_node.pion@stillfail")
+        .ground(.By(fn() { if at != .Whole && folder() != "" && !fdrag_actions_hidden() && !finger() && sf::lit_in_node(row) { sf::theme().p.hover } else { 0L } }), loc="src/sfpages/folder_heading_node.pion@stillfail")
         |> ignore
         // (its folder's mark, open while it is: the closed one and the open one put over each other, the one going as the
         // other comes, a little smaller as it goes; put at once on reuse, another group, a wake, an answer or reduced

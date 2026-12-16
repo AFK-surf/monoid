@@ -415,27 +415,31 @@ fn fdrag_drop_top(v : view::View, src : sfbase::Source, ws : String, key : Strin
   let after = if anchor != "" && !above { Some(anchor) } else { Option::None }
   let folder = fd().folder.untracked()
   if folder != "" {
-    flip_arm_top(v, folder)
-    sfbase::project_reorder(src, ws, "project:" + folder, at?=at, before?=before, after?=after, top=true)
+    let group = "project:" + folder
+    let members = match folder_day_now(src, ws, folder) { Some(day) => day_keys([day]); None => ["h/" + group] }
+    flip_arm_top(v, folder, members)
+    let refuse = drop_requested(src, ws, "top", group, before, after)
+    sfbase::project_reorder(src, ws, "project:" + folder, at?=at, before?=before, after?=after, top=true, on_done=fn(r) { if r is Err(_) { refuse() } })
     return
   }
   guard fd().item.untracked() is Some(i) else { return }
   let moved = sfbase::arc_pin_key(i)
   let filed = i.project.unwrap_or("") != ""
   if filed && i.thread.is_none() { return }
-  flip_arm(v, [(sfbase::row_name(i), flip_pinned)], lines_go=false)
+  flip_arm(v, [(sfbase::row_name(i), flip_pinned)], lines_go=!signals::untracked(ui::reduced_motion), reveal=["r/" + sfbase::row_name(i)])
+  let refuse = drop_requested(src, ws, "top", moved, before, after)
   // Rejection must leave both the pin and its order intact.
   let place = fn() {
-    let reorder = fn() { sfbase::project_reorder(src, ws, moved, at?=at, before?=before, after?=after, top=true) }
+    let reorder = fn() { sfbase::project_reorder(src, ws, moved, at?=at, before?=before, after?=after, top=true, on_done=fn(r) { if r is Err(_) { refuse() } }) }
     if i.pinned == Some(true) {
       reorder()
     } else {
-      sfbase::chat_pin(src, i, true, on_done=fn(ok) { if ok && anchor != "" { reorder() } })
+      sfbase::chat_pin(src, i, true, on_done=fn(ok) { if !ok { refuse() } else if anchor != "" { reorder() } })
     }
   }
   if filed && i.thread is Some(thread) {
     sfbase::chat_classify(src, i.station, thread, project=Some(Some("")), on_done=fn(c) {
-      if c.ok { place() } else { sfbase::toast_later(c.error) }
+      if c.ok { place() } else { refuse(); sfbase::toast_later(c.error) }
     })
   } else {
     place()
@@ -455,15 +459,16 @@ fn fdrag_held_key(key : String) -> Bool {
 /// The chats of folder `folder` of workspace `ws` as its list shows them now, in its order (none where its list is not
 /// grouped by folder): what its order by hand is said of, by sfbase's folder_chat_key_of (`station/id`).
 fn folder_items_now(src : sfbase::Source, ws : String, folder : String) -> Array[sfbase::ChatItem] {
-  guard folder != "" else { return [] }
+  match folder_day_now(src, ws, folder) { Some(day) => day.items; None => [] }
+}
+
+///|
+fn folder_day_now(src : sfbase::Source, ws : String, folder : String) -> Option[sfbase::ChatDay] {
+  guard folder != "" else { return None }
   let (view, _) = sfbase::chats_of_query(src, ws, sfbase::pane_list_query(src, ws, sfbase::filter_of(src, ws)))
   match view {
-    Some(v) if v.grouped =>
-    match collections::arr_iter(v.days).find_first(fn(d) { d.group_project == Some(folder) }) {
-      Some(d) => d.items
-      Option::None => []
-    }
-    _ => []
+    Some(v) if v.grouped => collections::arr_iter(v.days).find_first(fn(d) { d.group_project == Some(folder) })
+    _ => None
   }
 }
 
@@ -510,8 +515,9 @@ fn fdrag_drop(v : view::View, src : sfbase::Source, ws : String, i : sfbase::Cha
   let (at, before, after) = fslot_anchor(slot)
   // Keep the original pin until classification succeeds. A rejected move must preserve the top order.
   if from == "" && folder == "" && i.pinned == Some(true) {
-    flip_arm(v, [(row, folder)], lines_go=false)
-    sfbase::chat_pin(src, i, false)
+    flip_arm(v, [(row, folder)], lines_go=!signals::untracked(ui::reduced_motion), reveal=["r/" + row])
+    let refuse = drop_requested(src, ws, "unclassified", name, None, None)
+    sfbase::chat_pin(src, i, false, on_done=fn(ok) { if !ok { refuse() } })
     return
   }
   if folder == from {
@@ -536,8 +542,9 @@ fn fdrag_drop(v : view::View, src : sfbase::Source, ws : String, i : sfbase::Cha
     if stays {
       return
     }
-    flip_arm(v, [(row, folder)], lines_go=false)
-    sfbase::project_reorder(src, ws, name, folder=folder, at?=at, before?=before, after?=after, aliases=folder_aliases([i]))
+    flip_arm(v, [(row, folder)], lines_go=!signals::untracked(ui::reduced_motion), reveal=["r/" + row])
+    let refuse = drop_requested(src, ws, "project:" + folder, name, before, after)
+    sfbase::project_reorder(src, ws, name, folder=folder, at?=at, before?=before, after?=after, aliases=folder_aliases([i]), on_done=fn(r) { if r is Err(_) { refuse() } })
     return
   }
   let thread = match i.thread {
@@ -547,11 +554,13 @@ fn fdrag_drop(v : view::View, src : sfbase::Source, ws : String, i : sfbase::Cha
   let aliases = folder_aliases([i])
   // (into none: put there alone, its folder's order letting it go as the core files it; refused, nothing moved)
   if folder == "" {
-    flip_arm(v, [(row, "")], lines_go=false)
+    flip_arm(v, [(row, "")], lines_go=!signals::untracked(ui::reduced_motion), reveal=["r/" + row])
+    let refuse = drop_requested(src, ws, "unclassified", name, None, None)
     sfbase::chat_classify(src, i.station, thread, project=Some(Some("")), on_done=fn(c) {
       if c.ok {
         if i.pinned == Some(true) { sfbase::chat_pin(src, i, false) }
       } else {
+        refuse()
         sfbase::toast_later(c.error)
       }
     })
@@ -559,11 +568,13 @@ fn fdrag_drop(v : view::View, src : sfbase::Source, ws : String, i : sfbase::Cha
   }
   // (into another: put there with its place by hand there, one ask (the core makes the place with it and lets it go
   // again where its station refuses it, its own folder's order never touched till it is filed))
-  flip_arm(v, [(row, folder)], lines_go=false)
+  flip_arm(v, [(row, folder)], lines_go=!signals::untracked(ui::reduced_motion), reveal=["r/" + row])
+  let refuse = drop_requested(src, ws, "project:" + folder, name, before, after)
   sfbase::chat_classify(src, i.station, thread, project=Some(Some(folder)), place=sfbase::FolderPlace::{ moved: name, at, before, after, aliases }, on_done=fn(c) {
     if c.ok {
       if from == "" && i.pinned == Some(true) { sfbase::chat_pin(src, i, false) }
     } else {
+      refuse()
       if opened != "" { sfbase::set_group_collapsed(src, ws, opened, true) }
       sfbase::toast_later(c.error)
     }
@@ -640,6 +651,7 @@ fn fdrag_pane(pane : view::View, pickup : signals::Ref[Option[FPickup]], src : s
   })
   |> ignore
   list.owns(fn() {
+    if fl().owner is Some(owner) && physical_equal(owner, list) { flip_disarm() }
     if fd().scroll is Some((vp, _)) && physical_equal(vp, list) { fdrag_reset() }
   }) |> ignore
 }
@@ -661,6 +673,12 @@ fn fdrag_box() -> Option[(Double, Double, Double, Double)] {
     Some((line, _)) if line.alive() && !line.shown_nowhere() => Some(line.placed_window_now())
     _ => Option::None
   }
+}
+
+///|
+/// Reserve half the remaining text space for a long title; a short title lends the rest to the destination.
+fn fdrag_hint_limit(text_room : Double, title_w : Double) -> Double {
+  sf::dmin(112.0, sf::dmax(0.0, text_room - sf::dmin(title_w, text_room / 2.0)))
 }
 
 ///|
@@ -688,7 +706,7 @@ pub fn fdrag_layer_node(host : view::View) -> Unit {
       layer.reacts(fd().revision, fn(_) { refresh() }, at_start=false)
     }
     let lat = collections::opt_map_or(fd().frame, sf::ListAt::Side, fn(f) { f.at })
-    let (gx, gy, w, h) = fd().grab
+    let (_, _, _, row_h) = fd().grab
     let folder = fd().folder.untracked()
     let icon = fd().icon
     let item = fd().item.untracked()
@@ -756,16 +774,69 @@ pub fn fdrag_layer_node(host : view::View) -> Unit {
       }, loc="src/sfpages/folder_drag.pion@stillfail")
       |> ignore
     }, loc="src/sfpages/folder_drag.pion@stillfail")
+    let title = if folder != "" { folder } else { collections::opt_map_or(item, "", fn(i) { i.title }) }
+    let pad = 10.0
+    let h = sf::dmax(28.0, sf::node_sp(host, ui::tree_theme().text_size(.Ui).1) + 6.0)
+    let window = peek_layer(host)
+    let (title_px, _) = ui::tree_theme().text_size(.Ui)
+    let (hint_px, _) = ui::tree_theme().text_size(.Meta)
+    let title_w = ui::measure_text_width(title, sf::node_sp(host, title_px), weight=500) + 2.0
+    let hint_w = signals::computed(fn(_) {
+      let hint = fdrag_said()
+      if hint == "" { 0.0 } else { folder_head_gap + sf::dmin(112.0, ui::measure_text_width(hint, sf::node_sp(host, hint_px), weight=500) + 2.0) }
+    }, loc="src/sfpages/folder_drag.pion@stillfail")
+    let bounds = fn() { collections::opt_map_or(fd().scroll, window.placed_window_now(), fn(s) { fdrag_bounds(s.0) }) }
+    let space = fn() {
+      let (wx, _, ww, _) = window.placed_window_now()
+      let (sx, _, sw, _) = bounds()
+      let gap = folder_head_gap
+      let right = sx + sw + gap
+      let left = sx - gap
+      let to_right = wx + ww - gap - right
+      let to_left = left - wx - gap
+      if to_right >= 128.0 { (1, right, to_right) } else if to_left >= 128.0 { (-1, left, to_left) } else { (0, wx, ww - 2.0 * gap) }
+    }
+    let size = fn() {
+      let (_, _, room) = space()
+      sf::dmax(0.0, sf::dmin(room, sf::dmin(240.0, 2.0 * pad + folder_mark + folder_head_gap + title_w + hint_w.get())))
+    }
     layer.box(fn(card) {
       card
       .over(.Is(true), edges=(Some(0.0), Some(0.0), Option::None, Option::None), loc="src/sfpages/folder_drag.pion@stillfail")
       .offset(.By(fn() {
         let (ox, oy) = origin()
         let (x, y) = fd().at.get()
-        let (_, _, width, _) = layer.placed_window_now()
-        (sf::dmax(0.0, sf::dmin(x - ox - gx, width - w)), y - oy - gy)
+        let (wx, _, ww, _) = window.placed_window_now()
+        let (_, top, _, sh) = bounds()
+        let foot = top + sh
+        let (side, edge, _) = space()
+        let gap = folder_head_gap
+        let w = size()
+        let (px, py) = if side > 0 {
+          (edge, y - h / 2.0)
+        } else if side < 0 {
+          (edge - w, y - h / 2.0)
+        } else {
+          let away = 2.0 * sf::dmax(row_h, h) + gap
+          // A drop after an expanded folder draws its line below the last child, away from the pointer.
+          let line = match fdrag_seam() {
+            Some((key, above)) => fdrag_line(key, above)
+            None => None
+          }
+          let clear_line = fn(py : Double, below : Bool) {
+            let clear = row_h + gap + fdrag_seam_dot / 2.0
+            match line {
+              Some((_, ly, _)) if py < ly + clear && py + h > ly - clear =>
+              if below { ly + clear } else { ly - clear - h }
+              _ => py
+            }
+          }
+          let lower = clear_line(y + away, true)
+          (x - w / 2.0, if lower + h <= foot - gap { lower } else { clear_line(y - away - h, false) })
+        }
+        (sf::dmax(wx + gap, sf::dmin(px, wx + ww - w - gap)) - ox, sf::dmax(top + gap, sf::dmin(py, foot - h - gap)) - oy)
       }), loc="src/sfpages/folder_drag.pion@stillfail")
-      .width(.Is(Some(w)), loc="src/sfpages/folder_drag.pion@stillfail")
+      .width(.By(fn() { Some(size()) }), loc="src/sfpages/folder_drag.pion@stillfail")
       .height(.Is(Some(h)), loc="src/sfpages/folder_drag.pion@stillfail")
       .ground(.By(fn() { sf::theme().p.raised }), loc="src/sfpages/folder_drag.pion@stillfail")
       .edge(.By(fn() { (sf::rule_w, sf::rule_color()) }), loc="src/sfpages/folder_drag.pion@stillfail")
@@ -774,29 +845,24 @@ pub fn fdrag_layer_node(host : view::View) -> Unit {
       .lines_up(.Is(Some(.Middle)), loc="src/sfpages/folder_drag.pion@stillfail")
       .gap(.Is(folder_head_gap), loc="src/sfpages/folder_drag.pion@stillfail")
       |> ignore
-      sf::style_node(card, fn() { sf::list_row_in(lat).then(compact_side_corners()) }, loc="src/sfpages/folder_drag.pion@stillfail")
+      card.padding(.Is((pad, 0.0, pad, 0.0)), loc="src/sfpages/folder_drag.pion@stillfail") |> ignore
+      sf::style_node(card, compact_side_corners, loc="src/sfpages/folder_drag.pion@stillfail")
       if folder != "" && icon != "" {
         sf::station_mark_node(card, fn() { if icon.starts_with("glyph:") { "" } else { icon } }, fn() { if icon.starts_with("glyph:") { icon } else { "" } }, folder_mark, fn() { sf::theme().p.muted }, fn() { 0 }, loc="src/sfpages/folder_drag.pion@stillfail")
       } else if folder != "" {
         let closed = collections::opt_map_or(fd().src, false, fn(src) { signals::untracked(fn() { sfbase::group_collapsed(src, fd().ws, "project:" + folder) }) })
         sf::icon_node(card, if closed { "folder" } else { "folder-open" }, folder_mark, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/folder_drag.pion@stillfail") |> ignore
-      } else if item is Some(i) {
-        if i.project.unwrap_or("") != "" {
-          card.box(fn(indent) { indent.width(.Is(Some(folder_row_in - folder_head_gap)), loc="src/sfpages/folder_drag.pion@stillfail") |> ignore }, loc="src/sfpages/folder_drag.pion@stillfail") |> ignore
-        }
-        card.box(fn(mark) {
-          mark.width(.Is(Some(compact_mark_w)), loc="src/sfpages/folder_drag.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/folder_drag.pion@stillfail") |> ignore
-          if sfbase::row_tone(i) != "" { chat_mark_node(mark, fn() { sfbase::row_tone(i) }, echoed=fn() { false }) }
-        }, loc="src/sfpages/folder_drag.pion@stillfail") |> ignore
+      } else {
+        sf::icon_node(card, "chat", folder_mark, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/folder_drag.pion@stillfail") |> ignore
       }
-      sf::words_node(card, fn() { if folder != "" { folder } else { collections::opt_map_or(item, "", fn(i) { i.title }) } }, fn() { fdrag_card_words }, loc="src/sfpages/folder_drag.pion@stillfail")
+      sf::words_node(card, fn() { title }, fn() { fdrag_card_words }, loc="src/sfpages/folder_drag.pion@stillfail")
       .shrink(.Is(1.0), loc="src/sfpages/folder_drag.pion@stillfail")
       .min_width(.Is(Some(0.0)), loc="src/sfpages/folder_drag.pion@stillfail")
       .cuts(.Is(true), loc="src/sfpages/folder_drag.pion@stillfail")
       .allow_ellipsis(.Is(true), loc="src/sfpages/folder_drag.pion@stillfail")
       |> ignore
       card.show(at_once=true, fn() { fdrag_said() != "" }, fn(hint) {
-        hint.shrink(.Is(0.0), loc="src/sfpages/folder_drag.pion@stillfail").max_width(.Is(Some(w * 0.6)), loc="src/sfpages/folder_drag.pion@stillfail") |> ignore
+        hint.shrink(.Is(0.0), loc="src/sfpages/folder_drag.pion@stillfail").max_width(.By(fn() { Some(fdrag_hint_limit(size() - 2.0 * pad - folder_mark - 2.0 * folder_head_gap, title_w)) }), loc="src/sfpages/folder_drag.pion@stillfail") |> ignore
         sf::words_node(hint, fdrag_said, fn() { fdrag_hint_words }, loc="src/sfpages/folder_drag.pion@stillfail").cuts(.Is(true), loc="src/sfpages/folder_drag.pion@stillfail").allow_ellipsis(.Is(true), loc="src/sfpages/folder_drag.pion@stillfail") |> ignore
       }, loc="src/sfpages/folder_drag.pion@stillfail")
     }, loc="src/sfpages/folder_drag.pion@stillfail")
