@@ -1,0 +1,62 @@
+// Regression tests for Codex `item/completed` `userMessage` event emission (FB-174 / FB-176).
+
+import "js_json"
+
+fn um_json(evs : Array[js_json::JValue]) -> String {
+  cstr(js_json::JValue::Arr(evs))
+}
+
+test "parse_codex: item/completed userMessage emits userMessage event" {
+  let live = Live::new()
+  let params = cparse(
+    "{\"threadId\":\"thr_1\",\"turnId\":\"turn_1\",\"item\":{\"type\":\"userMessage\",\"id\":\"um_1\",\"content\":[{\"type\":\"text\",\"text\":\"hello steer\"}]}}",
+  )
+  let evs = events_with(live, "item/completed", params, codex_fmt_num)
+  assert_eq_codex(
+    um_json(evs),
+    "[{\"type\":\"userMessage\",\"turnId\":\"turn_1\",\"text\":\"hello steer\"}]",
+    "valid userMessage",
+  )
+}
+
+test "parse_codex: item/started userMessage does not emit userMessage event" {
+  let live = Live::new()
+  let params = cparse(
+    "{\"threadId\":\"thr_1\",\"turnId\":\"turn_1\",\"item\":{\"type\":\"userMessage\",\"id\":\"um_1\",\"content\":[{\"type\":\"text\",\"text\":\"hello steer\"}]}}",
+  )
+  let evs = events_with(live, "item/started", params, codex_fmt_num)
+  assert_eq_codex(um_json(evs), "[]", "item/started must not emit userMessage")
+}
+
+test "parse_codex: item/completed userMessage ignores invalid turnId or content" {
+  let live = Live::new()
+  let no_turn = cparse(
+    "{\"threadId\":\"thr_1\",\"item\":{\"type\":\"userMessage\",\"content\":[{\"type\":\"text\",\"text\":\"x\"}]}}",
+  )
+  assert_eq_codex(um_json(events_with(live, "item/completed", no_turn, codex_fmt_num)), "[]", "missing turnId")
+
+  let empty_turn = cparse(
+    "{\"threadId\":\"thr_1\",\"turnId\":\"\",\"item\":{\"type\":\"userMessage\",\"content\":[{\"type\":\"text\",\"text\":\"x\"}]}}",
+  )
+  assert_eq_codex(um_json(events_with(live, "item/completed", empty_turn, codex_fmt_num)), "[]", "empty turnId")
+
+  let empty_text = cparse(
+    "{\"threadId\":\"thr_1\",\"turnId\":\"turn_1\",\"item\":{\"type\":\"userMessage\",\"content\":[{\"type\":\"text\",\"text\":\"\"}]}}",
+  )
+  assert_eq_codex(um_json(events_with(live, "item/completed", empty_text, codex_fmt_num)), "[]", "empty text")
+
+  let zero_parts = cparse(
+    "{\"threadId\":\"thr_1\",\"turnId\":\"turn_1\",\"item\":{\"type\":\"userMessage\",\"content\":[]}}",
+  )
+  assert_eq_codex(um_json(events_with(live, "item/completed", zero_parts, codex_fmt_num)), "[]", "zero parts")
+
+  let two_parts = cparse(
+    "{\"threadId\":\"thr_1\",\"turnId\":\"turn_1\",\"item\":{\"type\":\"userMessage\",\"content\":[{\"type\":\"text\",\"text\":\"a\"},{\"type\":\"text\",\"text\":\"b\"}]}}",
+  )
+  assert_eq_codex(um_json(events_with(live, "item/completed", two_parts, codex_fmt_num)), "[]", "two parts")
+
+  let no_text = cparse(
+    "{\"threadId\":\"thr_1\",\"turnId\":\"turn_1\",\"item\":{\"type\":\"userMessage\",\"content\":[{\"type\":\"image\",\"url\":\"https://example.com/a.png\"}]}}",
+  )
+  assert_eq_codex(um_json(events_with(live, "item/completed", no_text, codex_fmt_num)), "[]", "no text part")
+}

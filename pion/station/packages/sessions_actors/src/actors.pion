@@ -133,6 +133,13 @@ pub struct SteeredNotice {
   pub text : String
 }
 
+pub struct SteerBatch {
+  pub id : Int
+  pub unread_count : Int
+  pub steered_upto : Int
+  pub notices_upto : Int
+}
+
 pub struct Actor {
   pub key : String
   pub gen_epoch : Int
@@ -262,6 +269,8 @@ pub struct Actor {
   pub mut steered_unread : Array[SteeredUnread]
   pub mut steered_unread_preparing : Int
   pub mut steered_notices : Array[SteeredNotice]
+  pub mut steer_batch_seq : Int
+  pub mut steer_batches : Array[SteerBatch]
   pub mut delivery_interruptions : Int
   pub mut recoveries : Int
   pub mut recovery_deferred : Bool
@@ -840,6 +849,8 @@ pub fn ActorsGen::actor(self : ActorsGen, key : String, runtime : String) -> Act
         steered_unread: [],
         steered_unread_preparing: 0,
         steered_notices: [],
+        steer_batch_seq: 0,
+        steer_batches: [],
         delivery_interruptions: 0,
         recoveries: 0,
         recovery_deferred: false,

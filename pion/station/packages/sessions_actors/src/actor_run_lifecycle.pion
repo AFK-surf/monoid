@@ -1955,6 +1955,7 @@ pub fn ActorsGen::suspend_k(
             a.steered_unread = []
             a.steered_unread_preparing = 0
             a.steered_notices = []
+            a.steer_batches = []
             if !is_some(agent) && !is_some(turn) {
               finish(effect::Exit::Succeeded(()))
               return

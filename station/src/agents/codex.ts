@@ -1771,6 +1771,8 @@ export class CodexSession implements AgentSession {
   // A prompt may have been sent before Codex reported its turn id. The next end cancels
   // this interrupt even if no start arrived, so a later turn cannot inherit it.
   private pendingInterrupt = false;
+  // In-flight and accepted `turn/steer` entries waiting for their `item/completed` (`userMessage`) echo.
+  private pendingSteers: Array<{ turnId: string; text: string; accepted: boolean; seen: boolean }> = [];
 
   interruptPending() {
     return this.pendingInterrupt;
@@ -1790,6 +1792,7 @@ export class CodexSession implements AgentSession {
 
   private endTurn(outcome: TurnOutcome, routed = false) {
     this.pendingInterrupt = false;
+    this.pendingSteers = [];
     this.state.busy = false;
     this.state.turnId = null;
     this.host.turns.delete(this.threadId);
@@ -1806,6 +1809,7 @@ export class CodexSession implements AgentSession {
   /// to be opened again, resuming, with its next turn.
   private close(why: string, outcome: TurnOutcome) {
     this.state.closed = true;
+    this.pendingSteers = [];
     // Its thread is no longer its on its app-server (Host `owners`), which let go of it (being replaced, idle, gone):
     // closed, the session lets go of nothing later (`dispose`).
     this.host.disown(this.owner);
@@ -1848,6 +1852,22 @@ export class CodexSession implements AgentSession {
         } else if (e?.type === "turnEnded") {
           if (at) this.host.noteTurn(this.threadId, false, at.from, at.to);
           this.endTurn(e.outcome as TurnOutcome, notice.routed);
+        } else if (e?.type === "userMessage") {
+          const turnId = typeof e.turnId === "string" ? e.turnId : "";
+          const text = typeof e.text === "string" ? e.text : "";
+          if (turnId !== "" && text !== "") {
+            const idx = this.pendingSteers.findIndex((p) => p.turnId === turnId && p.text === text && !p.seen);
+            if (idx !== -1) {
+              const entry = this.pendingSteers[idx]!;
+              if (entry.accepted) {
+                this.pendingSteers.splice(idx, 1);
+                // Never mark `routed: true`: `mb-actor.ts` must forward `steerRead` to `sessions_actors`.
+                this.events({ type: "steerRead" });
+              } else {
+                entry.seen = true;
+              }
+            }
+          }
         } else given(e);
       }
       this.live = notice.live;
@@ -1983,10 +2003,24 @@ export class CodexSession implements AgentSession {
 
   async steer(text: string) {
     if (this.state.closed || !this.state.busy || this.state.turnId === null) return false;
+    const turnId = this.state.turnId;
+    const entry = { turnId, text, accepted: false, seen: false };
+    this.pendingSteers.push(entry);
     try {
-      await this.host.request("turn/steer", { threadId: this.threadId, input: input(text), expectedTurnId: this.state.turnId });
+      await this.host.request("turn/steer", { threadId: this.threadId, input: input(text), expectedTurnId: turnId });
+      const idx = this.pendingSteers.indexOf(entry);
+      if (idx !== -1) {
+        entry.accepted = true;
+        if (entry.seen) {
+          this.pendingSteers.splice(idx, 1);
+          // Never mark `routed: true`: `mb-actor.ts` must forward `steerRead` to `sessions_actors`.
+          this.events({ type: "steerRead" });
+        }
+      }
       return true;
     } catch (error) {
+      const idx = this.pendingSteers.indexOf(entry);
+      if (idx !== -1) this.pendingSteers.splice(idx, 1);
       // (its turn ends as when its app-server exits under it: what was to be added goes with the session's next turn)
       if (this.gone(error, { kind: "failed", reason: "exited", message: "codex unloaded its thread under the turn" })) return false;
       debug("agents::codex", "codex steer refused", { thread: this.threadId, error: String(error) });
@@ -2027,6 +2061,7 @@ export class CodexSession implements AgentSession {
   async dispose() {
     if (this.state.closed) return;
     this.state.closed = true;
+    this.pendingSteers = [];
     // Its thread was opened again since (Host `owners`): its events and its subscription are that opening's to keep.
     if (this.host.owners.get(this.threadId) !== this.owner) return;
     this.host.owners.delete(this.threadId);
