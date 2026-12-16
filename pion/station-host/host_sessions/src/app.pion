@@ -1,3 +1,4 @@
+import "sessions_remote"
 import "base_codec"
 import "effect"
 import "host_shim"
@@ -61,9 +62,10 @@ fn attach_primary_host_db(path : String) -> Result[sql_db::Db, sql_db::SqlError]
   }
 }
 
-fn attach(data : String, admin : host_runtime::Mailbox[host_http::Publication]) -> Result[SessionEngine,String] {
+fn attach(data : String, admin : host_runtime::Mailbox[host_http::Publication], dedup : Option[sessions_remote::DedupWorker] = None) -> Result[SessionEngine,String] {
   if !host_native::acquire_shell(data + "/shell") { return Err("cannot start the sessions shell") }
-  let live = sessions_core::HostTransport::live()
+  let transport = sessions_core::HostTransport::live()
+  let live = match dedup { Some(worker) => worker.transport(transport); None => transport }
   let base = sessions_core::HostTransport::{
     ..live,
     attach_db:fn(path : String, _ : Int) -> Result[sql_db::Db,sql_db::SqlError] { attach_primary_host_db(path) },

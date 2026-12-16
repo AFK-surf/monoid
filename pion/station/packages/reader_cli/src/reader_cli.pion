@@ -1767,7 +1767,7 @@ pub fn run_reader_cli(world : World, argv : Array[String]) -> Unit {
               None => "/"
             }
             match flag_value(argv, "--sessions") {
-              Some(_) => host_shim::exit_process(reader_sessions::run_sessions(data_dir, sep))
+              Some(_) => host_shim::exit_process(reader_sessions::run_sessions(world, data_dir, sep))
               None => {
                 if flag_present(argv, "--sessions") {
                   usage_exit()
