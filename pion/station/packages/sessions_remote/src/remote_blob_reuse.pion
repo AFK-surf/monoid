@@ -97,7 +97,7 @@ fn RemoteCtx::sync_have_k(
                     }
                     used_files = used_files + 1
                     let final_blob = self.rjoin([blobs_dir, hash])
-                    self.fs_k("fs.stat", [("path", sessions_core::jstr(final_blob)), ("link", sessions_core::jbool(true))], None, fn(sex) {
+                    self.fs_k("fs.stat", [("path", sessions_core::jstr(final_blob)), ("lstat", sessions_core::jbool(true))], None, fn(sex) {
                       match sex {
                         effect::Exit::Succeeded(base_codec::Json::Null) => ()
                         effect::Exit::Succeeded(_) => { have.push(sessions_core::jstr(hash)); wk(effect::Exit::Succeeded(())); return }
@@ -167,10 +167,13 @@ fn RemoteCtx::sync_have_k(
                                                 done_hash = true
                                                 ck(effect::Exit::Succeeded(()))
                                               }
-                                              effect::Exit::Interrupted => ck(effect::Exit::Interrupted)
+                                              effect::Exit::Interrupted => {
+                                                self.host.remove_path_silent(tmp_path)
+                                                ck(effect::Exit::Interrupted)
+                                              }
                                               effect::Exit::Failed(_) => {
-                                                self.fs_k("fs.rm", [("path", sessions_core::jstr(tmp_path)), ("recursive", sessions_core::jbool(false)), ("force", sessions_core::jbool(true))], None, fn(_) {
-                                                  self.fs_k("fs.stat", [("path", sessions_core::jstr(final_blob)), ("link", sessions_core::jbool(true))], None, fn(s2ex) {
+                                                self.remove_k(tmp_path, false, fn(_) {
+                                                  self.fs_k("fs.stat", [("path", sessions_core::jstr(final_blob)), ("lstat", sessions_core::jbool(true))], None, fn(s2ex) {
                                                     match s2ex {
                                                       effect::Exit::Succeeded(base_codec::Json::Null) => ()
                                                       effect::Exit::Succeeded(_) => { have.push(sessions_core::jstr(hash)); done_hash = true }
@@ -183,8 +186,11 @@ fn RemoteCtx::sync_have_k(
                                             }
                                           })
                                         }
-                                        effect::Exit::Failed(e) => self.fs_k("fs.rm", [("path", sessions_core::jstr(tmp_path)), ("recursive", sessions_core::jbool(false)), ("force", sessions_core::jbool(true))], None, fn(_) { ck(effect::Exit::Failed(e)) })
-                                        effect::Exit::Interrupted => self.fs_k("fs.rm", [("path", sessions_core::jstr(tmp_path)), ("recursive", sessions_core::jbool(false)), ("force", sessions_core::jbool(true))], None, fn(_) { ck(effect::Exit::Interrupted) })
+                                        effect::Exit::Failed(e) => self.remove_k(tmp_path, false, fn(_) { ck(effect::Exit::Failed(e)) })
+                                        effect::Exit::Interrupted => {
+                                          self.host.remove_path_silent(tmp_path)
+                                          ck(effect::Exit::Interrupted)
+                                        }
                                       }
                                     })
                                   })
