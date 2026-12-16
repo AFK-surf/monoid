@@ -50,6 +50,9 @@ const cases: [string, boolean, boolean][] = [
   // (the helpers the host's generated codecs call, linked into it; the generator itself is not)
   ["pion/tools/codecgen/packages/codecgen_rt/src/codecgen_rt.pion", true, true],
   ["pion/tools/codecgen/pion.toml", true, true],
+  ["pion/runner/packages/stillfail_runner/src/main.pion", true, true],
+  ["pion/runner/scripts/build.sh", true, true],
+  ["pion/runner/tests/native.c", false, false],
   ["station/native/runner/src/main.rs", true, true],
   ["station/native/mesh/src/lib.rs", true, true],
   ["client/shell/src/lib.rs", true, true],
@@ -705,8 +708,8 @@ test("station-host-sessions and macOS station-host shards split unit/sessions/bu
     assert.equal(out.station_host_sessions, "false", `${p} skips station_host_sessions`);
   }
   // External dependency production code triggers all 3 macOS shards + station_host_sessions.
-  {
-    const out = runPlan("pion/station-main/packages/station_cli/src/cli.pion", { GITHUB_EVENT_NAME: "merge_group" });
+  for (const path of ["pion/station-main/packages/station_cli/src/cli.pion", "pion/runner/packages/stillfail_runner/src/main.pion"]) {
+    const out = runPlan(path, { GITHUB_EVENT_NAME: "merge_group" });
     assert.equal(out.station_host_macos, "true");
     assert.equal(out.station_host_macos_unit, "true");
     assert.equal(out.station_host_macos_sessions, "true");

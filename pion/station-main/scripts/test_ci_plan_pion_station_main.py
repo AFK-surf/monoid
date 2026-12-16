@@ -629,6 +629,11 @@ class TestCiPlanPionStationMain(unittest.TestCase):
         self.assertTrue(r_nat["host_upkeep"])
         self.assertTrue(r_nat["host_unit"])
 
+    def test_runner_runs_host_runtime(self) -> None:
+        res = planner.plan_paths(["pion/runner/packages/stillfail_runner/src/main.pion"])
+        for key in planner.HOST_RUNTIME_KEYS:
+            self.assertTrue(res[key], key)
+
     def test_cli_runs_the_host_jobs_given_stillfail_cli(self) -> None:
         res = planner.plan_paths(["pion/cli/packages/job_cli/src/job_cli.pion"])
         self.assertTrue(res["host_unit"])

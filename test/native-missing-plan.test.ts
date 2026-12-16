@@ -1266,7 +1266,44 @@ exit 99
   }
 });
 
-test("acquire-pipeline-natives.sh on main builds missing linux-x64 launcher immediately without polling and preserves runner fallback", { skip: process.platform === "win32" }, (t) => {
+test("Linux runner fallback uses pinned Pion and Ghostty on main and after a branch handoff deadline", { skip: process.platform === "win32" }, (t) => {
+  for (const ref of ["refs/pull/123/merge", "refs/heads/main"]) {
+    const dir = mkdtempSync(join(tmpdir(), "acquire-runner-test-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const bin = join(dir, "bin"), out = join(dir, "out");
+    for (const d of [bin, join(dir, "scripts"), join(dir, "pion/runner/scripts")]) mkdirSync(d, { recursive: true });
+    for (const script of ["acquire-pipeline-natives.sh", "wait-shell.sh"]) {
+      writeFileSync(join(dir, "scripts", script), readFileSync(join(root, "scripts", script)));
+    }
+    writeFileSync(join(bin, "node"), `#!/usr/bin/env bash
+case "$2" in
+  key) echo "$3-0123456789abcdef" ;;
+  missing) echo runner:linux-x64 ;;
+  path) [[ "$3:$4" == ghostty-vt:linux-x64 ]] || exit 97; echo "$PWD/vt" ;;
+  *) exit 98 ;;
+esac
+`);
+    writeFileSync(join(bin, "uname"), '#!/bin/sh\nif [ "$1" = -m ]; then echo x86_64; else echo Linux; fi\n');
+    for (const name of ["node", "uname"]) chmodSync(join(bin, name), 0o755);
+    writeFileSync(join(dir, "pion/runner/scripts/build.sh"), `set -e
+[[ "$GHOSTTY_VT_DIR" == "$PWD/vt" && "$PION_REQUIRE_PINNED" == 1 && "$RUNNER_HOST_CC" == 1 ]]
+[[ -z "$PIONC$RUNNER_OPT$ZIG_BIN" && "$1" == linux-x64 ]]
+printf pion > "$2"
+`);
+    const run = spawnSync("bash", ["scripts/acquire-pipeline-natives.sh", "linux-x64", "70", out, "runner"], {
+      cwd: dir, encoding: "utf8",
+      env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, JOB_END: "1", GITHUB_REF: ref, PIONC: "bad", ZIG_BIN: "bad", RUNNER_OPT: "bad" },
+    });
+    assert.equal(run.status, 0, run.stderr + run.stdout);
+    assert.equal(run.stdout.includes("restoring from the same-SHA pipeline"), ref !== "refs/heads/main");
+    const archive = "runner-linux-x64-runner-0123456789abcdef.tar.gz";
+    assert.deepEqual(readdirSync(out), [archive], run.stderr + run.stdout);
+    const unpack = spawnSync("tar", ["-xOzf", join(out, archive), "stillfail-runner"], { encoding: "utf8" });
+    assert.equal(unpack.stdout, "pion", unpack.stderr);
+  }
+});
+
+test("acquire-pipeline-natives.sh on main builds missing linux-x64 launcher immediately without polling", { skip: process.platform === "win32" }, (t) => {
   const dir = mkdtempSync(join(tmpdir(), "acquire-main-fallback-test-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const bin = join(dir, "bin"), out = join(dir, "out"), targetDir = join(dir, "cargo-target"), logFile = join(dir, "calls.log");
@@ -1298,7 +1335,7 @@ else
 fi
 `);
   for (const name of ["node", "uname", "cargo"]) chmodSync(join(bin, name), 0o755);
-  const run = spawnSync("bash", [join(root, "scripts/acquire-pipeline-natives.sh"), "linux-x64", "70", out, "launcher", "runner"], {
+  const run = spawnSync("bash", [join(root, "scripts/acquire-pipeline-natives.sh"), "linux-x64", "70", out, "launcher"], {
     cwd: root,
     encoding: "utf8",
     env: {
@@ -1312,10 +1349,9 @@ fi
   });
   assert.equal(run.status, 0, run.stderr + run.stdout);
   const calls = readFileSync(logFile, "utf8").trim().split("\n");
-  assert.equal(calls.length, 3, calls.join("\n"));
-  assert.match(calls[0]!, /^missing:scripts\/native\.ts missing launcher:linux-x64 runner:linux-x64$/);
+  assert.equal(calls.length, 2, calls.join("\n"));
+  assert.match(calls[0]!, /^missing:scripts\/native\.ts missing launcher:linux-x64$/);
   assert.match(calls[1]!, /launcher\/Cargo\.toml/);
-  assert.match(calls[2]!, /runner\/Cargo\.toml/);
   const list = spawnSync("tar", ["-tzf", join(out, "launcher-linux-x64-launcher-0123456789abcdef.tar.gz")], { encoding: "utf8" });
   assert.equal(list.status, 0, list.stderr);
   assert.deepEqual(list.stdout.trim().split("\n"), ["stillfail-station"]);
@@ -2386,9 +2422,9 @@ test("pionGitAuthEnv: given to the Pion builders' build scripts alone, never to 
   const src = readFileSync(join(root, "scripts/native.ts"), "utf8");
   const calls = [...src.matchAll(/run\("bash", \[join\(ROOT, "([^"]+)"\)[^\n]*\{ env: pionGitAuthEnv\(env\) \}\);/g)].map((m) => m[1]);
   assert.deepEqual(calls.sort(), [
-    "pion/cli/scripts/build.sh", "pion/station-host/scripts/build.sh", "pion/station/scripts/build.sh",
+    "pion/cli/scripts/build.sh", "pion/runner/scripts/build.sh", "pion/station-host/scripts/build.sh", "pion/station/scripts/build.sh",
   ]);
-  assert.equal(src.match(/pionGitAuthEnv\(/g)!.length, 4, "the definition and the three Pion builders' calls");
+  assert.equal(src.match(/pionGitAuthEnv\(/g)!.length, 5, "the definition and the four Pion builders' calls");
 });
 
 test("rustEnv: Cargo and its build.rs never get PION_TOKEN, whatever else the process has", () => {

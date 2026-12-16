@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
     paths:
+      - "pion/runner/**"
       - "client/shell/**"
       - "pion/station/**"
       - "pion/station-test-harness/build.sh"
@@ -364,7 +365,7 @@ jobs:
                 .github scripts shared station libs vendor bin cloud client \
                 pion/app/native pion/app/scripts \
                 pion/station pion/station-main pion/station-host pion/station-test-harness \
-                pion/cli pion/base pion/rules pion/sched pion/plugin_registry pion/plugin_sdk pion/tools
+                pion/cli pion/runner pion/base pion/rules pion/sched pion/plugin_registry pion/plugin_sdk pion/tools
             fi
           }
           if [ "$EVENT_NAME" != "push" ] && [ "$EVENT_NAME" != "pull_request" ] && [ "$EVENT_NAME" != "merge_group" ]; then
@@ -446,7 +447,7 @@ jobs:
               .github scripts shared station libs vendor bin cloud client \
               pion/app/native pion/app/scripts \
               pion/station pion/station-main pion/station-host pion/station-test-harness \
-              pion/cli pion/base pion/rules pion/sched pion/plugin_registry pion/plugin_sdk pion/tools
+              pion/cli pion/runner pion/base pion/rules pion/sched pion/plugin_registry pion/plugin_sdk pion/tools
           fi
 
       - if: steps.plan.outputs.run_build_linux == 'true' || steps.plan.outputs.any_gate == 'true' || steps.plan.outputs.need_gate_natives == 'true'
@@ -635,6 +636,7 @@ jobs:
             pion/station-host
             pion/station-test-harness
             pion/cli
+            pion/runner
             pion/base
             pion/rules
             pion/sched
@@ -703,9 +705,8 @@ jobs:
           key: native-cargo-reg-v2-other-${{ hashFiles('station/native/*/Cargo.lock', 'station/test/archive-rs/Cargo.lock') }}
           restore-keys: native-cargo-reg-v2-other-
 
-      # (stillfail-cli is pure Pion: the pinned pionc, as pipeline.yml's natives-build keeps it)
-      - name: Restore the pinned Pion toolchain (cli)
-        if: contains(matrix.parts, 'cli:')
+      - name: Restore the pinned Pion toolchain (CLI and runner)
+        if: contains(matrix.parts, 'cli:') || contains(matrix.parts, 'runner:')
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion-station-toolchain

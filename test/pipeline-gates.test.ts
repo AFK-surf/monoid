@@ -7,6 +7,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { join, posix } from "node:path";
 import test from "node:test";
+import { inputsByGit, inputsOf } from "../scripts/native.ts";
 
 const pipeline = readFileSync(new URL("../.github/workflows/pipeline.yml", import.meta.url), "utf8");
 const betaStation = readFileSync(new URL("../.github/workflows/beta-station.yml", import.meta.url), "utf8");
@@ -1029,6 +1030,7 @@ test("sparse checkouts include local actions and the modules their jobs run", ()
     ].join("\n")], { cwd: root, encoding: "utf8", maxBuffer: 8 << 20 }));
 
   const missing = new Set<string>();
+  const runnerInputs = inputsByGit(inputsOf("runner"));
   const inputs = new Map<string, string[]>();
   function dependencies(file: string) {
     if (inputs.has(file)) return inputs.get(file)!;
@@ -1117,7 +1119,8 @@ test("sparse checkouts include local actions and the modules their jobs run", ()
           if (line.includes("sparse-checkout disable")) { dirs = []; break; }
           // The acquisition script can build these parts locally when the artifact is absent.
           if (line.includes("scripts/acquire-pipeline-natives.sh linux-x64")) {
-            for (const [part] of line.matchAll(/\b(?:runner|launcher)\b/g)) visit("station/native/" + part + "/Cargo.toml");
+            if (/\blauncher\b/.test(line)) visit("station/native/launcher/Cargo.toml");
+            if (/\brunner\b/.test(line)) for (const [path] of runnerInputs) visit(path);
           }
           const cwd = line.match(/\bcd\s+([\w./-]+)\s*&&/)?.[1] ?? step["working-directory"] ?? ".";
           const shell = line.matchAll(/\b(?:bash|sh)\s+(?:-[\w-]+\s+)*["']?([\w./-]+\.sh)\b/g);
