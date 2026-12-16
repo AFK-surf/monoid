@@ -282,8 +282,8 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
     let mark_column = fn() { kid() || (top_pin is Some(pin) && pin()) }
     let indent = match in_folder {
       Some(_) => Some(fn() {
-        let step = if kid() { folder_row_in } else { 0.0 }
-        if !compact && mark_column() { step + folder_title_in() } else { step }
+        let (step, mark, gap) = row_content_columns(compact, finger, kid(), mark_column())
+        if !compact && mark_column() { step + mark + gap } else { step }
       })
       _ => Option::None
     }
@@ -654,7 +654,7 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
         |> ignore
       }))
     }
-    tray_node(holder, tray, at, compact, finger, here, mine, undo_now, keys?=archive_keys)
+    tray_node(holder, tray, at, compact, finger, here, mine, undo_now, kid, mark_column, keys?=archive_keys)
     if swipes {
       swipe_node(holder, src, item, tray, here, ask_whole, then_whole, come_back)
     }
@@ -944,6 +944,18 @@ fn compact_mark_gap(touch : Bool) -> Double {
 }
 
 ///|
+/// Where a chat row's words start past its own inset (`in_folder`: under a folder's heading; `mark_column`: its mark in
+/// a folder's row's column, as compact rows always have it): its folder's step, its mark's column and the gap after
+/// it. One source for the row's indent and its tray's 归档, so the two never drift apart.
+fn row_content_columns(compact : Bool, finger : Bool, in_folder : Bool, mark_column : Bool) -> (Double, Double, Double) {
+  let step = if in_folder { folder_row_in } else { 0.0 }
+  let folder_col = compact || mark_column
+  let mark = if folder_col { compact_mark_w_of(finger) } else { row_mark_w() }
+  let gap = if folder_col { compact_mark_gap(finger) } else { row_mark_gap() }
+  (step, mark, gap)
+}
+
+///|
 /// How far 归档's words are after the check before them: the check in the middle of the row's mark's column, the words
 /// where a marked row's title starts.
 fn tray_check_to_words(mark : Double, gap : Double, check : Double) -> Double {
@@ -991,7 +1003,7 @@ fn tray_words_x(w : Double, edge : Double, words : Double, pad : Double, dock : 
 /// once), 撤销 at its end come in from past it with the row's way out, pressed while `undo_on` (`undo`), and 已归档
 /// said. Nothing while the row is where it rests. `keys`: what else is made in it while its own says (a mouse's 归档
 /// key on the row, a structure for both).
-fn tray_node(holder : view::View, tray : Tray, at : sf::ListAt, compact : Bool, finger : Bool, here : Bool, undo_on : () -> Bool, undo : () -> Unit, keys? : (() -> Bool, (view::View) -> Unit)) -> Unit {
+fn tray_node(holder : view::View, tray : Tray, at : sf::ListAt, compact : Bool, finger : Bool, here : Bool, undo_on : () -> Bool, undo : () -> Unit, in_folder : () -> Bool, mark_column : () -> Bool, keys? : (() -> Bool, (view::View) -> Unit)) -> Unit {
   let dense = compact && at != .Whole && !finger
   let fill = motion::NodeWay::new(0.0)
   holder.reacts(fn() { tray.past.get() }, fn(p) { fill.go_ms(holder, if p { 1.0 } else { 0.0 }, swipe_fill_ms, loc="src/sfpages/chat_row_node.pion@stillfail") })
@@ -1045,9 +1057,11 @@ fn tray_node(holder : view::View, tray : Tray, at : sf::ListAt, compact : Bool, 
       .moved_by(fn(w, _, _) { (tray.edge(u, w), 0.0) }, fn(_, _) { 0.0 }, loc="src/sfpages/chat_row_node.pion@stillfail")
       |> ignore
       let check_size = if !compact { tray_check } else if finger { compact_mark_w_of(true) } else { folder_mark }
-      let mark = fn() { if compact { compact_mark_w_of(finger) } else { row_mark_w() } }
-      let gap = fn() { if compact { compact_mark_gap(finger) } else { row_mark_gap() } }
-      let check_gap = fn() { tray_check_to_words(mark(), gap(), check_size) }
+      let cols = fn() { row_content_columns(compact, finger, in_folder(), mark_column()) }
+      let check_gap = fn() {
+        let (_, mark, gap) = cols()
+        tray_check_to_words(mark, gap, check_size)
+      }
       // (what it holds the slot across, standing still in it, laid out by its width)
       let held = u.by_room(fn(h, room) {
         h.grow(.Is(1.0), loc="src/sfpages/chat_row_node.pion@stillfail").row(.Is(true), loc="src/sfpages/chat_row_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/chat_row_node.pion@stillfail") |> ignore
@@ -1059,9 +1073,11 @@ fn tray_node(holder : view::View, tray : Tray, at : sf::ListAt, compact : Bool, 
           .shrink(.Is(0.0), loc="src/sfpages/chat_row_node.pion@stillfail")
           .moved_by(fn(lw, _, _) {
             let w = room.width()
-            let before = check_size + check_gap()
-            let dock = pad() + mark() + gap()
-            (tray_words_x(w, tray.edge(l, w), lw - before, pad(), dock, check_gap()) - before, 0.0)
+            let (step, mark, gap) = cols()
+            let cg = tray_check_to_words(mark, gap, check_size)
+            let before = check_size + cg
+            let dock = pad() + step + mark + gap
+            (tray_words_x(w, tray.edge(l, w), lw - before, pad(), dock, cg) - before, 0.0)
           }, fn(_, _) { 0.0 }, loc="src/sfpages/chat_row_node.pion@stillfail")
           |> ignore
           sf::icon_node(l, "check-circle", check_size, .By(fn() { ink(l, fn(p) { p.muted }) }), loc="src/sfpages/chat_row_node.pion@stillfail")
