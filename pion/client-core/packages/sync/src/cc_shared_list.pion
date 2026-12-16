@@ -231,7 +231,7 @@ fn ClientCore::recover_station_link(
     let link = self.history_link(station)
     let f = self.history_fence(station, link.sweep)
     let active_same = match events.handoff.sessions_active {
-      Some((_, le, he, _)) => le == events.live_epoch() && he == epoch
+      Some((_, le, he, a_fence, _)) => le == events.live_epoch() && he == epoch && self.tr_stands(station, a_fence)
       None => false
     }
     if !active_same && self.history_lists_stand(station, f) {

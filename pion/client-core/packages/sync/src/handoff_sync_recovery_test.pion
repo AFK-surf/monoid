@@ -1034,7 +1034,7 @@ test "handoff sync recovery: real EOF drops /sessions waiters without accumulati
   let w2_called : Array[Int] = [0]
   core.sessions_read(address, done=Some(fn(_ok : Bool) -> Unit { w2_called[0] += 1 }))
   let waiters_on_r2 = match core.events.handoff.sessions_active {
-    Some(active) => active.3.length()
+    Some(active) => active.4.length()
     None => -1
   }
   hsr_must(waiters_on_r2 == 2, "request #2 holds only its own listed+explicit waiters (no accumulation from #1); got " + waiters_on_r2.to_string())
