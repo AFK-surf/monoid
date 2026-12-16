@@ -269,8 +269,8 @@ fn ClientCore::wire_station_hooks(
     if self.workspace_lock_read_wanted(target_ws, station) {
       sync.schedule_lock_refresh(rt)
     }
-    // (its stream missed what changed: read afresh, its lists and its history as a stream opening reads them)
-    self.history_stream_opened(station)
+    // (its stream missed what changed: read afresh, its lists, its history and its person's inbox as a stream opening reads them)
+    self.station_stream_missed(station)
   })
   events.set_chat_peek_invalidate_hook(fn(
     sessions : Array[String],

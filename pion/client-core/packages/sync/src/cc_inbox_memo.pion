@@ -308,3 +308,37 @@ fn inbox_update_others(before : base_codec::Json, mark : base_codec::Json, out :
   }
   Some(base_codec::json_obj(fields))
 }
+
+/// Whether a carry to station `key` (`ws/id`) asked last has not settled yet (`inbox_carry`).
+fn ClientCore::inbox_carry_out(self : ClientCore, key : String) -> Bool {
+  self.inbox_carry_wanted.get(key).unwrap_or(0L) > self.inbox_carry_settled.get(key).unwrap_or(0L)
+}
+
+/// Station `address`'s inbox owed in memory till a carry asked after this settles (`inbox_owed_to`).
+fn ClientCore::inbox_mark_needed(self : ClientCore, address : String) -> Unit {
+  let ws = choose_scope_of(address)
+  if self.progress_who(ws) is Some(_) {
+    self.inbox_carry_seq += 1L
+    self.inbox_carry_wanted.set(ws + "/" + present::choose_station_id(address), self.inbox_carry_seq)
+  }
+}
+
+/// Carry `gen` to station `id` settled: no longer owed, where it is the one asked last; `met` kept as it says either way.
+fn ClientCore::inbox_carry_settle(self : ClientCore, ws : String, sub : String, id : String, key : String, gen : Int64, met? : Bool) -> Unit {
+  if self.inbox_carry_wanted.get(key).unwrap_or(0L) == gen {
+    self.inbox_carry_settled.set(key, gen)
+    self.inbox_mark_flags(ws, sub, id, owed=false, met?=met)
+  } else {
+    match met {
+      Some(on) => self.inbox_mark_flags(ws, sub, id, met=on)
+      None => ()
+    }
+  }
+}
+
+/// Carry `gen` to station `id` failed: owed, where it is the one asked last (a later one decides otherwise).
+fn ClientCore::inbox_carry_fail(self : ClientCore, ws : String, sub : String, id : String, key : String, gen : Int64) -> Unit {
+  if self.inbox_carry_wanted.get(key).unwrap_or(0L) == gen {
+    self.inbox_mark(ws, sub, true, id, true)
+  }
+}
