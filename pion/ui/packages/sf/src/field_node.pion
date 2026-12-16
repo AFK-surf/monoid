@@ -76,25 +76,16 @@ pub fn input_bar_node(parent : view::View, field : ui::Field, placeholder? : Str
     ui::Space::px(.S4)
   }
   let has_tf = description is Some(_) || error is Some(_) || invalid is Some(_) || read_only is Some(_)
-  field_frame(parent, field, disabled, invalid?=invalid, row=true, solid=solid, fn(f) {
+  field_frame(parent, field, disabled, invalid?=invalid, small=small, row=true, solid=solid, fn(f) {
     f
     .padding(.Is((x, ui::Space::px(.S1_5), x, ui::Space::px(.S1_5))), loc="src/controls/field_node.pion@ui")
     |> ignore
     if small {
       // (input_box_small: a small panel's row's height, a mouse's (menu_row_min), its ends round; `high` where it stands
       // among keys of another height, as tall as they are. In Comma look, match menu's concentric 6pt corner instead of capsule.)
-      f
-      .height(.Is(Some(high)), loc="src/controls/field_node.pion@ui")
-      .radius(.By(fn() {
-        if comma_look() {
-          if in_small_panel_node(f) { comma_menu_row_corner } else { field_round() }
-        } else {
-          1.0e6
-        }
-      }), loc="src/controls/field_node.pion@ui")
-      |> ignore
+      f.height(.Is(Some(high)), loc="src/controls/field_node.pion@ui") |> ignore
     } else {
-      f.min_height(.By(fn() { Some(theme().control_h) }), loc="src/controls/field_node.pion@ui").radius(.By(fn() { field_round() }), loc="src/controls/field_node.pion@ui") |> ignore
+      f.min_height(.By(fn() { Some(theme().control_h) }), loc="src/controls/field_node.pion@ui") |> ignore
     }
     // (what stands before what is typed, kept whole, as far from it as a row's parts are: its start's room the field's
     // own)
@@ -167,16 +158,11 @@ pub fn textarea_node(parent : view::View, field : ui::Field, rows? : Int, most? 
     Option::None => if card_words { card_foot_words_in(button_height()) } else if comma_look_set.untracked() { 14.0 } else { ui::Space::px(.S4) }
   }
   let has_tf = description is Some(_) || error is Some(_) || invalid is Some(_) || read_only is Some(_)
-  field_frame(parent, field, disabled, invalid?=invalid, row=false, solid=solid, fn(f) {
+  field_frame(parent, field, disabled, invalid?=invalid, corner?=corner, row=false, solid=solid, fn(f) {
     f
     .padding(.Is((x, ui::Space::px(.S2), x, ui::Space::px(.S2))), loc="src/controls/field_node.pion@ui")
     .min_height(.Is(Some(rows.to_double() * textarea_line + textarea_in)), loc="src/controls/field_node.pion@ui")
     |> ignore
-    match corner {
-      // (a corner said for it its card's step; in Comma's look a field's, rounded-md, whatever it was said: look_corner)
-      Some(k) => f.radius(.Is(look_corner(k)), loc="src/controls/field_node.pion@ui") |> ignore
-      Option::None => f.radius(.By(fn() { field_round() }), loc="src/controls/field_node.pion@ui") |> ignore
-    }
     let typed = ui::field(f, field, placeholder=placeholder, placeholder_by?=placeholder_by, font_size=input_size, line=textarea_line, label=label, min_lines=rows, max_lines=most, enter_sends=false, edited?=edited, colors_by=fn() {
       let th = ui::tree_theme()
       (th.fg, field_placeholder_ink(solid=solid), th.accent)
@@ -209,7 +195,7 @@ pub fn textarea_node(parent : view::View, field : ui::Field, rows? : Int, most? 
 /// round the field is the field's to a press (@ui.field_backdrop: a tap there its tap, a long press its 粘贴). The
 /// field's node.
 
-fn field_frame(parent : view::View, field : ui::Field, disabled : () -> Bool, invalid? : () -> Bool, row~ : Bool, solid? : Bool, body : (view::View) -> view::View, loc~ : String = "") -> view::View {
+fn field_frame(parent : view::View, field : ui::Field, disabled : () -> Bool, invalid? : () -> Bool, small~ : Bool = false, corner? : Double, row~ : Bool, solid? : Bool, body : (view::View) -> view::View, loc~ : String = "") -> view::View {
   let solid = match solid { Some(x) => x, None => false }
 
   let made : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
@@ -222,12 +208,14 @@ fn field_frame(parent : view::View, field : ui::Field, disabled : () -> Bool, in
     f
     .row(.Is(row), loc="src/controls/field_node.pion@ui")
     .lines_up(.Is(if row { Some(.Middle) } else { Option::None }), loc="src/controls/field_node.pion@ui")
-    .ground(.By(fn() { if comma { let c = comma_ui::colors(); if disabled() { c.bg_disabled } else { c.bg_primary } } else { ui::tree_theme().color(if solid { .Bg } else { .Surface }) } }), loc="src/controls/field_node.pion@ui")
     .alpha(.By(fn() { seen.shown(f) }), loc="src/controls/field_node.pion@ui")
     |> ignore
-    if comma {
-      // (Comma's look, as the field is made: its xs shadow. Nothing is bound in still.fail's own look)
-      f.shadow(.By(fn() { control_shadow() }), loc="src/controls/field_node.pion@ui") |> ignore
+    if !comma {
+      f.ground(.By(fn() { ui::tree_theme().color(if solid { .Bg } else { .Surface }) }), loc="src/controls/field_node.pion@ui") |> ignore
+      match corner {
+        Some(k) => f.radius(.Is(look_corner(k)), loc="src/controls/field_node.pion@ui") |> ignore
+        None => f.radius(.By(fn() { if small { 1.0e6 } else { field_round() } }), loc="src/controls/field_node.pion@ui") |> ignore
+      }
     }
     // (pointed at as a whole, as the old frame's box is by its id: lit with the pointer on its padding too; a press
     // there its field's, as on the field: the caret, its menu to paste)
@@ -242,21 +230,28 @@ fn field_frame(parent : view::View, field : ui::Field, disabled : () -> Bool, in
       let cursor = fn() { Some(if disabled() { view::Cursor::NotAllowed } else { view::Cursor::IBeam }) }
       // An inert backdrop also loses hover. Keep the ground under the pointer while the editor
       // and its accessories are inert. The backdrop checks live before forwarding a tap or menu.
-      f.presses(.Is(true))
-      .cursor(.By(cursor))
-      .edge(.By(fn() {
-        let c = comma_ui::colors()
-        if writing() { return (2.0, if bad() { c.border_error_solid } else { c.border_brand }) }
-        if bad() { return (comma_control_edge_w, c.border_error) }
-        if ui::more_contrast() && live() && f.pointed_in() {
-          return (comma_control_edge_w, ui::tree_theme().color(.FieldHover))
-        }
-        (comma_control_edge_w, c.border_primary)
-      }))
-      .ring(.By(fn() {
-        if writing() { (comma_ui::focus_ring_width(), 0.0, if bad() { comma_ui::focus_ink_error() } else { comma_ui::focus_ink_brand() }) } else { (0.0, 0.0, 0L) }
-      }))
-      |> ignore
+      f.presses(.Is(true)).cursor(.By(cursor)) |> ignore
+      comma_ui::input_frame_decorate(
+        f,
+        writing,
+        disabled=disabled,
+        invalid=bad,
+        radius=fn() {
+          match corner {
+            Some(k) => look_corner(k)
+            None => if small && in_small_panel_node(f) { comma_menu_row_corner } else { field_round() }
+          }
+        },
+        edge_override=fn() {
+          if ui::more_contrast() && live() && f.pointed_in() {
+            Some((comma_control_edge_w, ui::tree_theme().color(.FieldHover)))
+          } else {
+            None
+          }
+        },
+      ) |> ignore
+      // Keep the outer shadow, but stop casting it when a mounted field switches looks.
+      f.shadow(.By(control_shadow)) |> ignore
     } else {
       let hot = fn() {
         v.focused() ||

@@ -161,19 +161,17 @@ fn button_by(parent : view::View, label : () -> String, press : (view::View) -> 
         }
       }
       if comma_made && comma_look() {
-        // (Comma's button surfaces: the primary its brand's with a darker edge, the plain ones the surface's own with
-        // a hairline, lit a step towards the page's grey)
+        if solid {
+          let (rest, over) = comma_ui::button_looks(if tone == Tone::Primary { .Primary } else { .Destructive }, comma_ui::colors())
+          return (mix(over.0, h, rest.0), mix(over.1, h, rest.1), rest.2)
+        }
+        // Quiet buttons use the host's text and hover inks.
         let lit_ground = mix(if t.dark { p.raised } else { p.paper }, h, p.canvas)
         return match tone {
-          Tone::Primary => (mix(p.primary_hover, h, p.primary), mix(0x092FC0FFL, h, 0x1040F2FFL), p.on_primary)
-          .DangerSolid => {
-            let g = mix(0xB42318FFL, h, 0xD92D20FFL)
-            (g, g, 0xFFFFFFFFL)
-          }
           Tone::Danger => (lit_ground, p.line, p.red)
           .Ghost => (alpha(p.hover, h), 0L, p.text)
           .GhostDanger => (alpha(p.hover, h), 0L, p.red)
-          Tone::Plain => (lit_ground, p.line, p.text)
+          _ => (lit_ground, p.line, p.text)
         }
       }
       match tone {
@@ -220,27 +218,21 @@ fn button_by(parent : view::View, label : () -> String, press : (view::View) -> 
     .row(.Is(true), loc="src/controls/button_node.pion@ui")
     .min_height(.Is(Some(height)), loc="src/controls/button_node.pion@ui")
     .lines_up(.Is(Some(.Middle)), loc="src/controls/button_node.pion@ui")
-    .radius(.Is(if comma_look_set.untracked() { comma_control_corner } else if wrap { row_corner } else { height / 2.0 }), loc="src/controls/button_node.pion@ui")
     .alpha(.By(fn() { seen.shown(v) }), loc="src/controls/button_node.pion@ui")
     |> ignore
-    if !on_night && !glass_pill && comma_made {
-      // (Comma's look, as the button is made: a raised button's hairline and its xs shadow; none on a ghost. Nothing
-      // is bound in still.fail's own look)
-      let surface : comma_ui::Surface = match tone {
-        .Primary | .DangerSolid => .Lit
-        .Plain | .Danger => .Flat
-        _ => .Bare
+    let chrome = comma_made && !on_night && !glass_pill
+    let active = fn() { comma_look() && live() }
+    if chrome && solid {
+      comma_ui::button_chrome_decorate(v, .Lit, live=active, pressed=pressed, edge_color=fn() { if comma_look() { looks().1 } else { 0L } }, radius=comma_control_corner).shadow_outside(.Is(false)) |> ignore
+    } else {
+      v.radius(.Is(if comma_made { comma_control_corner } else if wrap { row_corner } else { height / 2.0 }), loc="src/controls/button_node.pion@ui") |> ignore
+      // Flat buttons keep their inset. Bare buttons have no sheen.
+      if chrome && (tone == Tone::Plain || tone == Tone::Danger) {
+        v.inset_shadows(.By(fn() { if active() { comma_ui::surface_insets(.Flat, pressed() > 0.0, theme().dark) } else { [] } }))
+        .edge(.By(fn() { if comma_look() { (comma_control_edge_w, looks().1) } else { (0.0, 0L) } }))
+        .shadow(.By(fn() { if active() { comma_shadow_xs() } else { (0.0, 0.0, 0L) } }))
+        |> ignore
       }
-      if surface is .Lit {
-        v.gradient(.By(fn() { if comma_look() && live() && pressed() == 0.0 { Some(comma_ui::surface_sheen()) } else { None } })) |> ignore
-      }
-      if !(surface is .Bare) {
-        v.inset_shadows(.By(fn() { if comma_look() && live() { comma_ui::surface_insets(surface, pressed() > 0.0, theme().dark) } else { [] } })) |> ignore
-      }
-      v
-      .edge(.By(fn() { if comma_look() && looks().1 != 0L { (comma_control_edge_w, looks().1) } else { (0.0, 0L) } }), loc="src/controls/button_node.pion@ui")
-      .shadow(.By(fn() { if comma_look() && looks().1 != 0L && live() { comma_shadow_xs() } else { (0.0, 0.0, 0L) } }), loc="src/controls/button_node.pion@ui")
-      |> ignore
     }
     if glass_pill {
       glass_capsule_node(v, min_height=Some(height), radius=Some(height / 2.0), sharing=true, interactive=true) |> ignore
