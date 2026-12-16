@@ -6,6 +6,7 @@ import "host_mesh"
 import "host_runtime"
 import "host_sessions"
 import "sql_db"
+import "station_store"
 import "station_sys"
 
 // The read lane against the sessions actor's own reads (contract v3 §1), on the real actor, a store on disk and real
@@ -112,6 +113,25 @@ fn eqv_norm(s : String) -> String {
 // A store's own directory read as `DATA` before times and ids are read as one: the directory may hold a run of digits
 // `eqv_norm` takes for a time (the clock it was named by read 17…), and once read as `T` it is no longer found whole.
 fn eqv_clean(s : String, data : String) -> String { eqv_norm(s.replace(data, "DATA")) }
+
+// The two overviews sample free space at different times on the same volume. Check the raw byte counts
+// before eqv_norm can mistake a count for a timestamp. Keep the total and every other byte.
+fn eqv_slack_disk(body : String) -> Option[String] {
+  let prefix = "\"disk\":{\"freeBytes\":"
+  let parts = body.split(prefix)
+  if parts.length() != 2 { return None }
+  let rest = parts[1]
+  let comma = rest.index_of(",")
+  let end = rest.index_of("}")
+  if comma < 1 || end <= comma { return None }
+  let total_key = ",\"totalBytes\":"
+  let total_field = rest.slice(comma, end)
+  if !total_field.starts_with(total_key) { return None }
+  let free = match sql_db::parse_int64_strict(rest.slice(0, comma)) { Some(n) => n; None => return None }
+  let total = match sql_db::parse_int64_strict(total_field.slice(total_key.length(), total_field.length())) { Some(n) => n; None => return None }
+  if free < 0L || free > total { return None }
+  Some(parts[0] + prefix + "FREE" + rest.slice(comma, rest.length()))
+}
 
 // An event stream's ids begin with what its station drew as it started (`id: 7278430a.18`): read as one.
 fn eqv_event_ids(s : String) -> String {
@@ -316,6 +336,8 @@ fn eqv_run(w : World, base : String, name : String, inline : Bool, wrong : Array
   mrl_seed(data, now_ms - (now_ms % 86400000L))?
   // (the read indexes made as the station's store opens, as host_main's schema makes them)
   let idx = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => return Err(e.message) }
+  // The Slack writes need a ready overview. No background builder runs in this fixture.
+  if let Err(e) = station_store::install_session_counts(idx) { idx.close(); return Err(e.message) }
   let made = host_sessions::read_indexes(idx)
   // (the session list, its bindings and each session's chats (the cc index) built, as the station's builder has them
   // before members read: what a read brings on itself races the actor's and the builder's writes on the lane and not
@@ -336,6 +358,11 @@ fn eqv_run(w : World, base : String, name : String, inline : Bool, wrong : Array
   }
   idx.close()
   if let Err(e) = built { return Err(name + ": read indexes: " + e) }
+  match host_sessions::prewarm_session_counts(data + "/stillfail.db") {
+    Ok(true) => ()
+    Ok(false) => return Err(name + ": session counts are not ready")
+    Err(e) => return Err(name + ": session counts: " + e)
+  }
   host_sessions::set_read_lane_inline(data, inline)
   let admin_box = w7b_pub_box()?
   let events_box = w7b_pub_box()?
@@ -380,6 +407,8 @@ fn eqv_run(w : World, base : String, name : String, inline : Bool, wrong : Array
           None => 0
         }
       }
+      let slack_writes = ["DELETE /me/slack/x1", "DELETE /me/slack/x1 again", "PUT /me/slack/x1", "PUT /me/slack/x1 again"]
+      let answered : Array[String] = []
       // Asks once and takes what the plane is told until its answer (a stream: its end, or its first part where it
       // goes on), standing in for the door: each wish for more is given room at once.
       let ask_as = fn(viewer : host_mesh::Viewer, method : String, path : String, headers : String, body : String, label : String) -> Unit {
@@ -399,7 +428,16 @@ fn eqv_run(w : World, base : String, name : String, inline : Bool, wrong : Array
         while !done && clock_monotonic_us() < deadline {
           match plane.input.recv_timeout(200L) {
             Ok(Some(m)) => {
-              let k = eqv_event_ids(eqv_unhandled(eqv_kind(m, t, data)))
+              let kind = match m {
+                host_mesh::PlaneMessage::Told(id, status, _, body) if id == t && status == 200 && slack_writes.contains(label) => {
+                  match eqv_slack_disk(body) {
+                    Some(clean) => { answered.push(label); "told 200 " + eqv_clean(clean, data) }
+                    None => { wrong.push(name + " " + label + ": invalid disk byte counts"); eqv_kind(m, t, data) }
+                  }
+                }
+                _ => eqv_kind(m, t, data)
+              }
+              let k = eqv_event_ids(eqv_unhandled(kind))
               // (the plane asked for rosters or registered startup watches (Watch, WatchRostersLatch,
               // WatchMemberAuthority, WatchSaid) at its own time: no ask's doing)
               if k != "roster" && k != "rosters" && k != "watch" { seen.push(k) }
@@ -414,7 +452,7 @@ fn eqv_run(w : World, base : String, name : String, inline : Bool, wrong : Array
             _ => ()
           }
         }
-        if !done { seen.push("no answer") }
+        if !done { seen.push("no answer"); wrong.push(name + " " + label + ": no answer") }
         let q = path.index_of("?")
         let bare = if q >= 0 { path.slice(0, q) } else { path }
         let segs = bare.split("/")
@@ -460,7 +498,7 @@ fn eqv_run(w : World, base : String, name : String, inline : Bool, wrong : Array
             _ => ()
           }
         }
-        if !bdone { seen.push("no barrier") }
+        if !bdone { seen.push("no barrier"); wrong.push(name + " " + label + ": no barrier") }
         let after = match eqv_digest(seen_store, chk, data) { Ok(d) => d; Err(e) => { seen.push("digest: " + e); digest } }
         let ends_after = ends_now()
         let took = if ends_after != ends { " | ends+" + (ends_after - ends).to_string() } else { "" }
@@ -538,6 +576,9 @@ fn eqv_run(w : World, base : String, name : String, inline : Bool, wrong : Array
       // (the members' event stream last: opened, then a write it is told of)
       ask("GET", "/events", hdrs, "", "GET /events")
       ask("PUT", "/threads/1/keep", hdrs, "{}", "PUT /threads/1/keep with /events open")
+      for label in slack_writes {
+        if !answered.contains(label) { wrong.push(name + " " + label + ": expected HTTP 200") }
+      }
       chk.close()
       Ok(lines.join("\n"))
     })()
@@ -556,6 +597,15 @@ fn eqv_run(w : World, base : String, name : String, inline : Bool, wrong : Array
 
 // The store's directory is read as `DATA` whole whatever digits it holds, and the times and ids beside it still as one.
 fn eqv_clean_check(base : String) -> Result[Unit, String] {
+  let disk = "{\"disk\":{\"freeBytes\":"
+  let suffix = ",\"totalBytes\":8},\"other\":3}"
+  for value in ["0", "8"] {
+    if eqv_slack_disk(disk + value + suffix).unwrap_or("") != disk + "FREE" + suffix { return Err("disk normalization changed other bytes") }
+  }
+  for value in ["-1", "9", "1.5", "\"3\""] {
+    if eqv_slack_disk(disk + value + suffix).is_some() { return Err("accepted invalid freeBytes: " + value) }
+  }
+  if eqv_slack_disk("{\"disk\":{\"totalBytes\":8}}").is_some() { return Err("accepted missing freeBytes") }
   for data in ["/tmp/t_1733839131/host_connects_int_6925_1733839131/read-lane-equiv-inline", "/tmp/t_1797218014492/host_connects_int_6925_1797218014492/read-lane-equiv-lane"] {
     let body = "{\"path\":\"" + data + "/agent/MEMORY.md\",\"at\":1797218014492,\"s\":1733839131,\"id\":\"0f8e2c1a-1b2c-4d5e-8f90-a1b2c3d4e5f6\"}"
     let want = "told 200 {\"path\":\"DATA/agent/MEMORY.md\",\"at\":T,\"s\":T,\"id\":\"U\"}"
@@ -636,7 +686,7 @@ fn test_member_read_lane_equivalence(w : World, base : String) -> Result[Unit, S
   }
   if diffs.length() > 0 { return Err("the read lane answers otherwise than the actor did (" + out + "/read-lane-equiv-*.txt):\n  " + diffs.join("\n  ")) }
   // (what a member's read ran on the actor's connection: the gate alone, within its bound, but where it stays)
-  if wrong.length() > 0 { return Err("the actor's connection served members' reads otherwise than allowed:\n  " + wrong.join("\n  ")) }
+  if wrong.length() > 0 { return Err("member request or actor read check failed:\n  " + wrong.join("\n  ")) }
   for l in after {
     if !l.starts_with("unseen GET ") { continue }
     match eqv_unseen_said(l) { Some(e) => return Err(e); None => () }

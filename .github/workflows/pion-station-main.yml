@@ -1515,9 +1515,9 @@ jobs:
             save_reserve=6
           fi
           deadline="@$((JOB_END - save_reserve))"
-          # Two lanes, at most two pionc builds at once: the host_upkeep unit tests (normal priority, critical path);
-          # the host_connects tests built, then their four runs beside the host_connects unit tests, on the CAS the
-          # host_connects tests just filled, all at nice 10 so Linux CFS never starves host_upkeep on 4 vCPUs. The
+          # Run host_upkeep beside the contract build. The host_connects unit tests reuse its CAS at nice 10.
+          # Keep the four I/O-bound contract lanes at normal priority so they can resume promptly after a wait.
+          # The read lane also runs the skills and Feishu contracts to balance the core lane. The
           # host_upkeep contract, the vault, runtime, streams, plugins, devices and mesh contracts and the host_mesh unit
           # tests run in station-host-sessions (same plan key).
           # The tests' scratch files (SQLite databases, repos and files each test makes and fsyncs) on a tmpfs of their own,
@@ -1584,14 +1584,14 @@ jobs:
             (
               set -euo pipefail
               rc_hc=0
-              ( set -o pipefail; bash scripts/with-timeout.sh "$deadline" nice -n 10 env ${unit_env[@]+"${unit_env[@]}"} "$hc_bin" --core-only --without-comma-ws 2>&1 | sed -u 's/^/[connects-core] /' ) & p_hc1=$!
+              ( set -o pipefail; bash scripts/with-timeout.sh "$deadline" env ${unit_env[@]+"${unit_env[@]}"} "$hc_bin" --core-only --without-comma-ws 2>&1 | sed -u 's/^/[connects-core] /' ) & p_hc1=$!
               (
                 set -euo pipefail
-                bash scripts/with-timeout.sh "$deadline" nice -n 10 env ${unit_env[@]+"${unit_env[@]}"} "$hc_bin" --linux-desktop-media 2>&1 | sed -u 's/^/[connects-ldm] /'
-                bash scripts/with-timeout.sh "$deadline" nice -n 10 env ${unit_env[@]+"${unit_env[@]}"} "$hc_bin" --comma-ws 2>&1 | sed -u 's/^/[connects-comma-ws] /'
+                bash scripts/with-timeout.sh "$deadline" env ${unit_env[@]+"${unit_env[@]}"} "$hc_bin" --linux-desktop-media 2>&1 | sed -u 's/^/[connects-ldm] /'
+                bash scripts/with-timeout.sh "$deadline" env ${unit_env[@]+"${unit_env[@]}"} "$hc_bin" --comma-ws 2>&1 | sed -u 's/^/[connects-comma-ws] /'
               ) & p_hc2=$!
-              ( set -o pipefail; STILLFAIL_REQUIRE_X11_E2E=1 bash scripts/with-timeout.sh "$deadline" nice -n 10 env ${unit_env[@]+"${unit_env[@]}"} "$hc_bin" --tail-only 2>&1 | sed -u 's/^/[connects-tail] /' ) & p_hc3=$!
-              ( set -o pipefail; bash scripts/with-timeout.sh "$deadline" nice -n 10 env ${unit_env[@]+"${unit_env[@]}"} "$hc_bin" --read-lane-only 2>&1 | sed -u 's/^/[connects-read-lane] /' ) & p_hc4=$!
+              ( set -o pipefail; STILLFAIL_REQUIRE_X11_E2E=1 bash scripts/with-timeout.sh "$deadline" env ${unit_env[@]+"${unit_env[@]}"} "$hc_bin" --tail-only 2>&1 | sed -u 's/^/[connects-tail] /' ) & p_hc3=$!
+              ( set -o pipefail; bash scripts/with-timeout.sh "$deadline" env ${unit_env[@]+"${unit_env[@]}"} "$hc_bin" --read-lane-only 2>&1 | sed -u 's/^/[connects-read-lane] /' ) & p_hc4=$!
               (
                 set -o pipefail
                 rc_u2=0

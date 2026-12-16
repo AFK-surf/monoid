@@ -460,6 +460,11 @@ fn run_main_with_base(w : World, args : Array[String], base : String) -> Int {
     if let Err(e) = run_e2e_step(w, "member_read_lane_e2e", test_member_read_lane_e2e(w, base)) { return fail(w, e) }
     if let Err(e) = run_e2e_step(w, "member_read_lane_acceptance", test_member_read_lane_acceptance(w, base)) { return fail(w, e) }
     if let Err(e) = run_e2e_step(w, "member_read_lane_equivalence", test_member_read_lane_equivalence(w, base)) { return fail(w, e) }
+    // CI pairs two independent contracts with the read lane. Keep --read-lane focused on member reads.
+    if args[1] == "--read-lane-only" {
+      if let Err(e) = run_e2e_step(w, "skills_shared_between_stations", run_skills_share(w, base)) { return fail(w, e) }
+      if let Err(e) = run_e2e_step(w, "wave7b_cc_feishu_failover_e2e", test_wave7b_cc_feishu_failover_e2e(w, base)) { return fail(w, e) }
+    }
     return 0
   }
   if args.length() >= 2 && args[1] == "--agy-version-probe" {
@@ -592,14 +597,14 @@ fn run_main_with_base(w : World, args : Array[String], base : String) -> Int {
   if args.length() >= 2 && args[1] == "--terminal-hub-tail" {
     return run_terminal_hub_tail(w, base)
   }
-  let core_only = args.length() >= 2 && (args[1] == "--core-only" || args[1] == "--terminal-hub-core")
+  let ci_core = args.length() >= 2 && args[1] == "--core-only"
+  let core_only = ci_core || (args.length() >= 2 && args[1] == "--terminal-hub-core")
   let hub_only = args.length() >= 2 && (args[1] == "--terminal-hub" || args[1] == "--terminal-hub-core")
   let shares_only = args.length() >= 2 && args[1] == "--shares"
+  if !hub_only && !ci_core {
+    if let Err(e) = run_e2e_step(w, "skills_shared_between_stations", run_skills_share(w, base)) { return fail(w, e) }
+  }
   if !hub_only {
-    match run_skills_share(w, base) {
-      Ok(_) => io_println(w, "PASS: skills_shared_between_stations")
-      Err(e) => return fail(w, e)
-    }
     match run_profile_reset(w, base) {
       Ok(_) => io_println(w, "PASS: profile_reset_codex_env_and_claude_renewal")
       Err(e) => return fail(w, e)
@@ -748,9 +753,8 @@ fn run_main_with_base(w : World, args : Array[String], base : String) -> Int {
     Ok(_) => io_println(w, "PASS: wave7_slack_subscription_apps_and_routes")
     Err(e) => return fail(w, e)
   }
-  match test_wave7b_cc_feishu_failover_e2e(w, base) {
-    Ok(_) => io_println(w, "PASS: wave7b_cc_feishu_failover_e2e")
-    Err(e) => return fail(w, e)
+  if !ci_core {
+    if let Err(e) = run_e2e_step(w, "wave7b_cc_feishu_failover_e2e", test_wave7b_cc_feishu_failover_e2e(w, base)) { return fail(w, e) }
   }
   if let Err(e) = run_e2e_step(w, "feishu_ws_reliability_e2e", test_feishu_ws_reliability_e2e(w, base)) { return fail(w, e) }
   if let Err(e) = run_e2e_step(w, "group_connect_parity_e2e", test_group_connect_parity_e2e(w, base)) { return fail(w, e) }

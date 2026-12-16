@@ -353,10 +353,15 @@ test "P1: real git partial clone detection handles promisor=yes, partialclonefil
     ("filter-empty", "remote.origin.partialclonefilter", ""),
     ("bad-bool", "remote.origin.promisor", "not-a-bool"),
   ]
+  let seed = wqu_tmp_dir("gc-p1-template")
+  let template = rgp_whole_clone(seed, 51)
   for c in cases {
     let (tag, key, v) = c
     let home = wqu_tmp_dir("gc-p1-" + tag)
-    let repo = rgp_whole_clone(home, 51)
+    let repo = home + "/data/repos/whole"
+    debug_assert(station_sys::mkdir_p(home + "/data/repos"), "create clone parent")
+    let (code, out) = wqu_run_sync("/bin/cp", ["-R", template, repo], home, Some(rgp_env(home)))
+    debug_assert(code == 0 && rgp_packs(repo).length() == 51, tag + ": copy 51 packs: " + out)
     let _ = rgp_git(home, repo, ["config", key, v])
     let real = rgp_station_git(home)
     let verbs : Array[String] = []
@@ -375,6 +380,7 @@ test "P1: real git partial clone detection handles promisor=yes, partialclonefil
     debug_assert(verbs.length() == 1 && verbs[0] == "pack-objects", tag + ": expected pack-objects only, got " + verbs.join(","))
     rgp_done(home)
   }
+  rgp_done(seed)
 }
 
 test "P1: command_with_stdin and run_repo_git_captured pass non-empty stdin cleanly" {
