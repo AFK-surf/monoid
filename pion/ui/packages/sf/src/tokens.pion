@@ -3308,6 +3308,11 @@ pub fn control_corner_live(fallback : () -> Double) -> Double {
 }
 
 ///|
+fn card_fill_by(comma_made : Bool) -> () -> Int64 {
+  fn() { if comma_made && comma_look() { theme().p.raised } else { ui::tree_theme().color(ui::Color::Card) } }
+}
+
+///|
 pub fn surface_outline(width~ : Double = comma_surface_edge_w) -> (Double, Int64) {
   if comma_look() { comma_ui::surface_hairline(edge_w=width, color=fn() { theme().p.line }) } else { (0.0, 0L) }
 }

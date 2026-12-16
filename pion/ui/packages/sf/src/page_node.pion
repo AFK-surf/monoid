@@ -1129,7 +1129,7 @@ pub fn group_node(parent : view::View, rows : (view::View) -> Unit, card? : Bool
       card
       .padding(.Is((inset, inset, inset, inset)), loc="src/controls/page_node.pion@ui")
       .radius(.Is(page_list_corner(card, corner)), loc="src/controls/page_node.pion@ui")
-      .ground(.By(fn() { if comma_made && comma_look() { theme().p.raised } else { ui::tree_theme().color(ui::Color::Card) } }), loc="src/controls/page_node.pion@ui")
+      .ground(.By(card_fill_by(comma_made)), loc="src/controls/page_node.pion@ui")
       .clips(.Is(true), loc="src/controls/page_node.pion@ui")
       .lends(on_card_lent, true)
       |> ignore
@@ -2248,7 +2248,7 @@ pub fn page_card_node(parent : view::View, body : (view::View) -> Unit, footed? 
         floating_host_lend(k)
       } else {
         let comma_made = comma_look_set.untracked()
-        k.ground(.By(fn() { if comma_made && comma_look() { theme().p.raised } else { ui::tree_theme().color(ui::Color::Card) } }), loc="src/controls/page_node.pion@ui") |> ignore
+        k.ground(.By(card_fill_by(comma_made)), loc="src/controls/page_node.pion@ui") |> ignore
         // (Comma's settings card: a surface's half-point line, no shadow)
         if comma_made {
           k.edge(.By(fn() { surface_outline() }), loc="src/controls/page_node.pion@ui") |> ignore
