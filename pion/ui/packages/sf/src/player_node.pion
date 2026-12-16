@@ -1,4 +1,5 @@
 import "collections"
+import "comma_ui"
 import "dmath"
 import "glass"
 import "headless"
@@ -2150,7 +2151,7 @@ fn desk_controls_node(parent : view::View, pn : PlayerNode, file : ViewerFile, i
       if !comma { next_episode() }
       if comma {
         row.show(at_once=true, fn() { picture() && frames_fit() }, fn(line) {
-          line.width(.Is(Some(0.5))).height(.Is(Some(14.0))).margin(.Is((4.0, 0.0, 4.0, 0.0))).ground(.By(fn() { if pn.embedded { theme().p.line } else { 0xFFFFFF24L } })) |> ignore
+          line.width(.Is(Some(0.5))).height(.Is(Some(14.0))).margin(.Is((4.0, 0.0, 4.0, 0.0))).ground(.By(fn() { if pn.embedded { theme().p.line } else { comma_ui::dark_stage_surface_edge } })) |> ignore
         })
         previous_frame()
         next_frame()

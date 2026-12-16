@@ -1,3 +1,4 @@
+import "comma_ui"
 import "paint"
 import "signals"
 import "ui"
@@ -172,12 +173,14 @@ fn window_keys_made(root : view::View, whole : () -> Bool, made : (view::View) -
           .height(.Is(Some(window_keys_pill_h())), loc="src/controls/window_keys_node.pion@ui")
           .padding(.Is((window_keys_pill_pad, window_keys_pill_pad, window_keys_pill_pad, window_keys_pill_pad)), loc="src/controls/window_keys_node.pion@ui")
           .gap(.Is(comma_keys_gap), loc="src/controls/window_keys_node.pion@ui")
-          .radius(.Is(comma_control_corner))
-          .ground(.By(fn() { if scrim() { 0x141518D9L } else { theme().p.raised } }))
-          .edge(.By(fn() { if scrim() { (comma_surface_edge_w, 0xFFFFFF24L) } else { surface_outline() } }))
-          .shadow(.By(fn() { if scrim() { (6.0, 2.0, 0x00000033L) } else { comma_shadow_xs() } }))
-          .shadow_outside(.Is(true))
           |> ignore
+          comma_ui::toolbar_surface_decorate(
+            r,
+            radius=comma_control_corner,
+            ground=fn() { if scrim() { comma_ui::dark_stage_surface_bg } else { theme().p.raised } },
+            edge_w=comma_surface_edge_w,
+            edge_color=fn() { if scrim() { comma_ui::dark_stage_surface_edge } else { theme().p.line } },
+          ).shadow(.By(fn() { if scrim() { (6.0, 2.0, 0x00000033L) } else { comma_shadow_xs() } })) |> ignore
           corner_card_node(r, fn() { comma_control_corner }, inset=fn() { window_keys_pill_pad })
           keys(r)
         }, loc="src/controls/window_keys_node.pion@ui")

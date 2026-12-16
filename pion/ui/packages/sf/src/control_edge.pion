@@ -45,7 +45,7 @@ pub fn field_edge(hot? : Bool, solid? : Bool) -> (Double, Int64) {
   let solid = match solid { Some(v) => v, None => false }
 
   if comma_look_set.untracked() {
-    return (comma_control_edge_w, if !hot { comma_ui::colors().border_primary } else if ui::more_contrast() { ui::tree_theme().color(.FieldHover) } else { theme().p.line_strong })
+    return comma_ui::field_edge(hot=hot, high_contrast=ui::more_contrast(), hover_ink=theme().p.line_strong, high_contrast_ink=ui::tree_theme().color(.FieldHover))
   }
   let t = ui::tree_theme()
   let c = if hot {
