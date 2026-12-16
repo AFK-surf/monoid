@@ -52,13 +52,13 @@ pub fn Reaches::set(self : Reaches, pairs : Array[(String, String)]) -> Bool {
     let (station, ws) = p
     if station != "" && ws != "" { now.set(reach_key(station, ws), true) }
   }
-  let prev = self.pairs.lock()
   let mut shrunk = false
-  for k in prev.keys() {
-    if !now.get(k).unwrap_or(false) { shrunk = true; break }
-  }
-  self.pairs.set(now)
-  self.pairs.unlock()
+  self.pairs.update(fn(prev) {
+    for k in prev.keys() {
+      if !now.get(k).unwrap_or(false) { shrunk = true; break }
+    }
+    now
+  })
   shrunk
 }
 
@@ -82,13 +82,13 @@ pub fn Reaches::set_pool(self : Reaches, pairs : Array[(String, String)]) -> Boo
     let (station, ws) = p
     if station != "" && ws != "" { now.set(reach_key(station, ws), true) }
   }
-  let prev = self.pool.lock()
   let mut shrunk = false
-  for k in prev.keys() {
-    if !now.get(k).unwrap_or(false) { shrunk = true; break }
-  }
-  self.pool.set(now)
-  self.pool.unlock()
+  self.pool.update(fn(prev) {
+    for k in prev.keys() {
+      if !now.get(k).unwrap_or(false) { shrunk = true; break }
+    }
+    now
+  })
   shrunk
 }
 
@@ -98,9 +98,7 @@ pub fn Reaches::set_owed(self : Reaches, pairs : Array[(String, String)]) -> Uni
     let (station, ws) = p
     if station != "" && ws != "" { now.set(reach_key(station, ws), true) }
   }
-  let _ = self.owed.lock()
-  self.owed.set(now)
-  self.owed.unlock()
+  self.owed.update(fn(_) { now })
 }
 
 pub fn Reaches::can_dial(self : Reaches, station : String, ws : String) -> Bool {
@@ -118,13 +116,13 @@ pub fn Reaches::set_read_grants(self : Reaches, grants : Array[(String, String, 
     let (peer, as_ws, chat) = g
     if peer != "" && as_ws != "" && chat != "" { now.set(read_grant_key(peer, as_ws, chat), true) }
   }
-  let prev = self.read_grants.lock()
   let mut shrunk = false
-  for k in prev.keys() {
-    if !now.get(k).unwrap_or(false) { shrunk = true; break }
-  }
-  self.read_grants.set(now)
-  self.read_grants.unlock()
+  self.read_grants.update(fn(prev) {
+    for k in prev.keys() {
+      if !now.get(k).unwrap_or(false) { shrunk = true; break }
+    }
+    now
+  })
   shrunk
 }
 
@@ -149,17 +147,17 @@ pub fn Reaches::set_put_grants(self : Reaches, grants : Array[(String, String, S
       None => now.set(k, exp)
     }
   }
-  let prev = self.put_grants.lock()
   let mut shrunk = false
-  for k in prev.keys() {
-    let old_exp = prev.get(k).unwrap_or(-1L)
-    match now.get(k) {
-      None => { shrunk = true; break }
-      Some(new_exp) => if (old_exp == 0L && new_exp != 0L) || (old_exp > 0L && new_exp > 0L && new_exp < old_exp) { shrunk = true; break }
+  self.put_grants.update(fn(prev) {
+    for k in prev.keys() {
+      let old_exp = prev.get(k).unwrap_or(-1L)
+      match now.get(k) {
+        None => { shrunk = true; break }
+        Some(new_exp) => if (old_exp == 0L && new_exp != 0L) || (old_exp > 0L && new_exp > 0L && new_exp < old_exp) { shrunk = true; break }
+      }
     }
-  }
-  self.put_grants.set(now)
-  self.put_grants.unlock()
+    now
+  })
   shrunk
 }
 

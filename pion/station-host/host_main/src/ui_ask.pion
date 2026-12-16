@@ -91,12 +91,13 @@ fn execute_ui_ask(
       }
     }
     "vault.carried" => {
-      let c = ctx.carried.lock()
-      let v = match json::obj_get(c, "vault") {
-        Some(val_j) => parse_json_or(json::stringify(val_j), base_codec::json_obj([]))
-        None => base_codec::json_obj([])
-      }
-      ctx.carried.unlock()
+      let v = ctx.carried.with_lock(fn(c) {
+        let v = match json::obj_get(c, "vault") {
+          Some(val_j) => parse_json_or(json::stringify(val_j), base_codec::json_obj([]))
+          None => base_codec::json_obj([])
+        }
+        v
+      })
       ui_ok(v)
     }
     "secrets.plain.items" => {

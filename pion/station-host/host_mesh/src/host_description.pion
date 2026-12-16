@@ -77,10 +77,11 @@ pub fn PlaneInbox::set_host_account_summary(self : PlaneInbox, said : String) ->
 // read its queue, whether or not it gives slots now (so a station given them later says what holds them at once): a
 // change is said to peers and the hub at once where it gives slots, the same again tells nobody (true: it changed).
 pub fn PlaneInbox::set_host_task_slots(self : PlaneInbox, busy : Int, queued : Int) -> Bool {
-  let was = self.task_slots.lock()
-  let changed = was.length() != 2 || was[0] != busy || was[1] != queued
-  if changed { self.task_slots.set([busy, queued]) }
-  self.task_slots.unlock()
+  let mut changed = false
+  self.task_slots.update(fn(was) {
+    changed = was.length() != 2 || was[0] != busy || was[1] != queued
+    if changed { [busy, queued] } else { was }
+  })
   let said = changed && base_codec::json_get(self.host_scheduling(),"taskCpuSlots") is Some(Num(_,_))
   if said { let _ = self.description_generation.fetch_add(1) }
   said
@@ -103,8 +104,7 @@ pub fn PlaneInbox::host_scheduling_in(self : PlaneInbox, workspace : String) -> 
     Obj(sched) => { any = true; for kv in sched { if !HOST_SCHEDULING_COUNTED.contains(kv.0) { fields.push(kv) } } }
     _ => ()
   }
-  let held = self.task_slots.lock()
-  self.task_slots.unlock()
+  let held = self.task_slots.with_lock(fn(slots) { slots.to_imm() })
   match base_codec::json_obj_get(fields,"taskCpuSlots") {
     Some(Num(n,_)) if held.length() == 2 => {
       let free = n.to_int() - held[0]

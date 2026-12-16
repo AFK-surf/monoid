@@ -35,14 +35,13 @@ fn mesh_log_format_stderr(line : MeshLogLine) -> String {
 let g_mesh_log_sink : Mutex[Option[(String, String, String, Array[(String, base_codec::Json)], Int64) -> Unit]] = Mutex::new(None)
 
 pub fn set_mesh_log_sink(sink : Option[(String, String, String, Array[(String, base_codec::Json)], Int64) -> Unit]) -> Unit {
-  let _ = g_mesh_log_sink.lock()
-  g_mesh_log_sink.set(sink)
-  g_mesh_log_sink.unlock()
+  g_mesh_log_sink.update(fn(_) { sink })
 }
 
 fn Plane::emit_mesh_log(self : Plane, level : String, message : String, fields : Array[(String, base_codec::Json)]) -> Unit {
-  let sink = g_mesh_log_sink.lock()
-  g_mesh_log_sink.unlock()
+  // Snapshot the callback only. The sink writes stderr and takes the station log lock.
+  let mut sink : Option[(String, String, String, Array[(String, base_codec::Json)], Int64) -> Unit] = None
+  g_mesh_log_sink.with_lock(fn(current) { sink = current })
   mesh_line_to(sink, self.said, level, message, fields, clock_now_ms_host())
 }
 

@@ -155,11 +155,12 @@ pub fn SttInbox::close(self : SttInbox) -> Unit {
 }
 
 pub fn SttInbox::waiting(self : SttInbox) -> Array[SttItem] {
-  let q = self.items.lock()
-  let out = q.copy()
-  q.clear()
-  self.bytes.store(0)
-  self.items.unlock()
+  let out : Array[SttItem] = []
+  self.items.with_lock(fn(q) {
+    for item in q { out.push(item) }
+    q.clear()
+    self.bytes.store(0)
+  })
   out
 }
 

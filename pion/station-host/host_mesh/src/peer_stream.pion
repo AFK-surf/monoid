@@ -67,26 +67,26 @@ fn gate_key(peer : String, ws : String, id : String) -> String { peer + "\n" + w
 // Closing a key immediately cancels all attached in-flight stream tokens for that key.
 pub fn SpoolGate::set(self : SpoolGate, peer : String, ws : String, id : String, open : Bool) -> Unit {
   let key = gate_key(peer, ws, id)
-  let was = self.open.lock()
-  let now : Array[String] = []
-  for k in was { if k != key { now.push(k) } }
-  if open { now.push(key) }
-  self.open.set(now)
   let to_cancel : Array[host_runtime::CancelToken] = []
-  if !open {
-    self.watches.with_lock(fn(wm) {
-      for wid in wm.keys() {
-        match wm.get(wid) {
-          Some((k, tok)) if k == key => {
-            let _ = wm.remove(wid)
-            to_cancel.push(tok)
+  self.open.update(fn(was) {
+    let now : Array[String] = []
+    for k in was { if k != key { now.push(k) } }
+    if open { now.push(key) }
+    if !open {
+      self.watches.with_lock(fn(wm) {
+        for wid in wm.keys() {
+          match wm.get(wid) {
+            Some((k, tok)) if k == key => {
+              let _ = wm.remove(wid)
+              to_cancel.push(tok)
+            }
+            _ => ()
           }
-          _ => ()
         }
-      }
-    })
-  }
-  self.open.unlock()
+      })
+    }
+    now
+  })
   for tok in to_cancel { host_runtime::cancel(tok) }
 }
 
@@ -94,21 +94,21 @@ pub fn SpoolGate::set(self : SpoolGate, peer : String, ws : String, id : String,
 pub fn SpoolGate::reset(self : SpoolGate, open : Array[(String,String,String)]) -> Unit {
   let now : Array[String] = []
   for o in open { let (p, w, i) = o; now.push(gate_key(p, w, i)) }
-  let _ = self.open.lock()
-  self.open.set(now)
   let to_cancel : Array[host_runtime::CancelToken] = []
-  self.watches.with_lock(fn(wm) {
-    for wid in wm.keys() {
-      match wm.get(wid) {
-        Some((k, tok)) if !now.contains(k) => {
-          let _ = wm.remove(wid)
-          to_cancel.push(tok)
+  self.open.update(fn(_) {
+    self.watches.with_lock(fn(wm) {
+      for wid in wm.keys() {
+        match wm.get(wid) {
+          Some((k, tok)) if !now.contains(k) => {
+            let _ = wm.remove(wid)
+            to_cancel.push(tok)
+          }
+          _ => ()
         }
-        _ => ()
       }
-    }
+    })
+    now
   })
-  self.open.unlock()
   for tok in to_cancel { host_runtime::cancel(tok) }
 }
 
@@ -125,17 +125,17 @@ pub fn SpoolGate::admits(self : SpoolGate, peer : String, ws : String, id : Stri
 // Returns a non-zero watch id when admitted, or 0L when refused.
 fn SpoolGate::admit_watch(self : SpoolGate, peer : String, ws : String, id : String, token : host_runtime::CancelToken) -> Int64 {
   let key = gate_key(peer, ws, id)
-  let open = self.open.lock()
-  if !open.contains(key) {
-    self.open.unlock()
-    return 0L
-  }
-  let wid = (self.next_id.fetch_add(1) + 1).to_int64()
-  self.watches.with_lock(fn(wm) {
-    wm.set(wid, (key, token))
+  self.open.with_lock(fn(open) {
+    if !open.contains(key) {
+      0L
+    } else {
+      let wid = (self.next_id.fetch_add(1) + 1).to_int64()
+      self.watches.with_lock(fn(wm) {
+        wm.set(wid, (key, token))
+      })
+      wid
+    }
   })
-  self.open.unlock()
-  wid
 }
 
 fn SpoolGate::unwatch(self : SpoolGate, wid : Int64) -> Unit {
@@ -204,7 +204,10 @@ fn SpoolBudget::reserve(self : SpoolBudget, fs_key : String, path : String, need
   if fs_key == "" {
     return Err("this station cannot identify the spool filesystem: it takes no more files now")
   }
-  let map = self.fs.lock()
+  self.fs.with_lock(fn(map) { self.reserve_held(map, fs_key, path, need, floor) })
+}
+
+fn SpoolBudget::reserve_held(self : SpoolBudget, map : Map[String, FsBudget], fs_key : String, path : String, need : Int64, floor : Int64) -> Result[Unit, String] {
   let st = match map.get(fs_key) {
     Some(v) => v
     None => FsBudget::{ reserved: 0L, last_free: 0L, spent_since: 0L, has_sample: false }
@@ -218,7 +221,6 @@ fn SpoolBudget::reserve(self : SpoolBudget, fs_key : String, path : String, need
       None => {
         st.has_sample = false
         map.set(fs_key, st)
-        self.fs.unlock()
         return Err("this station cannot check free disk space: it takes no more files now")
       }
       Some(free) => {
@@ -231,46 +233,44 @@ fn SpoolBudget::reserve(self : SpoolBudget, fs_key : String, path : String, need
   let used = st.spent_since + st.reserved + need
   if st.last_free < used || (st.last_free - used) < floor {
     map.set(fs_key, st)
-    self.fs.unlock()
     return Err("this station's disk has less than " + (floor / 1048576L).to_string() + " MiB free: it takes no more files now")
   }
   st.reserved = st.reserved + need
   map.set(fs_key, st)
-  self.fs.unlock()
   Ok(())
 }
 
 fn SpoolBudget::commit(self : SpoolBudget, fs_key : String, bytes : Int64) -> Unit {
   if fs_key == "" || bytes <= 0L { return }
-  let map = self.fs.lock()
-  match map.get(fs_key) {
-    Some(st) => {
-      st.reserved = if st.reserved > bytes { st.reserved - bytes } else { 0L }
-      st.spent_since = st.spent_since + bytes
-      map.set(fs_key, st)
+  self.fs.with_lock(fn(map) {
+    match map.get(fs_key) {
+      Some(st) => {
+        st.reserved = if st.reserved > bytes { st.reserved - bytes } else { 0L }
+        st.spent_since = st.spent_since + bytes
+        map.set(fs_key, st)
+      }
+      None => ()
     }
-    None => ()
-  }
-  self.fs.unlock()
+  })
 }
 
 fn SpoolBudget::release(self : SpoolBudget, fs_key : String, bytes : Int64, invalidate : Bool = false) -> Unit {
   if fs_key == "" { return }
-  let map = self.fs.lock()
-  match map.get(fs_key) {
-    Some(st) => {
-      if bytes > 0L {
-        st.reserved = if st.reserved > bytes { st.reserved - bytes } else { 0L }
+  self.fs.with_lock(fn(map) {
+    match map.get(fs_key) {
+      Some(st) => {
+        if bytes > 0L {
+          st.reserved = if st.reserved > bytes { st.reserved - bytes } else { 0L }
+        }
+        if invalidate {
+          st.has_sample = false
+          st.spent_since = 0L
+        }
+        map.set(fs_key, st)
       }
-      if invalidate {
-        st.has_sample = false
-        st.spent_since = 0L
-      }
-      map.set(fs_key, st)
+      None => ()
     }
-    None => ()
-  }
-  self.fs.unlock()
+  })
 }
 
 fn SpoolBudget::total_reserved(self : SpoolBudget) -> Int64 {

@@ -78,10 +78,10 @@ fn ShutdownTracker::leave(self : ShutdownTracker, w : World, name : String) -> U
 }
 
 fn ShutdownTracker::still_running(self : ShutdownTracker) -> Array[String] {
-  let running = self.running.lock()
   let out : Array[String] = []
-  for k in running.keys() { out.push(k) }
-  self.running.unlock()
+  self.running.with_lock(fn(running) {
+    for k in running.keys() { out.push(k) }
+  })
   out.sort()
   out
 }

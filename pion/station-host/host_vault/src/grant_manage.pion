@@ -81,54 +81,54 @@ fn plain_lease(req : base_codec::Json, g : base_codec::Json) -> Lease {
 // so or whose signer's device is off the lock is not listed.
 fn VaultActor::listed(self : VaultActor, db : sql_db::Db, ws : String, ls : Option[lock::LockState], now : Int64) -> Array[Listed] {
   let out : Array[Listed] = []
-  let entries = self.held.lock()
-  self.expire_held(entries, now)
-  let order = self.handover.held_order.lock()
-  // (by the order each was taken in: its place, padded so its words sort as its number)
-  let keys : Array[String] = []
-  let by_place : Map[String, String] = Map::new()
-  for k in entries.keys() {
-    if !k.starts_with(ws + ":") { continue }
-    let n = order.get(k).unwrap_or(0L).to_string()
-    let mut pad = ""
-    for _ in n.length()..<20 { pad = pad + "0" }
-    let place = pad + n + "\x00" + k
-    keys.push(place)
-    by_place.set(place, k)
-  }
-  self.handover.held_order.unlock()
-  keys.sort()
-  for place in keys {
-    let key = by_place.get(place).unwrap_or("")
-    match entries.get(key) {
-      Some(Granted(g, until, uses)) => {
-        if g.once && uses > 0 { continue }
-        // (one whose item is no longer listed so stays listed to be taken back, as Node's keeper keeps it; a sign-in's
-        // browser lets it go then: browser_grants.pion)
-        if held_session_ended(db, g.session) || (g.mode == "browser" && current_listing(db, ws, g).is_err()) { continue }
-        match ls { Some(state) if !lock_device_active_for_lease(state, g) => continue; _ => () }
-        let (_, id) = split_held_key(key)
-        out.push(Listed::{ ws, id, lease: g, until, uses, pool: false, plain: false, request: request_body(db, ws, id), kept: base_codec::json_null() })
+  self.held.with_lock(fn(entries) {
+    self.expire_held(entries, now)
+    let keys : Array[String] = []
+    let by_place : Map[String, String] = Map::new()
+    self.handover.held_order.with_lock(fn(order) {
+      // (by the order each was taken in: its place, padded so its words sort as its number)
+      for k in entries.keys() {
+        if !k.starts_with(ws + ":") { continue }
+        let n = order.get(k).unwrap_or(0L).to_string()
+        let mut pad = ""
+        for _ in n.length()..<20 { pad = pad + "0" }
+        let place = pad + n + "\x00" + k
+        keys.push(place)
+        by_place.set(place, k)
       }
-      _ => ()
-    }
-  }
-  let pool = self.handover.pool.lock()
-  self.pool_expire_told(pool, now)
-  let pkeys : Array[String] = []
-  for k in pool.keys() { pkeys.push(k) }
-  pkeys.sort()
-  for k in pkeys {
-    match pool.get(k) {
-      Some(p) if p.ws == ws => {
-        let live = match ls { Some(state) => pooled_live(db, p, now, Some(device_on_lock(state))); None => false }
-        if live { out.push(Listed::{ ws, id: p.id, lease: p.lease, until: p.until, uses: 0, pool: true, plain: false, request: request_body(db, ws, p.id), kept: base_codec::json_null() }) }
+    })
+    keys.sort()
+    for place in keys {
+      let key = by_place.get(place).unwrap_or("")
+      match entries.get(key) {
+        Some(Granted(g, until, uses)) => {
+          if g.once && uses > 0 { continue }
+          // (one whose item is no longer listed so stays listed to be taken back, as Node's keeper keeps it; a sign-in's
+          // browser lets it go then: browser_grants.pion)
+          if held_session_ended(db, g.session) || (g.mode == "browser" && current_listing(db, ws, g).is_err()) { continue }
+          match ls { Some(state) if !lock_device_active_for_lease(state, g) => continue; _ => () }
+          let (_, id) = split_held_key(key)
+          out.push(Listed::{ ws, id, lease: g, until, uses, pool: false, plain: false, request: request_body(db, ws, id), kept: base_codec::json_null() })
+        }
+        _ => ()
       }
-      _ => ()
     }
-  }
-  self.handover.pool.unlock()
-  self.held.unlock()
+    self.handover.pool.with_lock(fn(pool) {
+      self.pool_expire_told(pool, now)
+      let pkeys : Array[String] = []
+      for k in pool.keys() { pkeys.push(k) }
+      pkeys.sort()
+      for k in pkeys {
+        match pool.get(k) {
+          Some(p) if p.ws == ws => {
+            let live = match ls { Some(state) => pooled_live(db, p, now, Some(device_on_lock(state))); None => false }
+            if live { out.push(Listed::{ ws, id: p.id, lease: p.lease, until: p.until, uses: 0, pool: true, plain: false, request: request_body(db, ws, p.id), kept: base_codec::json_null() }) }
+          }
+          _ => ()
+        }
+      }
+    })
+  })
   let rows = match db.all("SELECT id, body FROM vault_grants WHERE ws=? ORDER BY rowid LIMIT 1000", [text(ws)]) { Ok(rs) => rs; Err(_) => [] }
   for row in rows {
     let kept = match base_codec::json_parse(row_text(row, "body")) { Ok(v) => v; Err(_) => continue }
@@ -292,16 +292,17 @@ fn VaultActor::take_back(self : VaultActor, db : sql_db::Db, l : Listed, by : St
 }
 
 fn VaultActor::take_pool(self : VaultActor, l : Listed) -> Bool {
-  let _ = self.held.lock()
-  let had = self.handover.pool.with_lock(fn(pool) {
-    let key = pool_key(l.ws, l.lease.vault, l.lease.item, l.lease.signer, l.lease.mode)
-    let had = match pool.get(key) {
-      Some(p) if p.id == l.id => { let _ = pool.remove(key); true }
-      _ => false
-    }
+  let had = self.held.with_lock(fn(_) {
+    let had = self.handover.pool.with_lock(fn(pool) {
+      let key = pool_key(l.ws, l.lease.vault, l.lease.item, l.lease.signer, l.lease.mode)
+      let had = match pool.get(key) {
+        Some(p) if p.id == l.id => { let _ = pool.remove(key); true }
+        _ => false
+      }
+      had
+    })
     had
   })
-  self.held.unlock()
   had
 }
 
@@ -514,25 +515,27 @@ fn VaultActor::amend_listed(self : VaultActor, db : sql_db::Db, l : Listed, to_s
       _ => return Some(grant_gone())
     }
   } else if l.pool {
-    let _ = self.held.lock()
-    let ok = self.handover.pool.with_lock(fn(pool) {
-      let key = pool_key(l.ws, g.vault, g.item, g.signer, g.mode)
-      let ok = match pool.get(key) {
-        Some(p) if p.id == l.id => { pool.set(key, Pooled::{ ..p, lease: next, until }); true }
+    let ok = self.held.with_lock(fn(_) {
+      let ok = self.handover.pool.with_lock(fn(pool) {
+        let key = pool_key(l.ws, g.vault, g.item, g.signer, g.mode)
+        let ok = match pool.get(key) {
+          Some(p) if p.id == l.id => { pool.set(key, Pooled::{ ..p, lease: next, until }); true }
+          _ => false
+        }
+        ok
+      })
+      ok
+    })
+    if !ok { return Some(grant_gone()) }
+  } else {
+    let key = held_key(l.ws, l.id)
+    let ok = self.held.with_lock(fn(entries) {
+      let ok = match entries.get(key) {
+        Some(Granted(_, _, uses)) => { self.store_held_grant(entries, key, next, until, uses); true }
         _ => false
       }
       ok
     })
-    self.held.unlock()
-    if !ok { return Some(grant_gone()) }
-  } else {
-    let key = held_key(l.ws, l.id)
-    let entries = self.held.lock()
-    let ok = match entries.get(key) {
-      Some(Granted(_, _, uses)) => { self.store_held_grant(entries, key, next, until, uses); true }
-      _ => false
-    }
-    self.held.unlock()
     if !ok { return Some(grant_gone()) }
   }
   let said_timeout = match timeout { Some((kind, s)) => " " + kind + " " + s.to_string() + "s"; None => "" }

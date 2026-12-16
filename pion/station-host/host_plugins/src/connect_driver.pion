@@ -127,11 +127,12 @@ pub fn ConnectInbox::nudge(self : ConnectInbox) -> Unit {
 
 /// Closes the inbox: what still waits in it is answered as not taken.
 pub fn ConnectInbox::close(self : ConnectInbox) -> Unit {
-  let q = self.items.lock()
-  self.closed.store(1)
-  let left = q.copy()
-  q.clear()
-  self.items.unlock()
+  let left : Array[InboxItem] = []
+  self.items.with_lock(fn(q) {
+    self.closed.store(1)
+    for item in q { left.push(item) }
+    q.clear()
+  })
   for it in left {
     match it {
       InboxItem::Post(_, _, _, reply) => {
@@ -145,10 +146,11 @@ pub fn ConnectInbox::close(self : ConnectInbox) -> Unit {
 
 /// What waits in the inbox, taken out.
 pub fn ConnectInbox::waiting(self : ConnectInbox) -> Array[InboxItem] {
-  let q = self.items.lock()
-  let out = q.copy()
-  q.clear()
-  self.items.unlock()
+  let out : Array[InboxItem] = []
+  self.items.with_lock(fn(q) {
+    for item in q { out.push(item) }
+    q.clear()
+  })
   out
 }
 

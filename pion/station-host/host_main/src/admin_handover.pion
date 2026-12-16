@@ -116,9 +116,9 @@ fn register_admin_handover(
         _ => []
       }
       if incoming.length() > 0 {
-        let list = kept_sends.lock()
-        for item in incoming { list.push(base_codec::json_stringify(item)) }
-        kept_sends.unlock()
+        kept_sends.with_lock(fn(list) {
+          for item in incoming { list.push(base_codec::json_stringify(item)) }
+        })
       }
       host_http::Reply::{ status: 200, body: "{\"ok\":true}" }
     })

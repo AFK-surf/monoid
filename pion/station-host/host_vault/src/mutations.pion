@@ -197,7 +197,7 @@ fn unsaved_get(store : Option[Mutex[Map[String, String]]], ws : String, req_id :
 
 fn unsaved_drop(store : Option[Mutex[Map[String, String]]], ws : String, req_id : String) -> Unit {
   match store {
-    Some(mu) => { let m = mu.lock(); let _ = m.remove(unsaved_key(ws, req_id)); mu.unlock() }
+    Some(mu) => mu.with_lock(fn(m) { let _ = m.remove(unsaved_key(ws, req_id)) })
     None => ()
   }
 }
@@ -520,33 +520,29 @@ pub fn request_save_in_db(
       // Hold `held` across freeze check, DB INSERT, `Pending` box registration, and `unsaved_put`
       // so every pre-snapshot save is guaranteed inside `carried_json()` and every post-snapshot
       // save fails with 503 BEFORE inserting a `vault_requests` row (both plain and encrypted!).
-      let entries = mu.lock()
-      let is_frozen = match frozen {
-        Some(f) => f.load() != 0
-        None => false
-      }
-      if is_frozen {
-        mu.unlock()
-        return Err(Refused(503, "station handover in progress"))
-      }
-      let res = run_save_tx()
-      match res {
-        Ok(starter) => {
-          match req_box_priv {
-            Some(priv) => entries.set(held_key(caller.workspace, req_id), Held::Pending(priv.to_string(), now + 86400L))
-            None => ()
-          }
-          if !is_typed {
-            unsaved_put(unsaved, caller.workspace, req_id, base_codec::json_stringify(staged_fields), owner=starter)
-          }
-          mu.unlock()
-          starter
+      mu.with_lock(fn(entries) {
+        let is_frozen = match frozen {
+          Some(f) => f.load() != 0
+          None => false
         }
-        Err(e) => {
-          mu.unlock()
-          return Err(e)
+        if is_frozen {
+          Err(Refused(503, "station handover in progress"))
+        } else {
+          match run_save_tx() {
+            Ok(starter) => {
+              match req_box_priv {
+                Some(priv) => entries.set(held_key(caller.workspace, req_id), Held::Pending(priv.to_string(), now + 86400L))
+                None => ()
+              }
+              if !is_typed {
+                unsaved_put(unsaved, caller.workspace, req_id, base_codec::json_stringify(staged_fields), owner=starter)
+              }
+              Ok(starter)
+            }
+            Err(e) => Err(e)
+          }
         }
-      }
+      })?
     }
     None => {
       match frozen {

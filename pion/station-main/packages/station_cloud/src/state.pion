@@ -54,15 +54,19 @@ pub fn disk_home_gen(j : base_codec::Json) -> Int64 {
   }
 }
 
+fn installed_home_gen(path : String) -> Option[Int64] {
+  // A cache miss can read from disk. Only copy the callback under the lock.
+  let mut installed : Option[(String) -> Int64] = None
+  HOME_GEN_READER.with_lock(fn(reader) { installed = reader })
+  match installed { Some(f) => Some(f(path)); None => None }
+}
+
 fn read_cloud_home_gen_disk(data : String, fs : Option[CloudFs]) -> Int64 {
   let path = state_path(data)
   let raw = match fs {
     Some(io) => match (io.read_text)(path) { Ok(text) => text; Err(_) => None }
     None => {
-      // The installed reader may take the snapshot lock. It must never reenter this reader.
-      match HOME_GEN_READER.with_lock(fn(reader) {
-        match reader { Some(f) => Some(f(path)); None => None }
-      }) {
+      match installed_home_gen(path) {
         Some(g) => return g
         None => station_ops::read_text_strict(path)
       }

@@ -163,17 +163,16 @@ pub fn VaultActor::revoke_locked(self : VaultActor, ws : String, viewer : String
 pub fn VaultActor::end_session(self : VaultActor, session : String) -> Array[String] {
   if session == "" { return [] }
   let forgotten : Array[String] = []
-  let by = self.handover.by_session.lock()
-  let mem_keys : Array[String] = match by.get(session) {
-    Some(xs) => {
-      let copy : Array[String] = []
-      for k in xs { copy.push(k) }
-      let _ = by.remove(session)
-      copy
+  let mem_keys : Array[String] = []
+  self.handover.by_session.with_lock(fn(by) {
+    match by.get(session) {
+      Some(xs) => {
+        for k in xs { mem_keys.push(k) }
+        let _ = by.remove(session)
+      }
+      None => ()
     }
-    None => []
-  }
-  self.handover.by_session.unlock()
+  })
   if mem_keys.length() > 0 {
     self.held.with_lock(fn(entries) {
       for k in mem_keys {

@@ -72,10 +72,7 @@ fn kv_save(data : String, ws : String, id : String, kv : Map[String, String]) ->
 
 /// A KV effect of plugin `id` (already passed `check_effect`), answered as its result.
 fn kv_effect(lock : Mutex[Map[String, Int]], data : String, ws : String, m : proto::Manifest, e : proto::Effect) -> proto::AsyncResult {
-  let _ = lock.lock()
-  let r = kv_apply(data, ws, m, e)
-  lock.unlock()
-  r
+  lock.with_lock(fn(_) { kv_apply(data, ws, m, e) })
 }
 
 fn kv_apply(data : String, ws : String, m : proto::Manifest, e : proto::Effect) -> proto::AsyncResult {
