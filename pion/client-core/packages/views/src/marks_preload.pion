@@ -157,7 +157,8 @@ fn MarksMemo::read_cold_stations(self : MarksMemo, db : sql::Sql, cold : Array[S
   // (what they ask answered, read together: `answered_here.pion`)
   let asked : Array[(String, Int, Int)] = []
   for pair in read {
-    match marked_asks(pair.0) { Some((th, seq)) => asked.push((pair.1.0, th, seq)); None => () }
+    let (row, r) = pair
+    match marked_asks(row) { Some((th, seq)) => asked.push((r.0, th, seq)); None => () }
   }
   answered_ahead(db, self, asked)
   for pair in read {
