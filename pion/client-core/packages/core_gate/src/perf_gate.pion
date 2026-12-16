@@ -1103,6 +1103,7 @@ fn thread_digest_again(g : PerfGate, gs : GateSql, world : World) -> Result[Unit
   ts_made(g, gs, "full")?
   ts_made(g, gs, "fullAgain")?
   op_init_pion_db(gs)?
+  ensure_eq_str(all_json(gs, "SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'thread_listed_id'", [])?, "[[\"thread_listed_id\"]]", "the index its read names stands")?
   ensure_eq_str(held_digests(gs, st)?, "1,5,6,7,8,9,10,11,12", "kept across a cold open of both cores")?
   let read = source_sql(world, g.root, "pion/client-core/packages/sync/src/cc_thread_list.pion", "", "SELECT d.id, d.digest FROM thread_digest")?
   let want : Array[base_codec::Json] = []
@@ -1111,7 +1112,13 @@ fn thread_digest_again(g : PerfGate, gs : GateSql, world : World) -> Result[Unit
   }
   ensure_eq_str(all_json(gs, read, [js(st)])?, base_codec::json_stringify(jarr(want)), "the cold start reads every one kept")?
   let plan = gs.plan(read, [js(st)])?
-  ensure_same_list(bad_of(plan), [], "the cold start's read is by key: " + strs_json(plan))
+  ensure_same_list(bad_of(plan), [], "the cold start's read is by key: " + strs_json(plan))?
+  // (each `thread` row asked of `thread_listed_id` alone, never of the table, whose `json` is the most of its pages)
+  let mut covered = false
+  for d in plan {
+    if d.contains("SEARCH t USING COVERING INDEX thread_listed_id") { covered = true }
+  }
+  ensure(covered, "the cold start's read asks `thread` nothing past its index: " + strs_json(plan))
 }
 
 // Physical SQLite write-amplification and real COMMIT regression gates: on a real file-backed WAL SQLite database

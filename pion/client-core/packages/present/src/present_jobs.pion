@@ -891,10 +891,22 @@ pub fn long_jobs(
   }
   let mut lit = false
   let ids_j : Array[base_codec::Json] = []
+  // (those seen looked up by key where they are more than a few, never scanned again for each job)
+  let seen_set : Option[Map[String, Bool]] = if bell_on && ids.length() > 0 && seen_ids.length() > 4 {
+    let m : Map[String, Bool] = Map::new()
+    for s in seen_ids { m.set(s, true) }
+    Some(m)
+  } else {
+    None
+  }
   for id in ids {
     ids_j.push(base_codec::json_str(id))
-    if bell_on && !ch_has(seen_ids, id) {
-      lit = true
+    if bell_on && !lit {
+      let seen = match seen_set {
+        Some(m) => m.contains(id)
+        None => ch_has(seen_ids, id)
+      }
+      if !seen { lit = true }
     }
   }
   let mut other_count = 0
