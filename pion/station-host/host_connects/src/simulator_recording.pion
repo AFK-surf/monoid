@@ -69,6 +69,10 @@ fn new_simulator_recording(home : String, udid : String, panel : String, turn : 
 }
 
 pub fn SimulatorDebug::start_recording_on(self : SimulatorDebug, home : String, device : SimulatorScreen, panel : String, turn : Int, after_enqueue : () -> Unit) -> Result[String,String] {
+  self.start_recording_with_wait(home,device,panel,turn,after_enqueue,RECORD_FINISH_US/1000L)
+}
+
+fn SimulatorDebug::start_recording_with_wait(self : SimulatorDebug, home : String, device : SimulatorScreen, panel : String, turn : Int, after_enqueue : () -> Unit, finish_ms : Int64) -> Result[String,String] {
   if self.recording(device.udid) { return Ok("{}") }
   let job = new_simulator_recording(home,device.udid,panel,turn)?
   // (under the lock: the one there let go unless unclaimed, then this one queued; 0 queued, 1 one unclaimed is
@@ -101,7 +105,7 @@ pub fn SimulatorDebug::start_recording_on(self : SimulatorDebug, home : String, 
     }
   })
   if let Some(old) = finishing {
-    match old.done.recv_timeout(RECORD_FINISH_US/1000L) {
+    match old.done.recv_timeout(finish_ms) {
       Ok(Some(_)) => old.finished.store(1)
       _ => { job.remove_file(); return Err("the last recording is still finishing") }
     }
