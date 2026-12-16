@@ -332,7 +332,11 @@ fn runtime_subscribe(
         finish_runtime_chat_opening(sess, first_opening, sess.sh.rt.now(), began, mark, err_opt.is_some())
       }
       if val_opt.is_some() { pool_chats_sent(sess, topic) }
-      let _ = drain_and_emit(sess)
+      if topic.name == "chat" {
+        let _ = drain_and_emit(sess)
+      } else {
+        drain_giving_way(sess)
+      }
       return true
     }
     None => ()

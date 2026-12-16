@@ -2,7 +2,11 @@
 // for `pion/client-core`.
 //
 // Threading & lifecycle invariants:
-// - `mb_core_send` copies JSON + optional bytes onto a FIFO queue and returns immediately (never blocks UI).
+// - `mb_core_send` copies JSON + optional bytes onto the queue and returns immediately (never blocks UI). The queue is
+//   first in, first out, but for one rule (`queue_locked`): a chat's subscription goes before the other topics'
+//   subscriptions queued last before it (a page's bars and lists, sent with it as the workspace mounts), each passed
+//   over at most `CORE_SUB_BYPASS_CAP` times, and never before anything else (a call, an unsubscribe, bytes, one of the
+//   same id, what this bridge cannot read for certain).
 // - The dedicated core worker thread drains the queue and invokes the registered driver with the mutex unlocked.
 // - `on_message` is NEVER invoked while holding the internal mutex (safe against re-entrant `mb_core_send`).
 // - `mb_core_stop` signals shutdown, joins the core worker thread, waits for any in-flight `mb_core_emit`,
@@ -152,7 +156,405 @@ typedef struct core_msg_node {
     int has_bytes;
     // when `mb_core_send` queued it (`mono_now_ns`): how long it waited is told to the driver (`mb_core_taken_wait_ms`)
     int64_t queued_ns;
+    // what it is to the queue's order (`classify_core_msg`, `queue_locked`)
+    uint8_t prio;
+    // how many chat subscriptions went before it (an other topic's subscription), at most `CORE_SUB_BYPASS_CAP`
+    uint8_t bypass_count;
+    // its `id`, and the `from` a keyed subscription names (an id), where it says them
+    int has_id;
+    int has_from;
+    int64_t msg_id;
+    int64_t from_id;
 } core_msg_node_t;
+
+// ── Where a message stands in the queue ──
+//
+// Opening a chat sends its `chat` subscription with the page's other ones (`chats`, `stations`, `longJobs`, …) as the
+// workspace's pages mount: in arrival order, the chat's first view waited for all of them. A chat's subscription goes
+// before the other subscriptions queued last before it, and nothing else ever moves: a message this bridge cannot read
+// for certain stays where it came, and so does everything queued before it.
+#define CORE_MSG_PRIO_BARRIER 0
+#define CORE_MSG_PRIO_OTHER_SUB 1
+#define CORE_MSG_PRIO_CHAT_SUB 2
+// Times one subscription is passed over, so a stream of chats opened never holds the others for ever.
+#define CORE_SUB_BYPASS_CAP 4
+// Nesting a message's JSON may have for this bridge to read it (deeper: it keeps its place).
+#define CORE_SCAN_DEPTH_MOST 32
+
+typedef struct core_scan {
+    const char *p;
+    const char *end;
+} core_scan_t;
+
+static void scan_ws(core_scan_t *s) {
+    while (s->p < s->end && (*s->p == ' ' || *s->p == '\t' || *s->p == '\n' || *s->p == '\r')) {
+        s->p++;
+    }
+}
+
+static int scan_hex(char c) {
+    return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+}
+
+// A string at `s->p` (its opening quote): its raw contents in `*out`/`*out_len`, `*escaped` set where it holds an
+// escape (never compared then). 0 where it is not a whole JSON string.
+static int scan_string(core_scan_t *s, const char **out, size_t *out_len, int *escaped) {
+    if (s->p >= s->end || *s->p != '"') {
+        return 0;
+    }
+    s->p++;
+    const char *from = s->p;
+    *escaped = 0;
+    while (s->p < s->end) {
+        unsigned char c = (unsigned char)*s->p;
+        if (c == '"') {
+            *out = from;
+            *out_len = (size_t)(s->p - from);
+            s->p++;
+            return 1;
+        }
+        if (c < 0x20) {
+            return 0;
+        }
+        if (c == '\\') {
+            *escaped = 1;
+            s->p++;
+            if (s->p >= s->end) {
+                return 0;
+            }
+            char e = *s->p;
+            if (e == 'u') {
+                if (s->end - s->p < 5) {
+                    return 0;
+                }
+                for (int i = 1; i <= 4; i++) {
+                    if (!scan_hex(s->p[i])) {
+                        return 0;
+                    }
+                }
+                s->p += 4;
+            } else if (e != '"' && e != '\\' && e != '/' && e != 'b' && e != 'f' && e != 'n' && e != 'r' && e != 't') {
+                return 0;
+            }
+        }
+        s->p++;
+    }
+    return 0;
+}
+
+// A whole JSON number at `s->p`: an integer alone (no fraction or exponent) in `*out`, `*is_int` 0 for any other.
+static int scan_number(core_scan_t *s, int *is_int, int64_t *out) {
+    int neg = 0;
+    if (s->p < s->end && *s->p == '-') {
+        neg = 1;
+        s->p++;
+    }
+    if (s->p >= s->end || *s->p < '0' || *s->p > '9') {
+        return 0;
+    }
+    int overflow = 0;
+    uint64_t v = 0;
+    if (*s->p == '0') {
+        s->p++;
+    } else {
+        while (s->p < s->end && *s->p >= '0' && *s->p <= '9') {
+            uint64_t d = (uint64_t)(*s->p - '0');
+            if (v > (UINT64_C(9223372036854775807) - d) / 10) {
+                overflow = 1;
+            } else {
+                v = v * 10 + d;
+            }
+            s->p++;
+        }
+    }
+    int integral = 1;
+    if (s->p < s->end && *s->p == '.') {
+        integral = 0;
+        s->p++;
+        if (s->p >= s->end || *s->p < '0' || *s->p > '9') {
+            return 0;
+        }
+        while (s->p < s->end && *s->p >= '0' && *s->p <= '9') {
+            s->p++;
+        }
+    }
+    if (s->p < s->end && (*s->p == 'e' || *s->p == 'E')) {
+        integral = 0;
+        s->p++;
+        if (s->p < s->end && (*s->p == '+' || *s->p == '-')) {
+            s->p++;
+        }
+        if (s->p >= s->end || *s->p < '0' || *s->p > '9') {
+            return 0;
+        }
+        while (s->p < s->end && *s->p >= '0' && *s->p <= '9') {
+            s->p++;
+        }
+    }
+    *is_int = integral && !overflow;
+    *out = neg ? -(int64_t)v : (int64_t)v;
+    return 1;
+}
+
+static int scan_word(core_scan_t *s, const char *w) {
+    size_t n = strlen(w);
+    if ((size_t)(s->end - s->p) < n || memcmp(s->p, w, n) != 0) {
+        return 0;
+    }
+    s->p += n;
+    return 1;
+}
+
+static int scan_value(core_scan_t *s, int depth);
+
+// An object or array at `s->p`, skipped whole.
+static int scan_container(core_scan_t *s, int depth) {
+    if (depth >= CORE_SCAN_DEPTH_MOST) {
+        return 0;
+    }
+    char open = *s->p;
+    char close = open == '{' ? '}' : ']';
+    s->p++;
+    scan_ws(s);
+    if (s->p < s->end && *s->p == close) {
+        s->p++;
+        return 1;
+    }
+    for (;;) {
+        if (open == '{') {
+            const char *k;
+            size_t kn;
+            int esc;
+            if (!scan_string(s, &k, &kn, &esc)) {
+                return 0;
+            }
+            scan_ws(s);
+            if (s->p >= s->end || *s->p != ':') {
+                return 0;
+            }
+            s->p++;
+            scan_ws(s);
+        }
+        if (!scan_value(s, depth + 1)) {
+            return 0;
+        }
+        scan_ws(s);
+        if (s->p >= s->end) {
+            return 0;
+        }
+        if (*s->p == ',') {
+            s->p++;
+            scan_ws(s);
+            continue;
+        }
+        if (*s->p == close) {
+            s->p++;
+            return 1;
+        }
+        return 0;
+    }
+}
+
+// Any JSON value at `s->p`, skipped whole.
+static int scan_value(core_scan_t *s, int depth) {
+    if (s->p >= s->end) {
+        return 0;
+    }
+    char c = *s->p;
+    if (c == '{' || c == '[') {
+        return scan_container(s, depth);
+    }
+    if (c == '"') {
+        const char *v;
+        size_t vn;
+        int esc;
+        return scan_string(s, &v, &vn, &esc);
+    }
+    if (c == '-' || (c >= '0' && c <= '9')) {
+        int is_int;
+        int64_t n;
+        return scan_number(s, &is_int, &n);
+    }
+    return scan_word(s, "true") || scan_word(s, "false") || scan_word(s, "null");
+}
+
+static int key_is(const char *k, size_t kn, const char *w) {
+    size_t n = strlen(w);
+    return kn == n && memcmp(k, w, n) == 0;
+}
+
+// The `topic` a `subscribe` object at `s->p` names: `CORE_MSG_PRIO_CHAT_SUB` for "chat", `CORE_MSG_PRIO_OTHER_SUB`
+// for any other, `CORE_MSG_PRIO_BARRIER` where it names none for certain.
+static uint8_t scan_subscribe(core_scan_t *s) {
+    if (s->p >= s->end || *s->p != '{') {
+        return CORE_MSG_PRIO_BARRIER;
+    }
+    s->p++;
+    scan_ws(s);
+    uint8_t prio = CORE_MSG_PRIO_BARRIER;
+    int seen_topic = 0;
+    if (s->p < s->end && *s->p == '}') {
+        s->p++;
+        return CORE_MSG_PRIO_BARRIER;
+    }
+    for (;;) {
+        const char *k;
+        size_t kn;
+        int esc;
+        if (!scan_string(s, &k, &kn, &esc) || esc) {
+            return CORE_MSG_PRIO_BARRIER;
+        }
+        scan_ws(s);
+        if (s->p >= s->end || *s->p != ':') {
+            return CORE_MSG_PRIO_BARRIER;
+        }
+        s->p++;
+        scan_ws(s);
+        if (key_is(k, kn, "topic")) {
+            const char *v;
+            size_t vn;
+            int vesc;
+            if (seen_topic || !scan_string(s, &v, &vn, &vesc) || vesc || vn == 0) {
+                return CORE_MSG_PRIO_BARRIER;
+            }
+            seen_topic = 1;
+            prio = key_is(v, vn, "chat") ? CORE_MSG_PRIO_CHAT_SUB : CORE_MSG_PRIO_OTHER_SUB;
+        } else if (!scan_value(s, 2)) {
+            return CORE_MSG_PRIO_BARRIER;
+        }
+        scan_ws(s);
+        if (s->p >= s->end) {
+            return CORE_MSG_PRIO_BARRIER;
+        }
+        if (*s->p == ',') {
+            s->p++;
+            scan_ws(s);
+            continue;
+        }
+        if (*s->p == '}') {
+            s->p++;
+            return prio;
+        }
+        return CORE_MSG_PRIO_BARRIER;
+    }
+}
+
+// What a message is to the queue's order, read without allocating: a subscription (a chat's, or another topic's) only
+// where its whole JSON is one object read for certain with an integer `id`, a `subscribe` naming its `topic` and no
+// `call`, `unsubscribe` or `cancel`, no key said twice or spelt with an escape, and no bytes beside it; anything else
+// is `CORE_MSG_PRIO_BARRIER`. `*out_from` is a keyed subscription's `from` where it says one.
+static uint8_t classify_core_msg(
+    const char *json,
+    size_t len,
+    int has_bytes,
+    int *out_has_id,
+    int64_t *out_id,
+    int *out_has_from,
+    int64_t *out_from) {
+    *out_has_id = 0;
+    *out_id = 0;
+    *out_has_from = 0;
+    *out_from = 0;
+    if (has_bytes || json == NULL || len == 0) {
+        return CORE_MSG_PRIO_BARRIER;
+    }
+    core_scan_t s = {json, json + len};
+    scan_ws(&s);
+    if (s.p >= s.end || *s.p != '{') {
+        return CORE_MSG_PRIO_BARRIER;
+    }
+    s.p++;
+    scan_ws(&s);
+    int seen_id = 0;
+    int seen_from = 0;
+    int seen_sub = 0;
+    int64_t id = 0;
+    int64_t from = 0;
+    uint8_t prio = CORE_MSG_PRIO_BARRIER;
+    if (s.p < s.end && *s.p == '}') {
+        return CORE_MSG_PRIO_BARRIER;
+    }
+    for (;;) {
+        const char *k;
+        size_t kn;
+        int esc;
+        if (!scan_string(&s, &k, &kn, &esc) || esc) {
+            return CORE_MSG_PRIO_BARRIER;
+        }
+        scan_ws(&s);
+        if (s.p >= s.end || *s.p != ':') {
+            return CORE_MSG_PRIO_BARRIER;
+        }
+        s.p++;
+        scan_ws(&s);
+        if (key_is(k, kn, "call") || key_is(k, kn, "unsubscribe") || key_is(k, kn, "cancel")) {
+            return CORE_MSG_PRIO_BARRIER;
+        }
+        if (key_is(k, kn, "id") || key_is(k, kn, "from")) {
+            int is_from = key_is(k, kn, "from");
+            int is_int = 0;
+            int64_t n = 0;
+            if ((is_from ? seen_from : seen_id) || s.p >= s.end || !(*s.p == '-' || (*s.p >= '0' && *s.p <= '9')) ||
+                !scan_number(&s, &is_int, &n) || !is_int || n < 0) {
+                return CORE_MSG_PRIO_BARRIER;
+            }
+            if (is_from) {
+                seen_from = 1;
+                from = n;
+            } else {
+                seen_id = 1;
+                id = n;
+            }
+        } else if (key_is(k, kn, "subscribe")) {
+            if (seen_sub) {
+                return CORE_MSG_PRIO_BARRIER;
+            }
+            seen_sub = 1;
+            prio = scan_subscribe(&s);
+            if (prio == CORE_MSG_PRIO_BARRIER) {
+                return CORE_MSG_PRIO_BARRIER;
+            }
+        } else if (!scan_value(&s, 1)) {
+            return CORE_MSG_PRIO_BARRIER;
+        }
+        scan_ws(&s);
+        if (s.p >= s.end) {
+            return CORE_MSG_PRIO_BARRIER;
+        }
+        if (*s.p == ',') {
+            s.p++;
+            scan_ws(&s);
+            continue;
+        }
+        if (*s.p == '}') {
+            s.p++;
+            break;
+        }
+        return CORE_MSG_PRIO_BARRIER;
+    }
+    scan_ws(&s);
+    if (s.p != s.end || !seen_id || !seen_sub) {
+        return CORE_MSG_PRIO_BARRIER;
+    }
+    *out_has_id = 1;
+    *out_id = id;
+    *out_has_from = seen_from;
+    *out_from = from;
+    return prio;
+}
+
+// Whether `node` (a chat's subscription) may go before `cur`, queued: an other topic's subscription passed over fewer
+// than `CORE_SUB_BYPASS_CAP` times, naming none of its ids.
+static int may_pass(const core_msg_node_t *cur, const core_msg_node_t *node) {
+    if (cur->prio != CORE_MSG_PRIO_OTHER_SUB || cur->bypass_count >= CORE_SUB_BYPASS_CAP) {
+        return 0;
+    }
+    if (cur->msg_id == node->msg_id || (node->has_from && cur->msg_id == node->from_id) ||
+        (cur->has_from && cur->from_id == node->msg_id)) {
+        return 0;
+    }
+    return 1;
+}
 
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 // Initialized by `ensure_cond_init` (on a monotonic clock where `pthread_cond_timedwait` allows it).
@@ -722,6 +1124,39 @@ int64_t mb_core_taken_wait_ms(void) {
     return g_taken_wait_ms;
 }
 
+// Puts `node` in the queue (holding `g_lock`): last, but a chat's subscription goes before the other topics'
+// subscriptions queued last (those after the last message it may not pass), each of them passed over once more.
+static void queue_locked(core_msg_node_t *node) {
+    node->next = NULL;
+    core_msg_node_t *anchor = NULL;
+    if (node->prio == CORE_MSG_PRIO_CHAT_SUB) {
+        for (core_msg_node_t *cur = g_head; cur != NULL; cur = cur->next) {
+            if (!may_pass(cur, node)) {
+                anchor = cur;
+            }
+        }
+        core_msg_node_t *first = anchor != NULL ? anchor->next : g_head;
+        if (first != NULL) {
+            for (core_msg_node_t *cur = first; cur != NULL; cur = cur->next) {
+                cur->bypass_count += 1;
+            }
+            node->next = first;
+            if (anchor != NULL) {
+                anchor->next = node;
+            } else {
+                g_head = node;
+            }
+            return;
+        }
+    }
+    if (g_tail != NULL) {
+        g_tail->next = node;
+    } else {
+        g_head = node;
+    }
+    g_tail = node;
+}
+
 void mb_core_send(const char *json, size_t len, const uint8_t *bytes, size_t blen) {
     if (json == NULL && len > 0) {
         return;
@@ -742,6 +1177,8 @@ void mb_core_send(const char *json, size_t len, const uint8_t *bytes, size_t ble
         node->json = dup_cstr("");
     }
     node->has_bytes = bytes != NULL;
+    // (read before the lock: the app's thread pays for it, never the core's)
+    node->prio = classify_core_msg(node->json, len, node->has_bytes, &node->has_id, &node->msg_id, &node->has_from, &node->from_id);
     if (bytes != NULL && blen > 0) {
         node->bytes = (uint8_t *)malloc(blen);
         if (node->bytes == NULL) {
@@ -759,12 +1196,7 @@ void mb_core_send(const char *json, size_t len, const uint8_t *bytes, size_t ble
         return;
     }
     node->queued_ns = mono_now_ns();
-    if (g_tail != NULL) {
-        g_tail->next = node;
-    } else {
-        g_head = node;
-    }
-    g_tail = node;
+    queue_locked(node);
     watch_work(0);
     __atomic_add_fetch(&g_queued, 1, __ATOMIC_RELEASE);
     pthread_cond_signal(&g_cond);

@@ -127,6 +127,8 @@ for part in $parts; do
       n=pion/client-core/packages/core_abi/native &&
         cc -O1 -Wall -Wextra -Werror -I pion/client-core/packages/core_abi/native -I "$n" -o "$d/core_abi_test" "$n/core_abi_test.c" "$n/core_pion.c" -lpthread &&
         "$d/core_abi_test" &&
+        cc -O1 -Wall -Wextra -Werror -I "$n" -o "$d/core_queue_order_test" "$n/core_queue_order_test.c" -lpthread &&
+        "$d/core_queue_order_test" &&
         if [ "$(uname -s)" = Darwin ]; then
           cc -O1 -Wall -Wextra -Werror -o "$d/core_watch_test" "$n/core_watch_test.c" && "$d/core_watch_test"
         fi &&

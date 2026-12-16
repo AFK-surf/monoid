@@ -1,0 +1,275 @@
+// The core queue's one exception to first in, first out (`core_pion.c` `queue_locked`): a chat's subscription goes
+// before the other topics' subscriptions queued last before it, and before nothing else.
+// 1. What a message is read as (`classify_core_msg`): a subscription only where its JSON says so for certain.
+// 2. Where each message lands, the queue built with no worker taking from it.
+// 3. A worker held on a message while a page's subscriptions come: the chat's is taken first, the rest in order.
+
+#include <assert.h>
+#include <stdio.h>
+
+#include "core_pion.c"
+
+// ── 1. Reading a message ──
+
+static uint8_t prio_of(const char *json, int has_bytes) {
+    int has_id, has_from;
+    int64_t id, from;
+    return classify_core_msg(json, strlen(json), has_bytes, &has_id, &id, &has_from, &from);
+}
+
+static void test_classify(void) {
+    const uint8_t B = CORE_MSG_PRIO_BARRIER, O = CORE_MSG_PRIO_OTHER_SUB, C = CORE_MSG_PRIO_CHAT_SUB;
+    assert(prio_of("{\"id\":1,\"subscribe\":{\"topic\":\"chat\",\"station\":\"w/s\",\"thread\":4}}", 0) == C);
+    assert(prio_of(" {\"subscribe\" : {\"thread\":{\"a\":[1,{\"topic\":\"x\"}]},\"topic\":\"chat\"} , \"id\" : 12 } ", 0) == C);
+    assert(prio_of("{\"id\":2,\"subscribe\":{\"topic\":\"chats\",\"workspace\":\"w\"}}", 0) == O);
+    assert(prio_of("{\"id\":3,\"subscribe\":{\"topic\":\"chat\"},\"keyed\":true,\"have\":\"t\\\"\",\"from\":2}", 0) == C);
+    // bytes beside it, nothing, not an object, cut short, said after its end
+    assert(prio_of("{\"id\":1,\"subscribe\":{\"topic\":\"chat\"}}", 1) == B);
+    assert(prio_of("", 0) == B);
+    assert(prio_of("[{\"id\":1,\"subscribe\":{\"topic\":\"chat\"}}]", 0) == B);
+    assert(prio_of("{\"id\":1,\"subscribe\":{\"topic\":\"chat\"}", 0) == B);
+    assert(prio_of("{\"id\":1,\"subscribe\":{\"topic\":\"chat\"}}x", 0) == B);
+    assert(prio_of("{\"id\":1,\"subscribe\":{\"topic\":\"chat\"},}", 0) == B);
+    // a call, an unsubscribe or a cancel, wherever its key stands
+    assert(prio_of("{\"id\":1,\"call\":\"client.focus\",\"subscribe\":{\"topic\":\"chat\"}}", 0) == B);
+    assert(prio_of("{\"id\":1,\"subscribe\":{\"topic\":\"chat\"},\"unsubscribe\":true}", 0) == B);
+    assert(prio_of("{\"id\":1,\"subscribe\":{\"topic\":\"chat\"},\"cancel\":true}", 0) == B);
+    // an id that is no non-negative integer, or none
+    assert(prio_of("{\"id\":1.5,\"subscribe\":{\"topic\":\"chat\"}}", 0) == B);
+    assert(prio_of("{\"id\":1e2,\"subscribe\":{\"topic\":\"chat\"}}", 0) == B);
+    assert(prio_of("{\"id\":-1,\"subscribe\":{\"topic\":\"chat\"}}", 0) == B);
+    assert(prio_of("{\"id\":\"1\",\"subscribe\":{\"topic\":\"chat\"}}", 0) == B);
+    assert(prio_of("{\"id\":99999999999999999999,\"subscribe\":{\"topic\":\"chat\"}}", 0) == B);
+    assert(prio_of("{\"subscribe\":{\"topic\":\"chat\"}}", 0) == B);
+    // a key said twice, or spelt with an escape
+    assert(prio_of("{\"id\":1,\"id\":2,\"subscribe\":{\"topic\":\"chat\"}}", 0) == B);
+    assert(prio_of("{\"id\":1,\"subscribe\":{\"topic\":\"chat\"},\"subscribe\":{\"topic\":\"chats\"}}", 0) == B);
+    assert(prio_of("{\"id\":1,\"subscribe\":{\"topic\":\"chat\",\"topic\":\"chats\"}}", 0) == B);
+    assert(prio_of("{\"id\":1,\"c\\u0061ll\":\"x\",\"subscribe\":{\"topic\":\"chat\"}}", 0) == B);
+    assert(prio_of("{\"id\":1,\"subscribe\":{\"topic\":\"ch\\u0061t\"}}", 0) == B);
+    // a topic said only inside another value, or none
+    assert(prio_of("{\"id\":1,\"params\":{\"subscribe\":{\"topic\":\"chat\"}}}", 0) == B);
+    assert(prio_of("{\"id\":1,\"note\":\"\\\"subscribe\\\":{\\\"topic\\\":\\\"chat\\\"}\"}", 0) == B);
+    assert(prio_of("{\"id\":1,\"subscribe\":{\"params\":{\"topic\":\"chat\"}}}", 0) == B);
+    assert(prio_of("{\"id\":1,\"subscribe\":{\"topic\":\"\"}}", 0) == B);
+    assert(prio_of("{\"id\":1,\"subscribe\":{\"topic\":7}}", 0) == B);
+    assert(prio_of("{\"id\":1,\"subscribe\":\"chat\"}", 0) == B);
+    // a `from` that is no id
+    assert(prio_of("{\"id\":1,\"subscribe\":{\"topic\":\"chat\"},\"from\":\"2\"}", 0) == B);
+    // nested past what is read
+    char deep[200];
+    size_t n = 0;
+    n += (size_t)snprintf(deep + n, sizeof(deep) - n, "{\"id\":1,\"subscribe\":{\"topic\":\"chat\"},\"x\":");
+    for (int i = 0; i < CORE_SCAN_DEPTH_MOST + 1; i++) deep[n++] = '[';
+    for (int i = 0; i < CORE_SCAN_DEPTH_MOST + 1; i++) deep[n++] = ']';
+    deep[n++] = '}';
+    deep[n] = '\0';
+    assert(prio_of(deep, 0) == B);
+    // bad strings and words
+    assert(prio_of("{\"id\":1,\"subscribe\":{\"topic\":\"chat\"},\"x\":\"\\q\"}", 0) == B);
+    assert(prio_of("{\"id\":1,\"subscribe\":{\"topic\":\"chat\"},\"x\":tru}", 0) == B);
+    assert(prio_of("{\"id\":1,\"subscribe\":{\"topic\":\"chat\"},\"x\":\"\\u12\"}", 0) == B);
+    printf("core_queue_order_test: classify OK\n");
+}
+
+// ── 2. Where each message lands ──
+
+static void q_open(void) {
+    ensure_cond_init();
+    pthread_mutex_lock(&g_lock);
+    g_started = 1;
+    pthread_mutex_unlock(&g_lock);
+}
+
+static void q_send(const char *json, int with_bytes) {
+    static const uint8_t b = 1;
+    mb_core_send(json, strlen(json), with_bytes ? &b : NULL, with_bytes ? 1 : 0);
+}
+
+// The `id` a message's text says first (a barrier's is not kept by the queue).
+static long long id_said(const char *json) {
+    const char *at = strstr(json, "\"id\":");
+    return at != NULL ? atoll(at + 5) : -1;
+}
+
+// The queue's messages in order, each said by its `id` alone ("b" where it came with bytes), then let go of.
+static void q_expect(const char *want) {
+    char got[512];
+    size_t n = 0;
+    got[0] = '\0';
+    pthread_mutex_lock(&g_lock);
+    int count = 0;
+    for (core_msg_node_t *cur = g_head; cur != NULL; cur = cur->next) {
+        count += 1;
+        if (cur->next == NULL) assert(g_tail == cur);
+        n += (size_t)snprintf(got + n, sizeof(got) - n, "%s%s%lld", n ? "," : "", cur->has_bytes ? "b" : "",
+                              (long long)id_said(cur->json));
+    }
+    assert(count == (int)mb_core_queued());
+    drain_queue_locked();
+    pthread_mutex_unlock(&g_lock);
+    if (strcmp(got, want) != 0) {
+        fprintf(stderr, "queue order: got %s, want %s\n", got, want);
+        abort();
+    }
+}
+
+#define SUB(id, topic) "{\"id\":" #id ",\"subscribe\":{\"topic\":\"" topic "\",\"workspace\":\"w\"}}"
+
+static void test_order(void) {
+    q_open();
+    // a burst as a workspace mounts: the chat first, the rest as they came
+    q_send(SUB(1, "stations"), 0);
+    q_send(SUB(2, "chats"), 0);
+    q_send(SUB(3, "longJobs"), 0);
+    q_send(SUB(4, "chat"), 0);
+    q_expect("4,1,2,3");
+    // nothing passed: alone, or after another chat's
+    q_send(SUB(4, "chat"), 0);
+    q_expect("4");
+    q_send(SUB(4, "chat"), 0);
+    q_send(SUB(5, "chat"), 0);
+    q_expect("4,5");
+    // a call, an unsubscribe, bytes: never passed, what is after them passed
+    q_send("{\"id\":10,\"call\":\"client.focus\",\"params\":{}}", 0);
+    q_send(SUB(2, "chats"), 0);
+    q_send(SUB(4, "chat"), 0);
+    q_expect("10,4,2");
+    q_send(SUB(2, "chats"), 0);
+    q_send("{\"id\":11,\"unsubscribe\":true}", 0);
+    q_send(SUB(4, "chat"), 0);
+    q_expect("2,11,4");
+    q_send(SUB(2, "chats"), 0);
+    q_send(SUB(12, "chats"), 1);
+    q_send(SUB(4, "chat"), 0);
+    q_expect("2,b12,4");
+    // what this bridge cannot read: kept in place, and all before it
+    q_send(SUB(2, "chats"), 0);
+    q_send("{\"id\":13,\"subscribe\":{\"topic\":\"chats\"}", 0);
+    q_send(SUB(4, "chat"), 0);
+    q_expect("2,13,4");
+    // the same id, or one a keyed subscription names
+    q_send("{\"id\":7,\"subscribe\":{\"topic\":\"chats\"}}", 0);
+    q_send("{\"id\":7,\"subscribe\":{\"topic\":\"chat\"}}", 0);
+    q_expect("7,7");
+    q_send(SUB(2, "chats"), 0);
+    q_send(SUB(3, "chats"), 0);
+    q_send("{\"id\":8,\"subscribe\":{\"topic\":\"chat\"},\"keyed\":true,\"from\":2}", 0);
+    q_expect("2,8,3");
+    // two chats opened keep their order, both before the others
+    q_send(SUB(1, "chats"), 0);
+    q_send(SUB(2, "chat"), 0);
+    q_send(SUB(3, "longJobs"), 0);
+    q_send(SUB(4, "chat"), 0);
+    q_expect("2,4,1,3");
+    // passed over at most CORE_SUB_BYPASS_CAP times: the fifth chat waits behind it
+    q_send(SUB(1, "chats"), 0);
+    q_send(SUB(21, "chat"), 0);
+    q_send(SUB(22, "chat"), 0);
+    q_send(SUB(23, "chat"), 0);
+    q_send(SUB(24, "chat"), 0);
+    q_send(SUB(25, "chat"), 0);
+    q_expect("21,22,23,24,1,25");
+    // only those after the last held one are passed, each counted
+    q_send(SUB(1, "stations"), 0);
+    q_send(SUB(2, "chat"), 0);
+    q_send(SUB(3, "chats"), 0);
+    q_send(SUB(4, "chat"), 0);
+    pthread_mutex_lock(&g_lock);
+    assert(g_head->msg_id == 2 && g_head->next->msg_id == 4);
+    assert(g_head->next->next->msg_id == 1 && g_head->next->next->bypass_count == 2);
+    assert(g_tail->msg_id == 3 && g_tail->bypass_count == 1);
+    pthread_mutex_unlock(&g_lock);
+    q_expect("2,4,1,3");
+    pthread_mutex_lock(&g_lock);
+    g_started = 0;
+    pthread_mutex_unlock(&g_lock);
+    printf("core_queue_order_test: order OK\n");
+}
+
+// ── 3. A held worker ──
+
+typedef struct order_state {
+    pthread_mutex_t mu;
+    pthread_cond_t cv;
+    int held;
+    int release;
+    int sent;
+    char order[256];
+    size_t n;
+} order_state_t;
+
+static order_state_t g_os = {PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER, 0, 0, 0, {0}, 0};
+
+static void os_start(const char *d, const char *o, int b, void *u) {
+    (void)d;
+    (void)o;
+    (void)b;
+    (void)u;
+}
+
+static void os_send(const char *json, size_t len, const uint8_t *bytes, size_t blen, void *u) {
+    (void)bytes;
+    (void)blen;
+    (void)u;
+    (void)len;
+    long long id = id_said(json);
+    pthread_mutex_lock(&g_os.mu);
+    if (g_os.sent == 0) {
+        g_os.held = 1;
+        pthread_cond_broadcast(&g_os.cv);
+        while (!g_os.release) pthread_cond_wait(&g_os.cv, &g_os.mu);
+    } else {
+        g_os.n += (size_t)snprintf(g_os.order + g_os.n, sizeof(g_os.order) - g_os.n, "%s%lld", g_os.n ? "," : "",
+                                   id);
+    }
+    g_os.sent += 1;
+    pthread_cond_broadcast(&g_os.cv);
+    pthread_mutex_unlock(&g_os.mu);
+}
+
+static void os_stop(void *u) {
+    (void)u;
+}
+
+static void os_message(const char *json, size_t len, const uint8_t *bytes, size_t blen, void *ctx) {
+    (void)json;
+    (void)len;
+    (void)bytes;
+    (void)blen;
+    (void)ctx;
+}
+
+static void test_worker(void) {
+    mb_core_driver_t drv = {os_start, os_send, os_stop, NULL, NULL, NULL};
+    mb_core_register_driver(&drv);
+    mb_core_start("/tmp/pion-core-order-test", "https://app.still.fail", 0, os_message, NULL);
+    q_send("{\"id\":100,\"call\":\"client.focus\"}", 0);
+    pthread_mutex_lock(&g_os.mu);
+    while (!g_os.held) pthread_cond_wait(&g_os.cv, &g_os.mu);
+    pthread_mutex_unlock(&g_os.mu);
+    q_send(SUB(1, "stations"), 0);
+    q_send(SUB(2, "chats"), 0);
+    q_send("{\"id\":3,\"call\":\"prefs.set\"}", 0);
+    q_send(SUB(4, "longJobs"), 0);
+    q_send(SUB(5, "chat"), 0);
+    pthread_mutex_lock(&g_os.mu);
+    g_os.release = 1;
+    pthread_cond_broadcast(&g_os.cv);
+    while (g_os.sent < 6) pthread_cond_wait(&g_os.cv, &g_os.mu);
+    pthread_mutex_unlock(&g_os.mu);
+    mb_core_stop();
+    mb_core_register_driver(NULL);
+    if (strcmp(g_os.order, "1,2,3,5,4") != 0) {
+        fprintf(stderr, "worker order: %s\n", g_os.order);
+        abort();
+    }
+    printf("core_queue_order_test: worker OK (%s)\n", g_os.order);
+}
+
+int main(void) {
+    test_classify();
+    test_order();
+    test_worker();
+    return 0;
+}

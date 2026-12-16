@@ -356,6 +356,29 @@ fn drain_and_emit(sess : RuntimeSession, whole : Option[Array[String]] = None, c
   due
 }
 
+/// The drain of another topic's subscription than a chat's (a bar's, a list's), its first value already out: where the
+/// app's messages wait (a chat's subscription `core_pion.c` let go before it or came after it), what it set going and
+/// what its frame says again are left to the wake after them, as `client.focus`'s are; alone, it drains as any message.
+fn drain_giving_way(sess : RuntimeSession, whole : Option[Array[String]] = None, call : Option[CallRefresh] = None) -> Unit {
+  let steps = sess.telemetry.steps
+  let own = steps.own_mark
+  if own < 0L || !app_waits() {
+    let _ = drain_and_emit(sess, whole=whole, call=call)
+    return
+  }
+  steps.own_mark = sess.sh.rt.ready_mark()
+  let _ = drain_and_emit(sess, whole=whole, call=call, yield_first=true)
+  steps.own_mark = own
+}
+
+/// Whether a subscription gives way to the app's messages waiting (`drain_giving_way`): any but a chat's.
+fn sub_gives_way(req : protocol::CoreRequest) -> Bool {
+  match req {
+    protocol::CoreRequest::Subscribe(_, topic, _, _, _, _) => topic.name != "chat"
+    _ => false
+  }
+}
+
 /// Single background wake time-slice budget (32 ms, well under `HELD_MS = 100 ms`): keeps cooperative
 /// background loops (`history_tally_k`, `history_idle_probe`, shell bursts) from stacking hundreds of slices
 /// into one wake while `app_waits() == false`, so UI frames flush promptly and `core.held` stays bounded.
