@@ -113,9 +113,9 @@ fn account_passkeys(home : String) -> Option[Map[String,String]] {
 
 fn account_keep_passkeys(home : String, keys : Mutex[Map[String,String]]) -> Result[Unit,String] {
   let rows : Array[base_codec::Json] = []
-  let held = keys.lock()
-  for id in held.keys() { if let Ok(key) = base_codec::json_parse(held[id]) { rows.push(key) } }
-  keys.unlock()
+  keys.with_lock(fn(held) {
+    for id in held.keys() { if let Ok(key) = base_codec::json_parse(held[id]) { rows.push(key) } }
+  })
   let doc = base_codec::json_obj([("version",base_codec::json_int(1)),("passkeys",base_codec::json_arr(rows))])
   match station_sys::write_atomic_under_nofollow(home,ACCOUNT_PROFILE_DIR+"/"+ACCOUNT_PASSKEYS_FILE,(base_codec::json_stringify(doc)+"\n").to_bytes()) {
     Ok(_) => Ok(())
@@ -151,12 +151,12 @@ fn account_migrate(set_cookies : (Array[base_codec::Json]) -> Result[Unit,String
       set_cookies(kept.cookies)?
     }
     if kept.passkeys.length() > 0 {
-      let held = keys.lock()
-      for key in kept.passkeys {
-        let id = tab_string(key,"credentialId")
-        if !held.contains(id) { held.set(id,base_codec::json_stringify(key)) }
-      }
-      keys.unlock()
+      keys.with_lock(fn(held) {
+        for key in kept.passkeys {
+          let id = tab_string(key,"credentialId")
+          if !held.contains(id) { held.set(id,base_codec::json_stringify(key)) }
+        }
+      })
       account_keep_passkeys(home,keys)?
     }
   }
@@ -226,9 +226,7 @@ fn ChromeHost::account_login_page(self : ChromeHost, w : World, s : Scope, ask :
   let acct = AccountChrome::{seq:self.account_seq,home,key:ask.id,generation:ask.generation,workspace:ask.workspace,pool:ask.pool,process,
     context:"",target:"",startup:Map::new(),life:ask.life,epoch:ask.life.next_epoch(),stop:host_runtime::CancelToken::new(),passkeys:Mutex::new(Map::new()),
     keys_loaded:false,kept:AtomicInt::new(0),worker:None,ended:false,closing:false}
-  let _ = ask.life.prefix.lock()
   ask.life.prefix.set(account_screen_prefix(acct.seq))
-  ask.life.prefix.unlock()
   self.accounts.set(home,acct)
   let opened = self.account_ready(w,s,acct,ask)
   match opened {
@@ -296,9 +294,7 @@ fn ChromeHost::account_pool(self : ChromeHost, w : World, s : Scope, acct : Acco
   let browser = PoolBrowserHandle::new()?
   if let Some(old) = self.pool_browsers.get(ask.id) { old.end("replaced") }
   self.pool_browsers.set(ask.id,browser)
-  let _ = ask.life.pool.lock()
   ask.life.pool.set(Some(browser))
-  ask.life.pool.unlock()
   let ready : Channel[Result[String,String]] = Channel::new(1)
   let done : Channel[Bool] = Channel::new(1)
   acct.worker = Some(done)

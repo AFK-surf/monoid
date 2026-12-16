@@ -197,10 +197,10 @@ fn LinuxX11Releaser::release(self : LinuxX11Releaser, w : World, linux_json : St
     }
   }
   let clear_btn = fn(b : Int) -> Unit {
-    let m = self.held_buttons.lock(); let _ = m.remove(b); self.held_buttons.unlock()
+    self.held_buttons.with_lock(fn(m) { let _ = m.remove(b) })
   }
   let clear_key = fn(k : Int) -> Unit {
-    let m = self.held_keys.lock(); let _ = m.remove(k); self.held_keys.unlock()
+    self.held_keys.with_lock(fn(m) { let _ = m.remove(k) })
   }
   let mut ev = match base_codec::json_parse(linux_json) { Ok(j) => j; Err(_) => base_codec::json_null() }
   let op = station_common::json_str_field(ev, "op").unwrap_or("")

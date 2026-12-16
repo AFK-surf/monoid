@@ -217,7 +217,6 @@ struct LiveRefresh {
 }
 
 fn LiveRefresh::request(self : LiveRefresh, after : Int64) -> Unit {
-  self.said.lock().push("x"+after.to_string())
-  self.said.unlock()
+  self.said.with_lock(fn(said) { said.push("x"+after.to_string()) })
   if self.woken.fetch_add(1) == 0 { let _ = self.wake.send(true) }
 }

@@ -290,8 +290,7 @@ fn PoolChrome::event(self : PoolChrome, doc : base_codec::Json) -> Result[Unit,S
     }
     if ["WebAuthn.credentialAdded","WebAuthn.credentialAsserted","WebAuthn.credentialUpdated"].contains(method) && tab_string(args,"authenticatorId") == tab.auth {
       if let Some(key) = chrome_login_passkey(base_codec::json_get(args,"credential").unwrap_or(base_codec::json_null())) {
-        self.keys.lock().set(tab_string(key,"credentialId"),base_codec::json_stringify(key))
-        self.keys.unlock()
+        self.keys.with_lock(fn(keys) { keys.set(tab_string(key,"credentialId"),base_codec::json_stringify(key)) })
       }
     }
   }
@@ -445,9 +444,9 @@ fn PoolChrome::start(self : PoolChrome, home : String, url : String) -> Result[S
   if kept.cookies.length() > 0 {
     let _ = self.ask("","Storage.setCookies",[input_word("browserContextId",self.context),("cookies",base_codec::json_arr(kept.cookies))])
   }
-  let keys = self.keys.lock()
-  for key in kept.passkeys { keys.set(tab_string(key,"credentialId"),base_codec::json_stringify(key)) }
-  self.keys.unlock()
+  self.keys.with_lock(fn(keys) {
+    for key in kept.passkeys { keys.set(tab_string(key,"credentialId"),base_codec::json_stringify(key)) }
+  })
   let filter = base_codec::json_arr([base_codec::json_obj([input_word("type","page")]),base_codec::json_obj([("exclude",base_codec::json_bool(true))])])
   let _ = self.ask("","Target.setDiscoverTargets",[("discover",base_codec::json_bool(true)),("filter",filter)])?
   let _ = self.ask("","Target.setAutoAttach",pool_auto_attach())?
@@ -467,10 +466,10 @@ fn PoolChrome::cleanup(self : PoolChrome, w : World, ws : String, home : String)
   let token = host_runtime::CancelToken::new()
   let args = base_codec::json_obj([input_word("browserContextId",self.context)])
   if let Ok(got) = chrome_cdp_call_on(w,ws,token,"Storage.getCookies",args) {
-    let keys = self.keys.lock()
     let passkeys : Array[base_codec::Json] = []
-    for id in keys.keys() { if let Ok(record) = base_codec::json_parse(keys[id]) { passkeys.push(record) } }
-    self.keys.unlock()
+    self.keys.with_lock(fn(keys) {
+      for id in keys.keys() { if let Ok(record) = base_codec::json_parse(keys[id]) { passkeys.push(record) } }
+    })
     ChromeLoginState::{cookies:chrome_login_cookies(login_rows(got,"cookies")),passkeys}.save(home)
   }
 }

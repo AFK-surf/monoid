@@ -87,11 +87,11 @@ fn DriveHttpState::request_roots_refresh(self : DriveHttpState, roots : Array[St
 }
 
 fn DriveHttpState::take_pending_roots(self : DriveHttpState) -> Array[String] {
-  let q = self.pending_roots.lock()
   let out : Array[String] = []
-  for r in q { out.push(r) }
-  while q.length() > 0 { let _ = q.pop() }
-  self.pending_roots.unlock()
+  self.pending_roots.with_lock(fn(q) {
+    for r in q { out.push(r) }
+    while q.length() > 0 { let _ = q.pop() }
+  })
   out
 }
 
@@ -175,9 +175,7 @@ pub fn DriveHttpState::grant_key(self : DriveHttpState) -> Result[Bytes, String]
     None => ()
   }
   let key = drive_grant_key(self.data)?
-  let m2 = self.key.lock()
-  m2.set("key", base_codec::hex_encode(key))
-  self.key.unlock()
+  self.key.with_lock(fn(m2) { m2.set("key", base_codec::hex_encode(key)) })
   Ok(key)
 }
 

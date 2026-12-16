@@ -24,10 +24,10 @@ let SLACK_MODELS_HOOK : Mutex[Array[(World, String, String, String, Bool) -> Arr
 pub fn register_slack_models_hook(
   cb : (World, String, String, String, Bool) -> Array[(String, Option[String])],
 ) -> Unit {
-  let slot = SLACK_MODELS_HOOK.lock()
-  slot.clear()
-  slot.push(cb)
-  SLACK_MODELS_HOOK.unlock()
+  SLACK_MODELS_HOOK.with_lock(fn(slot) {
+    slot.clear()
+    slot.push(cb)
+  })
 }
 
 fn slack_query_models(
@@ -37,9 +37,8 @@ fn slack_query_models(
   user : String,
   first_only : Bool,
 ) -> Array[SlackModelChoice] {
-  let slot = SLACK_MODELS_HOOK.lock()
-  let cb_opt = if slot.length() > 0 { Some(slot[0]) } else { None }
-  SLACK_MODELS_HOOK.unlock()
+  let mut cb_opt : Option[(World, String, String, String, Bool) -> Array[(String, Option[String])]] = None
+  SLACK_MODELS_HOOK.with_lock(fn(slot) { if slot.length() > 0 { cb_opt = Some(slot[0]) } })
   let out : Array[SlackModelChoice] = []
   match cb_opt {
     Some(cb) => {

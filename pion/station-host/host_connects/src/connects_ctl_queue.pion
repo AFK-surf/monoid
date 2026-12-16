@@ -26,16 +26,18 @@ pub fn ConnectsCtlQueue::new() -> ConnectsCtlQueue {
 
 // Queued, never waiting: false once closed.
 pub fn ConnectsCtlQueue::send(self : ConnectsCtlQueue, ctl : ConnectsCtl) -> Bool {
-  let st = self.state.lock()
-  if st.closed {
-    self.state.unlock()
-    return false
-  }
-  match ctl {
-    Reload => st.reload_pending = true
-    other => st.items.push(other)
-  }
-  self.state.unlock()
+  let open = self.state.with_lock(fn(st) {
+    if st.closed {
+      false
+    } else {
+      match ctl {
+        Reload => st.reload_pending = true
+        other => st.items.push(other)
+      }
+      true
+    }
+  })
+  if !open { return false }
   // (after the state changed: a taker that found it empty either sees it now or has this wake waiting)
   let _ = self.wake.try_send(true)
   true
@@ -45,27 +47,25 @@ pub fn ConnectsCtlQueue::send(self : ConnectsCtlQueue, ctl : ConnectsCtl) -> Boo
 // nothing is left.
 pub fn ConnectsCtlQueue::recv(self : ConnectsCtlQueue) -> Option[ConnectsCtl] {
   while true {
-    let st = self.state.lock()
-    if st.head < st.items.length() {
-      let ctl = st.items[st.head]
-      st.head = st.head + 1
-      if st.head >= st.items.length() {
-        st.items = []
-        st.head = 0
+    // (taken under the lock, answered past it: Some(x) taken, None to wait)
+    let mut taken : Option[Option[ConnectsCtl]] = None
+    self.state.with_lock(fn(st) {
+      if st.head < st.items.length() {
+        let ctl = st.items[st.head]
+        st.head = st.head + 1
+        if st.head >= st.items.length() {
+          st.items = []
+          st.head = 0
+        }
+        taken = Some(Some(ctl))
+      } else if st.reload_pending {
+        st.reload_pending = false
+        taken = Some(Some(ConnectsCtl::Reload))
+      } else if st.closed {
+        taken = Some(None)
       }
-      self.state.unlock()
-      return Some(ctl)
-    }
-    if st.reload_pending {
-      st.reload_pending = false
-      self.state.unlock()
-      return Some(ConnectsCtl::Reload)
-    }
-    if st.closed {
-      self.state.unlock()
-      return None
-    }
-    self.state.unlock()
+    })
+    if let Some(answer) = taken { return answer }
     let _ = self.wake.recv()
   }
   None

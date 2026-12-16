@@ -17,26 +17,24 @@ let CONFIG_WRITTEN_LISTENERS : Mutex[Array[(Int, () -> Unit)]] = Mutex::new([])
 /// `cb` is called after each write of config.json through `update_config`, outside its lock; returns its id.
 pub fn on_config_written(cb : () -> Unit) -> Int {
   let id = CONFIG_WRITTEN_NEXT.fetch_add(1)
-  let locked = CONFIG_WRITTEN_LISTENERS.lock()
-  locked.push((id, cb))
-  CONFIG_WRITTEN_LISTENERS.unlock()
+  CONFIG_WRITTEN_LISTENERS.with_lock(fn(locked) { locked.push((id, cb)) })
   id
 }
 
 pub fn off_config_written(id : Int) -> Unit {
-  let locked = CONFIG_WRITTEN_LISTENERS.lock()
-  let kept : Array[(Int, () -> Unit)] = []
-  for pair in locked { if pair.0 != id { kept.push(pair) } }
-  locked.clear()
-  for pair in kept { locked.push(pair) }
-  CONFIG_WRITTEN_LISTENERS.unlock()
+  CONFIG_WRITTEN_LISTENERS.with_lock(fn(locked) {
+    let kept : Array[(Int, () -> Unit)] = []
+    for pair in locked { if pair.0 != id { kept.push(pair) } }
+    locked.clear()
+    for pair in kept { locked.push(pair) }
+  })
 }
 
 fn tell_config_written() -> Unit {
-  let locked = CONFIG_WRITTEN_LISTENERS.lock()
   let cbs : Array[() -> Unit] = []
-  for pair in locked { cbs.push(pair.1) }
-  CONFIG_WRITTEN_LISTENERS.unlock()
+  CONFIG_WRITTEN_LISTENERS.with_lock(fn(locked) {
+    for pair in locked { cbs.push(pair.1) }
+  })
   for cb in cbs { cb() }
 }
 

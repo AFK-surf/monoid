@@ -505,9 +505,8 @@ pub fn pool_with_browser(j : base_codec::Json, available : Bool, open : Bool) ->
 
 // `GET /v1/pool/state`'s `logins`: what the sessions actor said, dropping ended entries past POOL_LOGIN_KEPT_MS.
 pub fn ShareEventQueue::pool_logins_said(self : ShareEventQueue, now : Int64) -> Array[base_codec::Json] {
-  let st = self.inner.lock()
-  let entries = st.pool_said_entries.copy()
-  self.inner.unlock()
+  let entries : Array[(String, Int64)] = []
+  self.inner.with_lock(fn(st) { for e in st.pool_said_entries { entries.push(e) } })
   let out : Array[base_codec::Json] = []
   for item in entries {
     let (text, ended) = item
@@ -575,9 +574,8 @@ pub fn ShareEventQueue::add_applied_profile_ops(self : ShareEventQueue, ids : Ar
 }
 
 pub fn ShareEventQueue::applied_profile_ops(self : ShareEventQueue) -> Array[String] {
-  let st = self.inner.lock()
-  let out = st.pool_applied_ops.copy()
-  self.inner.unlock()
+  let out : Array[String] = []
+  self.inner.with_lock(fn(st) { for op in st.pool_applied_ops { out.push(op) } })
   out
 }
 
@@ -629,11 +627,11 @@ pub fn ShareHandle::pool_is(self : ShareHandle) -> Bool {
 // How often this station has left the pool's role and whether it is a pool now, read atomically under one lock
 // (`pool_said_role` keeps `slots_view` level with `ShareEventQueue::pool_role_state`).
 pub fn ShareHandle::pool_role_state(self : ShareHandle) -> (Int64, Bool) {
-  let view = self.slots_view.lock()
-  let pool = view.get("pool:role") == Some("pool")
-  let left = match view.get("pool:left_gen") { Some(s) => base_codec::parse_int64_str(s).unwrap_or(0L); None => 0L }
-  self.slots_view.unlock()
-  (left, pool)
+  self.slots_view.with_lock(fn(view) {
+    let pool = view.get("pool:role") == Some("pool")
+    let left = match view.get("pool:left_gen") { Some(s) => base_codec::parse_int64_str(s).unwrap_or(0L); None => 0L }
+    (left, pool)
+  })
 }
 
 // Whether a config put may be taken now (pool-login.ts has no bound: its puts wait their turn): the sessions actor

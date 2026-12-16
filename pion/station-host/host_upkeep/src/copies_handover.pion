@@ -45,44 +45,33 @@ fn kept_write_end(gate : Mutex[Map[String, (Int, Int64, Int64)]], key : String, 
 // Returns `Some(seq_before)` if handover may inspect & transfer `key`, or `None` if an active write,
 // `HANDOVER_QUIET_MS` quiet window (when `accept_others` is true), or `taking` blocks it.
 fn kept_write_snapshot_wait(gate : Mutex[Map[String, (Int, Int64, Int64)]], key : String, origin : String, now_ms : Int64, accept_others : Bool) -> (Option[Int64], Int64) {
-  let st = gate.lock()
-  if st.get("t:" + origin) is Some(_) {
-    gate.unlock()
-    return (None, if accept_others { HANDOVER_QUIET_MS } else { RETRY_MS })
-  }
-  let (active, last_at, seq) = st.get("w:" + key).unwrap_or((0, -1L, 0L))
-  if active > 0 {
-    gate.unlock()
-    return (None, if accept_others { HANDOVER_QUIET_MS } else { RETRY_MS })
-  }
-  if accept_others && last_at >= 0L && now_ms - last_at < HANDOVER_QUIET_MS {
-    let rem = HANDOVER_QUIET_MS - (now_ms - last_at)
-    gate.unlock()
-    return (None, if rem > 0L { rem } else { 1L })
-  }
-  gate.unlock()
-  (Some(seq), 0L)
+  gate.with_lock(fn(st) {
+    let (active, last_at, seq) = st.get("w:" + key).unwrap_or((0, -1L, 0L))
+    if st.get("t:" + origin) is Some(_) || active > 0 {
+      (None, if accept_others { HANDOVER_QUIET_MS } else { RETRY_MS })
+    } else if accept_others && last_at >= 0L && now_ms - last_at < HANDOVER_QUIET_MS {
+      let rem = HANDOVER_QUIET_MS - (now_ms - last_at)
+      (None, if rem > 0L { rem } else { 1L })
+    } else {
+      (Some(seq), 0L)
+    }
+  })
 }
 
 // Atomically renames `<ws_dir>/<origin>` to `<ws_dir>/.dropping-<origin>-<mono>` under the write gate
 // ONLY if `active == 0 && !taking && seq == seq_before`, so no concurrent `replica.put`/`replica.drop`
 // can race the rename; recursive removal then runs outside the gate.
 fn kept_write_try_claim_drop(gate : Mutex[Map[String, (Int, Int64, Int64)]], key : String, origin : String, seq_before : Int64, ws_dir : String) -> Option[String] {
-  let st = gate.lock()
-  if st.get("t:" + origin) is Some(_) {
-    gate.unlock()
-    return None
-  }
-  let (active, _, seq) = st.get("w:" + key).unwrap_or((0, -1L, 0L))
-  if active > 0 || seq != seq_before {
-    gate.unlock()
-    return None
-  }
-  let src = ws_dir + "/" + origin
-  let dropping = ws_dir + "/.dropping-" + origin + "-" + clock_monotonic_us().to_string()
-  let ok = station_sys::rename(src, dropping)
-  gate.unlock()
-  if ok { Some(dropping) } else { None }
+  gate.with_lock(fn(st) {
+    let (active, _, seq) = st.get("w:" + key).unwrap_or((0, -1L, 0L))
+    if st.get("t:" + origin) is Some(_) || active > 0 || seq != seq_before {
+      None
+    } else {
+      let src = ws_dir + "/" + origin
+      let dropping = ws_dir + "/.dropping-" + origin + "-" + clock_monotonic_us().to_string()
+      if station_sys::rename(src, dropping) { Some(dropping) } else { None }
+    }
+  })
 }
 
 fn keepers_for_origin(ws : String, origin : String, eligible : Array[String]) -> Array[String] {
