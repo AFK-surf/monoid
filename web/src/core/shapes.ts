@@ -157,6 +157,13 @@ export interface KeptTabs {
 	closed?: ClosedTabBatch[];
 }
 
+/** A workspace window on this desktop, with the account that opened it and the app's page description. */
+export interface LoneWindow {
+	workspace: string;
+	owner: string;
+	what: string;
+}
+
 /** What the badge counts (`prefs.set {badgeKinds}`, always whole): each kind of chat that wants them, on or off. */
 export interface BadgeKinds {
 	/** The badge shown at all. */
@@ -626,6 +633,8 @@ export interface PrefsView {
 	 * again as the app starts; one no longer a membership is left out.
 	 */
 	workspaceWindows?: string[];
+	/** Standalone content windows to reopen on this desktop, in opening order. */
+	loneWindows?: LoneWindow[];
 	/**
 	 * Formerly pinned folders the person removed from their shortcuts on this device, by workspace (JSON places).
 	 * This leaves the station's existing pinned folders and access rules unchanged.
