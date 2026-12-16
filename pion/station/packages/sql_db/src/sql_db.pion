@@ -249,6 +249,7 @@ pub struct Db {
   mut pending_mesh_announcements_write : Bool
   mut pending_thread_ws_write : Bool
   mut pending_job_ws_write : Bool
+  mut pending_projects_live_write : Bool
   /// Each table's own write generation, by the table a single-table write names (table_gen.pion).
   table_gens : Map[String, Int64]
 }
@@ -692,6 +693,7 @@ fn open_db(path : String, extra_flags : Int, wait_ms : Int) -> Result[Db, SqlErr
     pending_mesh_announcements_write: false,
     pending_thread_ws_write: false,
     pending_job_ws_write: false,
+    pending_projects_live_write: false,
     table_gens: Map::new(),
   }
   // Connection-local setup cannot change table contents. Going through Db::exec would invalidate
@@ -758,8 +760,19 @@ pub fn Db::mock_for_test(handle : Int64) -> Db {
     pending_mesh_announcements_write: false,
     pending_thread_ws_write: false,
     pending_job_ws_write: false,
+    pending_projects_live_write: false,
     table_gens: Map::new(),
   }
+}
+
+/// What the connection was opened by (`""` for a mock, `":memory:"` for a store of its own).
+pub fn Db::path(self : Db) -> String {
+  self.path
+}
+
+/// This connection's handle: never another's of the process, as sqlite_ffi's slot generations only grow.
+pub fn Db::handle_id(self : Db) -> Int64 {
+  self.raw.handle
 }
 
 pub fn Db::is_closed(self : Db) -> Bool {

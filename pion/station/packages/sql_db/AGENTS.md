@@ -23,6 +23,6 @@
   an inode taken again could carry the same cookie.
 - Never reuse or populate a table cache inside a transaction. For `profile_status`, check both `Db::table_generation`
   and `Db::data_version` on every hit. External writers can change account eligibility immediately before a request.
-  Only `mesh_announcements` and outflow chat answers may defer the file check for up to 15 seconds while their
-  process-wide write generation stays unchanged. Audit triggers before excluding tables because a statement tracks
+  Only `mesh_announcements`, outflow chat answers and live projects may defer the file check for up to 15 seconds
+  while their process-wide write generation stays unchanged. Audit triggers before excluding tables because a statement tracks
   only its named target.
