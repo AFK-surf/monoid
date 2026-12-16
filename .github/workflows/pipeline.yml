@@ -180,22 +180,29 @@ jobs:
           STILLFAIL_NO_PREP: '1'
         run: |
           set -euo pipefail
-          # The whole tree, which plan's sparse checkout left out: the blobs of HEAD's tree it lacks, fetched at once
-          # and retried as a promisor's lazy fetch is not (a fetch of HEAD again, --depth=1, would cut the history
-          # git-history.sh fetched), then checked out with nothing more to fetch.
-          git rev-list --objects --no-walk --missing=print HEAD | sed -n 's/^?//p' > "$RUNNER_TEMP/plan-guard-blobs"
-          for i in 1 2 3; do
-            if git -c http.lowSpeedLimit=1024 -c http.lowSpeedTime=20 fetch -q --no-tags --no-write-fetch-head --filter=blob:none --stdin origin < "$RUNNER_TEMP/plan-guard-blobs"; then break; fi
-            [ "$i" -lt 3 ] || exit 1
-            sleep $((i * 2))
-          done
-          GIT_NO_LAZY_FETCH=1 git sparse-checkout disable
+          # The whole tree, which plan's sparse checkout left out, by its tree alone: one want the server packs as it
+          # does a checkout's, where 15,000 blob wants took half as long again (--refetch: the tree is here, its blobs
+          # not; no maintenance repacking it after; a fetch of HEAD again, --depth=1, would cut the history
+          # git-history.sh fetched). Retried as a promisor's lazy fetch is not, then checked out with nothing more to
+          # fetch. Meanwhile what reads only Git and .github/ runs.
+          (
+            for i in 1 2 3; do
+              if git -c http.lowSpeedLimit=1024 -c http.lowSpeedTime=20 fetch -q --refetch --no-filter --no-auto-maintenance --no-tags --no-write-fetch-head origin "$(git rev-parse 'HEAD^{tree}')"; then break; fi
+              [ "$i" -lt 3 ] || exit 1
+              sleep $((i * 2))
+            done
+            GIT_NO_LAZY_FETCH=1 git sparse-checkout disable
+          ) > "$RUNNER_TEMP/plan-guard-tree.log" 2>&1 & p_tree=$!
           p_stable="" p_changelog="" p_undone="" p_check=""
           if [ "${{ steps.plan.outputs.check_base }}" = "false" ]; then
             base=$(git merge-base HEAD origin/main)
             python3 -m unittest discover -s .github -p 'test_stable_plan.py' > "$RUNNER_TEMP/plan-guard-stable.log" 2>&1 & p_stable=$!
-            node scripts/changelog.ts --refuse "$base..HEAD" > "$RUNNER_TEMP/plan-guard-changelog.log" 2>&1 & p_changelog=$!
             sh scripts/undone.sh "$base" HEAD > "$RUNNER_TEMP/plan-guard-undone.log" 2>&1 & p_undone=$!
+          fi
+          if ! wait "$p_tree"; then cat "$RUNNER_TEMP/plan-guard-tree.log"; exit 1; fi
+          # (changelog reads docs/, check.sh the whole tree)
+          if [ "${{ steps.plan.outputs.check_base }}" = "false" ]; then
+            node scripts/changelog.ts --refuse "$base..HEAD" > "$RUNNER_TEMP/plan-guard-changelog.log" 2>&1 & p_changelog=$!
           fi
           if [ "${{ steps.plan.outputs.check_linux }}" = "false" ]; then
             sh scripts/check.sh full "${{ steps.plan.outputs.range }}" > "$RUNNER_TEMP/plan-guard-check.log" 2>&1 & p_check=$!

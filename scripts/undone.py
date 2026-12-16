@@ -325,6 +325,60 @@ def _apply_check(index_path: str, patch: bytes, reverse: bool = False) -> bool:
     return r.returncode == 0
 
 
+def _prefetch_blobs(active: list[str], files: list[str], *trees: dict[str, str]) -> None:
+    """Fetch, in one request, the blobs the diffs below read that a partial clone lacks.
+
+    A blobless clone (CI's plan job) otherwise fetches them lazily, one round trip for each main commit's diff
+    (84 of them in one queue run: 25 s on GitHub, over 2 minutes from far away). Raw diffs and ls-tree read trees
+    only. Whatever this does not fetch is still fetched lazily, as before: it only saves round trips.
+    """
+    promisor = _decode(_git(["config", "--get", "extensions.partialClone"], check=False).stdout).strip()
+    if not promisor:
+        remotes = _git(["config", "--get-regexp", r"^remote\..*\.promisor$"], check=False).stdout
+        for line in _decode(remotes).splitlines():
+            key, _, value = line.partition(" ")
+            if value.strip().lower() == "true":
+                promisor = key[len("remote.") : -len(".promisor")]
+                break
+    if not promisor:
+        return
+    oids: set[str] = set()
+    for obj in (o for t in trees for o in t.values()):
+        mode, _, oid = obj.partition(" ")
+        if mode not in ("040000", "160000"):
+            oids.add(oid)
+    raw = _git(
+        ["diff-tree", "--stdin", "-r", "--raw", "--no-abbrev", "--no-renames", "--format=format:", "--", *files],
+        input_bytes=("\n".join(active) + "\n").encode("ascii"),
+        check=False,
+    ).stdout
+    for line in _decode(raw).splitlines():
+        if not line.startswith(":"):
+            continue
+        meta = line[1 : line.find("\t")].split(" ")
+        if len(meta) < 4:
+            continue
+        for mode, oid in ((meta[0], meta[2]), (meta[1], meta[3])):
+            if mode not in ("000000", "160000"):
+                oids.add(oid)
+    if not oids:
+        return
+    env = dict(os.environ)
+    env["GIT_NO_LAZY_FETCH"] = "1"
+    present = _git(
+        ["cat-file", "--batch-check"], input_bytes=("\n".join(sorted(oids)) + "\n").encode("ascii"), env=env, check=False
+    ).stdout
+    missing = [line.split(" ", 1)[0] for line in _decode(present).splitlines() if line.endswith(" missing")]
+    if not missing:
+        return
+    _git(
+        ["-c", "fetch.negotiationAlgorithm=noop", "fetch", "-q", promisor, "--no-tags", "--no-write-fetch-head",
+         "--recurse-submodules=no", "--filter=blob:none", "--stdin"],
+        input_bytes=("\n".join(missing) + "\n").encode("ascii"),
+        check=False,
+    )
+
+
 def main(argv: list[str]) -> int:
     if len(argv) < 3:
         sys.stderr.write("usage: undone.py <base> <tree> [msg_file]\n")
@@ -404,6 +458,7 @@ def main(argv: list[str]) -> int:
     in_base, base_idx_entries, base_has_tree = _parse_ls_tree_z(base_ls.stdout, all_paths_set)
     now, tree_idx_entries, tree_has_tree = _parse_ls_tree_z(tree_ls.stdout, all_paths_set)
     has_tree_conflict = base_has_tree or tree_has_tree
+    _prefetch_blobs(active, files, in_base, now)
 
     diff_in = ("\n".join(active) + "\n").encode("ascii")
     raw_numstat = _git(
