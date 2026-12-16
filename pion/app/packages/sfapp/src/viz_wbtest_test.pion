@@ -637,7 +637,8 @@ test "the whole screen on 小屏 and 大屏: its bar over the page at the window
     t.run_for(ui::move_most_ms)
     sfbase::viz_open_full("release.html", "ws1/st1", "s-c1", "work/s-c1/release.html", "s-c1")
     t.run_for(ui::move_most_ms)
-    let full = opened_views(t, 2)
+    // A wide tab_full opens a site view (3); a narrow screen opens a page view (2).
+    let full = opened_views(t, if sfbase::tab_full.get() is Option::Some(_) { 3 } else { 2 })
     let page = full[full.length() - 1]
     let page_top = match view_rect(t, page) {
       Some((_, y, _, _)) => y
