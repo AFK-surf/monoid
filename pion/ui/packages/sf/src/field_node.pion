@@ -1,3 +1,4 @@
+import "comma_ui"
 import "collections"
 import "headless"
 import "motion"
@@ -13,7 +14,7 @@ import "view"
 
 ///|
 /// A line to type in in `parent`, a small one a mouse's row high (input_bar_node, which says the rest, and `high`'s).
-pub fn input_node(parent : view::View, field : ui::Field, placeholder? : String, label? : String, shorter? : Array[String], secret? : Bool, placeholder_by? : () -> String, disabled? : () -> Bool, small? : Bool, high? : Double, solid? : Bool, leaves? : Array[Int], submitted? : (String) -> Unit, edited? : (String) -> Unit, end? : (view::View) -> Unit, lead? : (view::View) -> Unit, card_words? : Bool, inset? : Double, words? : ui::TextSize) -> view::View {
+pub fn input_node(parent : view::View, field : ui::Field, placeholder? : String, label? : String, shorter? : Array[String], secret? : Bool, placeholder_by? : () -> String, disabled? : () -> Bool, invalid? : () -> Bool, small? : Bool, high? : Double, solid? : Bool, leaves? : Array[Int], submitted? : (String) -> Unit, edited? : (String) -> Unit, end? : (view::View) -> Unit, lead? : (view::View) -> Unit, card_words? : Bool, inset? : Double, words? : ui::TextSize) -> view::View {
   let placeholder = match placeholder { Some(v) => v, None => "" }
   let label = match label { Some(v) => v, None => "" }
   let shorter = match shorter { Some(v) => v, None => [] }
@@ -24,10 +25,11 @@ pub fn input_node(parent : view::View, field : ui::Field, placeholder? : String,
   let leaves = match leaves { Some(v) => v, None => [] }
   let card_words = match card_words { Some(v) => v, None => false }
 
-  input_bar_node(parent, field, placeholder=placeholder, label=label, shorter=shorter, secret=secret, placeholder_by?=placeholder_by, disabled=disabled, small=small, high?=high, solid=solid, leaves=leaves, submitted?=submitted, edited?=edited, end?=end, lead?=lead, card_words=card_words, inset?=inset, words?=words)
+  input_bar_node(parent, field, placeholder=placeholder, label=label, shorter=shorter, secret=secret, placeholder_by?=placeholder_by, disabled=disabled, invalid?=invalid, small=small, high?=high, solid=solid, leaves=leaves, submitted?=submitted, edited?=edited, end?=end, lead?=lead, card_words=card_words, inset?=inset, words?=words)
 }
 
 ///|
+/// Comma fields have a visible edge even on solid panels and 14pt side padding at regular size.
 /// A line to type in in `parent` (input's look: a capsule as tall as the theme's controls, `small` as high as a small
 /// panel's rows with a mouse (`high` where it stands among keys of another height), its ends round; 16 in, a hairline of the line, on the surface, its words the
 /// body's), editing `field`: `placeholder` while empty (`shorter` ways of saying it where it has less room), as
@@ -68,11 +70,13 @@ pub fn input_bar_node(parent : view::View, field : ui::Field, placeholder? : Str
     card_foot_words_in(button_height())
   } else if small && comma_look_set.untracked() {
     10.0
+  } else if comma_look_set.untracked() {
+    14.0
   } else {
     ui::Space::px(.S4)
   }
   let has_tf = description is Some(_) || error is Some(_) || invalid is Some(_) || read_only is Some(_)
-  field_frame(parent, field, disabled, row=true, solid=solid, fn(f) {
+  field_frame(parent, field, disabled, invalid?=invalid, row=true, solid=solid, fn(f) {
     f
     .padding(.Is((x, ui::Space::px(.S1_5), x, ui::Space::px(.S1_5))), loc="src/controls/field_node.pion@ui")
     |> ignore
@@ -95,7 +99,11 @@ pub fn input_bar_node(parent : view::View, field : ui::Field, placeholder? : Str
     // (what stands before what is typed, kept whole, as far from it as a row's parts are: its start's room the field's
     // own)
     match lead {
-      Some(l) => f.box(fn(b) { b.shrink(.Is(0.0), loc="src/controls/field_node.pion@ui").margin(.Is((0.0, 0.0, field_lead_gap, 0.0)), loc="src/controls/field_node.pion@ui") |> ignore; l(b) }, loc="src/controls/field_node.pion@ui") |> ignore
+      Some(l) => f.box(fn(b) {
+        if comma_look_now() { b.presses(.By(fn() { !disabled() })) |> ignore }
+        b.shrink(.Is(0.0), loc="src/controls/field_node.pion@ui").margin(.Is((0.0, 0.0, field_lead_gap, 0.0)), loc="src/controls/field_node.pion@ui") |> ignore
+        l(b)
+      }, loc="src/controls/field_node.pion@ui") |> ignore
       Option::None => ()
     }
     let typed = ui::field(f, field, placeholder=placeholder, placeholder_by?=placeholder_by, shorter=shorter, line=line, max_lines=1, enter_sends=true, label=label, secret=secret, leaves=leaves, submitted?=submitted, edited?=edited, size_by=fn() {
@@ -127,7 +135,11 @@ pub fn input_bar_node(parent : view::View, field : ui::Field, placeholder? : Str
     }
     // (what stands at its end, after what is typed, kept whole)
     match end {
-      Some(e) => f.box(fn(b) { b.shrink(.Is(0.0), loc="src/controls/field_node.pion@ui") |> ignore; e(b) }, loc="src/controls/field_node.pion@ui") |> ignore
+      Some(e) => f.box(fn(b) {
+        if comma_look_now() { b.presses(.By(fn() { !disabled() })) |> ignore }
+        b.shrink(.Is(0.0), loc="src/controls/field_node.pion@ui") |> ignore
+        e(b)
+      }, loc="src/controls/field_node.pion@ui") |> ignore
       Option::None => ()
     }
     typed
@@ -152,10 +164,10 @@ pub fn textarea_node(parent : view::View, field : ui::Field, rows? : Int, most? 
 
   let x = match inset {
     Some(i) => i
-    Option::None => if card_words { card_foot_words_in(button_height()) } else { ui::Space::px(.S4) }
+    Option::None => if card_words { card_foot_words_in(button_height()) } else if comma_look_set.untracked() { 14.0 } else { ui::Space::px(.S4) }
   }
   let has_tf = description is Some(_) || error is Some(_) || invalid is Some(_) || read_only is Some(_)
-  field_frame(parent, field, disabled, row=false, solid=solid, fn(f) {
+  field_frame(parent, field, disabled, invalid?=invalid, row=false, solid=solid, fn(f) {
     f
     .padding(.Is((x, ui::Space::px(.S2), x, ui::Space::px(.S2))), loc="src/controls/field_node.pion@ui")
     .min_height(.Is(Some(rows.to_double() * textarea_line + textarea_in)), loc="src/controls/field_node.pion@ui")
@@ -197,21 +209,23 @@ pub fn textarea_node(parent : view::View, field : ui::Field, rows? : Int, most? 
 /// round the field is the field's to a press (@ui.field_backdrop: a tap there its tap, a long press its 粘贴). The
 /// field's node.
 
-fn field_frame(parent : view::View, field : ui::Field, disabled : () -> Bool, row~ : Bool, solid? : Bool, body : (view::View) -> view::View, loc~ : String = "") -> view::View {
+fn field_frame(parent : view::View, field : ui::Field, disabled : () -> Bool, invalid? : () -> Bool, row~ : Bool, solid? : Bool, body : (view::View) -> view::View, loc~ : String = "") -> view::View {
   let solid = match solid { Some(x) => x, None => false }
 
   let made : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
   parent.box(made_for=loc, fn(f) {
     let live = fn() { !disabled() }
-    let seen = motion::NodeWay::new(if signals::untracked(disabled) { field_disabled_alpha } else { 1.0 })
-    f.reacts(disabled, fn(off) { seen.go_ms(f, if off { field_disabled_alpha } else { 1.0 }, dur_ms, loc="src/controls/field_node.pion@ui") })
+    let comma = comma_look_set.untracked()
+    let faded = if comma { 0.6 } else { field_disabled_alpha }
+    let seen = motion::NodeWay::new(if signals::untracked(disabled) { faded } else { 1.0 })
+    f.reacts(disabled, fn(off) { seen.go_ms(f, if off { faded } else { 1.0 }, dur_ms, loc="src/controls/field_node.pion@ui") })
     f
     .row(.Is(row), loc="src/controls/field_node.pion@ui")
     .lines_up(.Is(if row { Some(.Middle) } else { Option::None }), loc="src/controls/field_node.pion@ui")
-    .ground(.By(fn() { ui::tree_theme().color(if solid { .Bg } else { .Surface }) }), loc="src/controls/field_node.pion@ui")
+    .ground(.By(fn() { if comma { let c = comma_ui::colors(); if disabled() { c.bg_disabled } else { c.bg_primary } } else { ui::tree_theme().color(if solid { .Bg } else { .Surface }) } }), loc="src/controls/field_node.pion@ui")
     .alpha(.By(fn() { seen.shown(f) }), loc="src/controls/field_node.pion@ui")
     |> ignore
-    if comma_look_set.untracked() {
+    if comma {
       // (Comma's look, as the field is made: its xs shadow. Nothing is bound in still.fail's own look)
       f.shadow(.By(fn() { control_shadow() }), loc="src/controls/field_node.pion@ui") |> ignore
     }
@@ -221,26 +235,50 @@ fn field_frame(parent : view::View, field : ui::Field, disabled : () -> Bool, ro
     let v = body(f)
     // (pointed at as the old frame lit its box: a mouse's on it or its field, nothing over it there; a finger's
     // pressing its field; written in)
-    let hot = fn() {
-      v.focused() ||
-      (match ui::pointing() {
-        .Mouse => f.pointed_in()
-        .Finger => v.press_shown() || f.press_shown()
-      })
-    }
-    let hot_w = motion::NodeWay::new(if signals::untracked(hot) { 1.0 } else { 0.0 })
-    f.reacts(hot, at_start=false, fn(h) { hot_w.go_ms(f, if h { 1.0 } else { 0.0 }, dur_ms, loc="src/controls/field_node.pion@ui") })
-    f.edge(.By(fn() {
-      let p = hot_w.shown(f)
-      if p <= 0.0 {
-        field_edge(hot=false, solid=solid)
-      } else if p >= 1.0 {
-        field_edge(hot=true, solid=solid)
-      } else {
-        (control_edge_now(), mix(field_edge(hot=true, solid=solid).1, p, field_edge(hot=false, solid=solid).1))
+    if comma {
+      let bad = invalid.unwrap_or(fn() { false })
+      // As in Comma's quiet inputs, only keyboard focus gets the heavier edge and ring.
+      let writing = fn() { live() && v.focus_shown() }
+      let cursor = fn() { Some(if disabled() { view::Cursor::NotAllowed } else { view::Cursor::IBeam }) }
+      // An inert backdrop also loses hover. Keep the ground under the pointer while the editor
+      // and its accessories are inert. The backdrop checks live before forwarding a tap or menu.
+      f.presses(.Is(true))
+      .cursor(.By(cursor))
+      .edge(.By(fn() {
+        let c = comma_ui::colors()
+        if writing() { return (2.0, if bad() { c.border_error_solid } else { c.border_brand }) }
+        if bad() { return (comma_control_edge_w, c.border_error) }
+        if ui::more_contrast() && live() && f.pointed_in() {
+          return (comma_control_edge_w, ui::tree_theme().color(.FieldHover))
+        }
+        (comma_control_edge_w, c.border_primary)
+      }))
+      .ring(.By(fn() {
+        if writing() { (comma_ui::focus_ring_width(), 0.0, if bad() { comma_ui::focus_ink_error() } else { comma_ui::focus_ink_brand() }) } else { (0.0, 0.0, 0L) }
+      }))
+      |> ignore
+    } else {
+      let hot = fn() {
+        v.focused() ||
+        (match ui::pointing() {
+          .Mouse => f.pointed_in()
+          .Finger => v.press_shown() || f.press_shown()
+        })
       }
-    }), loc="src/controls/field_node.pion@ui")
-    |> ignore
+      let hot_w = motion::NodeWay::new(if signals::untracked(hot) { 1.0 } else { 0.0 })
+      f.reacts(hot, at_start=false, fn(h) { hot_w.go_ms(f, if h { 1.0 } else { 0.0 }, dur_ms, loc="src/controls/field_node.pion@ui") })
+      f.edge(.By(fn() {
+        let p = hot_w.shown(f)
+        if p <= 0.0 {
+          field_edge(hot=false, solid=solid)
+        } else if p >= 1.0 {
+          field_edge(hot=true, solid=solid)
+        } else {
+          (control_edge_now(), mix(field_edge(hot=true, solid=solid).1, p, field_edge(hot=false, solid=solid).1))
+        }
+      }), loc="src/controls/field_node.pion@ui")
+      |> ignore
+    }
     // (disabled: no press nor the focus its field's, said over what the field says of itself)
     v.presses(.By(live)).focusable(.By(live), keys=0) |> ignore
     made.v = Some(v)
@@ -250,7 +288,8 @@ fn field_frame(parent : view::View, field : ui::Field, disabled : () -> Bool, ro
 }
 
 ///|
-/// Placeholder ink for `input_bar_node`, `textarea_node`, and custom framed inputs: one step quieter than `subtle` on
+/// Comma uses its placeholder token. Increase Contrast uses full `subtle` in both looks.
+/// In the default look, the placeholder is one step quieter than `subtle` on
 /// the field's own ground so sample values read clearly as placeholders rather than filled input, while keeping
 /// >= 4.5:1 WCAG AA contrast (light on white = 4.56:1, on warm paper `#F6F4F0` >= 4.5:1; dark on
 /// `#26272B` = 4.61:1) and stepping back to full `subtle` under Increase Contrast.
@@ -260,6 +299,9 @@ pub fn field_placeholder_ink(solid? : Bool) -> Int64 {
   let th = ui::tree_theme()
   if ui::more_contrast() {
     return th.subtle
+  }
+  if comma_look_set.untracked() {
+    return comma_ui::colors().text_placeholder
   }
   let ground = th.color(if solid { .Bg } else { .Surface })
   let share = if theme().dark {

@@ -1,9 +1,11 @@
+import "comma_ui"
 import "ui"
 
 // Outlined control edges share one hairline thickness (`B0_5`, `control_edge_w`):
 // - `control_edge`: non-form outlined parts (filter pills, choice cards, avatar/swatch rings) use `Line` at rest and
 //   `Border` (`line_strong`) while pointed at (`Bg` when `solid`).
-// - `field_edge`: form controls (`input_node`, `textarea_node`, `select_node`) keep a light, crisp hairline over both
+// - In Comma, fields always have a visible primary border, even on solid panels.
+// - In the default look, `field_edge`: form controls (`input_node`, `textarea_node`, `select_node`) keep a light, crisp hairline over both
 //   translucent liquid glass dialogs and solid surfaces: in light mode, 65% of `Border` toward `Surface` (`#D7D9DC`) at
 //   rest and `Border` (`#C1C4C9`) when hot/focused; in dark mode, `Border` (`#44464B`) at rest and halfway toward
 //   `FieldHover` (`#515359`) when hot/focused (stepping to `Border` / `FieldHover` under Increase Contrast; `Bg` when
@@ -37,11 +39,14 @@ pub fn control_edge(hot? : Bool, solid? : Bool) -> (Double, Int64) {
 /// An outlined form control's edge now (`input_node`, `textarea_node`, `select_node`): keeps a delicate 0.5pt hairline
 /// that stays distinct on translucent liquid glass dialogs without looking heavy. Light: `#D7D9DC` rest -> `Border`
 /// (`#C1C4C9`) hot; dark: `Border` (`#44464B`) rest -> `#515359` hot; `solid` at rest stays `Bg`; Increase Contrast
-/// uses full `Border` / `FieldHover`.
+/// uses full `Border` / `FieldHover`. Comma keeps a full point around solid fields too.
 pub fn field_edge(hot? : Bool, solid? : Bool) -> (Double, Int64) {
   let hot = match hot { Some(v) => v, None => false }
   let solid = match solid { Some(v) => v, None => false }
 
+  if comma_look_set.untracked() {
+    return (comma_control_edge_w, if !hot { comma_ui::colors().border_primary } else if ui::more_contrast() { ui::tree_theme().color(.FieldHover) } else { theme().p.line_strong })
+  }
   let t = ui::tree_theme()
   let c = if hot {
     if ui::more_contrast() {
