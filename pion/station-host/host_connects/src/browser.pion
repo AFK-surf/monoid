@@ -48,6 +48,7 @@ pub struct FarviewTabProc {
 pub struct BrowserManager {
   pub data_dir : String
   pub farview_bin : String
+  pub app : String
   pub card_sink : Option[SignInCardSink]
   stop : host_runtime::CancelToken
   notices : Option[host_runtime::Mailbox[BrowserCmd]]
@@ -60,15 +61,16 @@ pub struct BrowserManager {
   mut next_card_seq : Int
 }
 
-pub fn BrowserManager::new(data_dir : String, farview_bin : String, card_sink : Option[SignInCardSink], users : Option[UserBrowserScreens] = None, stop : host_runtime::CancelToken = host_runtime::CancelToken::new(), notices : Option[host_runtime::Mailbox[BrowserCmd]] = None, views : ScreenViews = ScreenViews::new(), vault : Option[host_vault::VaultDoor] = None) -> BrowserManager {
+pub fn BrowserManager::new(data_dir : String, farview_bin : String, card_sink : Option[SignInCardSink], users : Option[UserBrowserScreens] = None, stop : host_runtime::CancelToken = host_runtime::CancelToken::new(), notices : Option[host_runtime::Mailbox[BrowserCmd]] = None, views : ScreenViews = ScreenViews::new(), vault : Option[host_vault::VaultDoor] = None, app : String = "") -> BrowserManager {
   let book = match users { Some(book) => book; None => UserBrowserScreens::load(data_dir,false) }
   BrowserManager::{
     data_dir: data_dir,
     farview_bin: farview_bin,
+    app: app,
     card_sink: card_sink,
     stop,
     notices,views,
-    chrome: ChromeHost::new(data_dir,book,stop),
+    chrome: ChromeHost::new(data_dir,book,stop,app=app),
     tabs: Map::new(),
     sign_ins: Map::new(),
     vault_sign_ins: Map::new(),vault,

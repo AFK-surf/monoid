@@ -658,7 +658,7 @@ pub fn with_connects_with_sink(
     })
     spawn(s, fn() -> Unit {
       let sink = (move factory)()
-      run_browser_actor(w,data_dir,farview_bin,sink,browser,browser_archives,stop,browser_ready,users,running_browsers,views,vault,handover)
+      run_browser_actor(w,data_dir,farview_bin,sink,browser,browser_archives,stop,browser_ready,users,running_browsers,views,vault,handover,app=app)
     })
     spawn(s, fn() -> Unit { connects_actor_loop(w,box,stop,ready) })
     if let Some(screens) = android_screens { spawn(s,fn() -> Unit { screens.run(w,stop) }) }
