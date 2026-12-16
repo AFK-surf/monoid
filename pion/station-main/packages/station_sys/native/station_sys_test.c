@@ -1631,3 +1631,5 @@ int main(void) {
     return 0;
 }
 #endif
+
+#include "../../../../station/packages/host_shim/native/station_zstd_no_shell.h"
