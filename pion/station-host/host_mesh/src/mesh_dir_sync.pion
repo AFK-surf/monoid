@@ -20,22 +20,50 @@ fn MeshDir::records(self : MeshDir, sid : String) -> Array[SignedRecord] {
   out
 }
 
-/// `announcements(self.db, sid, nodes)`, read again only once the store may have changed under it: another connection
-/// committed (`PRAGMA data_version` moved) or this one wrote (`records_gen`). A version that cannot be read is no
-/// cache: the store is read as before.
+let MESH_ANNOUNCEMENTS_NON_LOCAL_TTL_MS : Int64 = 15000L
+
+struct KeptAnnouncements {
+  dv : Int64
+  shared_gen : Int
+  records_gen : Int64
+  at_ms : Int64
+  nodes_key : String
+  kept : Array[SignedRecord]
+}
+
+/// Local roster changes and committed station writes invalidate immediately. Only other processes need a file check.
 fn MeshDir::kept_announcements(self : MeshDir, sid : String, nodes : Array[String]) -> Result[Array[SignedRecord], String] {
+  if self.db.is_closed() || !self.db.autocommit() { return announcements(self.db, sid, nodes) }
   let nodes_key = nodes.join(",")
-  let version = match self.db.first("PRAGMA data_version", []) {
-    Ok(Some(r)) => match sql_db::row_val(r, "data_version") { Num(n, _) => Some(n.to_int64()); _ => None }
+  let shared = sql_db::mesh_announcements_write_gen()
+  let gen = self.records_gen
+  let now = host_shim::now_ms()
+  let entry = match self.records_cache.get(sid) {
+    Some(e) if e.shared_gen == shared && e.records_gen == gen && e.nodes_key == nodes_key => {
+      if now >= e.at_ms && now - e.at_ms < MESH_ANNOUNCEMENTS_NON_LOCAL_TTL_MS { return Ok(e.kept) }
+      Some(e)
+    }
     _ => None
   }
-  match (version, self.records_cache.get(sid)) {
-    (Some(v), Some((dv, gen, key, kept))) if dv == v && gen == self.records_gen && key == nodes_key => return Ok(kept)
+  let version = self.db.data_version()
+  match (entry, version) {
+    (Some(e), Ok(v)) if e.dv == v && self.records_gen == gen && sql_db::mesh_announcements_write_gen() == shared => {
+      self.records_cache.set(sid, KeptAnnouncements::{ ..e, at_ms: now })
+      return Ok(e.kept)
+    }
     _ => ()
   }
   self.records_cache.remove(sid)
   let kept = announcements(self.db, sid, nodes)?
-  match version { Some(v) => self.records_cache.set(sid, (v, self.records_gen, nodes_key, kept)); None => () }
+  match version {
+    Ok(v) if !self.db.is_closed() && self.db.autocommit() && self.records_gen == gen => match self.db.data_version() {
+      Ok(after) if after == v && sql_db::mesh_announcements_write_gen() == shared => {
+        self.records_cache.set(sid, KeptAnnouncements::{ dv: v, shared_gen: shared, records_gen: gen, at_ms: now, nodes_key: nodes_key, kept: kept })
+      }
+      _ => ()
+    }
+    _ => ()
+  }
   Ok(kept)
 }
 
