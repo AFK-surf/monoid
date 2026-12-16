@@ -2072,9 +2072,13 @@ test("CmftConnectRuntime let go only after the agents' door closed: an agent's c
   // (its clients' close held, as a server's HTTP DELETE may take: the runtime's close waits on it)
   const closeHeld = Promise.withResolvers<void>();
   const slowOpen = Promise.withResolvers<void>();
+  const slowEntered = Promise.withResolvers<void>();
   const makeClient = (name: string) => ({
     connect: async () => {
-      if (name === "slow") await slowOpen.promise;
+      if (name === "slow") {
+        slowEntered.resolve();
+        await slowOpen.promise;
+      }
       return [{ name: "ping", inputSchema: { type: "object" } }];
     },
     listTools: async () => [{ name: "ping", inputSchema: { type: "object" } }],
@@ -2107,6 +2111,7 @@ test("CmftConnectRuntime let go only after the agents' door closed: an agent's c
   const list = { jsonrpc: "2.0", id: 1, method: "tools/list" };
   const call = { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "ping", arguments: {} } };
   let detached = false;
+  let other: Promise<unknown> | null = null;
   // (comma/module.ts' part let go: run by agents.ts `closeDoor` once the door took its last request)
   const detach = async () => {
     if (detached) return;
@@ -2122,19 +2127,28 @@ test("CmftConnectRuntime let go only after the agents' door closed: an agent's c
     const called = await post("/mcp/x/cft", call);
     assert.equal(called.body.result?.content?.[0]?.text, "pong", JSON.stringify(called.body));
     // A request already waiting on a server's opening as the runtime is let go: to be asked again, never none.
-    const other = rt.dispatch("comma-d", "https://comma.example", "ws-d", { id: "d2", thread_key: "cmft:worker:d2", text: "b", session_mcp: { slow: srv("slow") } });
+    other = rt.dispatch("comma-d", "https://comma.example", "ws-d", { id: "d2", thread_key: "cmft:worker:d2", text: "b", session_mcp: { slow: srv("slow") } });
     const otherKey = cmftConnectSessionKey("comma-d", "cmft:worker:d2");
-    // (its server mounted, its opening under way: what the dispatch does before it waits on it)
-    for (let i = 0; i < 100 && !(rt as any).sessionServers.has(otherKey); i++) await new Promise((r) => setImmediate(r));
+    // (its server's opening under way, then mounted in the same step: what the dispatch does before it waits on it)
+    await slowEntered.promise;
+    await new Promise((r) => setImmediate(r));
     assert.ok((rt as any).sessionServers.has(otherKey), "mounted, opening");
     const waiting = rt.resolveSessionToolsFor(otherKey, "slow");
     await new Promise((r) => setImmediate(r));
     // The stop: the door closed first, then the runtime let go (its close held meanwhile).
     const doorClosed = door.close(1_000);
     const letGo = doorClosed.then(detach);
+    // (refused with 503, or its kept-alive connection closed under it: never answered with none or an unknown tool)
+    const closedUnder = /ECONNRESET|ECONNREFUSED|socket hang up|other side closed/;
     for (const body of [list, call]) {
-      const late = await post("/mcp/x/cft", body).catch(() => ({ status: 503, body: null }));
-      assert.equal(late.status, 503, `refused to be asked again: ${JSON.stringify(late.body)}`);
+      const late = await post("/mcp/x/cft", body).then(
+        (r) => r,
+        (error: Error & { code?: string }) => {
+          if (closedUnder.test(`${error.code ?? ""} ${error.message}`)) return null;
+          throw error;
+        },
+      );
+      if (late !== null) assert.equal(late.status, 503, `refused to be asked again: ${JSON.stringify(late.body)}`);
     }
     await doorClosed;
     await new Promise((r) => setImmediate(r));
@@ -2149,6 +2163,7 @@ test("CmftConnectRuntime let go only after the agents' door closed: an agent's c
   } finally {
     slowOpen.resolve();
     closeHeld.resolve();
+    await other?.catch(() => {});
     agent.destroy();
     await door.close();
     await rt.close();
