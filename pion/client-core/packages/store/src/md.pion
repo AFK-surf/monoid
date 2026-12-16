@@ -199,6 +199,23 @@ fn md_key_units(text : String, n : Int, start : Int, mask : Int64, a0 : Int64, p
   md_reading().to_string() + "." + ulen.to_string() + "." + u32_to_base36(a) + "." + u32_to_base36(b)
 }
 
+/// The second field of a Markdown key counts UTF-16 units, even for non-ASCII text.
+pub fn md_key_utf16_len(key : String) -> Option[Int] {
+  if parse_md_reading_prefix(key).is_none() { return None }
+  let start = key.index_of(".") + 1
+  let mut n = 0
+  for i in start..<key.length() {
+    let c = key.code_unit_at(i)
+    if c == 46 {
+      if i == start || i + 1 == key.length() { return None }
+      return Some(n)
+    }
+    if c < 48 || c > 57 || n > 214748364 || (n == 214748364 && c > 55) { return None }
+    n = n * 10 + (c - 48)
+  }
+  None
+}
+
 /// Older drawable reading keys for the same text, newest first (markdown.ts `olderMdKeys`).
 pub fn older_md_keys(key : String, from : Int = 1) -> Array[String] {
   let out : Array[String] = []
@@ -502,6 +519,17 @@ pub fn MdStore::take_key_for(self : MdStore, text : String) -> String {
   }
   self.budget.trees.note_pending_key(text, key)
   key
+}
+
+/// Leave the memo in place for take_key_for. A miss can still need an older reading.
+pub fn MdStore::key_preloaded(self : MdStore, text : String, older : Bool) -> Bool {
+  guard self.key_memo.get(text) is Some(k) else { return false }
+  if self.puts.contains(k) { return true }
+  if self.budget.evicted.contains(self.station) { return false }
+  match self.read.get(k) {
+    Some(row) => row.is_some() || !older
+    None => false
+  }
 }
 
 /// Keys noted and not yet taken.
@@ -900,52 +928,37 @@ fn MdStore::kept_many(self : MdStore, keys : Array[String]) -> Map[String, Kept]
 pub fn MdStore::preload(self : MdStore, keys : Array[String], older : Bool = true) -> Unit {
   self.drain_evicted()
   let rest : Array[String] = []
-  for i in 0..<keys.length() {
-    let k = keys[i]
-    if self.puts.get(k).is_none() && self.read.get(k).is_none() {
-      rest.push(k)
+  let missed : Array[String] = []
+  for k in keys {
+    if self.puts.contains(k) { continue }
+    match self.read.get(k) {
+      None => rest.push(k)
+      Some(None) => if older { missed.push(k) }
+      _ => ()
     }
   }
-  if rest.length() == 0 {
-    return
-  }
-  let found = self.kept_many(rest)
-  for i in 0..<rest.length() {
-    let k = rest[i]
-    self.read.set(k, found.get(k))
-  }
-  if !older {
-    return
-  }
-  let mut missed = false
-  for k in rest {
-    if found.get(k).is_none() {
-      missed = true
-      break
+  if rest.length() > 0 {
+    let found = self.kept_many(rest)
+    for k in rest {
+      let row = found.get(k)
+      self.read.set(k, row)
+      if older && row.is_none() { missed.push(k) }
     }
   }
-  if !missed {
-    return
-  }
+  if missed.length() == 0 { return }
   let readings = self.older_readings_present()
   match readings {
     Some(rs) => if rs.length() == 0 { return }
     None => ()
   }
   let olders : Array[String] = []
-  for i in 0..<rest.length() {
-    let k = rest[i]
-    if found.get(k).is_none() {
-      let cand = match readings {
-        Some(rs) => older_md_keys_for(k, rs)
-        None => older_md_keys(k)
-      }
-      for j in 0..<cand.length() {
-        let o = cand[j]
-        if self.puts.get(o).is_none() && self.read.get(o).is_none() {
-          olders.push(o)
-        }
-      }
+  for k in missed {
+    let cand = match readings {
+      Some(rs) => older_md_keys_for(k, rs)
+      None => older_md_keys(k)
+    }
+    for o in cand {
+      if !self.puts.contains(o) && !self.read.contains(o) { olders.push(o) }
     }
   }
   if olders.length() == 0 {

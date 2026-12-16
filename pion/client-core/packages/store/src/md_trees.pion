@@ -69,8 +69,13 @@ pub fn MdTrees::has(self : MdTrees, text : String) -> Bool {
 /// Keep `text`'s tree, its JSON `json_units` UTF-16 units long (`remember`), letting the least recently taken go past
 /// the bound (down to three quarters of it at once, so a full memory sorts its trees once in many puts, not each put).
 pub fn MdTrees::put(self : MdTrees, text : String, tree : base_codec::Json, json_units : Int) -> Unit {
+  self.put_with_units(text, tree, utf16_len(text), json_units)
+}
+
+/// As in put, keep the raw JSON for the typed bus. The key already counted the text.
+pub fn MdTrees::put_with_units(self : MdTrees, text : String, tree : base_codec::Json, text_units : Int, json_units : Int) -> Unit {
   let raw = match self.pending_raw { Some((t, value)) if t == text => Some(value); _ => None }
-  self.put_inner(text, tree, utf16_len(text), json_units, raw)
+  self.put_inner(text, tree, text_units, json_units, raw)
 }
 
 pub fn MdTrees::put_sized(self : MdTrees, text : String, tree : base_codec::Json, text_units : Int, json_units : Int) -> Unit {

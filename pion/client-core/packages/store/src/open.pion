@@ -92,7 +92,7 @@ fn WindowWalk::step(self : WindowWalk, n : Int, text : String) -> Bool {
   let e = self.push(n, text)
   if e.shown() {
     self.shown += 1
-    self.weight += entry_min_rows(e)
+    if self.weighted && !self.older { self.weight += entry_min_rows(e) }
     if self.weighted && (if self.older { self.shown >= self.rows } else { first_shown_reached(self.rows, self.shown, self.weight) }) {
       self.done = true
       return false
@@ -226,16 +226,12 @@ fn preload_chat_markdown(
     if replaced is Some(skip) && skip.contains(i) { continue }
     match entries[i].md_words() {
       Some(text) => {
-        if keyed.get(text).is_none() {
-          let here = trees.has(text)
-          if every || !here {
-            let k = md_key(text)
-            keyed.set(text, k)
-            // (the view this opening builds keys the same text again: it takes this one)
-            store.remember_key(text, k)
-            keys.push(k)
-          }
-        }
+        if !every && trees.has(text) { continue }
+        if keyed.contains(text) { continue }
+        let k = md_key(text)
+        keyed.set(text, k)
+        store.remember_key(text, k)
+        keys.push(k)
       }
       None => ()
     }
