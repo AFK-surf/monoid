@@ -1,6 +1,8 @@
 import "codec"
 import "collections"
+import "core"
 import "dmath"
+import "hostapi"
 import "settings"
 import "sf"
 import "sfbase"
@@ -471,6 +473,7 @@ fn login_live_core(
   calls : Array[Made],
   logins : Array[(String, signals::Signal[(Option[codec::Json], Int)])],
   answer? : (String, codec::Json) -> codec::Json,
+  defer_open? : Bool,
   w? : Double,
   platform? : Int,
 ) -> ui::Tester {
@@ -478,6 +481,7 @@ fn login_live_core(
     Some(v) => v
     None => fn(_, _) { codec::Json::Object(collections::ordered_map_new()) }
   }
+  let defer_open = match defer_open { Some(v) => v, None => false }
   let w = match w { Some(v) => v, None => 390.0 }
   let platform = match platform { Some(v) => v, None => 2 }
   let by_id : collections::OrderedMap[String, signals::Signal[(Option[codec::Json], Int)]] = collections::ordered_map_from_array(logins)
@@ -513,7 +517,9 @@ fn login_live_core(
     },
     call: fn(name, params, done) {
       calls.push(Made::{ name: name, params: params, bytes: Option::None, done: done })
-      done(Ok(answer(name, params)))
+      if !(defer_open && name == "machineLogin.open") {
+        done(Ok(answer(name, params)))
+      }
     },
   }
   sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
@@ -794,4 +800,233 @@ test "auto-close tab: opening login B supersedes login A so A finishing never cl
   login_push(sig_b2, login_done_json("login-2"))
   t2.run_for(ui::move_most_ms)
   if !(t2.tabs_closed() == 0) { panic("expected paste B2 done not to close tab, got \{t2.tabs_closed()}") }
+}
+
+///|
+test "auto-close tab: stale loopback open callback after normal login B is ignored" {
+  let calls : Array[Made] = []
+  let url_a = "https://accounts.google.com/o/oauth2/auth/stale-a"
+  let url_b = "https://github.com/login/fresh-b"
+  let sig_a = login_sig(login_of([
+    ("id", codec::Json::String("login-1")),
+    ("step", codec::Json::String("loopback")),
+    ("url", codec::Json::String(url_a)),
+  ]))
+  let sig_b = login_sig(login_of([
+    ("id", codec::Json::String("login-2")),
+    ("step", codec::Json::String("open")),
+    ("url", codec::Json::String(url_b)),
+  ]))
+  let t = with_logins(login_live_core(calls, [("login-1", sig_a), ("login-2", sig_b)], defer_open=true))
+  t.tap_text("在浏览器里登录")
+  t.frame()
+  let pending = named(calls, "machineLogin.open")
+  if !(pending.length() == 1) { panic("expected 1 pending machineLogin.open call, got \{pending.length()}") }
+  if !t.opened().is_empty() { panic("expected no tab opened while machineLogin.open is in flight") }
+  // User opens normal login B while loopback A is still in flight.
+  open_login("ws1/st1", "login-2")
+  t.run_for(ui::move_most_ms)
+  let btns_b = t.locate("在浏览器里登录")
+  if btns_b.is_empty() { panic("expected login B button in sheet") }
+  let btn_b = btns_b[btns_b.length() - 1]
+  t.tap(btn_b.0, btn_b.1)
+  t.frame()
+  if !(t.opened() == [url_b]) { panic("expected only B opened") }
+  // Late loopback A callback resolves now: must be dropped without opening A or hijacking opened_tab.
+  (pending[0].done)(Ok(codec::Json::Object(collections::ordered_map_from_array([("url", codec::Json::String(url_a))]))))
+  t.frame()
+  if t.opened().contains(url_a) { panic("stale loopback A callback must not open A") }
+  if !(t.opened() == [url_b]) { panic("expected opened tabs to contain only B") }
+  login_push(sig_a, login_done_json("login-1"))
+  t.frame()
+  if !(t.tabs_closed() == 0) { panic("expected stale A done not to close B's tab, got \{t.tabs_closed()}") }
+  login_push(sig_b, login_done_json("login-2"))
+  t.run_for(ui::move_most_ms)
+  if !(t.tabs_closed() == 1) { panic("expected B done to close B's tab once, got \{t.tabs_closed()}") }
+}
+
+///|
+test "auto-close tab: stale loopback open callback after paste login B is ignored" {
+  let calls : Array[Made] = []
+  let url_a = "https://accounts.google.com/o/oauth2/auth/stale-a-paste"
+  let url_b = "https://app.devin.ai/login/paste-b"
+  let sig_a = login_sig(login_of([
+    ("id", codec::Json::String("login-1")),
+    ("step", codec::Json::String("loopback")),
+    ("url", codec::Json::String(url_a)),
+  ]))
+  let sig_b = login_sig(login_of([
+    ("id", codec::Json::String("login-2")),
+    ("step", codec::Json::String("open")),
+    ("paste", codec::Json::True),
+    ("url", codec::Json::String(url_b)),
+  ]))
+  let t = with_logins(login_live_core(calls, [("login-1", sig_a), ("login-2", sig_b)], defer_open=true))
+  t.tap_text("在浏览器里登录")
+  t.frame()
+  let pending = named(calls, "machineLogin.open")
+  if !(pending.length() == 1) { panic("expected 1 pending machineLogin.open call, got \{pending.length()}") }
+  // User opens paste-code login B while loopback A is still in flight.
+  open_login("ws1/st1", "login-2")
+  t.run_for(ui::move_most_ms)
+  t.tap_text("打开登录页")
+  t.frame()
+  if !(t.opened() == [url_b]) { panic("expected only paste B opened") }
+  // Late loopback A callback resolves now: must be dropped without opening A or setting opened_tab.
+  (pending[0].done)(Ok(codec::Json::Object(collections::ordered_map_from_array([("url", codec::Json::String(url_a))]))))
+  t.frame()
+  if t.opened().contains(url_a) { panic("stale loopback A callback must not open A") }
+  if !(t.opened() == [url_b]) { panic("expected opened tabs to contain only paste B") }
+  login_push(sig_a, login_done_json("login-1"))
+  t.frame()
+  if !(t.tabs_closed() == 0) { panic("expected stale A done not to close paste B's tab, got \{t.tabs_closed()}") }
+  login_push(sig_b, login_done_json("login-2"))
+  t.run_for(ui::move_most_ms)
+  if !(t.tabs_closed() == 0) { panic("expected paste B done not to close tab, got \{t.tabs_closed()}") }
+}
+
+///|
+/// Mounts the real `core` + `hostapi::system_channel` posted-message pipeline over a login card so tests can drive
+/// paused Android (`app_state(false, false, awake=false)`) delivery via `t.post(...)` and `t.deliver_posted()` without
+/// ever stepping frames.
+fn login_posted_setup(
+  order : Array[String],
+  sys_seen : Array[String],
+  core_recv_seen : Array[String],
+) -> (ui::Tester, Int) {
+  new_run()
+  ui::on_message(hostapi::system_channel, fn(msg, _) {
+    sys_seen.push(msg)
+    order.push("system:" + msg)
+  })
+  ui::on_message("core", fn(msg, bytes) {
+    core_recv_seen.push(msg)
+    order.push("core_recv:" + msg)
+    core::receive(msg, bytes)
+  })
+  ui::on_message_said("core", fn(msg, bytes) {
+    let taken = core::receive_said(msg, bytes)
+    if taken {
+      order.push("core_said")
+    }
+    taken
+  })
+  let sent : Array[String] = []
+  core::serve(fn(s) { sent.push(s) }) |> ignore
+  let sub = core::subscribe("machineLogin", params=sfbase::machine_login_ask("ws1/st1", "login-1").1)
+  let base = sffixture::fixture("chat")
+  let src : sfbase::Source = sfbase::Source::{
+    ..base,
+    topic_read: fn(name, params) {
+      match name {
+        "machineLogin" => {
+          let _ = sub.changes.get()
+          sfbase::Topic::{ value: sub.value, error: sub.error, version: sub.version }
+        }
+        "machineLogins" =>
+        sfbase::Topic::{
+          value: Some(codec::Json::Object(collections::ordered_map_from_array([
+            ("canLogin", codec::Json::True),
+            ("canRelay", codec::Json::True),
+            ("supported", codec::Json::True),
+            ("loaded", codec::Json::True),
+          ]))),
+          error: Option::None,
+          version: 1,
+        }
+        _ => base.topic(name, params).get().snapshot()
+      }
+    },
+  }
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/login_card_wbtest_test.pion:935:11-935:90@stillfail")
+  let initial = login_of([
+    ("step", codec::Json::String("open")),
+    ("url", codec::Json::String("https://github.com/login/posted")),
+  ])
+  t.post("core", "{\"id\":\{sub.id},\"value\":" + initial.stringify() + "}")
+  t.run_for(ui::move_most_ms)
+  let t = with_logins(t)
+  t.tap_text("在浏览器里登录")
+  t.frame()
+  if !(t.opened().contains("https://github.com/login/posted")) { panic("expected posted login url to open") }
+  if !(t.tabs_closed() == 0) { panic("expected 0 tabs closed before done") }
+  order.clear()
+  sys_seen.clear()
+  core_recv_seen.clear()
+  (t, sub.id)
+}
+
+///|
+test "auto-close tab: paused posted path delivers system then machineLogin done in separate batches without frame" {
+  let order : Array[String] = []
+  let sys_seen : Array[String] = []
+  let core_recv_seen : Array[String] = []
+  let (t, sub_id) = login_posted_setup(order, sys_seen, core_recv_seen)
+  let done_frame = "{\"id\":\{sub_id},\"value\":" + login_done_json("login-1").stringify() + "}"
+  t.app_state(false, false, awake=false)
+  t.post(hostapi::system_channel, "{\"network\":true}")
+  t.deliver_posted()
+  if !(t.tabs_closed() == 0) { panic("expected 0 tabs closed before core done frame") }
+  t.post("core", done_frame)
+  t.deliver_posted()
+  core::serve_end()
+  if !(sys_seen == ["{\"network\":true}"]) { panic("expected queued system message drained in FIFO order before core done") }
+  if !(t.tabs_closed() == 1) { panic("expected 1 tab closed without frame/resume, got \{t.tabs_closed()}") }
+  if !(order == ["system:{\"network\":true}", "core_said"]) { panic("expected strict FIFO order, got " + order.join(",")) }
+}
+
+///|
+test "auto-close tab: paused posted path delivers system and machineLogin done in one batch without frame" {
+  let order : Array[String] = []
+  let sys_seen : Array[String] = []
+  let core_recv_seen : Array[String] = []
+  let (t, sub_id) = login_posted_setup(order, sys_seen, core_recv_seen)
+  let done_frame = "{\"id\":\{sub_id},\"value\":" + login_done_json("login-1").stringify() + "}"
+  t.app_state(false, false, awake=false)
+  t.post(hostapi::system_channel, "{\"network\":true}")
+  t.post("core", done_frame)
+  t.deliver_posted()
+  core::serve_end()
+  if !(sys_seen == ["{\"network\":true}"]) { panic("expected system message delivered in same batch") }
+  if !(t.tabs_closed() == 1) { panic("expected 1 tab closed in single paused batch without frame, got \{t.tabs_closed()}") }
+  if !(order == ["system:{\"network\":true}", "core_said"]) { panic("expected FIFO system before core_said, got " + order.join(",")) }
+}
+
+///|
+test "auto-close tab: paused posted path delivers receive_said=false control frame before machineLogin done without frame" {
+  let order : Array[String] = []
+  let sys_seen : Array[String] = []
+  let core_recv_seen : Array[String] = []
+  let (t, sub_id) = login_posted_setup(order, sys_seen, core_recv_seen)
+  let ctrl_frame = "{\"clocked\":12345}"
+  let done_frame = "{\"id\":\{sub_id},\"value\":" + login_done_json("login-1").stringify() + "}"
+  t.app_state(false, false, awake=false)
+  t.post("core", ctrl_frame)
+  t.post("core", done_frame)
+  t.deliver_posted()
+  core::serve_end()
+  if !(core_recv_seen == [ctrl_frame]) { panic("expected clocked control frame delivered via core::receive, got " + core_recv_seen.join(",")) }
+  if !(t.tabs_closed() == 1) { panic("expected 1 tab closed after control frame without frame, got \{t.tabs_closed()}") }
+  if !(order == ["core_recv:" + ctrl_frame, "core_said"]) { panic("expected FIFO control frame before core_said, got " + order.join(",")) }
+}
+
+///|
+test "auto-close tab: awake-to-paused transition drains buffered system + machineLogin done automatically without extra deliver or frame" {
+  let order : Array[String] = []
+  let sys_seen : Array[String] = []
+  let core_recv_seen : Array[String] = []
+  let (t, sub_id) = login_posted_setup(order, sys_seen, core_recv_seen)
+  let done_frame = "{\"id\":\{sub_id},\"value\":" + login_done_json("login-1").stringify() + "}"
+  // While awake, system + core:done are posted and deliver_posted() runs before any frame: system blocks said until paused/frame.
+  t.post(hostapi::system_channel, "{\"network\":true}")
+  t.post("core", done_frame)
+  t.deliver_posted()
+  if !(t.tabs_closed() == 0) { panic("expected awake buffered system message to hold core done until frame or pause, got \{t.tabs_closed()}") }
+  // Transitioning to paused (awake=false) must drain the blocked queue immediately without another deliver_posted() or frame().
+  t.app_state(false, false, awake=false)
+  core::serve_end()
+  if !(sys_seen == ["{\"network\":true}"]) { panic("expected buffered system message drained on pause") }
+  if !(t.tabs_closed() == 1) { panic("expected 1 tab closed immediately on awake->paused transition, got \{t.tabs_closed()}") }
+  if !(order == ["system:{\"network\":true}", "core_said"]) { panic("expected FIFO drain on pause, got " + order.join(",")) }
 }

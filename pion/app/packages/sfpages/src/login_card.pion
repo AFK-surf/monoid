@@ -31,6 +31,7 @@ struct LoginsHere {
   fields : collections::OrderedMap[String, ui::Field]
   last : collections::OrderedMap[String, codec::Json]
   opened_tab : signals::Signal[Option[(String, String)]]
+  mut open_seq : Int
 }
 
 ///|
@@ -43,6 +44,7 @@ pub fn login_cards_reset() -> Unit {
   logins_here.fields.clear()
   logins_here.last.clear()
   logins_here.opened_tab.set(Option::None)
+  logins_here.open_seq = logins_here.open_seq + 1
   st_logins_open.clear(loc="src/sfpages/login_card.pion@stillfail")
 }
 
@@ -458,6 +460,7 @@ fn login_station_asks(l : Option[codec::Json]) -> Bool {
 ///|
 /// The login's page opened in the station's own browser (`machineLogin.browser`), its view opened here.
 fn login_station_go(core : settings::Core, station : String, l : Option[codec::Json]) -> Unit {
+  logins_here.open_seq = logins_here.open_seq + 1
   let label = settings::text(l, "browserText")
   settings::act(core, label, "machineLogin.browser", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(station)), ("id", codec::Json::String(settings::text(l, "id")))])), then=fn(v) {
     (core.open_screen)(station, settings::text(Some(v), "screen"))
@@ -471,9 +474,8 @@ fn login_page_ways(url : String, elsewhere : Array[sf::MenuItem]) -> Array[sf::M
 }
 
 ///|
-/// A login's page, opened in the browser.
-fn login_open(core : settings::Core, url : String, track? : Option[(String, String)]) -> Unit {
-  let track = match track { Some(v) => v, None => Option::None }
+/// Opens `url` in the in-app browser tab and updates `opened_tab` on success.
+fn login_open_at(core : settings::Core, url : String, track : Option[(String, String)]) -> Unit {
   if url != "" {
     if ui::open_tab(url) {
       logins_here.opened_tab.set(track)
@@ -484,12 +486,22 @@ fn login_open(core : settings::Core, url : String, track? : Option[(String, Stri
 }
 
 ///|
+/// A login's page, opened synchronously in the browser (invalidating any in-flight async loopback open).
+fn login_open(core : settings::Core, url : String, track? : Option[(String, String)]) -> Unit {
+  let track = match track { Some(v) => v, None => Option::None }
+  logins_here.open_seq = logins_here.open_seq + 1
+  login_open_at(core, url, track)
+}
+
+///|
 /// A loopback login's browser, on this device (useRelay), the app held up meanwhile: the core listens for the browser's
 /// callback (not on the station's own machine: the browser comes back there by itself), then answers the page to open;
 /// this device's port taken is said on the card (the core's `relayText`), nothing opened. Asked for as its step is
 /// pressed (told so in an old view), as a confirm's or a ⋯'s item's is chosen.
 fn login_relay_now(core : settings::Core, station : String, id : String, title : String) -> Unit {
   let here = sfbase::this_machine() == station
+  logins_here.open_seq = logins_here.open_seq + 1
+  let req_seq = logins_here.open_seq
   // the app held up while the core waits for the browser, by a notice saying which login (LoginRelay.kt: its title;
   // where the system keeps nothing up, nothing)
   ui::hold_words(channel=sf::t("web-main.logins.title"), title=if title == "" { sf::t("web-main.logins.title") } else { title }, body=sf::t("web-main.logins.waitingBrowser"))
@@ -498,7 +510,10 @@ fn login_relay_now(core : settings::Core, station : String, id : String, title :
     codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(station)), ("id", codec::Json::String(id)), ("here", (if here { codec::Json::True } else { codec::Json::False }))])),
     fn(r) {
       match r {
-        Ok(v) => login_open(core, settings::text(Some(v), "url"), track=Some((station, id)))
+        Ok(v) =>
+        if logins_here.open_seq == req_seq {
+          login_open_at(core, settings::text(Some(v), "url"), Some((station, id)))
+        }
         Err(e) if settings::text(Some(e), "code") == "port_taken" => ()
         Err(e) =>
         (core.say)(
