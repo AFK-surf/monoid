@@ -1,4 +1,5 @@
 import "collections"
+import "signals"
 import "sf"
 import "ui"
 import "utf16"
@@ -9,13 +10,30 @@ import "utf16"
 // corner its own plus how far in it stands), at rest and lit. still.fail's look has its own sweep (corners_wbtest).
 
 ///|
-/// The corner faults Comma's look keeps, each with why: the keys over the window's top right stand as far from its top
-/// as from its side, on the top band's key line (the band's keys' group 4.5 in, a panel bar's bare key 6.5 in), as
-/// Comma's own window bar has them, never round the window's corner.
-let comma_corner_kept_why : Array[(String, String)] = [
-  (" 4.5 and 4.5 from its edges, wants corner", "the page bar's key group on the top band's line, 4.5 from the window's top and side"),
-  ("(the window's, corner", "a panel bar's bare key on the top band's line, as far from the window's top as from its side"),
+/// The corner faults Comma's look keeps at the window's top right, each with why: the keys over it stand as far from
+/// its top as from its side, on the top band's key line, as Comma's own window bar has them, never round the window's
+/// corner. Each kept only for the keys it names (the key the box is, or a group's keys, as they are read out:
+/// comma_corner_key), its size, and only where it stands as far from the window's top as from its side.
+let comma_corner_kept_why : Array[(String, String, Array[String], String)] = [
+  // (the page bar's key group on the top band's line, 4.5 from the window's top and side: a chat's 打开侧栏, a board's
+  // side's 全屏打开 and 关闭)
+  (" 32×32, node", " 4.5 and 4.5 from its edges, wants corner", ["group of 打开侧栏"], "the page bar's key group on the top band"),
+  (" 64×32, node", " 4.5 and 4.5 from its edges, wants corner", ["group of 全屏打开+关闭"], "the page bar's key group on the top band"),
+  // (a bar's bare key on the top band's line, 6.5 from the window's top and side: a side panel's 收起侧栏, Files' 新标签,
+  // 远程's pane's 控制中心, a new chat's Station 文件)
+  (" 28×28, node", " 6.5 and 6.5 from its edges, not concentric", ["收起侧栏", "新标签", "控制中心", "Station 文件"], "a bar's bare key on the top band"),
 ]
+
+///|
+/// The keys on the screen the corner faults being looked at are of (Tester::semantics), told by comma_corner_look.
+let comma_corner_keys : signals::Ref[Array[ui::SemNode]] = signals::ref_new([])
+
+///|
+/// `t`'s screen's faults looked at now: its keys, by which a kept fault's control is told (comma_corner_key_of).
+fn comma_corner_look(t : ui::Tester) -> Array[String] {
+  comma_corner_keys.v = t.semantics()
+  t.corner_faults()
+}
 
 ///|
 /// Corner faults Comma's look keeps on one screen, by the screen, what the fault says of the box and how far in it
@@ -38,7 +56,10 @@ fn comma_corner_kept(f : String, mode? : String) -> Bool {
   on ||
   (
     utf16::find(f, "top right of") is Some(_) && utf16::find(f, "(at 0,0 ") is Some(_) &&
-    collections::arr_iter(comma_corner_kept_why).any(fn(k) { utf16::find(f, k.0) is Some(_) })
+    collections::arr_iter(comma_corner_kept_why).any(fn(k) {
+      let key = comma_corner_key(f)
+      utf16::find(f, k.0) is Some(_) && utf16::find(f, k.1) is Some(_) && collections::arr_iter(k.2).any(fn(label) { label == key })
+    })
   )
 }
 
@@ -52,7 +73,8 @@ fn comma_corner_said(f : String) -> String {
     Some(i) => comma_corner_maker(utf16::exact_view(f, start=i + 4))
     Option::None => ""
   }
-  f + first + (if second != "" { " in" + second } else { "" })
+  let key = comma_corner_key(f)
+  f + first + (if key != "" { " [key 「\{key}」]" } else { "" }) + (if second != "" { " in" + second } else { "" })
 }
 
 ///|
@@ -80,6 +102,53 @@ fn comma_corner_maker(f : String) -> String {
 }
 
 ///|
+/// What the key the box at `x`,`y` `w`×`h` (as a fault says them) is drawn for is read out as: the key on the screen
+/// (comma_corner_keys, shown or covered) whose box is it, to within a point, or "group of" the keys in it where it is a
+/// group's; "" where none is.
+fn comma_corner_key_of(x : String, y : String, w : String, h : String) -> String {
+  let num = fn(v : String) {
+    // (a point as a fault says it: digits, a point's fraction after a dot)
+    let mut n = 0.0
+    let mut scale = 0.0
+    for ch in utf16::scalars(v) {
+      if ch == '.' {
+        scale = 1.0
+      } else if ch >= '0' && ch <= '9' {
+        let dgt = (ch.to_int() - 48).to_double()
+        if scale == 0.0 { n = n * 10.0 + dgt } else { scale = scale / 10.0; n = n + dgt * scale }
+      }
+    }
+    if utf16::find(v, "-") is Some(_) { 0.0 - n } else { n }
+  }
+  let (bx, by, bw, bh) = (num(x), num(y), num(w), num(h))
+  for k in comma_corner_keys.v {
+    let (kx, ky, kw, kh) = k.rect
+    if k.label != "" && (kx - bx).abs() <= 1.0 && (ky - by).abs() <= 1.0 && (kw - bw).abs() <= 1.0 && (kh - bh).abs() <= 1.0 {
+      return k.label
+    }
+  }
+  // (a group's box: the keys in it)
+  let inside = collections::arr_filter(comma_corner_keys.v, fn(k) {
+    let (kx, ky, kw, kh) = k.rect
+    k.label != "" && kw >= 12.0 && kx >= bx - 0.5 && ky >= by - 0.5 && kx + kw <= bx + bw + 0.5 && ky + kh <= by + bh + 0.5
+  })
+  if inside.length() == 0 { "" } else { "group of " + collections::arr_map(inside, fn(k) { k.label }).join("+") }
+}
+
+///|
+/// The key the box fault `f` names first is (comma_corner_key_of), "" where it is none of the screen's keys.
+fn comma_corner_key(f : String) -> String {
+  guard utf16::find(f, "(at ") is Some(i) else { return "" }
+  let rest = utf16::exact_view(f, start=i + 4)
+  guard utf16::find(rest, ",") is Some(c) else { return "" }
+  guard utf16::find(rest, " ") is Some(sp) else { return "" }
+  guard utf16::find(rest, "×") is Some(x) else { return "" }
+  let after = utf16::exact_view(rest, start=x + 1)
+  guard utf16::find(after, ",") is Some(e) else { return "" }
+  comma_corner_key_of(utf16::exact_view(rest, end=c), utf16::exact_view(rest, start=c + 1, end=sp), utf16::exact_view(rest, start=sp + 1, end=x), utf16::exact_view(after, end=e))
+}
+
+///|
 /// The corner faults of the sweep's `part` of `parts` (every parts-th screen from part), in Comma's look, each said
 /// with its screen once.
 fn comma_corner_sweep(part : Int, parts : Int, phone~ : Bool = false) -> Array[String] {
@@ -89,7 +158,7 @@ fn comma_corner_sweep(part : Int, parts : Int, phone~ : Bool = false) -> Array[S
     if i % parts != part { continue }
     let win = if phone { ("", 390.0, 844.0, 2, "") } else { ("", 1280.0, 800.0, 0, "") }
     let t = screen_in(mode, win, "zh", comma=true, moves_held=false, loc="src/sfapp/comma_corner_audit_wbtest_test.pion:1@stillfail")
-    for f in t.corner_faults() {
+    for f in comma_corner_look(t) {
       if comma_corner_kept(f, mode=mode) { continue }
       let at = (if phone { "phone " } else { "" }) + mode + ": " + comma_corner_said(f)
       if seen.get(f) is Option::None {
@@ -161,11 +230,78 @@ test "Comma's look: a web service's marking bar holds 添加到对话 concentric
     t.click(.Button, label="标注")
     t.run_for(ui::move_most_ms)
     if t.query(.Button, label="添加到对话") is Option::None { faults.push("dark \{dark}: no 添加到对话 in the marking bar") }
-    for f in t.corner_faults() {
-      if !comma_corner_kept(f) { faults.push("dark \{dark}: \{f}") }
+    for f in comma_corner_look(t) {
+      if !comma_corner_kept(f) { faults.push("dark \{dark}: " + comma_corner_said(f)) }
     }
     t.frame()
     sf::set_comma_look(false)
   }
   if faults.length() > 0 { panic("marking bar corners in Comma's look:\n" + faults.join("\n")) }
+}
+
+///|
+/// What `t` draws `label`'s key in: the least box round it drawn with a corner (its ground, its glass), and the key's own
+/// corner and how far in from that box's right end it stands, None where it is drawn in none.
+fn comma_key_in(t : ui::Tester, label : String) -> Option[(Double, Double, Double)] {
+  guard t.query(.Button, label=label) is Some(k) else { return Option::None }
+  let (x, y, w, h) = k.rect
+  let tree = collections::opt_unwrap(ui::view_tree())
+  let mut own = -1.0
+  let mut round : Option[(Double, Double)] = Option::None
+  let mut least = 1.0e9
+  for d in tree.drawn() {
+    if (d.x - x).abs() < 0.5 && (d.y - y).abs() < 0.5 && (d.w - w).abs() < 0.5 && (d.h - h).abs() < 0.5 && d.radius > 0.0 {
+      own = d.radius
+    } else if d.x <= x + 0.5 && d.y <= y + 0.5 && d.x + d.w >= x + w - 0.5 && d.y + d.h >= y + h - 0.5 && d.radius > 0.0 && d.w * d.h > w * h + 1.0 && d.w * d.h < least {
+      least = d.w * d.h
+      round = Some((d.radius, d.x + d.w - (x + w)))
+    }
+  }
+  match round {
+    Some((r, inset)) => Some((r, own, inset))
+    Option::None => Option::None
+  }
+}
+
+///|
+test "Comma's look: a mark's note's delete key, a live screen's tools key and a filled search's clear key concentric with what holds them" {
+  let faults : Array[String] = []
+  let check = fn(at : String, t : ui::Tester, label : String) {
+    match comma_key_in(t, label) {
+      Some((r, own, inset)) =>
+      if own < 0.0 || (r - (own + inset)).abs() > 0.26 {
+        faults.push("\{at}: 「\{label}」 \{own} \{inset} in from the end, in a box of \{r}")
+      }
+      Option::None => faults.push("\{at}: no 「\{label}」 in a rounded box")
+    }
+    for f in comma_corner_look(t) {
+      if !comma_corner_kept(f) { faults.push("\{at}: " + comma_corner_said(f)) }
+    }
+  }
+  // (the second mark's note open, its delete key at its end)
+  let t = screen_in("service-marks", ("", 390.0, 844.0, 2, ""), "zh", comma=true, moves_held=false, loc="src/sfapp/comma_corner_audit_wbtest_test.pion:3@stillfail")
+  check("service-marks", t, sf::t("common.delete"))
+  t.frame()
+  sf::set_comma_look(false)
+  // (a live screen over the whole window, its tools folded into their one key)
+  let s = screen_in("screen-full", ("", 1280.0, 800.0, 0, ""), "zh", comma=true, moves_held=false, loc="src/sfapp/comma_corner_audit_wbtest_test.pion:4@stillfail")
+  check("screen-full", s, sf::t("android-misc.screen.tools"))
+  s.frame()
+  sf::set_comma_look(false)
+  // (the settings' list's search with words in it, its clear key at its end)
+  let g = screen_in("settings-home", ("", 1280.0, 800.0, 0, ""), "zh", comma=true, moves_held=false, loc="src/sfapp/comma_corner_audit_wbtest_test.pion:5@stillfail")
+  g.click(.Button, label="搜索设置")
+  g.run_for(ui::move_most_ms)
+  match g.query(.TextField) {
+    Some(f) => {
+      g.tap(f.rect.0 + f.rect.2 / 2.0, f.rect.1 + f.rect.3 / 2.0)
+      g.type_text("账号")
+      g.run_for(ui::move_most_ms)
+      check("settings search", g, sf::t("android-misc.drive.pick.filterClear"))
+    }
+    Option::None => faults.push("settings-home: no search field in\n" + g.semantics_dump())
+  }
+  g.frame()
+  sf::set_comma_look(false)
+  if faults.length() > 0 { panic("concentric in Comma's look:\n" + faults.join("\n")) }
 }

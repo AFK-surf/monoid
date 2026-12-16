@@ -53,10 +53,11 @@ import "view"
 
 ///|
 /// A floating capsule over the remote screen/terminal stage: single-layer 75% liquid glass via `@sf.glass_capsule_node(panel=true)`.
-fn floats_capsule_node(v : view::View, active? : () -> Bool, trigger? : Bool) -> Unit {
+fn floats_capsule_node(v : view::View, active? : () -> Bool, trigger? : Bool, radius? : Option[Double]) -> Unit {
   let trigger = match trigger { Some(x) => x, None => false }
-
-  sf::glass_capsule_node(v, sharing=false, panel=true, active?=active, trigger=trigger) |> ignore
+  // (`radius`: its own corner kept as given, what it holds concentric with it)
+  let radius = radius.unwrap_or(Option::None)
+  sf::glass_capsule_node(v, radius=radius, keep_radius=radius is Some(_), sharing=false, panel=true, active?=active, trigger=trigger) |> ignore
 }
 
 ///|

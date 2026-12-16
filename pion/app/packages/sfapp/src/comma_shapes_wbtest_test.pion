@@ -1,0 +1,154 @@
+import "collections"
+import "sf"
+import "ui"
+import "view"
+
+// Comma's look's shapes of what its review found off (the fifth): each key, chip, step, line and field drawn as Cue
+// draws it, read off the window's tree as it is drawn.
+
+///|
+/// What is drawn on `rect` (to within half a point) with a ground or an edge of its own, each its corner as drawn (no
+/// more than half its shorter side) and its edge's width.
+fn cs_on(rect : (Double, Double, Double, Double)) -> Array[(Double, Double, view::Drawn)] {
+  let (x, y, w, h) = rect
+  let tree = collections::opt_unwrap(ui::view_tree())
+  let out : Array[(Double, Double, view::Drawn)] = []
+  for d in tree.drawn() {
+    if d.alpha > 0.0 && (d.ground != 0L || d.edge.0 > 0.0) && (d.x - x).abs() <= 0.5 && (d.y - y).abs() <= 0.5 && (d.w - w).abs() <= 0.5 && (d.h - h).abs() <= 0.5 {
+      let half = (if d.w < d.h { d.w } else { d.h }) / 2.0
+      out.push((if d.radius > half { half } else { d.radius }, d.edge.0, d))
+    }
+  }
+  out
+}
+
+///|
+/// What is drawn round the point `(x, y)` with a ground, no taller than `most_h`, the least of them: its corner as drawn
+/// and its box, None where nothing is.
+fn cs_ground_round(x : Double, y : Double, most_h : Double) -> Option[(Double, (Double, Double, Double, Double))] {
+  let tree = collections::opt_unwrap(ui::view_tree())
+  let mut best : Option[(Double, (Double, Double, Double, Double))] = Option::None
+  let mut least = 1.0e12
+  for d in tree.drawn() {
+    if d.alpha > 0.0 && d.ground != 0L && d.h <= most_h && d.x <= x && d.y <= y && d.x + d.w >= x && d.y + d.h >= y && d.w * d.h < least {
+      least = d.w * d.h
+      let half = (if d.w < d.h { d.w } else { d.h }) / 2.0
+      best = Some((if d.radius > half { half } else { d.radius }, (d.x, d.y, d.w, d.h)))
+    }
+  }
+  best
+}
+
+///|
+test "Comma's look: the sidebar's 运行中 chip is a key of words' corner, 8, not that corner stepped down again" {
+  let t = screen_in("home-foot", ("", 1280.0, 800.0, 0, ""), "zh", comma=true, moves_held=false, loc="src/sfapp/comma_shapes_wbtest_test.pion:1@stillfail")
+  let (x, y) = match t.find("运行中 1") {
+    Some(p) => p
+    Option::None => panic("no 运行中 1 on the sidebar's foot")
+  }
+  match cs_ground_round(x, y, 40.0) {
+    Some((r, box)) => if (r - 8.0).abs() > 0.26 { panic("运行中 1's chip \{box.0},\{box.1} \{box.2}x\{box.3}: corner \{r}, wants 8") }
+    Option::None => panic("运行中 1 on no ground")
+  }
+  t.frame()
+  sf::set_comma_look(false)
+}
+
+///|
+test "Comma's look: an account's 共享策略 key is a key of words, rounded-md 8, on a desk and a phone" {
+  let faults : Array[String] = []
+  for win in [("desk", 1280.0, 800.0, 0), ("phone", 390.0, 844.0, 2)] {
+    let (at, w, h, platform) = win
+    let t = screen_in("profiles-manage", ("", w, h, platform, ""), "zh", comma=true, moves_held=false, loc="src/sfapp/comma_shapes_wbtest_test.pion:2@stillfail")
+    // (the first row's policy key: read out as its account's name and its policy)
+    let keys = collections::arr_filter(t.all(.Button), fn(s) { s.label.contains(" · ") && s.rect.3 <= 40.0 && s.rect.2 <= 200.0 })
+    if keys.length() == 0 {
+      faults.push("\{at}: no policy key in\n" + t.semantics_dump())
+    } else {
+      let k = keys[0]
+      let (x, y, kw, kh) = k.rect
+      // (its ground drawn while the pointer is on it, or held on a phone)
+      if platform == 2 { t.touch_at(0, x + kw / 2.0, y + kh / 2.0, t.time()) } else { t.move_to(x + kw / 2.0, y + kh / 2.0) }
+      t.run_for(200.0)
+      let shapes = cs_on(k.rect)
+      if shapes.length() == 0 {
+        faults.push("\{at}: 「\{k.label}」 drawn on nothing")
+      }
+      for s in shapes {
+        if (s.0 - 8.0).abs() > 0.26 { faults.push("\{at}: 「\{k.label}」 \{kw}x\{kh} corner \{s.0}, wants 8") }
+      }
+      if platform == 2 {
+        t.touch_at(1, x + kw / 2.0, y + kh + 300.0, t.time())
+        t.touch_at(2, x + kw / 2.0, y + kh + 300.0, t.time())
+      }
+    }
+    t.frame()
+    sf::set_comma_look(false)
+  }
+  if faults.length() > 0 { panic(faults.join("\n")) }
+}
+
+///|
+test "Comma's look: a phone's accounts list draws one hairline under its head, not two" {
+  let t = screen_in("profiles-manage", ("", 390.0, 844.0, 2, ""), "zh", comma=true, moves_held=false, loc="src/sfapp/comma_shapes_wbtest_test.pion:3@stillfail")
+  let tree = collections::opt_unwrap(ui::view_tree())
+  let lines = collections::arr_filter(tree.drawn(), fn(d) { d.alpha > 0.0 && d.ground != 0L && d.h <= 1.0 && d.w >= 200.0 })
+  let faults : Array[String] = []
+  for a in lines {
+    for b in lines {
+      if b.y > a.y && b.y - a.y < 6.0 && (b.x - a.x).abs() < 40.0 {
+        faults.push("lines at \{a.x},\{a.y} \{a.w} and \{b.x},\{b.y} \{b.w}, \{b.y - a.y} apart")
+      }
+    }
+  }
+  t.frame()
+  sf::set_comma_look(false)
+  if faults.length() > 0 { panic("two hairlines where one is:\n" + faults.join("\n")) }
+}
+
+///|
+test "Comma's look: the settings' search, its words' field focused, is ringed as Cue's InputBase is: a 2 point brand edge" {
+  let t = screen_in("settings-home", ("", 1280.0, 800.0, 0, ""), "zh", comma=true, moves_held=false, loc="src/sfapp/comma_shapes_wbtest_test.pion:4@stillfail")
+  t.click(.Button, label="搜索设置")
+  t.run_for(ui::move_most_ms)
+  let f = match t.query(.TextField) {
+    Some(f) => f
+    Option::None => panic("no search field in\n" + t.semantics_dump())
+  }
+  let (x, y, w, h) = f.rect
+  t.tap(x + w / 2.0, y + h / 2.0)
+  t.run_for(ui::move_most_ms)
+  // (the field's frame: what is drawn round its words with an edge, the least of them)
+  let tree = collections::opt_unwrap(ui::view_tree())
+  let mut edge = -1.0
+  let mut least = 1.0e12
+  for d in tree.drawn() {
+    if d.alpha > 0.0 && d.edge.0 > 0.0 && d.x <= x + 0.5 && d.y <= y + 0.5 && d.x + d.w >= x + w - 0.5 && d.y + d.h >= y + h - 0.5 && d.h <= 60.0 && d.w * d.h < least {
+      least = d.w * d.h
+      edge = d.edge.0
+    }
+  }
+  t.frame()
+  sf::set_comma_look(false)
+  if (edge - 2.0).abs() > 0.01 { panic("the focused search's edge \{edge}, wants 2") }
+}
+
+///|
+test "Comma's look: 远程's simulator's own bar holds its keys at a bar key's 28, over a half point line" {
+  let t = screen_in("place-remote-sim", ("", 1280.0, 800.0, 0, ""), "zh", comma=true, moves_held=false, loc="src/sfapp/comma_shapes_wbtest_test.pion:5@stillfail")
+  let faults : Array[String] = []
+  match t.query(.Button, label=sf::t("web-pages.screen.panel")) {
+    Some(k) => if (k.rect.2 - 28.0).abs() > 0.01 || (k.rect.3 - 28.0).abs() > 0.01 { faults.push("控制中心 \{k.rect.2}x\{k.rect.3}, wants 28") }
+    Option::None => faults.push("no 控制中心 in\n" + t.semantics_dump())
+  }
+  // (the bar's line under it: across the pane, half a point)
+  let tree = collections::opt_unwrap(ui::view_tree())
+  let lines = collections::arr_filter(tree.drawn(), fn(d) { d.alpha > 0.0 && d.ground != 0L && d.h <= 1.0 && d.w >= 300.0 && d.y < 80.0 })
+  if lines.length() == 0 { faults.push("no line under the bar") }
+  for d in lines {
+    if (d.h - 0.5).abs() > 0.01 { faults.push("the bar's line at \{d.x},\{d.y} \{d.w} is \{d.h} high, wants 0.5") }
+  }
+  t.frame()
+  sf::set_comma_look(false)
+  if faults.length() > 0 { panic(faults.join("\n")) }
+}
