@@ -76,27 +76,23 @@ test "bottom bar: frames of a hide interrupted by a return and another hide" {
   let start = t.time()
   let tr = collections::opt_unwrap(ui::view_tree())
   let shown = collections::opt_unwrap(bar.told)
-  // Drawlist length and hash at each display frame of the original leave.
-  let expected = [
-    "74706:f7142c6b", "75884:dd8d1b34", "76647:b2f28b99", "76649:b1e6c9c0", "76650:f8823221",
-    "76631:65ef306f", "76642:663fa4ab", "76637:94c1e4cd", "76647:fe27da4", "76537:e87b5ad4",
-    "76647:f1b437", "76353:fa1bfc79", "76271:831db1fc", "76337:1f95e2cb", "76384:9977293f",
-    "76262:d6261518", "76376:27076d94", "76371:bd767062", "76373:e3fcd7a5", "76367:215d026c",
-    "76379:464b7640", "76061:ba427d6b", "76395:cfc65890", "76638:f854c8b2", "69889:9aa38c86",
-    "69886:34678df5", "69884:b4487ee9", "69856:43090844", "69880:ddd6e730", "69890:f3128e6b",
-    "69890:bbfd2e0", "69878:8da1d577", "69890:e621a5cb", "69878:3cfba5b7", "69890:163fd182",
-    "69891:57259de6", "68356:3c9f7405", "68356:3c9f7405", "68356:3c9f7405", "68356:3c9f7405",
-    "68356:3c9f7405", "68356:3c9f7405", "68356:3c9f7405", "68356:3c9f7405", "68356:3c9f7405",
-    "68356:3c9f7405", "68356:3c9f7405", "68348:77ee9a1", "68348:77ee9a1",
-  ]
+  let before = collections::opt_unwrap(bar_action_anchor.v)
   for i in 0..=48 {
     let at = start + i.to_double() * 1000.0 / 120.0
     if i == 0 || i == 15 || i == 18 {
       tr.event(at, fn() { bar_tell(BarTold::{ ..shown, shown: i == 15 }, at) })
     }
+    let released = tr.work().let_go
     t.frame_at(at)
-    let got = fnv(t.drawlist())
-    if got != expected[i] { panic("bar frame \{i}: \{got}, expected \{expected[i]}") }
+    let present = t.find("Profile") is Some(_)
+    if present != (i < 36) { panic("unexpected bar presence at frame \{i}") }
+    if i >= 36 && (!before.alive() || tr.work().let_go != released) { panic("parked bar released at frame \{i}") }
+    let vis = bar.vis.at(at).0
+    if i == 0 && vis != 1.0 { panic("hide must start fully visible") }
+    // The spring keeps its downward velocity when the target turns back toward one.
+    if i == 15 && ((vis - 0.675185).abs() > 0.00001 || bar.vis.target != 1.0) { panic("return must start from the partial hide") }
+    if i == 18 && ((vis - 0.587277).abs() > 0.00001 || bar.vis.target != 0.0) { panic("second hide must continue from the returning spring") }
+    if i == 48 && vis != 0.0 { panic("the second hide must finish at zero") }
   }
   t.dispose()
 }

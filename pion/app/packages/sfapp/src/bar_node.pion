@@ -393,7 +393,10 @@ fn bar_node(g : view::View, src : sfbase::Source, ws : () -> Option[sfbase::Work
         if ui::reduced_motion() || due <= now {
           mounted.set(false)
         } else {
-          cancel.v = b.at_moment(due, fn() { mounted.set(false) }, loc="src/sfapp/bar_node.pion@stillfail")
+          cancel.v = b.at_moment(due, fn() {
+            hide_at.v = -1.0
+            mounted.set(false)
+          }, loc="src/sfapp/bar_node.pion@stillfail")
         }
       }
     }, at_start=false)
