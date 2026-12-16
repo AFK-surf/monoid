@@ -851,3 +851,41 @@ pub fn chat_agent_many(db : sql::Sql, targets : Array[(String, String)], creator
     sql::SqlResult::Ok(_) => sql::SqlResult::Ok(out)
   }
 }
+
+/// As chat_named_of_agent, with one pass over the matching index entries per arm.
+/// Only misses enter the second pass, so an earlier agent never beats an own chat.
+pub fn chat_named_of_agents_many(db : sql::Sql, station : String, sessions : Array[String]) -> sql::SqlResult[Map[String, Option[(String, Option[String])]]] {
+  let out : Map[String, Option[(String, Option[String])]] = Map::new()
+  let ord : Map[String, Double] = Map::new()
+  let mut keys : Array[String] = []
+  for key in sessions {
+    if !out.contains(key) {
+      out.set(key, None)
+      keys.push(key)
+    }
+  }
+  for arm in 0..<2 {
+    if keys.length() == 0 { break }
+    let stmt = if arm == 0 { sql_chat_named_by_session_many() } else { sql_chat_named_by_agent_many() }
+    match db.query_each(job_creator_sql(db, stmt, false), [sql::SqlParam::Text(station), json_array_param(keys)], fn(r : sql::SqlRow) -> Bool {
+      let key = r.col_text(0)
+      let id = r.col_text(1)
+      let place = r.col_double(3)
+      if out.get(key) is Some(Some((prev, _))) {
+        let best = ord.get(key).unwrap_or(place)
+        if place > best || (place == best && id >= prev) { return true }
+      }
+      ord.set(key, place)
+      out.set(key, Some((id, r.col_opt_text(2))))
+      true
+    }) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      _ => ()
+    }
+    if arm == 0 {
+      keys = []
+      for key in out.keys() { if !ord.contains(key) { keys.push(key) } }
+    }
+  }
+  sql::SqlResult::Ok(out)
+}

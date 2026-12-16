@@ -1156,44 +1156,52 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
       }
       _ => ()
     }
-  } else if stmt == store::sql_chat_named_by_session() || stmt == store::sql_chat_named_by_agent() {
-    // (a listed chat by its own session, or by the sessions among its agents: `chat_agent` as its triggers keep it)
+  } else if stmt == store::sql_chat_named_by_session() || stmt == store::sql_chat_named_by_agent() ||
+  stmt == store::sql_chat_named_by_session_many() || stmt == store::sql_chat_named_by_agent_many() ||
+  stmt == store::sql_chat_named_by_agent_many().replace(" INDEXED BY chat_named_id", "") {
     let st = p_str(p, 0)
-    let sess = p_str(p, 1)
-    let by_agent = stmt == store::sql_chat_named_by_agent()
-    for i in 0..<self.chat_order.length() {
-      match self.chats.get(self.chat_order[i]) {
-        Some(c) => if c.station == st && c.archived == 0 {
-          let j = match base_codec::json_parse(c.json) {
-            base_codec::JsonParseResult::Ok(v) => v
-            base_codec::JsonParseResult::Err(_) => base_codec::json_null()
-          }
-          let found = if by_agent {
-            let mut among = false
-            let xs = match base_codec::json_get(j, "agents") {
-              Some(base_codec::Json::Arr(a)) => a
-              _ => []
+    let many = stmt.contains("json_each")
+    let by_agent = stmt.contains("chat_agent AS a")
+    let keys = if many { sim_json_strs(p_str(p, 1)) } else { [p_str(p, 1)] }
+    for sess in keys {
+      for i in 0..<self.chat_order.length() {
+        match self.chats.get(self.chat_order[i]) {
+          Some(c) => if c.station == st && c.archived == 0 {
+            let j = match base_codec::json_parse(c.json) {
+              base_codec::JsonParseResult::Ok(v) => v
+              base_codec::JsonParseResult::Err(_) => base_codec::json_null()
             }
-            for k in 0..<xs.length() {
-              match base_codec::json_get(xs[k], "key") {
-                Some(base_codec::Json::Str(key)) => if key == sess { among = true }
-                _ => ()
+            let found = if by_agent {
+              let mut among = false
+              let xs = match base_codec::json_get(j, "agents") {
+                Some(base_codec::Json::Arr(a)) => a
+                _ => []
               }
+              for k in 0..<xs.length() {
+                match base_codec::json_get(xs[k], "key") {
+                  Some(base_codec::Json::Str(key)) => if key == sess { among = true }
+                  _ => ()
+                }
+              }
+              among
+            } else {
+              c.session == Some(sess)
             }
-            among
-          } else {
-            c.session == Some(sess)
-          }
-          if found {
-            let title = match base_codec::json_get(j, "title") {
-              Some(base_codec::Json::Str(t)) => base_codec::json_str(t)
-              _ => base_codec::json_null()
+            if found {
+              let title = match base_codec::json_get(j, "title") {
+                Some(base_codec::Json::Str(t)) => base_codec::json_str(t)
+                _ => base_codec::json_null()
+              }
+              if many {
+                rows.push(base_codec::json_arr([base_codec::json_str(sess), base_codec::json_str(c.id), title, base_codec::json_num(c.ord)]))
+                continue
+              }
+              rows.push(base_codec::json_arr([base_codec::json_str(c.station), base_codec::json_int(c.archived), base_codec::json_str(c.id), title, base_codec::json_int(0)]))
+              break
             }
-            rows.push(base_codec::json_arr([base_codec::json_str(c.station), base_codec::json_int(c.archived), base_codec::json_str(c.id), title, base_codec::json_int(0)]))
-            break
           }
+          None => ()
         }
-        None => ()
       }
     }
   } else if stmt == "SELECT c.station, c.archived, c.id, c.json, c.unread FROM chat_agent AS a JOIN chat AS c ON c.station = a.station AND c.archived = a.archived AND c.id = a.id WHERE a.station = ? AND a.session = ? AND a.archived = ? ORDER BY c.ord, c.id LIMIT 1" {

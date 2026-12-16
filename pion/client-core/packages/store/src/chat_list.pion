@@ -1461,3 +1461,11 @@ pub fn chat_client_key_by_id(db : sql::Sql, station : String, id : String) -> sq
   }
   sql::SqlResult::Ok(None)
 }
+
+pub fn sql_chat_named_by_session_many() -> String {
+  "SELECT c.session, c.id, c.title, c.ord FROM json_each(?2) AS k CROSS JOIN chat AS c WHERE c.station = ?1 AND c.session = k.value AND c.archived = 0"
+}
+
+pub fn sql_chat_named_by_agent_many() -> String {
+  "SELECT a.session, c.id, c.title, c.ord FROM json_each(?2) AS k CROSS JOIN chat_agent AS a CROSS JOIN chat AS c INDEXED BY chat_named_id WHERE a.station = ?1 AND a.session = k.value AND a.archived = 0 AND c.station = a.station AND c.archived = a.archived AND c.id = a.id"
+}
