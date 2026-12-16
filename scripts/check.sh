@@ -1011,11 +1011,12 @@ fi
 # The cloud's tests on their own (part cloud-tests: CI's check-base, beside the station's and the core's checks, not
 # check-linux): there beside the root's tests the two shared its four vCPUs, 181 s together where each took 125 and 60
 # alone, and a run that changed CI (every test: range=all) passed check-linux's five minutes six times in eleven
-# (2026-12-10). Four files at a time on the job's four vCPUs, as in check-linux.
+# (2026-12-10). While install and admin-scale wait on child processes and I/O, other files can use the CPU.
+# Six files at a time used 93–95% of four Linux vCPUs without running out of memory or timing out.
 if [ -n "${STILLFAIL_CHECK_PART:-}" ] && part cloud-tests && [ $full = 1 ] && touches "$ts_cloud"; then
   prep cloud deps cloud
   # shellcheck disable=SC2086 # the inputs are paths, split on purpose
-  remembered "tests: cloud" "$cloud_inputs" after cloud env STILLFAIL_NODE_TEST_JOBS=4 sh -c 'cd cloud && pnpm test'
+  remembered "tests: cloud" "$cloud_inputs" after cloud env STILLFAIL_NODE_TEST_JOBS=6 sh -c 'cd cloud && pnpm test'
 fi
 
 if [ $full = 1 ]; then

@@ -46,6 +46,11 @@ export const L4ES_CLIENT = { id: "cl_3f9a7c1e2b", secret: "s3cret:with/odd+chars
 /** The Cloudflare Access team the harness's `access` puts in front of the console. */
 const ACCESS_TEAM = "https://team.cloudflareaccess.example";
 
+// The mock providers keep their signing keys for the life of this test file. Each harness still exports
+// its own public JWKs and owns its codes, cloud keys and Worker state.
+let providerKeys: ReturnType<typeof generateKeyPair> | undefined;
+let appleKeys: ReturnType<typeof generateKeyPair> | undefined;
+
 export async function harness(
   options: {
     relay?: string;
@@ -144,7 +149,7 @@ export async function harness(
   const signingKey = options.signingKey ?? randomSecret(),
     adminToken = randomSecret(),
     feedbackToken = randomSecret();
-  const { publicKey, privateKey } = await generateKeyPair("RS256");
+  const { publicKey, privateKey } = await (providerKeys ??= generateKeyPair("RS256"));
   const publicJwk = {
     ...(await exportJWK(publicKey)),
     kid: "test-google",
@@ -155,7 +160,7 @@ export async function harness(
   const codes = new Map<string, { nonce: string; challenge: string; sub: string; invalid?: string; claims?: Record<string, unknown> }>();
   const mails: MailMessage[] = [];
   // Sign in with Apple stand-in: Apple's RS256 signing key, the team's ES256 client_secret key, one-time codes and revoked refresh tokens.
-  const apple = options.apple ? await generateKeyPair("RS256") : null;
+  const apple = options.apple ? await (appleKeys ??= generateKeyPair("RS256")) : null;
   const applePublicJwk = apple ? { ...(await exportJWK(apple.publicKey)), kid: "test-apple", alg: "RS256", use: "sig" } : null;
   const appleTeamKey = options.apple ? await generateKeyPair("ES256", { extractable: true }) : null;
   const appleTeamPem = appleTeamKey ? await exportPKCS8(appleTeamKey.privateKey) : null;
