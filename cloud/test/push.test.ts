@@ -913,8 +913,11 @@ test("Live Activity: the signed Station batch updates a private snapshot, deskto
     assert.doesNotMatch(new TextDecoder().decode(first.body), /discard|never send|部署|title|chat:c-|tag|command|token/);
     await notifyWhole(h, station, { notices: [], dismiss: [{ to, session: a, at: now + 11 }] });
     assert.equal(pushes().length, 1, "read is not an answer");
+    const dismissals = () => services.got.filter((r) => r.headers["apns-push-type"] === "background").length;
+    assert.equal(dismissals(), 1, "reading dismisses the ordinary alert");
     await notifyWhole(h, station, { notices: [], dismiss: [{ to, session: a, at: now + 12, resumed: true }] });
     assert.equal(snapshots()[1]["content-state"].rows[0].phase, "running");
+    assert.equal(dismissals(), 1, "a new turn must not clear another ordinary alert");
     assert.ok(snapshots()[1].timestamp > snapshots()[0].timestamp, "updates in the same second are ordered");
     await notify(h, station, [block]);
     assert.equal(pushes().length, 2, "late wait ignored");
@@ -1043,6 +1046,26 @@ test("Live Activity: several agents share one row and the first agent to finish 
     await tell("second", "done", 11);
     assert.equal(snapshot(1).event, "end");
     assert.equal(snapshot(1)["content-state"].rows[0].phase, "done");
+
+    // Completing the first agent leaves the row running. The phone gets no new snapshot
+    // and still knows both agents as running when ActivityKit rotates the token.
+    const group = crypto.randomUUID();
+    const rotate = async (token: string, at: number) => {
+      const reply = await register(h, aliceTokens, "POST", {
+        kind: "liveactivity", workspace: id, revision: now + at,
+        registration: { ...registration, group, token, rows: [{ ...row, since: now + 12 }] },
+      });
+      assert.equal(reply.status, 204);
+    };
+    await rotate("ae".repeat(32), 12);
+    await tell("first", "done", 13);
+    assert.equal(services.got.length, 2, "no change to the overall phase");
+    const rotated = "af".repeat(32);
+    await rotate(rotated, 14);
+    await tell("second", "done", 15);
+    assert.equal(services.got.length, 3, "rotation must not restart a completed agent");
+    assert.ok(services.got[2]!.url.endsWith(rotated));
+    assert.equal(snapshot(2).event, "end");
   } finally {
     await h.close();
   }

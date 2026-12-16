@@ -291,6 +291,8 @@ export async function stationNotify(request: Request, env: Env): Promise<Respons
   // A chat read elsewhere: taken off each phone it was pushed to, silently (FCM data, APNs background); never a
   // browser's, whose pushes must each show something (`userVisibleOnly`).
   for (const d of dismiss) {
+    // A resumed turn updates the Live Activity only. A separate read clears alerts.
+    if (d.resumed) continue;
     const groupTag = `${targets.workspace}/${station}/${d.session}`;
     const seen = new Set<string>();
     for (const email of d.to) for (const device of targets.devices[email.toLowerCase()] ?? []) {

@@ -139,9 +139,12 @@ export function saveActivity(db: DirectoryDb, sub: string, sid: string, reg: Liv
         Object.assign(row, previous);
       } else if (previous.phase === row.phase) {
         row.at = previous.at;
+        // A token can rotate without a new reading. Some agents may have finished
+        // without changing the row, so the phone never saw their completion.
+        const rotation = old.token !== reg.token && row.since === previous.since;
         for (const [tag, agent] of Object.entries(row.agents ?? {})) {
           const oldAgent = previous.agents?.[tag];
-          if (oldAgent?.phase === agent.phase) agent.at = oldAgent.at;
+          if (oldAgent && (rotation || oldAgent.phase === agent.phase)) Object.assign(agent, oldAgent);
         }
       }
       return true;
