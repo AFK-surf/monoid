@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { brotliCompressSync, brotliDecompressSync } from "node:zlib";
 import { betaNamed, serveAdmin, serveWeb } from "../src/web.ts";
+import selfhostStatic, { type StaticEnv } from "../selfhost/static.ts";
 import { PRODUCTS, STILLFAIL } from "../../client/i18n/brand.ts";
 
 // src/web.ts `packed`, read as it answers (test/hosts.test.ts has it in Miniflare, which keeps an answer's encoding to
@@ -74,7 +75,7 @@ test("a Brotli GET reads only the packed wasm and keeps the app's headers", asyn
       seen.push(new URL(r.url).pathname);
       return new Response(brotliCompressSync(bytes), { headers: { "content-type": "application/octet-stream", "content-length": "8" } });
     });
-    assert.deepEqual(seen, ["/mbui/stillfail_web.wasm.br"]);
+    assert.deepEqual(seen, ["/mbui/stillfail_web.wasm.br", "/build.json"]);
     assert.equal(answer.headers.get("content-type"), "application/wasm");
     assert.equal(answer.headers.get("content-encoding"), "br");
     assert.equal(answer.headers.get("content-length"), null);
@@ -105,7 +106,7 @@ test("core.wasm and the app's bridge .mjs files serve precompressed Brotli copie
       seen.push(new URL(r.url).pathname);
       return new Response(brotliCompressSync(bytes), { headers: { "content-type": "application/octet-stream", "content-length": "99" } });
     });
-    assert.deepEqual(seen, [new URL(env.PUBLIC_ORIGIN + path).pathname + ".br"], path);
+    assert.deepEqual(seen, [new URL(env.PUBLIC_ORIGIN + path).pathname + ".br", "/build.json"], path);
     assert.equal(answer.headers.get("content-type"), contentType, path);
     assert.equal(answer.headers.get("content-encoding"), "br", path);
     assert.equal(answer.headers.get("content-length"), null, path);
@@ -144,7 +145,7 @@ test("a missing, encoded or HTML Brotli copy falls back to the original response
       paths.push(path);
       return path.endsWith(".br") ? copy : new Response("plain", { headers: { "content-type": "text/javascript" } });
     });
-    assert.deepEqual(paths, ["/mbui/host.js.br", "/mbui/host.js"]);
+    assert.deepEqual(paths, ["/mbui/host.js.br", "/mbui/host.js", "/build.json"]);
     assert.doesNotMatch(answer.headers.get("cache-control") ?? "", /no-transform/);
     assert.equal(answer.headers.get("content-encoding"), null);
     assert.equal(answer.headers.get("content-type"), "text/javascript");
@@ -165,7 +166,7 @@ test("a missing, encoded or HTML Brotli copy falls back to the original response
           : new Response(coreBytes, { headers: { "content-type": "application/wasm" } });
       },
     );
-    assert.deepEqual(corePaths, ["/mbui/core.wasm.br", "/mbui/core.wasm"]);
+    assert.deepEqual(corePaths, ["/mbui/core.wasm.br", "/mbui/core.wasm", "/build.json"]);
     assert.equal(coreAnswer.headers.get("content-type"), "application/wasm");
     assert.equal(coreAnswer.headers.get("content-encoding"), null);
     assert.match(coreAnswer.headers.get("vary") ?? "", /accept-encoding/i);
@@ -287,4 +288,236 @@ test("over HTTPS every answer of the app's and the console's hosts says HSTS, a 
   assert.equal(hsts(await serveWeb(refused("http://app.example"), httpEnv, files)), null);
   assert.equal(hsts(await serveAdmin(new Request("http://admin.example/"), files)), null);
   assert.equal(hsts(await serveAdmin(new Request("http://admin.example/assets/gone-12345678.js"), files)), null);
+});
+
+test("versioned /mbui/ assets are immutable only when ?b= matches deployed build.json appVersion, and stale ?b= gets no-store", async () => {
+  const js = "export const webgpu = 2;";
+  const br = brotliCompressSync(js);
+  let buildReads = 0;
+  const v2Assets = (request: Request): Response => {
+    const path = new URL(request.url).pathname;
+    if (path === "/build.json") {
+      buildReads += 1;
+      return new Response(JSON.stringify({ version: "0.1.2", build: 2, revision: "b".repeat(40), appVersion: "v2" }), {
+        headers: { "content-type": "application/json" },
+      });
+    }
+    if (path === "/mbui/host_webgpu.js") return new Response(js, { headers: { "content-type": "text/javascript" } });
+    if (path === "/mbui/host_webgpu.js.br") return new Response(br);
+    return new Response("Not found", { status: 404 });
+  };
+
+  for (const origin of [env.PUBLIC_ORIGIN, env.BETA_ORIGIN]) {
+    const currentPlain = await serveWeb(new Request(`${origin}/mbui/host_webgpu.js?b=v2`, { headers: { "accept-encoding": "gzip" } }), env, v2Assets);
+    assert.equal(currentPlain.status, 200, origin);
+    assert.equal(currentPlain.headers.get("cache-control"), "public, max-age=31536000, immutable", origin);
+    assert.equal(currentPlain.headers.get("content-encoding"), null, origin);
+    assert.equal(await currentPlain.text(), js, origin);
+
+    const currentBr = await serveWeb(new Request(`${origin}/mbui/host_webgpu.js?b=v2`, { headers: { "accept-encoding": "gzip, br" } }), env, v2Assets);
+    assert.equal(currentBr.status, 200, origin);
+    assert.equal(currentBr.headers.get("cache-control"), "public, max-age=31536000, immutable, no-transform", origin);
+    assert.equal(currentBr.headers.get("content-encoding"), "br", origin);
+    assert.match(currentBr.headers.get("vary") ?? "", /accept-encoding/i, origin);
+    assert.equal(brotliDecompressSync(Buffer.from(await currentBr.arrayBuffer())).toString(), js, origin);
+
+    const stalePlain = await serveWeb(new Request(`${origin}/mbui/host_webgpu.js?b=v1`, { headers: { "accept-encoding": "gzip" } }), env, v2Assets);
+    assert.equal(stalePlain.status, 200, origin);
+    assert.equal(stalePlain.headers.get("cache-control"), "no-store", origin);
+    assert.doesNotMatch(stalePlain.headers.get("cache-control") ?? "", /immutable|max-age=31536000/, origin);
+    assert.equal(stalePlain.headers.get("content-encoding"), null, origin);
+    assert.equal(await stalePlain.text(), js, origin);
+
+    const staleBr = await serveWeb(new Request(`${origin}/mbui/host_webgpu.js?b=v1`, { headers: { "accept-encoding": "gzip, br" } }), env, v2Assets);
+    assert.equal(staleBr.status, 200, origin);
+    assert.equal(staleBr.headers.get("cache-control"), "no-store, no-transform", origin);
+    assert.doesNotMatch(staleBr.headers.get("cache-control") ?? "", /immutable|max-age=31536000/, origin);
+    assert.equal(staleBr.headers.get("content-encoding"), "br", origin);
+    assert.match(staleBr.headers.get("vary") ?? "", /accept-encoding/i, origin);
+    assert.equal(brotliDecompressSync(Buffer.from(await staleBr.arrayBuffer())).toString(), js, origin);
+  }
+  assert.equal(buildReads, 1, "build.json is cached per assets fetcher");
+
+  // A separate assets callback with a different appVersion must not share cache with v2Assets.
+  const v3Assets = (request: Request): Response => {
+    const path = new URL(request.url).pathname;
+    if (path === "/build.json") return new Response(JSON.stringify({ appVersion: "v3" }), { headers: { "content-type": "application/json" } });
+    return new Response(js, { headers: { "content-type": "text/javascript" } });
+  };
+  const v2OnV3 = await serveWeb(new Request(`${env.PUBLIC_ORIGIN}/mbui/host_webgpu.js?b=v2`), env, v3Assets);
+  assert.equal(v2OnV3.headers.get("cache-control"), "no-store");
+  const v3OnV3 = await serveWeb(new Request(`${env.PUBLIC_ORIGIN}/mbui/host_webgpu.js?b=v3`), env, v3Assets);
+  assert.equal(v3OnV3.headers.get("cache-control"), "public, max-age=31536000, immutable");
+});
+
+test("missing or incomplete build.json falls back to immutable without throwing or leaking streams", async () => {
+  const js = "export const webgpu = 1;";
+  const makeStream = (onCancel: () => void) => new ReadableStream({
+    start(controller) { controller.enqueue(new TextEncoder().encode("ignored")); },
+    cancel() { onCancel(); },
+  });
+
+  // 404 and SPA text/html build.json cancel their body streams and fall back to immutable.
+  for (const [status, type] of [[404, "text/plain"], [200, "text/html; charset=utf-8"]] as const) {
+    let cancelled = false;
+    const answer = await serveWeb(new Request(`${env.PUBLIC_ORIGIN}/mbui/host_webgpu.js?b=v1`), env, (r) => {
+      if (new URL(r.url).pathname === "/build.json") {
+        return new Response(makeStream(() => { cancelled = true; }), { status, headers: { "content-type": type } });
+      }
+      return new Response(js, { headers: { "content-type": "text/javascript" } });
+    });
+    assert.equal(answer.status, 200);
+    assert.equal(answer.headers.get("cache-control"), "public, max-age=31536000, immutable");
+    assert.equal(cancelled, true, `body stream cancelled for ${status} ${type}`);
+  }
+
+  // build.json without appVersion or with invalid JSON falls back to immutable.
+  for (const body of [JSON.stringify({ version: "0.1.1", build: 1 }), JSON.stringify({ appVersion: "" }), "not-json"]) {
+    const answer = await serveWeb(new Request(`${env.PUBLIC_ORIGIN}/mbui/host_webgpu.js?b=v1`), env, (r) => {
+      if (new URL(r.url).pathname === "/build.json") return new Response(body, { headers: { "content-type": "application/json" } });
+      return new Response(js, { headers: { "content-type": "text/javascript" } });
+    });
+    assert.equal(answer.headers.get("cache-control"), "public, max-age=31536000, immutable", body);
+  }
+
+  // A transient 500, 408 or 429 on build.json cancels its body, fails closed to no-store, and does not poison the cache.
+  for (const transientStatus of [500, 408, 429] as const) {
+    let attempt = 0;
+    let cancelled = false;
+    const flakyAssets = (r: Request): Response => {
+      if (new URL(r.url).pathname === "/build.json") {
+        attempt += 1;
+        if (attempt === 1) return new Response(makeStream(() => { cancelled = true; }), { status: transientStatus });
+        return new Response(JSON.stringify({ appVersion: "v2" }), { headers: { "content-type": "application/json" } });
+      }
+      return new Response(js, { headers: { "content-type": "text/javascript" } });
+    };
+    const first = await serveWeb(new Request(`${env.PUBLIC_ORIGIN}/mbui/host_webgpu.js?b=v1`), env, flakyAssets);
+    assert.equal(first.headers.get("cache-control"), "no-store", `status ${transientStatus}`);
+    assert.equal(cancelled, true, `body cancelled for status ${transientStatus}`);
+    const second = await serveWeb(new Request(`${env.PUBLIC_ORIGIN}/mbui/host_webgpu.js?b=v1`), env, flakyAssets);
+    assert.equal(second.headers.get("cache-control"), "no-store", `status ${transientStatus} retry stale`);
+    const third = await serveWeb(new Request(`${env.PUBLIC_ORIGIN}/mbui/host_webgpu.js?b=v2`), env, flakyAssets);
+    assert.equal(third.headers.get("cache-control"), "public, max-age=31536000, immutable", `status ${transientStatus} retry current`);
+    assert.equal(attempt, 2, `status ${transientStatus} cached after recovery`);
+  }
+
+  // A thrown error reading build.json also fails closed to no-store and retries on the next request.
+  let throwAttempts = 0;
+  const throwingAssets = (r: Request): Response => {
+    if (new URL(r.url).pathname === "/build.json") {
+      throwAttempts += 1;
+      if (throwAttempts === 1) throw new Error("transient io error");
+      return new Response(JSON.stringify({ appVersion: "v2" }), { headers: { "content-type": "application/json" } });
+    }
+    return new Response(js, { headers: { "content-type": "text/javascript" } });
+  };
+  const failed = await serveWeb(new Request(`${env.PUBLIC_ORIGIN}/mbui/host_webgpu.js?b=v2`), env, throwingAssets);
+  assert.equal(failed.headers.get("cache-control"), "no-store");
+  const recovered = await serveWeb(new Request(`${env.PUBLIC_ORIGIN}/mbui/host_webgpu.js?b=v2`), env, throwingAssets);
+  assert.equal(recovered.headers.get("cache-control"), "public, max-age=31536000, immutable");
+  assert.equal(throwAttempts, 2);
+
+  // Concurrent cold requests do not share an in-flight Promise across IoContexts; settled value is cached afterwards.
+  let concurrentReads = 0;
+  const resolvers: (() => void)[] = [];
+  let bothStarted!: () => void;
+  const waitBoth = new Promise<void>((resolve) => { bothStarted = resolve; });
+  const concurrentAssets = (r: Request): Response | Promise<Response> => {
+    if (new URL(r.url).pathname === "/build.json") {
+      concurrentReads += 1;
+      return new Promise<Response>((resolve) => {
+        resolvers.push(() => resolve(new Response(JSON.stringify({ appVersion: "v2" }), { headers: { "content-type": "application/json" } })));
+        if (resolvers.length === 2) bothStarted();
+      });
+    }
+    return new Response(js, { headers: { "content-type": "text/javascript" } });
+  };
+  const p1 = serveWeb(new Request(`${env.PUBLIC_ORIGIN}/mbui/host_webgpu.js?b=v2`), env, concurrentAssets);
+  const p2 = serveWeb(new Request(`${env.PUBLIC_ORIGIN}/mbui/host_webgpu.js?b=v1`), env, concurrentAssets);
+  await waitBoth;
+  assert.equal(concurrentReads, 2, "each cold request reads build.json in its own context");
+  for (const done of resolvers) done();
+  const [r1, r2] = await Promise.all([p1, p2]);
+  assert.equal(r1.headers.get("cache-control"), "public, max-age=31536000, immutable");
+  assert.equal(r2.headers.get("cache-control"), "no-store");
+  const r3 = await serveWeb(new Request(`${env.PUBLIC_ORIGIN}/mbui/host_webgpu.js?b=v2`), env, concurrentAssets);
+  assert.equal(r3.headers.get("cache-control"), "public, max-age=31536000, immutable");
+  assert.equal(concurrentReads, 2, "settled appVersion is cached for later requests");
+});
+
+test("selfhost static web does not fall back to SPA index.html on transient build.json errors, and keeps 404 compatibility", async () => {
+  const js = "export const webgpu = 2;";
+  const br = brotliCompressSync(js);
+  let buildStatus: 503 | 200 = 503;
+  let cancelled503 = 0;
+  let headersStatus: 503 | 200 = 503;
+  const makeCancelledStream = () => new ReadableStream({
+    start(controller) { controller.enqueue(new TextEncoder().encode("unavailable")); },
+    cancel() { cancelled503 += 1; },
+  });
+  const staticEnv: StaticEnv = {
+    SITE: "web",
+    HANDLING: { html: "auto", notFound: "single-page-application" },
+    PUBLIC_ORIGIN: env.PUBLIC_ORIGIN,
+    FILES: {
+      fetch: async (request: Request) => {
+        const path = new URL(request.url).pathname;
+        if (path === "/_headers") {
+          if (headersStatus === 503) return new Response("unavailable", { status: 503 });
+          return new Response("/mbui/*\n  x-custom-rule: applied\n");
+        }
+        if (path === "/build.json") {
+          if (buildStatus === 503) return new Response(makeCancelledStream(), { status: 503 });
+          return new Response(JSON.stringify({ appVersion: "v2" }), { headers: { "content-type": "application/json" } });
+        }
+        if (path === "/mbui/host_webgpu.js") return new Response(js);
+        if (path === "/mbui/host_webgpu.js.br") return new Response(br);
+        if (path === "/index.html") return new Response("<title>still.fail</title>");
+        return new Response("Not found", { status: 404 });
+      },
+    } as unknown as Fetcher,
+  };
+
+  // While /build.json returns 503, stale ?b=v1 must fail closed to no-store (never fall back to index.html -> immutable).
+  const plain503 = await selfhostStatic.fetch(new Request(`${env.PUBLIC_ORIGIN}/mbui/host_webgpu.js?b=v1`, { headers: { "accept-encoding": "gzip" } }), staticEnv);
+  assert.equal(plain503.status, 200);
+  assert.equal(plain503.headers.get("cache-control"), "no-store");
+  assert.equal(await plain503.text(), js);
+
+  const br503 = await selfhostStatic.fetch(new Request(`${env.PUBLIC_ORIGIN}/mbui/host_webgpu.js?b=v1`, { headers: { "accept-encoding": "gzip, br" } }), staticEnv);
+  assert.equal(br503.status, 200);
+  assert.equal(br503.headers.get("cache-control"), "no-store, no-transform");
+  assert.equal(br503.headers.get("content-encoding"), "br");
+  assert.equal(brotliDecompressSync(Buffer.from(await br503.arrayBuffer())).toString(), js);
+  assert.equal(cancelled503, 2, "503 build.json response streams are cancelled");
+
+  // Once /build.json and /_headers recover to 200, version checks and _headers rules apply normally.
+  buildStatus = 200;
+  headersStatus = 200;
+  const stalePlain = await selfhostStatic.fetch(new Request(`${env.PUBLIC_ORIGIN}/mbui/host_webgpu.js?b=v1`, { headers: { "accept-encoding": "gzip" } }), staticEnv);
+  assert.equal(stalePlain.headers.get("cache-control"), "no-store");
+  assert.equal(stalePlain.headers.get("x-custom-rule"), "applied");
+  const currentPlain = await selfhostStatic.fetch(new Request(`${env.PUBLIC_ORIGIN}/mbui/host_webgpu.js?b=v2`, { headers: { "accept-encoding": "gzip" } }), staticEnv);
+  assert.equal(currentPlain.headers.get("cache-control"), "public, max-age=31536000, immutable");
+  const currentBr = await selfhostStatic.fetch(new Request(`${env.PUBLIC_ORIGIN}/mbui/host_webgpu.js?b=v2`, { headers: { "accept-encoding": "gzip, br" } }), staticEnv);
+  assert.equal(currentBr.headers.get("cache-control"), "public, max-age=31536000, immutable, no-transform");
+
+  // A genuine 404 on /build.json still keeps backward-compatible immutable behavior.
+  const noBuildEnv: StaticEnv = {
+    SITE: "web",
+    HANDLING: { html: "auto", notFound: "single-page-application" },
+    PUBLIC_ORIGIN: env.PUBLIC_ORIGIN,
+    FILES: {
+      fetch: async (request: Request) => {
+        const path = new URL(request.url).pathname;
+        if (path === "/mbui/host_webgpu.js") return new Response(js);
+        if (path === "/index.html") return new Response("<title>still.fail</title>");
+        return new Response("Not found", { status: 404 });
+      },
+    } as unknown as Fetcher,
+  };
+  const legacy = await selfhostStatic.fetch(new Request(`${env.PUBLIC_ORIGIN}/mbui/host_webgpu.js?b=v1`), noBuildEnv);
+  assert.equal(legacy.status, 200);
+  assert.equal(legacy.headers.get("cache-control"), "public, max-age=31536000, immutable");
 });

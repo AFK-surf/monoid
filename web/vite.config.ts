@@ -5,7 +5,7 @@ import { renameSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { adminPlugins } from "./admin-build.ts";
-import { appPackage } from "./build-assets.ts";
+import { appPackage, buildJson } from "./build-assets.ts";
 import { uiAlias } from "./ui/alias.ts";
 import { defineConfig } from "vite";
 
@@ -47,8 +47,7 @@ export default defineConfig(({ command, mode }) => {
         apply: "build",
         generateBundle() {
           if (!consoleBuild && build) {
-            const wasmHashes = app?.wasmHashes && Object.keys(app.wasmHashes).length > 0 ? { wasmHashes: app.wasmHashes } : {};
-            this.emitFile({ type: "asset", fileName: "build.json", source: `${JSON.stringify({ version: build, build: Number(build.split(".")[2]), revision, ...wasmHashes })}\n` });
+            this.emitFile({ type: "asset", fileName: "build.json", source: buildJson(build, revision, app) });
           }
         },
       },
