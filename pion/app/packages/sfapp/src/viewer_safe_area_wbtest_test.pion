@@ -255,7 +255,9 @@ test "viewer safe area: a narrow desktop window's picture is as it was and its b
   if !(r == plain) { panic("with the window's inset: \{rect_text(plain)} -> \{rect_text(r)}") }
   if !(sf::viewer_room_at(390.0).0 == 28.0) { panic("the title band: \{sf::viewer_room_at(390.0).0}") }
   // (the capsule 44 high from y 34 = 28 + 6: its way back, in its middle, at 34 + 22)
-  let back = t.get(.Button, label=sf::t("common.back")).rect
+  if t.all(.Button, label=sf::t("common.back")).length() != 0 { panic("unexpected left back button") }
+  let back = t.get(.Button, label=sf::t("web-main.preview.closeKey")).rect
+  if back.0 <= 310.0 { panic("expected close at the right") }
   if !((back.1 + back.3 / 2.0 - 56.0).abs() < 0.5) { panic("the bar's capsule 6 under the title band: its way back at \{rect_text(back)}") }
   if !(sf::viewer_bar_clear(390.0) == 78.0) { panic("its foot at 78: \{sf::viewer_bar_clear(390.0)}") }
 }

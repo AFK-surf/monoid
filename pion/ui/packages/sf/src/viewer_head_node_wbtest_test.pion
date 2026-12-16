@@ -38,10 +38,10 @@ fn head_label(icon : String) -> String {
 
 ///|
 /// A window `w` wide with the head as nodes in it, saying what `s` says.
-fn head_tester(s : HeadState, w? : Double) -> ui::Tester {
+fn head_tester(s : HeadState, w? : Double, inset~ : Bool = false) -> ui::Tester {
   let w = match w { Some(x) => x, None => 390.0 }
 
-  let t = ui::Tester::new(fn(_c) { }, w=w, h=300.0, platform=0, loc="src/controls/viewer_head_node_wbtest.mbt:36:11-36:64@ui")
+  let t = ui::Tester::new(fn(_c) { }, w=w, h=300.0, platform=0, window_inset=inset, loc="src/controls/viewer_head_node_wbtest.mbt:36:11-36:64@ui")
   t.check_looks(false)
   ui::set_view_app(fn(root) {
     viewer_bars_at_once_lend(root, fn(_) { s.at_once.v })
@@ -359,6 +359,20 @@ test "viewer_head_node: 1.0x keeps exact 44pt; 2.0x scales height with zero fixe
   if !(h3 > ui::Space::px(.S11)) { panic("assertion failed at viewer_head_node_wbtest.mbt:423: 3.0x bar height grew: \{dmath::format_double_shortest(h3)}") }
   if !(t.fixed_outgrown() == []) { panic("assert_eq failed at viewer_head_node_wbtest.mbt:424: 3.0x fixed_outgrown") }
   if !(t.squeeze_faults() == []) { panic("assert_eq failed at viewer_head_node_wbtest.mbt:425: 3.0x squeeze_faults") }
+}
+
+///|
+test "the floating head keeps close after the tools when the window buttons are at the left" {
+  for w in [320.0, 390.0] {
+    let s = HeadState::new("", ["edit", "copy"])
+    let tt = head_tester(s, w=w, inset=true)
+    if tt.all(.Button, label=t("common.back")).length() != 0 { panic("back beside window buttons") }
+    let close = tt.get(.Button, label=t("web-main.preview.closeKey")).rect
+    let copy = tt.get(.Button, label=head_label("copy")).rect
+    if close.0 < copy.0 + copy.2 || close.0 < w - 80.0 || close.1 != copy.1 { panic("close must follow copy on the right") }
+    tt.click(.Button, label=t("web-main.preview.closeKey"))
+    if s.closed.v != 1 { panic("close must dismiss once") }
+  }
 }
 
 ///|

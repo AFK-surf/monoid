@@ -86,6 +86,7 @@ fn lights_back_x(t : ui::Tester) -> Option[Double] {
   let mut at : Option[Double] = Option::None
   for s in t.semantics() {
     if !s.hidden && s.role is view::Role::Button && s.label == side_tab_chat.title && s.rect.1 < sf::wide_bar_h() {
+      if at is Some(_) { panic("duplicate preview dismiss buttons") }
       at = Some(s.rect.0)
     }
   }
@@ -104,7 +105,7 @@ test "on a Mac a file's way back stands at least 16 clear of the window's button
           if !lights_open(mode) { fails.push("\{at}: not open") }
           match lights_back_x(t) {
             Some(x) =>
-            if x < mac_lights_end(full) + 16.0 {
+            if x <= w - 120.0 || x < mac_lights_end(full) + 16.0 {
               fails.push("\{at}: the way back at \{x}, the buttons' end at \{mac_lights_end(full)}")
             }
             Option::None => fails.push("\{at}: no way back")
@@ -181,11 +182,9 @@ test "on a Mac a file's way back stands 16 clear of the window's buttons in the 
         match lights_back_x(t) {
           Some(x) => {
             let wx = lights_window_x(x)
-            if wx < mac_lights_end(full) + 16.0 {
+            if wx <= 1160.0 || wx < mac_lights_end(full) + 16.0 {
               fails.push("\{at}: the way back at \{wx} window points, the buttons' end at \{mac_lights_end(full)}")
             }
-            // (at 100% where it stood before: 100, its key 2 into its group in Comma's look)
-            if zoom == 1.0 && x != (if comma { 102.0 } else { 100.0 }) { fails.push("\{at}: the way back moved at 100%, at \{x}") }
           }
           Option::None => fails.push("\{at}: no way back")
         }
@@ -214,7 +213,7 @@ test "on a Mac a file kept open as the window fills the screen and leaves it: it
         if !lights_open("chat-preview-image") { fails.push("\{at}: closed as the window changed") }
         match lights_back_x(t) {
           Some(x) =>
-          if lights_window_x(x) < mac_lights_end(full) + 16.0 {
+          if lights_window_x(x) <= 1160.0 || lights_window_x(x) < mac_lights_end(full) + 16.0 {
             fails.push("\{at}: the way back at \{lights_window_x(x)} window points, the buttons' end at \{mac_lights_end(full)}")
           }
           Option::None => fails.push("\{at}: no way back")
