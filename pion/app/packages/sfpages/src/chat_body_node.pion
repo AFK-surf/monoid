@@ -829,6 +829,26 @@ struct ChatTurnsOut {
 }
 
 ///|
+/// Rows need only these two parts of a chat. Standalone rows read the view directly.
+let chat_projects_lent : view::Lent[() -> Bool] = view::Lent::new()
+
+///|
+let chat_agent_known_lent : view::Lent[(String) -> Bool] = view::Lent::new()
+
+///|
+fn here_projects_on(v : view::View, here : MessageNodeHere) -> () -> Bool {
+  v.lent(chat_projects_lent).unwrap_or(fn() { (here.view)().projects })
+}
+
+///|
+fn here_agent_of(v : view::View, here : MessageNodeHere) -> (String) -> String {
+  match v.lent(chat_agent_known_lent) {
+    Some(known) => fn(a) { if a != "" && known(a) { a } else { "" } }
+    None => fn(a) { message_agent_of(here, a) }
+  }
+}
+
+///|
 /// The agent of chat `here` whose message `m` is (its by), as the chat's view says it now; none for another's.
 fn chat_agent_of(here : MessageNodeHere, m : sfbase::Message) -> Option[sfbase::Agent] {
   signals::untracked(fn() {
@@ -978,6 +998,20 @@ fn chat_table_kept(tables : collections::OrderedMap[String, (view::Scroll, view:
 /// made, or pressed open or shut; none: never another), where the list the page put somewhere and the reader has not
 /// moved since glides on with it, what it put there not under it (chat_stand_again).
 fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, entries : () -> Array[sfbase::Entry], sending? : () -> Array[sfbase::LocalSent], core? : Option[settings::Core], cover? : () -> Double, cover_to? : () -> Double, room? : Double, foot? : () -> Double, foot_clear_extra? : () -> Double, composer? : (view::View) -> Unit, lead? : Double, scroll? : view::Scroll, place? : view::ListPlace[String], keeps? : ChatBodyKeeps, made? : (String, view::View) -> Unit, read? : (view::ListPlace[String], view::Scroll, ChatBodyList, () -> Bool, signals::Ref[(Bool) -> Unit]) -> Unit, to? : sfbase::ChatRef, shows? : () -> Bool, msgs? : () -> Option[sfbase::ChatMessages], feedback_held? : signals::Computed[Option[codec::Json]], top_fade? : Double, prewarmer? : () -> ui::RichPrewarmer) -> view::View {
+  let projects_on = signals::computed(fn(_) { (here.view)().projects }, same=fn(a, b) { a == b }, loc="src/sfpages/chat_body_node.pion@stillfail")
+  let agent_keys = signals::computed(fn(_) {
+    let keys : Array[String] = []
+    for a in (here.view)().agents {
+      if a.key != "" { keys.push(a.key) }
+    }
+    keys
+  }, same=fn(a, b) { a == b }, loc="src/sfpages/chat_body_node.pion@stillfail")
+  v.lends(chat_projects_lent, fn() { projects_on.get() }) |> ignore
+  v.lends(chat_agent_known_lent, fn(k) { agent_keys.get().contains(k) }) |> ignore
+  v.owns(fn() {
+    projects_on.dispose()
+    agent_keys.dispose()
+  }) |> ignore
   let sending = match sending { Some(v2) => v2, None => fn() { [] } }
   let core = match core { Some(v2) => v2, None => Option::None }
   let cover = match cover { Some(v2) => v2, None => fn() { bar_foot } }
@@ -2065,7 +2099,7 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
       collections::opt_bind(signals::untracked(fn() { (list.row)(k) }), fn(r) { chat_body_shape(here, r, r.piece(b)) })
     }, make_reused_slice=fn(slot, key, slice) {
       if slot.reused_kind() == Some(chat_approval_shape) || slot.reused_kind() == Some(chat_files_shape) {
-        chat_bound_slice(slot, key, slice, list.row, row_of, projects_on=fn() { (here.view)().projects })
+        chat_bound_slice(slot, key, slice, list.row, row_of, projects_on=fn() { projects_on.get() })
       } else {
         row_of(slot, key, slice, Option::None)
       }
@@ -2645,9 +2679,10 @@ fn chat_body_row(slot : view::View, src : sfbase::Source, here : MessageNodeHere
       KFeedback => frame(fn(b) { chat_feedback_node(b, src, here, to, feedback_report) })
     }
   }
+  let projects_on = here_projects_on(slot, here)
   match picked {
     Some(kind) => draw(slot, kind)
-    Option::None => slot.pick(fn() { chat_body_made_as(row(), piece_now(), (here.view)().projects) }, fn(p, made_as) { draw(p, made_as.0) }, loc="src/sfpages/chat_body_node.pion@stillfail")
+    Option::None => slot.pick(fn() { chat_body_made_as(row(), piece_now(), projects_on()) }, fn(p, made_as) { draw(p, made_as.0) }, loc="src/sfpages/chat_body_node.pion@stillfail")
   }
 }
 

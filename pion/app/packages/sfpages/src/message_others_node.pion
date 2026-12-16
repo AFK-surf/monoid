@@ -233,6 +233,7 @@ fn sent_elsewhere_node(v : view::View, src : sfbase::Source, here : MessageNodeH
 /// a link in them held (or right clicked) its menu. No link's card nor a chat's title for a bare link: what was said
 /// elsewhere comes with neither (Elsewhere has no `links`), as the old row had none.
 fn sent_elsewhere_body(v : view::View, src : sfbase::Source, here : MessageNodeHere, key : () -> String, s : () -> sfbase::Elsewhere) -> Unit {
+  let agent_of = here_agent_of(v, here)
   let surface = fn() {
     match s().place {
       Some(p) => p.surface
@@ -241,7 +242,7 @@ fn sent_elsewhere_body(v : view::View, src : sfbase::Source, here : MessageNodeH
   }
   let agent = fn() {
     let e = s()
-    if e.received { "" } else { message_agent_of(here, e.by.agent) }
+    if e.received { "" } else { agent_of(e.by.agent) }
   }
   message_others_node(v, here, fn() { s().time }, fn(av) {
     av.pick(fn() { s().received }, fn(a, received) {

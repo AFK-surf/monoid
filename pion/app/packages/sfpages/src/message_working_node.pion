@@ -211,7 +211,7 @@ fn working_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHer
         let visible = fn() {
           let ml = if message_inline(here) { 0.0 } else { -sf::message_avatar_reach }
           let start = ml + ui::Space::S6.px() - 2.0 * ring_room + ui::Space::S2.px()
-          let stop = if (here.view)().agents.length() > 1 && sf::lit_in_node(area) {
+          let stop = if sf::lit_in_node(area) && (here.view)().agents.length() > 1 {
             ui::Space::S6.px() + ui::Space::S1.px()
           } else {
             0.0
@@ -374,7 +374,7 @@ fn working_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHer
         // one of several agents: stopped alone from its row, under the pointer
         // (a mouse over its line or its stop: an old view's row hovered by any of its parts; at once, as the ⋯ at a
         // message's head: shown by where the hand is, no coming or going of its own)
-        area.show(fn() { (here.view)().agents.length() > 1 && sf::lit_in_node(area) && !src.read_only && !(here.view)().offline && !(here.view)().archived && !here_moving(here) }, at_once=true, fn(s) {
+        area.show(fn() { sf::lit_in_node(area) && !src.read_only && (here.view)().agents.length() > 1 && !(here.view)().offline && !(here.view)().archived && !here_moving(here) }, at_once=true, fn(s) {
           working_stop_node(s, src, here, a)
         }, loc="src/sfpages/message_working_node.pion@stillfail")
       }, loc="src/sfpages/message_working_node.pion@stillfail")

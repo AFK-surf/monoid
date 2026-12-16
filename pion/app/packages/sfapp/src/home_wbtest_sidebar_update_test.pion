@@ -1,6 +1,6 @@
 ///|
-/// One pin and three folders. Only the first folder changes during the run.
-fn home_update_chats(grouped : Bool, phase : Int) -> codec::Json {
+/// One pin and three folders. The last update changes only the last folder.
+fn home_update_chats(grouped : Bool, phase : Int, projects~ : Bool = true) -> codec::Json {
   let groups : Array[codec::Json] = []
   let flat : Array[codec::Json] = []
   if !grouped && phase >= 2 { flat.push(held_row("Inserted", 1, false)) }
@@ -16,14 +16,14 @@ fn home_update_chats(grouped : Bool, phase : Int) -> codec::Json {
     for i in 0..<(if f == 0 { 2 } else { 11 }) {
       let name = "Chat " + f.to_string() + "." + i.to_string()
       let row = held_row(name, 1, false)
-      items.push(if phase > 0 && f == 0 && i == 0 { neighbour_field(row, "unread", codec::Json::True) } else { row })
+      items.push(if (phase > 0 && f == 0 && i == 0) || (phase == 4 && f == 2 && i == 10) { neighbour_field(row, "unread", codec::Json::True) } else { row })
     }
     if grouped && f == 0 && phase >= 2 { items.push(held_row("Inserted", 1, false)) }
     if f == 0 && phase == 3 { items.push(pin) }
     add("project", "project:" + folder, folder, items)
   }
   let days = codec::Json::Array([settings::obj([("label", codec::Json::String("Today")), ("items", codec::Json::Array(flat))])])
-  let result = settings::obj([("days", days), ("projects", codec::Json::True)])
+  let result = settings::obj([("days", days), ("projects", if projects { codec::Json::True } else { codec::Json::False })])
   if grouped { neighbour_field(result, "groups", codec::Json::Array(groups)) } else { result }
 }
 
@@ -101,6 +101,46 @@ test "Home sidebar updates one unread row and inserts one folder tail" {
         t.run_for(ui::move_most_ms)
       }
     }
+    // Only the last row changes. Its unread dot must not wake the visible project badges.
+    t.run_for(ui::move_most_ms)
+    if t.query(.Link, label="Chat 2.10") is Some(_) { panic("expected the last row off screen") }
+    t.tree_frames_from_now()
+    phase.set(4)
+    t.frame()
+    budget("offscreen unread", 0)
     t.dispose()
   }
+}
+
+///|
+fn home_resize_added(projects : Bool) -> Int {
+  let base = fixture_app("projects-flat")
+  let chats = home_update_chats(false, 2, projects=projects)
+  let src = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    if name == "chats" {
+      sfbase::Topic::{ value: Some(chats), error: None, version: 1 }
+    } else {
+      base.topic(name, params).get().snapshot()
+    }
+  } }
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=351.0, h=805.0, platform=2, loc="src/sfapp/home_wbtest_sidebar_update_test.pion:126@stillfail")
+  t.run_for(first_page_ms + ui::move_most_ms)
+  if t.query(.Link, label="Chat 2.10") is Some(_) { panic("expected the last row off screen before resize") }
+  let before = signals::live_link_count()
+  t.resize(351.0, 2200.0)
+  t.run_for(ui::move_most_ms)
+  if t.query(.Link, label="Chat 2.10") is None { panic("expected the last row after resize") }
+  let added = signals::live_link_count() - before
+  t.dispose()
+  added
+}
+
+///|
+test "Home sidebar project badges share the pane's list subscription" {
+  let enabled = home_resize_added(true)
+  let disabled = home_resize_added(false)
+  let badge_links = enabled - disabled
+  // Subtract the same rows without badges to cancel links from other controls.
+  // The pane adds 144 links. Reading the list in each badge adds 220. Allow 20 more than the pane.
+  if badge_links > 164 { panic("project badges added \{badge_links} signal links (limit 164)") }
 }
