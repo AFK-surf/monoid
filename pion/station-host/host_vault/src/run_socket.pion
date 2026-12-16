@@ -228,8 +228,26 @@ pub fn start_test_proxy(
     Err(e) => { if fd >= 0 { tcp_close(w, fd) }; return Err(e) }
   }
   let url = "http://run:" + proxy.password + "@127.0.0.1:" + port.to_string()
+  let password = proxy.password
+  let auth = proxy.auth
+  let cn = proxy.ca.cn
+  let ca_cert_der = host_runtime::shared_bytes(proxy.ca.cert_der)
+  let ca_tbs_der = host_runtime::shared_bytes(proxy.ca.tbs_der)
+  let ca_sig_der = host_runtime::shared_bytes(proxy.ca.sig_der)
+  let ca_secret = host_runtime::shared_bytes(proxy.ca.secret)
+  let ca_pub_uncompressed = host_runtime::shared_bytes(proxy.ca.pub_uncompressed)
+  let ca_pkcs8_der = host_runtime::shared_bytes(proxy.ca.pkcs8_der)
   spawn(s, fn() -> Unit {
-    let p = move proxy
+    let ca = station_vault::CertKeyPair::{
+      cn,
+      cert_der: host_runtime::local_bytes(ca_cert_der),
+      tbs_der: host_runtime::local_bytes(ca_tbs_der),
+      sig_der: host_runtime::local_bytes(ca_sig_der),
+      secret: host_runtime::local_bytes(ca_secret),
+      pub_uncompressed: host_runtime::local_bytes(ca_pub_uncompressed),
+      pkcs8_der: host_runtime::local_bytes(ca_pkcs8_der),
+    }
+    let p = Proxy::{ grant, ca, password, auth, placeholder, test_upstream_port: upstream_port }
     let active = fn() -> Bool { !host_runtime::cancelled(stop) }
     listen_shell(w, stop, listener, clock_monotonic_us() + 600000000L, fn(conn : Int64, _ms : Int) -> Unit {
       let _ = p.connection(w, conn, stop, 15000, active)

@@ -363,7 +363,7 @@ struct Launcher {
   sleep_exit : AtomicInt
   mut pending : String
   mut ready : Bool
-  carried : Mutex[json::JsonValue]
+  carried : Mutex[String]
   handover : AtomicInt
   handed_over : AtomicInt
   took_over : AtomicInt
@@ -414,12 +414,16 @@ fn serving_lines(admin : Int, mcp : Int) -> String {
   "{\"serving\":\"admin\",\"port\":" + admin.to_string() + "}\n{\"serving\":\"mcp\",\"port\":" + mcp.to_string() + "}\n"
 }
 
-fn default_carried() -> json::JsonValue {
-  obj([
+fn carried_value(text : String) -> json::JsonValue {
+  match json::parse(text) { Ok(v) => v; Err(e) => panic(e) }
+}
+
+fn default_carried() -> String {
+  json::stringify(obj([
     json::field("live.plans", json::JsonValue::JArr([])),
     json::field("live.tails", json::JsonValue::JArr([])),
     json::field("vault", obj([])),
-  ])
+  ]))
 }
 
 fn strip_carried_field(v : json::JsonValue, key : String) -> json::JsonValue {
@@ -478,9 +482,10 @@ fn Launcher::poll_carried_deadline(self : Launcher, now_us : Int64, deadline_us 
 
 fn Launcher::attach_vault_hooks(self : Launcher, hooks : VaultHandoverHooks) -> Unit {
   self.vault = Some(hooks)
-  self.carried.update(fn(cur) {
+  self.carried.update(fn(text) {
+    let cur = carried_value(text)
     apply_carried_vault_with(cur, hooks.import_carried)
-    strip_carried_field(cur, "vault")
+    json::stringify(strip_carried_field(cur, "vault"))
   })
   if !self.expecting_carried() {
     self.finish_pending_vault()
@@ -510,9 +515,10 @@ fn apply_carried_passwords(w : World, pw : host_passwords::PasswordsService, car
 
 fn Launcher::attach_passwords(self : Launcher, w : World, pw : host_passwords::PasswordsService) -> Unit {
   self.passwords = Some(pw)
-  self.carried.update(fn(cur) {
+  self.carried.update(fn(text) {
+    let cur = carried_value(text)
     apply_carried_passwords(w, pw, cur)
-    strip_passwords_field(cur)
+    json::stringify(strip_passwords_field(cur))
   })
 }
 
@@ -553,7 +559,8 @@ fn Launcher::handle_control_line(
       // (the presence socket first, before the carry and the drains: the next process connects meanwhile)
       on_retire(true)
       if self.carries {
-        let out = self.carried.with_lock(fn(cur) {
+        let out = self.carried.with_lock(fn(text) {
+          let cur = carried_value(text)
           let out_val = match cur {
             JObj(fs) => {
               let merged : Array[json::JsonField] = []
@@ -612,7 +619,7 @@ fn Launcher::handle_control_line(
             }
             None => ()
           }
-          next_carried
+          json::stringify(next_carried)
         })
         self.handed_over.store(1)
         self.finish_pending_vault()

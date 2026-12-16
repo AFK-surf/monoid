@@ -325,10 +325,10 @@ fn SlackAsyncPool::start(
     SlackEventQueueState::{ closed: false, pending: 0, threads: Map::new() },
   )
   for _ in 0..<SLACK_EVENT_SHARDS {
-    let w_cfg = cfg
+    let w_cfg = cfg.snapshot()
     let w_writer = writer
     spawn(s, fn() -> Unit {
-      let c = move w_cfg
+      let c = w_cfg.local()
       while true {
         match event_q.recv() {
           Some((key, first)) => {
@@ -365,10 +365,10 @@ fn SlackAsyncPool::start(
   }
   let interactive_q : Channel[SlackInteractiveTask] = Channel::new(32)
   for _ in 0..<SLACK_INTERACTIVE_WORKERS {
-    let w_cfg = cfg
+    let w_cfg = cfg.snapshot()
     let w_writer = writer
     spawn(s, fn() -> Unit {
-      let c = move w_cfg
+      let c = w_cfg.local()
       while true {
         match interactive_q.recv() {
           Some(SlashCommand(raw)) => match base_codec::json_parse(raw) {

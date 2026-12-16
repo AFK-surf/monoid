@@ -392,25 +392,27 @@ fn suite_wave7_wal_upkeep_patrol(w : World) -> Unit {
   rig_assert(wal_before > 0L, "wal non-empty before patrol")
 
   scope(w, fn(s : Scope) -> Unit {
-    let cfg = host_upkeep::UpkeepConfig::{ database: db_path, data: dir, routes: None }
+    let cfg = host_upkeep::UpkeepConfig::{ database: db_path, data: dir }
     let upkeep = match host_upkeep::UpkeepHandle::start(w, s, cfg) {
       Ok(h) => h
       Err(e) => panic("UpkeepHandle::start: " + e)
     }
     let ticked : Channel[Bool] = Channel::new(4)
-    let started = upkeep.start_forewarn_patrol(
-      w,
-      s,
-      dir,
-      fn() -> Bool { true },
-      fn(warn : host_upkeep::ForewarnWarning) -> Unit {
-        if warn.message.contains("relay") {
-          let _ = ticked.send(true)
-        }
-      },
-      interval_ms=20,
-      wal_cap=1L,
-    )
+    let started = host_upkeep::start_monitor(fn(ready) {
+      spawn(s, fn() -> Unit {
+        upkeep.run_forewarn_patrol(w, ready,
+          dir,
+          fn() -> Bool { true },
+          fn(warn : host_upkeep::ForewarnWarning) -> Unit {
+            if warn.message.contains("relay") {
+              let _ = ticked.send(true)
+            }
+          },
+          interval_ms=20,
+          wal_cap=1L,
+        )
+      })
+    })
     match started {
       Ok(_) => ()
       Err(e) => panic("start_forewarn_patrol: " + e)

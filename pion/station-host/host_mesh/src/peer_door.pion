@@ -137,8 +137,12 @@ pub fn register_peer_door(routes : host_http::Routes, inbox : PlaneInbox) -> Uni
     let bodiless = req.head.content_length().unwrap_or(0L) == 0L && !req.head.is_chunked() && !upgrade
     let line = base_codec::json_stringify(base_codec::json_obj([("station", base_codec::json_str(t.station)), ("port", base_codec::json_int(t.port))])) + "\n"
     let under = "/peer/" + t.given + "/" + t.port.to_string()
-    host_http::HijackDecision::Accept(fn(w : World, fd : Int, initial : Bytes, token : host_runtime::CancelToken) -> Unit {
-      relay(w, fd, initial, token, port, line, request, bodiless, under, t.port)
+    host_http::HijackDecision::Accept(fn(workers : Scope, conn : host_http::HijackConn) -> Unit {
+      spawn(workers, fn() -> Unit {
+        conn.serve(fn(w : World, fd : Int, initial : Bytes, token : host_runtime::CancelToken) -> Unit {
+          relay(w, fd, initial, token, port, line, request, bodiless, under, t.port)
+        })
+      })
     })
   }))
 }

@@ -39,14 +39,6 @@ fn note_in_mem_home_ws(data : String, ws : String, disk_gen : Int64) -> Int64 {
   })
 }
 
-// Install the host's read-only projection at startup. Other embeddings keep
-// their strict disk reader. A supplied CloudFs always takes precedence.
-let HOME_GEN_READER : Mutex[Option[(String) -> Int64]] = Mutex::new(None)
-
-pub fn set_home_gen_reader(reader : Option[(String) -> Int64]) -> Unit {
-  HOME_GEN_READER.update(fn(_) { reader })
-}
-
 pub fn disk_home_gen(j : base_codec::Json) -> Int64 {
   match json_int64_opt(base_codec::json_get(j, "homeGen")) {
     Some(g) if g >= 0L => g
@@ -54,23 +46,11 @@ pub fn disk_home_gen(j : base_codec::Json) -> Int64 {
   }
 }
 
-fn installed_home_gen(path : String) -> Option[Int64] {
-  // A cache miss can read from disk. Only copy the callback under the lock.
-  let mut installed : Option[(String) -> Int64] = None
-  HOME_GEN_READER.with_lock(fn(reader) { installed = reader })
-  match installed { Some(f) => Some(f(path)); None => None }
-}
-
 fn read_cloud_home_gen_disk(data : String, fs : Option[CloudFs]) -> Int64 {
   let path = state_path(data)
   let raw = match fs {
     Some(io) => match (io.read_text)(path) { Ok(text) => text; Err(_) => None }
-    None => {
-      match installed_home_gen(path) {
-        Some(g) => return g
-        None => station_ops::read_text_strict(path)
-      }
-    }
+    None => station_ops::read_text_strict(path)
   }
   match raw {
     Some(text) => match base_codec::json_parse(text) { Ok(j) => disk_home_gen(j); Err(_) => 0L }
@@ -87,7 +67,10 @@ fn sync_station_brand(state : Option[CloudState]) -> Unit {
 }
 
 pub fn home_workspace_gen(data : String, fs : Option[CloudFs] = None) -> Int64 {
-  let disk_gen = read_cloud_home_gen_disk(data, fs)
+  merged_home_gen(data, read_cloud_home_gen_disk(data, fs))
+}
+
+pub fn merged_home_gen(data : String, disk_gen : Int64) -> Int64 {
   let mem_gen = HOME_WS_STATE.with_lock(fn(m) {
     match m.get(data) {
       Some((_, g)) => g

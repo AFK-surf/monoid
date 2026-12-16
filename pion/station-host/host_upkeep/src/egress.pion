@@ -75,44 +75,61 @@ struct EgressState {
   mut looked : Bool
 }
 
-/// `ask` is given the descriptor a stop wakes (-1 for none), which ends its wait for the answer at once.
-pub struct EgressLook {
-  state : Mutex[EgressState]
-  ask : (Int) -> Result[String, String]
+enum TraceSource {
+  Cloudflare(String)
+  Replies(ImmArray[Result[String, String]], AtomicInt)
 }
 
-pub fn EgressLook::new(ask : (Int) -> Result[String, String]) -> EgressLook {
+pub struct EgressLook {
+  state : Mutex[EgressState]
+  source : TraceSource
+}
+
+fn EgressLook::new(source : TraceSource) -> EgressLook {
   EgressLook::{
     state: Mutex::new(EgressState::{ seen: None, looking: false, last_look_ms: 0L, looked: false }),
-    ask: ask,
+    source,
   }
+}
+
+pub fn EgressLook::from_replies(replies : ImmArray[Result[String, String]], calls : AtomicInt = AtomicInt::new(0)) -> EgressLook {
+  EgressLook::new(Replies(replies, calls))
 }
 
 pub fn EgressLook::default_cloudflare() -> EgressLook { EgressLook::trace_at(EGRESS_TRACE_URL) }
 
 /// Asks `url` for a Cloudflare trace, for at most `EGRESS_WAIT_MS` or until the stop `wake` names.
 pub fn EgressLook::trace_at(url : String) -> EgressLook {
-  EgressLook::new(fn(wake : Int) -> Result[String, String] {
-    let empty = Bytes::new(0)
-    let out = ptr_alloc(8L)
-    ptr_write_i32(out, 0L, 0)
-    ptr_write_i32(out, 4L, 0)
-    // (through the proxy agentEnv names, as the agents' requests go out: egress.ts `profileFetch`)
-    let (mode, proxy) = egress_now(AGENT_EGRESS, url)
-    let raw = hn_http_bytes_via("GET".as_cstr(), url.as_cstr(), "".as_cstr(), bytes_data_ptr(empty), 0, wake, EGRESS_WAIT_MS, 65536, mode, proxy.as_cstr(), out, ptr_offset(out, 4L))
-    let status = ptr_read_i32(out, 0L)
-    let n = ptr_read_i32(out, 4L)
-    ptr_free(out)
-    if ptr_is_null(raw) {
-      return Err("trace failed")
+  EgressLook::new(Cloudflare(url))
+}
+
+fn EgressLook::ask(self : EgressLook, wake : Int) -> Result[String, String] {
+  let url = match self.source {
+    Cloudflare(url) => url
+    Replies(replies, calls) => {
+      let i = calls.fetch_add(1)
+      return if i >= 0 && i < replies.length() { replies[i] } else { Err("no more replies") }
     }
-    let body = bytes_from_ptr(raw, n).to_string()
-    ptr_free(raw)
-    if status < 200 || status >= 300 {
-      return Err("trace " + status.to_string())
-    }
-    Ok(body)
-  })
+  }
+  let empty = Bytes::new(0)
+  let out = ptr_alloc(8L)
+  ptr_write_i32(out, 0L, 0)
+  ptr_write_i32(out, 4L, 0)
+  // (through the proxy agentEnv names, as the agents' requests go out: egress.ts `profileFetch`)
+  let (mode, proxy) = egress_now(AGENT_EGRESS, url)
+  let raw = hn_http_bytes_via("GET".as_cstr(), url.as_cstr(), "".as_cstr(), bytes_data_ptr(empty), 0, wake, EGRESS_WAIT_MS, 65536, mode, proxy.as_cstr(), out, ptr_offset(out, 4L))
+  let status = ptr_read_i32(out, 0L)
+  let n = ptr_read_i32(out, 4L)
+  ptr_free(out)
+  if ptr_is_null(raw) {
+    return Err("trace failed")
+  }
+  let body = bytes_from_ptr(raw, n).to_string()
+  ptr_free(raw)
+  if status < 200 || status >= 300 {
+    return Err("trace " + status.to_string())
+  }
+  Ok(body)
 }
 
 pub fn EgressLook::now(self : EgressLook) -> Option[Egress] {
@@ -142,7 +159,7 @@ pub fn EgressLook::start_if_due(self : EgressLook, now_ms : Int64) -> Bool {
 /// Completes a lookup claimed by `start_if_due`, given up as `wake` (a stop's descriptor, -1 for none) says; a failed
 /// lookup retains the last-good reading.
 pub fn EgressLook::run_started(self : EgressLook, wake : Int) -> Unit {
-  let res = (self.ask)(wake)
+  let res = self.ask(wake)
   self.state.with_lock(fn(st) {
     match res {
       Ok(body) => st.seen = egress_of(body)
@@ -179,15 +196,7 @@ pub fn EgressLook::look(self : EgressLook, wake : Int) -> Unit {
   })
   if !started { return }
 
-  let res = (self.ask)(wake)
-
-  self.state.with_lock(fn(st2) {
-    match res {
-      Ok(body) => st2.seen = egress_of(body)
-      Err(_) => ()
-    }
-    st2.looking = false
-  })
+  self.run_started(wake)
 }
 
 /// The station's own look (services.ts `new Host(..., new EgressLook())`): followed from the start, read by every host

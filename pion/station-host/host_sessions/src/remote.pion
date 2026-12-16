@@ -7,7 +7,7 @@ import "host_shim"
 import "host_upkeep"
 import "host_vault"
 import "sql_db"
-import "station_cloud"
+import "host_native"
 import "station_jobs"
 import "station_ops"
 import "station_sessions_host"
@@ -465,7 +465,7 @@ fn Remoting::drain(self : Remoting, w : World, s : Scope, engine : SessionEngine
   }
   if self.outflow_reads.length() > 0 {
     let cur_home = home_ws_from_disk(self.data)
-    let cur_ver = station_cloud::home_workspace_gen(self.data)
+    let cur_ver = host_native::home_workspace_gen(self.data)
     let waiting : Array[(host_mesh::PeerRequest, Channel[Result[String,String]], String, Int64)] = []
     for item in self.outflow_reads {
       let (req, answer, home_before, ver_before) = item
@@ -568,7 +568,7 @@ fn Remoting::serve(self : Remoting, w : World, s : Scope, engine : SessionEngine
     // (read off this thread by the index keeper, peer.ts `peerRead`: answered in `drain` once it says)
     if req.workspace.trim() == "" { req.answer(Err("which workspace is not known")); return }
     let home_before = home_ws_from_disk(self.data)
-    let ver_before = station_cloud::home_workspace_gen(self.data)
+    let ver_before = host_native::home_workspace_gen(self.data)
     let answer : Channel[Result[String,String]] = Channel::new(1)
     let args = match base_codec::json_get(request, "args") { Some(Obj(fs)) => base_codec::json_obj(fs); _ => base_codec::json_obj([]) }
     if owner.comma_bridge.index_kept.load() == 0 || !owner.comma_bridge.index_in.send(host_connects::CommaIndexAsk::Read(req.workspace, field(request, "op"), base_codec::json_stringify(args), answer, MESH_WAKE)) {
@@ -593,12 +593,12 @@ fn Remoting::serve(self : Remoting, w : World, s : Scope, engine : SessionEngine
   if req.method() == "outflow.read" {
     let data = self.data
     let initial_home = home_ws_from_disk(data)
-    let initial_gen = station_cloud::home_workspace_gen(data)
+    let initial_gen = host_native::home_workspace_gen(data)
     let guarded = peer_outflow_read_guarded(
       req.peer,
       req.workspace,
       fn() -> String { home_ws_from_disk(data) },
-      fn() -> Int64 { station_cloud::home_workspace_gen(data) },
+      fn() -> Int64 { host_native::home_workspace_gen(data) },
       fn(_p : String, ws : String) -> Result[Unit, String] { if ws.trim() == "" { Err("which workspace is not known") } else { Ok(()) } },
       fn() -> Result[String, String] {
         match handle_peer_outflow_read(self.db, data, req.workspace, request) {
@@ -615,7 +615,7 @@ fn Remoting::serve(self : Remoting, w : World, s : Scope, engine : SessionEngine
           data: data,
           peer: req.peer,
           workspace: req.workspace,
-          request: request,
+          request_json: base_codec::json_stringify(request),
           stop: owner.stop,
           initial_home: initial_home,
           initial_gen: initial_gen,

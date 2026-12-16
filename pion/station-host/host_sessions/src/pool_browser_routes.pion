@@ -98,18 +98,24 @@ fn pool_browser_route(req : host_http::Request, box : host_runtime::Mailbox[Requ
   }
   let clipboard = !opening && host_connects::pool_browser_has_cap(req.head.header(host_connects::POOL_BROWSER_CAPS_HEADER).unwrap_or(""),"clipboard")
   let id = http::url_decode(req.path.split("/")[4].replace("+","%2B"))
-  host_http::HijackDecision::Accept(fn(w : World, fd : Int, initial : Bytes, stop : host_runtime::CancelToken) -> Unit {
-    let still_pool = fn() -> Bool {
-      let (gen,pool) = share.pool_role_state()
-      pool && gen == left && !host_runtime::cancelled(stop)
-    }
-    match pool_browser_ask(box,id,left,opening) {
-      Err(rep) => host_connects::write_drive_watch_error_fd(w,fd,rep)
-      Ok(access) => {
-        if opening { pool_send_open(w,fd,id,access,connects,still_pool) }
-        else if let Some(browser) = access.open { browser.serve(w,fd,initial,stop,still_pool,clipboard=clipboard) }
-      }
-    }
+  host_http::HijackDecision::Accept(fn(workers : Scope, conn : host_http::HijackConn) -> Unit {
+    let handle = connects.clone()
+    spawn(workers, fn() -> Unit {
+      let connects = move handle
+      conn.serve(fn(w : World, fd : Int, initial : Bytes, stop : host_runtime::CancelToken) -> Unit {
+        let still_pool = fn() -> Bool {
+          let (gen,pool) = share.pool_role_state()
+          pool && gen == left && !host_runtime::cancelled(stop)
+        }
+        match pool_browser_ask(box,id,left,opening) {
+          Err(rep) => host_connects::write_drive_watch_error_fd(w,fd,rep)
+          Ok(access) => {
+            if opening { pool_send_open(w,fd,id,access,connects,still_pool) }
+            else if let Some(browser) = access.open { browser.serve(w,fd,initial,stop,still_pool,clipboard=clipboard) }
+          }
+        }
+      })
+    })
   })
 }
 
