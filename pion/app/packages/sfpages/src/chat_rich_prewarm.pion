@@ -42,7 +42,8 @@ struct ChatPrewarm {
   told : Bool
   owner : view::View
   mut p : Option[ui::RichPrewarmer]
-  mut layout : String
+  mut shape_layout : String
+  mut phase_x : Option[Double]
   given : collections::OrderedMap[String, Bool]
 }
 
@@ -55,7 +56,8 @@ fn ChatPrewarm::new(v : view::View, make : Option[() -> ui::RichPrewarmer]) -> C
     told: make is Some(_),
     owner: v,
     p: Option::None,
-    layout: "",
+    shape_layout: "",
+    phase_x: None,
     given: collections::ordered_map_new(),
   }
   v.owns(fn() { me.close() }) |> ignore
@@ -113,11 +115,10 @@ fn chat_agent_words_w(w : Double) -> Double {
 }
 
 ///|
-/// What tells one layout of a list `w` wide from another: its window x, its width, the size of words, the typography, the theme and
+/// What tells one layout of a list `w` wide from another: its width, the size of words, the typography, the theme and
 /// the input its blocks of code are set for.
-fn chat_prewarm_layout(w : Double, scale : Double, list_x : Option[Double]) -> String {
-  let x = match list_x { Some(lx) => "\{lx}", None => "" }
-  "\{w}|\{scale}|\{x}|\{sfbase::prose_text_scale()}|\{sfbase::code_text_scale()}|\{sfbase::prose_line_scale()}|\{sfbase::typography_version()}|\{sf::theme().dark}|\{sf::native_input() is .Mouse}"
+fn chat_prewarm_layout(w : Double, scale : Double) -> String {
+  "\{w}|\{scale}|\{sfbase::prose_text_scale()}|\{sfbase::code_text_scale()}|\{sfbase::prose_line_scale()}|\{sfbase::typography_version()}|\{sf::theme().dark}|\{sf::native_input() is .Mouse}"
 }
 
 ///|
@@ -181,11 +182,14 @@ fn chat_slice_prewarm_specs(src : sfbase::Source, here : MessageNodeHere, r : Ch
 fn ChatPrewarm::sight(self : ChatPrewarm, src : sfbase::Source, here : MessageNodeHere, list : ChatBodyList, first : String, first_slice : Int, last : String, last_slice : Int, shows : Bool, w : Double, scale : Double, list_x? : Double) -> Unit {
   guard shows && w > 0.0 && (self.told || hostapi::shape_detached_able()) else { return }
   signals::untracked(fn() {
-    let layout = chat_prewarm_layout(w, scale, list_x)
-    if layout != self.layout {
+    let layout = chat_prewarm_layout(w, scale)
+    if layout != self.shape_layout {
       self.forget()
-      self.layout = layout
+      self.shape_layout = layout
+    } else if list_x != self.phase_x {
+      self.given.clear()
     }
+    self.phase_x = list_x
     let ks = (list.keys)()
     let (index, _) = (list.keys_index)(ks)
     guard collections::ordered_map_get_mapkey(index, first) is Some(a) && collections::ordered_map_get_mapkey(index, last) is Some(b) else { return }

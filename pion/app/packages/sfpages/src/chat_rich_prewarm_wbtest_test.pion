@@ -390,7 +390,7 @@ test "a chat's tables' cells and people's words laid out ahead: scrolled into, t
 }
 
 ///|
-test "a chat moved across the window submits the same rows at the new glyph phase" {
+fn crp_phase_run() -> (ui::Tester, ui::RichPrewarmer, (Option[Double]) -> Unit) {
   sfbase::reset()
   reset()
   sf::set_words(sfbase::fill)
@@ -407,18 +407,39 @@ test "a chat moved across the window submits the same rows at the new glyph phas
   if specs.is_empty() || !specs[0].origin_known || specs[0].origin_x != 21.0 + row_side(351.0) { panic("missing list origin and row inset") }
   let p = ui::RichPrewarmer::new_inline()
   let warm = ChatPrewarm::new(collections::opt_unwrap(ui::view_tree()).root(), Some(fn() { p }))
-  let sight = fn(x : Double) { warm.sight(src, here, list, "m:t2", 0, "m:t2", 0, true, 351.0, 1.0, list_x=x) }
-  sight(21.0)
+  let sight = fn(x : Option[Double]) { warm.sight(src, here, list, "m:t2", 0, "m:t2", 0, true, 351.0, 1.0, list_x?=x) }
+  (t, p, sight)
+}
+
+///|
+test "a cold chat placed while a batch waits keeps it and submits its rows at the known glyph origin" {
+  let (t, p, sight) = crp_phase_run()
+  sight(None)
   let n = p.stats().submitted
-  let layout = warm.layout
+  if n == 0 || p.pending() == 0 { panic("cold chat has no pending paragraphs") }
+  sight(Some(0.0))
+  if p.stats().submitted != 2 * n || p.stats().dropped != 0 { panic("placement must retain the pending batch and submit the known phase") }
+  for _ in 0..<64 {
+    if p.pending() == 0 { break }
+    p.drain() |> ignore
+  }
+  if p.pending() != 0 || p.stats().laid < n || p.stats().shapes_dropped != 0 || p.stats().unable != 0 { panic("the prewarmer must finish both submissions") }
+  t.dispose()
+}
+
+///|
+test "a chat moved across the window submits the same rows at the new glyph phase" {
+  let (t, p, sight) = crp_phase_run()
+  sight(Some(21.0))
+  let n = p.stats().submitted
   for _ in 0..<64 {
     if p.pending() == 0 { break }
     p.drain() |> ignore
   }
   let asked = p.stats().shapes_asked
-  sight(21.0)
+  sight(Some(21.0))
   if n == 0 || p.stats().submitted != n { panic("the same phase must be submitted once") }
-  sight(21.25)
-  if warm.layout == layout || p.stats().submitted != n * 2 || p.stats().shapes_asked != asked { panic("a move must resubmit without reshaping") }
+  sight(Some(21.25))
+  if p.stats().submitted != n * 2 || p.stats().shapes_asked != asked { panic("a move must resubmit without reshaping") }
   t.dispose()
 }
