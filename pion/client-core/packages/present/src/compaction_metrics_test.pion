@@ -1,9 +1,10 @@
 // Compaction metrics & tension projection parity tests (`views::compaction_metrics`, `views::session_shown`, `present::agent_card`).
 
 import "base_codec"
+import "session_state"
 import "views"
 
-fn cm_make_agent(compactions : Option[Int], times : Array[Double]) -> base_codec::Json {
+fn cm_make_agent(compactions : Option[Int], times : Array[Double]) -> CardAgent {
   let sess_fields : Array[(String, base_codec::Json)] = [
     ("key", base_codec::json_str("chat:c1")),
     ("runtime", base_codec::json_str("agy")),
@@ -22,12 +23,7 @@ fn cm_make_agent(compactions : Option[Int], times : Array[Double]) -> base_codec
     }
     sess_fields.push(("compactionTimes", base_codec::json_arr(arr)))
   }
-  base_codec::json_obj([
-    ("session", base_codec::json_obj(sess_fields)),
-    ("turns", base_codec::json_arr([])),
-    ("jobs", base_codec::json_arr([])),
-    ("attention", base_codec::json_arr([])),
-  ])
+  CardAgent::{ status: "", session: session_state::raw_session(base_codec::json_obj(sess_fields)), turns: [], jobs: [], attention: [] }
 }
 
 fn cm_live_usage() -> base_codec::Json {
@@ -145,13 +141,11 @@ test "agent_card and session_shown project compaction metrics and handoff attent
   }
 
   // session_shown exposes compactionLevel + compactionBadge only when tense
-  let sess_raw = br_get(ag_amber, "session")
-  let shown_amber = views::session_shown(sess_raw, None, views::ChatReads::none(), lang="zh", now=now)
+  let shown_amber = views::session_shown(ag_amber.session, None, views::ChatReads::none(), lang="zh", now=now).as_json()
   if br_str(shown_amber, "compactionLevel") != Some("amber") || br_str(shown_amber, "compactionBadge") != Some("6×") {
     panic("expected compactionLevel=amber and compactionBadge=6× on session_shown")
   }
-  let sess_zero = br_get(cm_make_agent(None, []), "session")
-  let shown_zero = views::session_shown(sess_zero, None, views::ChatReads::none(), lang="zh", now=now)
+  let shown_zero = views::session_shown(cm_make_agent(None, []).session, None, views::ChatReads::none(), lang="zh", now=now).as_json()
   if br_str(shown_zero, "compactionLevel").is_some() || br_str(shown_zero, "compactionBadge").is_some() {
     panic("expected no compactionLevel/badge on zero-compaction session")
   }

@@ -1,6 +1,7 @@
 // `StationEvents` writes inside one `sql::Burst`: shared marks, chats, threads, summaries and read cursors.
 
 import "base_codec"
+import "session_state"
 import "sql"
 import "views"
 import "store"
@@ -724,8 +725,8 @@ fn finish_chat_change(
     Some(base_codec::Json::Arr(xs)) => Some(xs)
     _ => None
   }
-  let agents = agents_opt.unwrap_or([])
-  let state = store::row_state(agents)
+  let agents = session_state::raw_sessions(agents_opt.unwrap_or([]))
+  let state = session_state::row_state(agents)
   let has_agents = agents_opt.is_some()
   let has_ask_fields = base_codec::json_get(merged, "card").is_some() ||
   base_codec::json_get(merged, "decision").is_some() ||
@@ -843,8 +844,8 @@ fn finish_chat_change(
   }
   let before = match existing { Some(r) => r.held(); None => None }
   let old = match existing { Some(r) if count_active => r.old_count(need_counts); _ => None }
-  let watched = store::has_active_watch(agents)
-  let waiting = store::row_waiting(agents)
+  let watched = session_state::has_active_watch(agents)
+  let waiting = session_state::row_waiting(agents)
   let counts = if !count_active || (existing.is_some() && (old.is_none() || before.is_none())) {
     None
   } else {

@@ -3,6 +3,7 @@
 // said it went, there), by `chat`'s key and `chat_session`/`chat_thread`, never a station's chats read whole.
 
 import "base_codec"
+import "session_state"
 import "sql"
 import "store"
 
@@ -189,7 +190,7 @@ fn marks_kept_build_item(
     Some(base_codec::Json::Bool(b)) if b == unread => raw
     _ => nv_set(raw, "unread", base_codec::json_bool(unread))
   }
-  let what = marks_state_what(held, j_arr(raw, "agents"), lang)
+  let what = marks_state_what(held, session_state::raw_sessions_of_row(raw), lang)
   let last = base_codec::json_get(raw, "last").unwrap_or(base_codec::Json::Null)
   let seq : Option[Int64] = match j_opt_int64(last, "seq") {
     Some(s) if s >= 0L => Some(s)

@@ -10,6 +10,7 @@ import "lock"
 import "outbox"
 import "present"
 import "protocol"
+import "session_state"
 import "shell"
 import "sql"
 import "store"
@@ -6779,8 +6780,8 @@ fn SimAccountDb::filter_rows(self : SimAccountDb, stmt : String, p : Array[base_
       let is_hidden = match base_codec::json_get(j, "hidden") { Some(base_codec::Json::Bool(true)) => 1; _ => 0 }
       if want_hidden != 2 && is_hidden != want_hidden { continue }
       if want_watch {
-        let agents = match base_codec::json_get(j, "agents") { Some(base_codec::Json::Arr(xs)) => xs; _ => [] }
-        if !store::has_active_watch(agents) { continue }
+        let agents = session_state::raw_sessions_of_row(j)
+        if !session_state::has_active_watch(agents) { continue }
       }
       if want_unread && c.unread != 1 { continue }
       if want_tag.length() > 0 {
@@ -6859,15 +6860,15 @@ fn SimAccountDb::filter_rows(self : SimAccountDb, stmt : String, p : Array[base_
         if c.archived != 0 || !st_in.contains("\u{01}" + c.station + "\u{01}") { continue }
         if unread_only && c.unread != 1 { continue }
         let j = match base_codec::json_parse(c.json) { base_codec::JsonParseResult::Ok(v) => v; _ => base_codec::json_null() }
-        let agents = match base_codec::json_get(j, "agents") { Some(base_codec::Json::Arr(xs)) => xs; _ => [] }
+        let agents = session_state::raw_sessions_of_row(j)
         let is_mine_row = match base_codec::json_get(j, "mine") { Some(base_codec::Json::Bool(true)) => true; _ => false }
-        if active_only && c.pinned_at.is_none() && store::row_state(agents).is_none() && c.asks != 1 && !(is_mine_row && c.unread == 1) { continue }
+        if active_only && c.pinned_at.is_none() && session_state::row_state(agents).is_none() && c.asks != 1 && !(is_mine_row && c.unread == 1) { continue }
         if want_mine {
           let m = match base_codec::json_get(j, "mine") { Some(base_codec::Json::Bool(b)) => b; _ => false }
           if !m { continue }
         }
         if want_watch {
-          if !store::has_active_watch(agents) { continue }
+          if !session_state::has_active_watch(agents) { continue }
         }
         let proj = match base_codec::json_get(j, "project") { Some(base_codec::Json::Str(x)) => Some(x); _ => None }
         if active_only {
@@ -6975,8 +6976,8 @@ fn SimAccountDb::filter_rows(self : SimAccountDb, stmt : String, p : Array[base_
       base_codec::JsonParseResult::Err(_) => base_codec::json_null()
     }
     if stmt.contains("INDEXED BY chat_watched") {
-      let agents = match base_codec::json_get(j, "agents") { Some(base_codec::Json::Arr(xs)) => xs; _ => [] }
-      if !store::has_active_watch(agents) {
+      let agents = session_state::raw_sessions_of_row(j)
+      if !session_state::has_active_watch(agents) {
         continue
       }
     }
@@ -7023,8 +7024,8 @@ fn SimAccountDb::filter_rows(self : SimAccountDb, stmt : String, p : Array[base_
     }
     if counts {
       let was = counts_by_station.get(c.station).unwrap_or((0,0))
-      let agents = match base_codec::json_get(j, "agents") { Some(base_codec::Json::Arr(xs)) => xs; _ => [] }
-      counts_by_station.set(c.station, (was.0+1, was.1 + (if store::row_state(agents) == Some("run") { 1 } else { 0 })))
+      let agents = session_state::raw_sessions_of_row(j)
+      counts_by_station.set(c.station, (was.0+1, was.1 + (if session_state::row_state(agents) == Some("run") { 1 } else { 0 })))
     } else if groups {
       let pval = if unassigned { "" } else { proj.unwrap_or("") }
       let key = c.station + "\u{01}" + pval
@@ -7035,10 +7036,10 @@ fn SimAccountDb::filter_rows(self : SimAccountDb, stmt : String, p : Array[base_
           (0, 0, 0, 0L, 0)
         }
       }
-      let agents = match base_codec::json_get(j, "agents") { Some(base_codec::Json::Arr(xs)) => xs; _ => [] }
+      let agents = session_state::raw_sessions_of_row(j)
       let is_mine = match base_codec::json_get(j, "mine") { Some(base_codec::Json::Bool(true)) => true; _ => false }
-      if store::row_state(agents) == Some("run") { station_runs.set(key, station_runs.get(key).unwrap_or(0) + 1) }
-      let is_act = if c.pinned_at.is_some() || store::row_state(agents).is_some() || c.asks == 1 || (is_mine && c.unread == 1) { 1 } else { 0 }
+      if session_state::row_state(agents) == Some("run") { station_runs.set(key, station_runs.get(key).unwrap_or(0) + 1) }
+      let is_act = if c.pinned_at.is_some() || session_state::row_state(agents).is_some() || c.asks == 1 || (is_mine && c.unread == 1) { 1 } else { 0 }
       sums.set(key, (was.0 + 1, was.1 + c.asks, was.2 + (if c.unread > 0 || c.tone == Some("done") || unread_only { 1 } else { 0 }), if c.last_active > was.3 { c.last_active } else { was.3 }, was.4 + is_act))
     } else if rows.length() < limit {
       let pj = match c.pinned_at {

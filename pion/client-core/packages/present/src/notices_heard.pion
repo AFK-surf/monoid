@@ -7,6 +7,7 @@
 
 import "base_codec"
 import "i18n"
+import "session_state"
 import "views"
 
 /// How many notices a workspace holds (`KEEP`), and the plain topic.
@@ -370,11 +371,7 @@ pub fn notice_seen_of(row : base_codec::Json) -> NoticeSeen {
     }
     None => None
   }
-  let agents = match base_codec::json_get(row, "agents") {
-    Some(base_codec::Json::Arr(xs)) => xs
-    _ => []
-  }
-  NoticeSeen::{ state: views::row_state(agents), seq: nh_last_seq(row), decision: decision, pending: false, told: nh_need_seq(row) }
+  NoticeSeen::{ state: session_state::row_state(session_state::raw_sessions_of_row(row)), seq: nh_last_seq(row), decision: decision, pending: false, told: nh_need_seq(row) }
 }
 
 /// `needSeq`: the message its agent's need without a card asks with, while it waits for its people (the row's `need`,
@@ -589,10 +586,7 @@ pub fn noticed(row : base_codec::Json, then_seen : Option[NoticeSeen], me : base
   }
   // (a chat of a connect's thread (Slack, Feishu, Comma) is told in its platform as it goes: here only what waits on
   // its person or went wrong for them, notices.ts `connected`)
-  let watching = !mine_row && (match base_codec::json_get(row, "agents") {
-    Some(base_codec::Json::Arr(xs)) => views::has_active_watch(xs)
-    _ => false
-  })
+  let watching = !mine_row && session_state::has_active_watch(session_state::raw_sessions_of_row(row))
   // (a chat an agent leads tells its leader, not its people: decisions.led)
   if views::is_led_subchat(row) {
     return None
@@ -680,7 +674,7 @@ pub fn noticed(row : base_codec::Json, then_seen : Option[NoticeSeen], me : base
     match base_codec::json_get(row, "agents") {
       Some(base_codec::Json::Arr(xs)) => {
         for a in xs {
-          if views::session_status(a) != "block" {
+          if session_state::session_status(session_state::raw_session(a)) != "block" {
             continue
           }
           match base_codec::json_get(a, "lastTurn") {

@@ -1,4 +1,5 @@
 import "base_codec"
+import "session_state"
 import "i18n"
 import "present"
 import "protocol"
@@ -32,10 +33,10 @@ fn chat_watch_empty(authorized : Bool, exists : Bool, preview : Bool) -> base_co
 }
 
 /// A running agent's start time, or when it started to wait, as `present.ts` says it.
-fn watch_since(agent : base_codec::Json) -> Double {
-  let turn = present::cj_at(agent, "lastTurn")
+fn watch_since(raw : session_state::RawSession) -> Double {
+  let turn = present::cj_at(raw.as_json(), "lastTurn")
   let started = present::pt_u64(base_codec::json_get(turn, "startedAt")).unwrap_or(0.0)
-  if store::is_session_waiting(agent) {
+  if session_state::is_session_waiting(raw) {
     match base_codec::json_get(turn, "endedAt") {
       Some(base_codec::Json::Num(n, _)) if n > 0.0 => return n
       _ => ()
@@ -203,9 +204,10 @@ fn ClientCore::evaluate_chat_watch_topic(self : ClientCore, id : Int64, topic : 
   let keys : Array[String] = []
   if route_known { self.note_row_target(topic, dest, row) }
   let mut since = 0.0
-  for agent in present::cj_arr(raw, "agents") {
-    if store::badge_of_status(store::shown_status(agent)) != Some("run") { continue }
-    let t = watch_since(agent)
+  for session in session_state::raw_sessions_of_row(raw) {
+    if session_state::badge_of_status(session_state::shown_status(session)) != Some("run") { continue }
+    let agent = session.as_json()
+    let t = watch_since(session)
     if t > 0.0 && (since == 0.0 || t < since) { since = t }
     if keys.length() < 3 {
       match present::cj_text(agent, "key") {
