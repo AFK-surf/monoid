@@ -886,7 +886,7 @@ export async function formatDelivery(deps: SessionDeps, key: string, said: any[]
 export async function handedWithChoices(deps: SessionDeps, key: string, now: number, text: string): Promise<[string, () => void]> {
   const store = deps.store;
   const commaManaged = (deps.commaMemory?.(key) ?? null) !== null;
-  const projects = !commaManaged && !isolatedOf(deps, key) && (deps.projectsOn?.() ?? true) && deps.untoldProjects && deps.autoProject?.(key) !== false ? await deps.untoldProjects(key).catch(() => null) : null;
+  const projects = !commaManaged && !isolatedOf(deps, key) && (deps.projectsOn?.() ?? true) && deps.untoldProjects ? await deps.untoldProjects(key).catch(() => null) : null;
   // (its folder's prompt where it changed, after the workspace's projects: projects/folder.ts)
   const folder = !commaManaged && !isolatedOf(deps, key) && (deps.projectsOn?.() ?? true) && deps.untoldFolder ? await deps.untoldFolder(key).catch(() => null) : null;
   const withProjects = (rest: string, told: () => void): [string, () => void] => {

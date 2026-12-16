@@ -66,7 +66,6 @@ fn format_workspace_projects_delta(
   row_ws : String,
   home_ws_res : Result[Option[String], String],
 ) -> Option[(String, Array[String], Array[String])] {
-  if !session_auto_project(db, key) { return None }
   let home_ws = match home_ws_res {
     Ok(h) => h
     Err(_) => return None
@@ -127,6 +126,7 @@ fn format_workspace_projects_delta(
   }
   let include_tags = unseen_tags.length() > 0
   if unseen.length() == 0 && !include_tags { return None }
+  if !session_auto_project(db, key) { return None }
   let ordered : Array[String] = []
   for n in unseen { ordered.push(n) }
   for n in seen { ordered.push(n) }
