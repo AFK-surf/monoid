@@ -50,6 +50,8 @@ struct TokenQuotas {
   // Profiles signed in on this station whose check after it is under way, by when their sign-in began
   // (accounts/index.ts `afterSignIn`): one that still says to sign in lets its finished sign-in go.
   signed_in_at : Map[String,Int64]
+  after_sign_in_quota : Map[String,Bool]
+  after_sign_in_quota_gen : Map[String,Int64]
   login_gens : Map[String,Int64]
   seen : Map[String,Bool]
   mut tickets : Int64
@@ -58,7 +60,7 @@ struct TokenQuotas {
   mut on_login_generation : Option[(String) -> Unit]
 }
 
-fn TokenQuotas::new(suppress_bg_io~ : Bool = false) -> TokenQuotas { TokenQuotas::{probing:Map::new(),probed_at:Map::new(),told:Map::new(),checks:Map::new(),quotas:Map::new(),quota_in_flight:Map::new(),quota_waiters:Map::new(),check_asked:Map::new(),check_waiters:Map::new(),signed_in_at:Map::new(),login_gens:Map::new(),seen:Map::new(),tickets:0L,suppress_bg_io:suppress_bg_io,borrowed:BorrowedRecovery::new(),on_login_generation:None} }
+fn TokenQuotas::new(suppress_bg_io~ : Bool = false) -> TokenQuotas { TokenQuotas::{probing:Map::new(),probed_at:Map::new(),told:Map::new(),checks:Map::new(),quotas:Map::new(),quota_in_flight:Map::new(),quota_waiters:Map::new(),check_asked:Map::new(),check_waiters:Map::new(),signed_in_at:Map::new(),after_sign_in_quota:Map::new(),after_sign_in_quota_gen:Map::new(),login_gens:Map::new(),seen:Map::new(),tickets:0L,suppress_bg_io:suppress_bg_io,borrowed:BorrowedRecovery::new(),on_login_generation:None} }
 
 fn TokenQuotas::ticket(self : TokenQuotas) -> Int64 { self.tickets = self.tickets + 1L; self.tickets }
 
@@ -564,7 +566,16 @@ fn ProfileDoor::token_quota(self : ProfileDoor, w : World, db : sql_db::Db, owne
 
 fn ProfileDoor::checked_follow_up_quota_at(self : ProfileDoor, w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, id : String, then : Bool, next_state : String, prev_quota : Option[base_codec::Json], prof_opt : Option[base_codec::Json], now : Int64) -> Unit {
   if then && next_state == "ok" {
-    let _ = self.token_quota_at(w_opt, db, owner, id, false, None, now)
+    match prof_opt {
+      Some(p) if !is_borrowed(p) => {
+        if is_local_claude_setup_token_at(self.data, p, now) {
+          let _ = self.token_quota_at(w_opt, db, owner, id, false, None, now)
+        } else {
+          let _ = self.submit_quota(id, p, None)
+        }
+      }
+      _ => { let _ = self.token_quota_at(w_opt, db, owner, id, false, None, now) }
+    }
   } else if next_state == "ok" && prev_quota.is_none() && status_of(db, id).1.is_none() {
     // (accounts/index.ts `#check`: one never asked yet, just made however, has its allowance read now, not at a round)
     match prof_opt {
@@ -712,8 +723,10 @@ fn answer_json(ask : Option[host_mesh::MemberAsk], v : base_codec::Json) -> Unit
 // A subscription signed in (made, or given a token): checked, then its allowance asked (accounts `afterSignIn`),
 // and notify sharing so borrowed copies re-fetch (`accounts/index.ts:559, 1741`).
 fn ProfileDoor::after_sign_in(self : ProfileDoor, w : World, id : String) -> Unit {
-  let _ = self.tokens.bump_login_generation(id)
+  let login_gen = self.tokens.bump_login_generation(id)
   self.login_cooldown.clear(id)
+  self.tokens.after_sign_in_quota.set(id, true)
+  self.tokens.after_sign_in_quota_gen.set(id, login_gen)
   match self.share { Some(sh) => { let _ = sh.send(host_upkeep::ShareMsg::LoginUpdated(id)) }; None => () }
   match config_profile(w,self.data,id) {
     // (a Claude subscription's sign-in as its own check reads it; any other as its runtime's: `CheckAny`)
@@ -1030,7 +1043,10 @@ fn ProfileDoor::done(self : ProfileDoor, w : World, db : sql_db::Db, owner : Tur
       answer_json(ask,check)
       for f in followers { answer_json(Some(f),check) }
       self.settle_lent_health_for(db, id, true, owner.wall_ms(w))
-      self.checked_follow_up_quota_at(Some(w), db, owner, id, then, next_state, prev_quota, prof_opt, clock_now_ms(w))
+      let had_after = self.tokens.after_sign_in_quota.contains(id)
+      if had_after { let _ = self.tokens.after_sign_in_quota.remove(id) }
+      let follow_quota = then || had_after
+      self.checked_follow_up_quota_at(Some(w), db, owner, id, follow_quota, next_state, prev_quota, prof_opt, clock_now_ms(w))
       true
     }
     QuotaResetDone(token,id,key,status,body_text,quota_text,notify_share) => {
@@ -1046,8 +1062,11 @@ fn ProfileDoor::done(self : ProfileDoor, w : World, db : sql_db::Db, owner : Tur
       let prof_opt = config_profile(w,self.data,id)
       let cloud_opt = match disk_json(w,self.data + "/mesh/cloud.json") { Ok(c) => Some(c); Err(_) => None }
       let explicit_refresh = ask.is_some() || match self.tokens.quota_waiters.get(ticket) { Some(ws) => ws.length() > 0; None => false }
+      let is_current = self.quota_answer_current(id, ticket, login_gen)
+      let after_sign_in = is_current && self.tokens.after_sign_in_quota_gen.get(id) == Some(login_gen)
+      if after_sign_in { let _ = self.tokens.after_sign_in_quota_gen.remove(id) }
       let (prev_c, prev_q) = status_of(db, id)
-      let (changed, out, notify_err) = self.apply_quota_checked(db, id, text, owner.wall_ms(w), ticket, login_gen, prof_opt, cloud_opt, host_upkeep::config_lang(w, self.data), stands=!explicit_refresh)
+      let (changed, out, notify_err) = self.apply_quota_checked(db, id, text, owner.wall_ms(w), ticket, login_gen, prof_opt, cloud_opt, host_upkeep::config_lang(w, self.data), stands=!(explicit_refresh || after_sign_in))
       let _ = self.recheck_quota_over(db, id, text, changed, prev_c, prof_opt)
       self.on_explicit_quota_recovery(id, explicit_refresh, prev_q, out)
       match notify_err { Some(e) => io_eprintln(w, e); None => () }

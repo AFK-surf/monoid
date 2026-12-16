@@ -705,6 +705,43 @@
       "bugs_fixed": [],
       "missing_assertions": [],
       "notes": "Each local account's own Chrome on `<home>/.stillfail-browser-profile` (screen ids `acct-<n>-<target>`, a linked profile refused, passkeys kept and never written over when unreadable, the state kept before moved in once by version), the awaited end latch, and profile_logins / accounts_interactive_login moving or removing a new home only once that Chrome ended are verified by `chrome_account_test.pion`, `account_browser_settle_test.pion` and live loopback CDP E2E `host_connects/tests -- --account-profile` (`account_profile_e2e.pion`: own Chrome per account, start-up tab never a screen, siblings and open-url/reload/back/forward there, two accounts' alike target ids apart, `close_login_page_and_wait`, a newer sign-in waiting for the older's end, a pool's sign-in no member screen, Browser.close confirmed for every Chrome)."
+    },
+    {
+      "ts_file": "station/test/pool-multi-login-and-ops.test.ts",
+      "status": "ported_new",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_upkeep/src/share_pool_ops_test.pion",
+          "test": "parse_pool_config validates logins[], login/logins mutual exclusion, and profile_ops"
+        },
+        {
+          "file": "pion/station-host/host_connects/src/pool_browser_multi_test.pion",
+          "test": "ChromeHost pool_browsers map keeps two concurrent pool browsers alive without replacing each other"
+        },
+        {
+          "file": "pion/station-host/host_upkeep/src/share_pool_ops_test.pion",
+          "test": "record_applied_profile_ops only updates self.pool and queue after write_pool succeeds"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/pool_multi_login_ops_test.pion",
+          "test": "pool logins multi-slot: 4 concurrent slots, 5th busy, same profile_id mutex, isolated cancel, logins[] cancel-first, role leave cancels all"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/pool_multi_login_ops_test.pion",
+          "test": "pool logins: 17+ ended logins re-asking first promotes it to logins[0] and login without displacing active"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/pool_multi_login_ops_test.pion",
+          "test": "pool profile_ops via pool_configured: rename, disable, enable, skip borrowed/machine/missing, patch response"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/pool_multi_login_ops_test.pion",
+          "test": "disabled account re-login: checked_follow_up_quota_at submits QuotaAny and after_sign_in_quota_gen replaces stale blocked+restricted quota while keeping enabled: false"
+        }
+      ],
+      "bugs_fixed": [],
+      "missing_assertions": [],
+      "notes": "4-slot concurrent pool logins (`POOL_LOGIN_SLOTS=4`, `logins[]` + `login` compat, same-profile mutex, isolated cancel, role-leave cancel-all), ChromeHost multi-pool-browser map fix, idempotent pool `profile_ops` (rename/disable/enable), and disabled-account re-login check+quota refresh ported 1:1 to Pion."
     }
   ]
 }

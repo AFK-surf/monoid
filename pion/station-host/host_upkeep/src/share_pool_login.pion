@@ -11,6 +11,9 @@ import "station_common"
 // cancelled, the newest `login`) with the answers they wait for, and the sign-in as the sessions actor says it. The
 // sign-ins themselves are host_sessions' (pool_logins.pion).
 
+pub let POOL_LOGIN_SLOTS : Int = 4
+pub let POOL_LOGIN_DIRECTIVES_MOST : Int = 8
+pub let POOL_LOGIN_STATE_MOST : Int = 16
 pub let POOL_LOGIN_KEPT_MS : Int64 = 600000L
 pub let POOL_LOGIN_CODE_MOST : Int = 2048
 pub let POOL_NOT_POOL : String = "machine is not a pool host"
@@ -21,8 +24,8 @@ pub let POOL_LOGINS_FILE : String = "pool-logins.json"
 let POOL_LOGIN_URL_MOST : Int = 4096
 // The most config puts waiting for the sessions actor: one more is refused before it is taken.
 let POOL_LOGIN_ASKED_MOST : Int = 64
-// The room a put's answer keeps for its login within the state's budget (a snapshot is far less: a link of 4096 at most).
-pub let POOL_LOGIN_ROOM : Int = 6144
+// The room a put's answer keeps for its logins within the state's budget (up to 4 active with 4096-byte URLs + ended).
+pub let POOL_LOGIN_ROOM : Int = 32768
 
 // Every reason a snapshot ever says (pool-login.ts `POOL_LOGIN_WORDS`): never what a command printed.
 pub let POOL_WORD_TIMED_OUT : String = "sign-in timed out"
@@ -477,9 +480,14 @@ pub fn ShareEventQueue::set_pool(self : ShareEventQueue, v : Bool) -> Unit {
 
 // The sign-in as the sessions actor says it now ("": none), and when it ended (-1: under way).
 pub fn ShareEventQueue::say_pool_login(self : ShareEventQueue, text : String, ended_at : Int64) -> Unit {
+  let entries : Array[(String, Int64)] = if text == "" { [] } else { [(text, ended_at)] }
+  self.say_pool_logins(entries)
+}
+
+// All sign-ins as the sessions actor says them now (sorted active-first then ended-desc), each with ended_at (-1: active).
+pub fn ShareEventQueue::say_pool_logins(self : ShareEventQueue, entries : Array[(String, Int64)]) -> Unit {
   let st = self.inner.lock()
-  st.pool_said = text
-  st.pool_said_ended = ended_at
+  st.pool_said_entries = entries
   self.inner.unlock()
 }
 
@@ -494,23 +502,38 @@ pub fn pool_with_browser(j : base_codec::Json, available : Bool, open : Bool) ->
   base_codec::json_obj(f)
 }
 
-// `GET /v1/pool/state`'s `login`: what the sessions actor said, forgotten POOL_LOGIN_KEPT_MS after it ended.
-pub fn ShareEventQueue::pool_login_said(self : ShareEventQueue, now : Int64) -> base_codec::Json {
+// `GET /v1/pool/state`'s `logins`: what the sessions actor said, dropping ended entries past POOL_LOGIN_KEPT_MS.
+pub fn ShareEventQueue::pool_logins_said(self : ShareEventQueue, now : Int64) -> Array[base_codec::Json] {
   let st = self.inner.lock()
-  let text = st.pool_said
-  let ended = st.pool_said_ended
+  let entries = st.pool_said_entries.copy()
   self.inner.unlock()
-  if text == "" || (ended >= 0L && now - ended > POOL_LOGIN_KEPT_MS) { return base_codec::json_null() }
-  match base_codec::json_parse(text) { Ok(j) => j; Err(_) => base_codec::json_null() }
+  let out : Array[base_codec::Json] = []
+  for item in entries {
+    let (text, ended) = item
+    if text == "" || (ended >= 0L && now - ended > POOL_LOGIN_KEPT_MS) { continue }
+    match base_codec::json_parse(text) {
+      Ok(j) => if out.length() < POOL_LOGIN_STATE_MOST { out.push(j) }
+      Err(_) => ()
+    }
+  }
+  out
+}
+
+// `GET /v1/pool/state`'s `login`: earliest active or most recently ended within POOL_LOGIN_KEPT_MS.
+pub fn ShareEventQueue::pool_login_said(self : ShareEventQueue, now : Int64) -> base_codec::Json {
+  let all = self.pool_logins_said(now)
+  if all.length() > 0 { all[0] } else { base_codec::json_null() }
 }
 
 // A config put as it was taken, for the sessions actor to act on in turn: how often the station had left the pool's
-// role then and whether it was a pool, its `login` ("" for none), and its answer (the put's state, made with room for a
-// login, and where it is told) that the sessions actor gives once it acted on it, its own login then in it.
+// role then and whether it was a pool, its `login`/`logins` JSON ("" for none), its un-applied `profile_ops` JSON
+// ("" for none), and its answer (the put's state, made with room for logins, and where it is told) that the sessions
+// actor gives once it acted on it.
 pub struct PoolConfigOp {
   pub left_gen : Int64
   pub is_pool : Bool
   pub login : String
+  pub profile_ops : String
   pub state : String
   pub answer : Option[host_http::Pending]
 }
@@ -532,6 +555,29 @@ pub fn ShareEventQueue::pool_left_gen(self : ShareEventQueue) -> Int64 {
   v
 }
 
+pub fn ShareEventQueue::add_applied_profile_ops(self : ShareEventQueue, ids : Array[String]) -> Unit {
+  if ids.length() == 0 { return }
+  let st = self.inner.lock()
+  for id in ids {
+    if id != "" && !st.pool_applied_ops.contains(id) { st.pool_applied_ops.push(id) }
+  }
+  if st.pool_applied_ops.length() > POOL_PROFILE_OPS_KEPT {
+    let start = st.pool_applied_ops.length() - POOL_PROFILE_OPS_KEPT
+    let trimmed : Array[String] = []
+    for i in start..<st.pool_applied_ops.length() { trimmed.push(st.pool_applied_ops[i]) }
+    st.pool_applied_ops.clear()
+    for id in trimmed { st.pool_applied_ops.push(id) }
+  }
+  self.inner.unlock()
+}
+
+pub fn ShareEventQueue::applied_profile_ops(self : ShareEventQueue) -> Array[String] {
+  let st = self.inner.lock()
+  let out = st.pool_applied_ops.copy()
+  self.inner.unlock()
+  out
+}
+
 // Whether another put may be taken: none past POOL_LOGIN_ASKED_MOST waiting, so none is ever let go.
 fn ShareEventQueue::pool_room(self : ShareEventQueue) -> Bool {
   let st = self.inner.lock()
@@ -540,9 +586,9 @@ fn ShareEventQueue::pool_room(self : ShareEventQueue) -> Bool {
   ok
 }
 
-fn ShareEventQueue::push_pool_op(self : ShareEventQueue, login : String, state : String, answer : Option[host_http::Pending]) -> Unit {
+fn ShareEventQueue::push_pool_op(self : ShareEventQueue, login : String, profile_ops : String, state : String, answer : Option[host_http::Pending]) -> Unit {
   let st = self.inner.lock()
-  st.pool_ops.push(PoolConfigOp::{ left_gen: st.pool_left_gen, is_pool: st.pool_is, login: login, state: state, answer: answer })
+  st.pool_ops.push(PoolConfigOp::{ left_gen: st.pool_left_gen, is_pool: st.pool_is, login: login, profile_ops: profile_ops, state: state, answer: answer })
   self.inner.unlock()
 }
 
@@ -593,11 +639,11 @@ fn Sharing::pool_puts_room(self : Sharing) -> Bool {
 // What a config put hands the sessions actor (pool-login.ts `configured`), in the order taken: the role as it stands
 // now, its `login` unless the put was of an older revision ("": none), and its answer (`state`, `done`), which the
 // sessions actor gives once it acted on it. True: the answer is the sessions actor's to give.
-fn Sharing::pool_configured(self : Sharing, login : String, state : String, answer : Option[host_http::Pending]) -> Bool {
+fn Sharing::pool_configured(self : Sharing, login : String, profile_ops : String, state : String, answer : Option[host_http::Pending]) -> Bool {
   match self.lending.events {
     Some(q) => {
       self.pool_said_role()
-      q.push_pool_op(login, state, answer)
+      q.push_pool_op(login, profile_ops, state, answer)
       self.wake_sessions()
       answer.is_some()
     }
@@ -608,4 +654,8 @@ fn Sharing::pool_configured(self : Sharing, login : String, state : String, answ
 // (the wall clock, as the sessions actor dates a sign-in by: profile_logins.pion)
 fn Sharing::pool_login_now(self : Sharing) -> base_codec::Json {
   match self.lending.events { Some(q) => q.pool_login_said(host_shim::wall_ms()); None => base_codec::json_null() }
+}
+
+fn Sharing::pool_logins_now(self : Sharing) -> base_codec::Json {
+  match self.lending.events { Some(q) => base_codec::json_arr(q.pool_logins_said(host_shim::wall_ms())); None => base_codec::json_arr([]) }
 }

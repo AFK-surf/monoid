@@ -953,6 +953,13 @@ export const AgentsLive = (control: Control) =>
             return () => { offLogins(); offAccounts(); };
           },
         },
+        applyPoolProfileOp: async (profileId, patch) => {
+          const wasEnabled = accounts.profiles().find((p) => p.id === profileId)?.enabled !== false;
+          await accounts.putProfile(profileId, patch, POOL_LOGIN_VIEWER);
+          if (!wasEnabled && patch.enabled === true) {
+            void accounts.check(profileId).catch(() => {});
+          }
+        },
       });
       hub.setSlotCoordinator(sharing);
       remote.setShares((peer, request, workspace) => sharing!.handle(peer, request, workspace));
