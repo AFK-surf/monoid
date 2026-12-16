@@ -924,6 +924,24 @@ fn ClientCore::call_chat_around(self : ClientCore, id : Int64, params : base_cod
   }
 }
 
+/// Whether sorted `entries` holds sequence number `n`.
+fn page_entries_has(entries : Option[Array[(Int, base_codec::Json)]], n : Int) -> Bool {
+  match entries {
+    Some(raw) => {
+      let mut lo = 0
+      let mut hi = raw.length()
+      while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        let cur = raw[mid].0
+        if cur == n { return true }
+        if cur < n { lo = mid + 1 } else { hi = mid }
+      }
+      false
+    }
+    None => false
+  }
+}
+
 /// `token`: the window and the jump an `around` of a time took as it was asked (its own, not one taken now).
 fn ClientCore::chat_around_seq(self : ClientCore, id : Int64, st : String, th : Int, at : Int, call : Option[OpenCall] = None, token : Option[(ChatPage, Int)] = None, fetched : Bool = false) -> Option[protocol::CoreEvent] {
   let answer = fn(seq : Option[Int]) -> protocol::CoreEvent { chat_around_answer(id, seq) }
@@ -950,8 +968,9 @@ fn ClientCore::chat_around_seq(self : ClientCore, id : Int64, st : String, th : 
   self.page_entries_said(page, st, th, base_rows)
   let first = page.first.unwrap_or(1)
   let end = page.shown_last()
-  // already in it, and not at its edge: left as it is
-  if !fetched && at >= first && at <= end && (at - first >= CHAT_AROUND || first == 1) && (end - at >= CHAT_AROUND || end >= latest) {
+  // already held in the page, and not at its edge: keep the window and nudge chat_window in case a subscriber lagged
+  if !fetched && at >= first && at <= end && (at - first >= CHAT_AROUND || first == 1) && (end - at >= CHAT_AROUND || end >= latest) && page_entries_has(page.entries, at) {
+    self.outbox.tell(CoreEvent::OverlayApplied(st, "thread:" + th.to_string(), "chat_window"))
     return Some(answer(Some(at)))
   }
   let from = if at - CHAT_PAGE < 1 { 1 } else { at - CHAT_PAGE }

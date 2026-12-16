@@ -915,3 +915,171 @@ test "comma look: the bell to what waits past a phone's screen stands clear of w
     }
   }
 }
+
+///|
+test "chat.around answering Ok without moving the window lets a repeat go_to retry without duplicating an in-flight call" {
+  let l = long_chat()
+  let (_, w, h, platform) = long_screens[1]
+  new_run()
+  let base = long_source(l)
+  let arounds : Array[Int] = []
+  let pending : Array[(Int, (Result[codec::Json, codec::Json]) -> Unit)] = []
+  let src : sfbase::Source = sfbase::Source::{ ..base, call: fn(name, params, done) {
+    guard name == "chat.around" else { return (base.call)(name, params, done) }
+    let seq = settings::number(Some(params), "seq").to_int()
+    arounds.push(seq)
+    pending.push((seq, done))
+  } }
+  sfbase::open_chat(long_ref)
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=h, platform=platform, begun=fn() {
+    sfbase::window_tall.v = h
+  }, loc="src/sfapp/chat_window_wbtest.pion:0@stillfail")
+  long_run(t, l, long_opened_ms)
+  // First click starts one chat.around(20); clicking again while in flight must not fire a duplicate.
+  signals::start_batch()
+  sfbase::go_to(long_ref, 20.0)
+  signals::end_batch()
+  long_run(t, l, ui::move_most_ms)
+  if !(arounds == [20]) { panic("expected one chat.around(20) in flight, got \{arounds.length()}") }
+  signals::start_batch()
+  sfbase::go_to(long_ref, 20.0)
+  signals::end_batch()
+  long_run(t, l, ui::move_most_ms)
+  if !(arounds == [20]) { panic("duplicate chat.around(20) while first in flight: \{arounds.length()}") }
+  // First chat.around answers Ok without moving the window (e.g. raced or short-circuited).
+  match pending.pop() {
+    Some((seq, done)) => {
+      ui::came_from_outside()
+      done(Ok(codec::Json::Object(collections::ordered_map_from_array([("seq", codec::Json::Number(seq.to_double(), Option::None))]))))
+    }
+    None => panic("missing pending chat.around")
+  }
+  long_run(t, l, ui::move_most_ms)
+  // Clicking seq 20 again must send a fresh chat.around(20) and land once it moves the window.
+  signals::start_batch()
+  sfbase::go_to(long_ref, 20.0)
+  signals::end_batch()
+  long_run(t, l, ui::move_most_ms)
+  if !(arounds == [20, 20]) { panic("repeat go_to after unanswered Ok did not retry chat.around: \{arounds.length()}") }
+  match pending.pop() {
+    Some((seq, done)) => {
+      ui::came_from_outside()
+      l.first.set(long_max(1, seq - long_page))
+      l.last.set(long_min(long_count, seq + long_page - 1))
+      done(Ok(codec::Json::Object(collections::ordered_map_from_array([("seq", codec::Json::Number(seq.to_double(), Option::None))]))))
+    }
+    None => panic("missing retried chat.around")
+  }
+  for _ in 0..<4 {
+    long_run(t, l, ui::move_most_ms)
+  }
+  if !(long_drawn(t, 20, h)) { panic("retried chat.around(20) did not land on message 20") }
+}
+
+///|
+test "go_to on a missing seq inside the current window asks chat.around before reporting messageGone" {
+  let l = long_chat()
+  let (_, w, h, platform) = long_screens[1]
+  new_run()
+  let base = long_source(l)
+  let missing = signals::signal(185)
+  let arounds : Array[Int] = []
+  let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    let got = (base.topic_read)(name, params)
+    guard name == "chat" && got.value is Some(codec::Json::Object(o)) else { return got }
+    let skip = missing.get()
+    if skip <= 0 {
+      return got
+    }
+    let out = o.copy()
+    let kept = collections::arr_filter(settings::items(Some(codec::Json::Object(o)), "messages"), fn(m) {
+      settings::number(Some(m), "seq").to_int() != skip
+    })
+    out.set("messages", codec::Json::Array(kept))
+    sfbase::Topic::{ ..got, value: Some(codec::Json::Object(out)), version: got.version * 10 + (if skip > 0 { 1 } else { 0 }) }
+  }, call: fn(name, params, done) {
+    guard name == "chat.around" else { return (base.call)(name, params, done) }
+    let seq = settings::number(Some(params), "seq").to_int()
+    arounds.push(seq)
+    l.held.push(fn() {
+      ui::came_from_outside()
+      if seq == 185 {
+        missing.set(0)
+        done(Ok(codec::Json::Object(collections::ordered_map_from_array([("seq", codec::Json::Number(185.0, Option::None))]))))
+      } else {
+        done(Ok(codec::Json::Object(collections::ordered_map_from_array([("seq", codec::Json::Null)]))))
+      }
+    })
+  } }
+  sfbase::open_chat(long_ref)
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=h, platform=platform, begun=fn() {
+    sfbase::window_tall.v = h
+  }, loc="src/sfapp/chat_window_wbtest.pion:0@stillfail")
+  long_run(t, l, long_opened_ms)
+  // Seq 185 is inside [171..200] but absent from messages: must ask chat.around(185) and land once restored.
+  signals::start_batch()
+  sfbase::go_to(long_ref, 185.0)
+  signals::end_batch()
+  for _ in 0..<4 {
+    long_run(t, l, ui::move_most_ms)
+  }
+  if !(arounds == [185]) { panic("missing in-range seq 185 did not ask chat.around: \{arounds.length()}") }
+  if !(sfbase::toast_words() != sf::t("web-main.chat.messageGone")) { panic("prematurely toasted messageGone for recoverable gap 185") }
+  if !(long_drawn(t, 185, h)) { panic("restored seq 185 was not drawn") }
+  // When a missing in-range seq is genuinely absent on the station (chat.around returns seq: null), still toast messageGone.
+  missing.set(186)
+  ui::came_from_outside()
+  long_run(t, l, ui::move_most_ms)
+  signals::start_batch()
+  sfbase::go_to(long_ref, 186.0)
+  signals::end_batch()
+  for _ in 0..<2 {
+    long_run(t, l, ui::move_most_ms)
+  }
+  if !(arounds == [185, 186]) { panic("missing in-range seq 186 did not ask chat.around: \{arounds.length()}") }
+  if !(sfbase::toast_words() == sf::t("web-main.chat.messageGone")) { panic("genuinely absent seq 186 did not toast messageGone") }
+}
+
+///|
+test "dragging the list cancels a pending chat.around jump and lets a later go_to ask again" {
+  let k = long_ref.station + "\u{1}" + long_ref.session
+  let l = long_chat()
+  let (_, w, h, platform) = long_screens[0]
+  new_run()
+  let base = long_source(l)
+  let arounds : Array[Int] = []
+  let pending : Array[(Int, (Result[codec::Json, codec::Json]) -> Unit)] = []
+  let src : sfbase::Source = sfbase::Source::{ ..base, call: fn(name, params, done) {
+    guard name == "chat.around" else { return (base.call)(name, params, done) }
+    let seq = settings::number(Some(params), "seq").to_int()
+    arounds.push(seq)
+    pending.push((seq, done))
+  } }
+  sfbase::open_chat(long_ref)
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=h, platform=platform, begun=fn() {
+    sfbase::window_tall.v = h
+  }, loc="src/sfapp/chat_window_wbtest.pion:0@stillfail")
+  long_run(t, l, long_opened_ms)
+  signals::start_batch()
+  sfbase::go_to(long_ref, 20.0)
+  signals::end_batch()
+  long_run(t, l, ui::move_most_ms)
+  if !(arounds == [20] && collections::ordered_map_contains_mapkey(sfbase::go_tos, k)) { panic("initial chat.around(20) not pending") }
+  // User drags the list while chat.around(20) is pending: jump must be cancelled without toasting messageGone.
+  t.drag(195.0, 300.0, 195.0, 360.0, steps=4)
+  long_run(t, l, long_rest_ms)
+  if !(!collections::ordered_map_contains_mapkey(sfbase::go_tos, k)) { panic("dragging the list did not cancel pending chat.around go_to") }
+  if !(sfbase::toast_words() != sf::t("web-main.chat.messageGone")) { panic("dragging the list toasted messageGone") }
+  // Clicking seq 20 again later must send a fresh chat.around(20).
+  signals::start_batch()
+  sfbase::go_to(long_ref, 20.0)
+  signals::end_batch()
+  long_run(t, l, ui::move_most_ms)
+  if !(arounds == [20, 20]) { panic("go_to after drag cancel did not retry chat.around: \{arounds.length()}") }
+  // Stale first callback arriving now must not cancel the new in-flight chat.around(20).
+  let stale = pending[0]
+  ui::came_from_outside()
+  (stale.1)(Ok(codec::Json::Object(collections::ordered_map_from_array([("seq", codec::Json::Null)]))))
+  long_run(t, l, ui::move_most_ms)
+  if !(collections::ordered_map_contains_mapkey(sfbase::go_tos, k)) { panic("stale chat.around callback cancelled newer jump") }
+}

@@ -3936,6 +3936,9 @@ pub let go_tos : collections::OrderedMap[String, Double] = collections::ordered_
 // origin: jump.mbt:13:5:46:46
 pub let go_tos_said : signals::Signal[Int] = signals::signal(0)
 
+// monoid-process-global: keyed by chat (station and session), bumped alongside go_tos and go_tos_said
+pub let go_tos_rev : collections::OrderedMap[String, Int] = collections::ordered_map_new()
+
 // origin: jump.mbt:39:5:46:65
 pub let go_to_around : collections::OrderedMap[String, Double] = collections::ordered_map_new()
 
