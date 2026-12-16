@@ -690,8 +690,9 @@ pub fn project_chats(
     list.growing_window(db, gen, station_addrs, mine_only, window_limit)
   } else { None }
   let tag_gen = if filter.tag.is_some() { db.table_generation("chat_tag") } else { -1L }
+  let moved_gen = if paging.is_some() { db.table_generation("moved") } else { -1L }
   let previous = if paging.is_some() && changed_keys.is_none() {
-    list.take_groups(db, gen, tag_gen, station_addrs, mine_only, hidden_mode, watching_only, store_filter)
+    list.take_groups(db, gen, moved_gen, tag_gen, station_addrs, mine_only, hidden_mode, watching_only, store_filter)
   } else { None }
   // (a list of one group, not paged, is made again as its folders' order changes: `folder_order`)
   list.shape_for(window_limit, match paging { Some(pg) => pg.key; None => if filter.group_by_project && folder_order.length() > 0 { "order:" + folder_order } else { "" } })
@@ -813,8 +814,9 @@ pub fn project_chats(
     apart_sessions: apart_sessions,
     limit: if window_limit > 0 { window_limit } else { 0 },
   }
-  let cacheable = paging.is_some() && trusted && gen >= 0L && (filter.tag.is_none() || tag_gen >= 0L) &&
-  outbox_empty && pending_shown == 0 && changing_by_station.length() == 0 && moved_set.length() == 0 &&
+  // A move excludes a source row only when sides.apart names it. Keep every move in moved_set for row checks.
+  let cacheable = moved_gen >= 0L && trusted && gen >= 0L && (filter.tag.is_none() || tag_gen >= 0L) &&
+  outbox_empty && pending_shown == 0 && changing_by_station.length() == 0 &&
   apart_threads.length() == 0 && apart_sessions.length() == 0 && list.refill.is_none()
   let mut next_groups = if cacheable { previous } else { None }
   list.begin(wq, store_filter, changed_keys, gen~, tag_gen~, held=trusted && match list.made { Some(m) => physical_equal(m.db, db); None => false })
@@ -860,7 +862,7 @@ pub fn project_chats(
       }
       None => {
         let fetched : Array[(store::ChatWindowRow, Bool)] = []
-        let next = GroupWindow::new(gen)
+        let next = GroupWindow::new(gen, moved_gen)
         match read_grouped_window_rows(db, wq, store_filter, totals, pg, arc_read(pg, arc_pins, first), fetched, next_groups, next) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           sql::SqlResult::Ok(_) => {
