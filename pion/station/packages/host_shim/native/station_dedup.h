@@ -62,14 +62,49 @@ void sth_dd_reply(int64_t id, const uint8_t *json, int len) {
 #include <sys/random.h>
 int sth_dd_platform(void) { return 0; }
 
-// Walk each component, including the root prefix, without following symlinks.
+#include <limits.h>
+
+// A trailing slash or /. would make the kernel follow a final symlink.
+static int sd_trim_root(const char *path, char trimmed[PATH_MAX]) {
+    if (!path || !*path) { errno = EINVAL; return -1; }
+    size_t n = strnlen(path, PATH_MAX);
+    if (n == PATH_MAX) { errno = ENAMETOOLONG; return -1; }
+    while (n > 1) {
+        if (path[n - 1] == '/') --n;
+        else if (path[n - 1] == '.' && path[n - 2] == '/') --n;
+        else break;
+    }
+    memcpy(trimmed, path, n);
+    trimmed[n] = 0;
+    return 0;
+}
+
+static int sd_open_root(const char *path) {
+    char trimmed[PATH_MAX];
+    if (sd_trim_root(path, trimmed)) return -1;
+    int fd = open(trimmed, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0 && (errno == ENOTDIR || errno == ELOOP)) {
+        int err = errno;
+        struct stat lst;
+        errno = !lstat(trimmed, &lst) && S_ISLNK(lst.st_mode) ? ELOOP : err;
+    }
+    return fd;
+}
+
+// Below the root, open each component without following links.
 static int sd_openat(int root, const char *path, int flags) {
+    if (root < 0 || !path || !*path || *path == '/') { errno = EINVAL; return -1; }
     const int dirs = O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW | O_RDONLY;
-    int fd = root >= 0 ? root : open(*path == '/' ? "/" : ".", dirs);
+    int fd = root;
     while (fd >= 0) {
         while (*path == '/') ++path;
         if (!*path) break;
         size_t n = strcspn(path, "/");
+        if (path[0] == '.' && (n == 1 || (n == 2 && path[1] == '.'))) {
+            if (fd != root) close(fd);
+            errno = EINVAL;
+            return -1;
+        }
         char part[256];
         if (n >= sizeof(part)) { if (fd != root) close(fd); return -1; }
         memcpy(part, path, n);
@@ -82,13 +117,9 @@ static int sd_openat(int root, const char *path, int flags) {
     return fd == root ? -1 : fd;
 }
 
-static int sd_open(const char *path, int flags) {
-    return sd_openat(-1, path, flags);
-}
-
 int64_t sth_dd_free(const char *root) {
     struct statvfs fs;
-    int fd = sd_open(root, O_DIRECTORY);
+    int fd = sd_open_root(root);
     if (fd < 0) return -1;
     int rc = fstatvfs(fd, &fs);
     close(fd);
@@ -134,11 +165,22 @@ static int sd_tmp(int dir) {
 }
 
 int sth_dd_root(const char *path, int64_t *out) {
-    int fd = sd_open(path, O_DIRECTORY);
-    if (fd < 0) return -1;
+    out[0] = out[1] = 0;
+    int fd = sd_open_root(path);
     struct stat st;
+    if (fd < 0) {
+        int err = errno;
+        if (err == ELOOP) {
+            char trimmed[PATH_MAX];
+            if (!sd_trim_root(path, trimmed) && !stat(trimmed, &st) && S_ISDIR(st.st_mode))
+                out[0] = err;
+        } else if (err != ENOENT && err != ENOTDIR) {
+            out[0] = err;
+        }
+        return -1;
+    }
     struct statvfs fs;
-    if (fstat(fd, &st)) { close(fd); return -1; }
+    if (fstat(fd, &st)) { out[0] = errno; close(fd); return -1; }
     out[0] = st.st_dev;
     out[1] = fstatvfs(fd, &fs) || !fs.f_bsize ? 4096 : fs.f_bsize;
     return fd;
@@ -169,9 +211,15 @@ int sth_dd_probe(int dir, int64_t block) {
 
 void sth_dd_close(int fd) { if (fd >= 0) close(fd); }
 
-DIR *sth_dd_dir(const char *path, int64_t dev, int64_t *cursor) {
-    int fd = sd_open(path, O_DIRECTORY);
-    if (fd < 0) return NULL;
+DIR *sth_dd_dir(const char *root_path, const char *rel, int64_t dev, int64_t *cursor) {
+    int rfd = sd_open_root(root_path);
+    if (rfd < 0) return NULL;
+    int fd = rfd;
+    if (rel && *rel) {
+        fd = sd_openat(rfd, rel, O_DIRECTORY);
+        close(rfd);
+        if (fd < 0) return NULL;
+    }
     struct stat s;
     if (fstat(fd, &s) || s.st_dev != (dev_t)dev ||
         (cursor[0] && (s.st_ino != (ino_t)cursor[0] || lseek(fd, cursor[1], SEEK_SET) < 0))) {
@@ -331,7 +379,7 @@ int64_t sth_dd_free(const char *p) { (void)p; return -1; }
 int sth_dd_root(const char *p, int64_t *m) { (void)p; (void)m; return -1; }
 int sth_dd_probe(int fd, int64_t n) { (void)fd; (void)n; return 0; }
 void sth_dd_close(int fd) { (void)fd; }
-void *sth_dd_dir(const char *p, int64_t d, int64_t *c) { (void)p; (void)d; (void)c; return NULL; }
+void *sth_dd_dir(const char *p, const char *rel, int64_t d, int64_t *c) { (void)p; (void)rel; (void)d; (void)c; return NULL; }
 void sth_dd_end(void *p) { (void)p; }
 int sth_dd_next(void *p, int64_t d, int64_t l, int64_t h, int64_t *c, int64_t *m, char *s) {
     (void)p; (void)d; (void)l; (void)h; (void)c; (void)m; (void)s; return -1;

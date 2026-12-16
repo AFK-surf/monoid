@@ -36,7 +36,7 @@ Review and PR rules:
 
 ### `packages/station_sys`
 
-Cross-platform C11 + Rust system primitives plus a Pion wrapper (`packages/station_sys/src/station_sys.pion`) over `host_shim`'s event queue. Native C sources: `packages/station_sys/native/station_sys.h`, `packages/station_sys/native/station_sys.c`, `packages/station_sys/native/station_js_lower.h`, `packages/station_sys/native/station_sqlite_ext.c`, test `packages/station_sys/native/station_sys_test.c`. Filesystem, nofollow walker, `flock`, atomic write, CoW clone, streaming RO/RW handles, and async fsync/publish primitives live in Rust `client/shell/src/station_fs.rs` (tests in `client/shell/src/station_fs_tests.rs`).
+System primitives for the `host_shim` queue use `packages/station_sys/src/station_sys.pion`. Native C sources: `packages/station_sys/native/station_sys.h`, `packages/station_sys/native/station_sys.c`, `packages/station_sys/native/station_js_lower.h`, `packages/station_sys/native/station_sqlite_ext.c`, `packages/station_sys/native/station_cow.h` (`worktree_warm` CoW), test `packages/station_sys/native/station_sys_test.c`. Other filesystem primitives stay in `client/shell/src/station_fs.rs` (tests in `client/shell/src/station_fs_tests.rs`).
 
 - `sts_js_lower_utf8` and deterministic SQLite `js_lower(x)` auto-extension registration.
 - Non-recursive, single-file `fs.watch` (`FsChangeKind::Rename`, `Change`, `Overflow`, `Error`). macOS watches by path (CoreServices `FSEvents`), Linux by inode (`inotify`), Windows with `ReadDirectoryChangesW`.

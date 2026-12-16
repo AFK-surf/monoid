@@ -127,7 +127,6 @@ pub fn ShellClient::shell_call_wait(
     Some(call) => return decode_completion(call(op,sql_db::stringify_json(args),payload)?)
     None => ()
   }
-  if host_shim::zstd_op(op) { return decode_completion(host_shim::zstd_call(op,args,payload,false)) }
   // The sessions actor owns the queue. An ordinary worker cannot drain
   // events on its behalf. Standalone stdin clients and held loops still can.
   if self.held.is_none() && host_shim::shared_queue() {

@@ -126,6 +126,9 @@ pub(crate) enum Handle {
     Unzstd(Arc<Mutex<Unzstd>>),
     /// A zstd stream being made (`zstd.stream`): each piece given flushed out whole (station/mesh/compress.ts's way).
     Zstd(Arc<Mutex<zstd::stream::raw::Encoder<'static>>>),
+    /// A directory sync's sending (`pack.open`): each file's Git blob id as its pieces are packed (`zstd.pack`), by path,
+    /// with where its next piece starts.
+    Pack(Arc<Mutex<HashMap<String, (sha1::Sha1, u64)>>>),
 }
 
 impl Handle {
@@ -154,6 +157,7 @@ impl Handle {
             Handle::Listener { .. } => "listener",
             Handle::Unzstd(_) => "unzstd",
             Handle::Zstd(_) => "zstd",
+            Handle::Pack(_) => "pack",
         }
     }
 }
@@ -342,7 +346,7 @@ impl Inner {
                 drop(removed);
                 Ok(Answer::json(json!({})))
             }
-            "stream.close" | "zstd.close" => {
+            "stream.close" | "zstd.close" | "pack.close" => {
                 // Dropping the response or the halves closes it.
                 self.drop_handle(id_of(&a)?);
                 Ok(Answer::json(json!({})))
@@ -377,6 +381,10 @@ impl Inner {
             | "zstd.stream"
             | "zstd.open"
             | "zstd.push"
+            | "pack.open"
+            | "zstd.pack"
+            | "zstd.segments"
+            | "zstd.check"
             | "tar.pack"
             | "tar.unpack"
             | "tar.file" => self.run_zstd(op, &a, bytes).await,

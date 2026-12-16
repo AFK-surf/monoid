@@ -776,8 +776,26 @@ fn suspended(pid: u32) -> Vec<u32> {
 /// processes of a unit in one call.
 #[test]
 fn suspend_holds_every_thread_and_resume_lets_them_go() {
-    let start = || Command::new("ping").args(["-n", "600", "127.0.0.1"]).stdout(Stdio::null()).spawn().unwrap();
-    let (mut a, mut b) = (start(), start());
+    let start = || {
+        let mut child = Command::new("ping").args(["-n", "600", "127.0.0.1"]).stdout(Stdio::piped()).spawn().unwrap();
+        // Wait until ping finishes loader/Winsock/thread-pool startup and prints its first reply
+        // so NtSuspendProcess does not race with concurrent startup thread insertion.
+        let mut out = BufReader::new(child.stdout.take().unwrap());
+        let mut line = String::new();
+        let mut seen = 0;
+        while out.read_line(&mut line).unwrap() > 0 {
+            if line.contains("127.0.0.1") {
+                seen += 1;
+                if seen == 2 {
+                    break;
+                }
+            }
+            line.clear();
+        }
+        assert_eq!(seen, 2, "ping exited before its first reply");
+        (child, out)
+    };
+    let ((mut a, _a_out), (mut b, _b_out)) = (start(), start());
     let pids = [a.id().to_string(), b.id().to_string()];
     let status = |flag: &str, pids: &[String]| runner_command().arg(flag).args(pids).status().unwrap().code();
     assert_eq!(status("--suspend", &pids), Some(0));

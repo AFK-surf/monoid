@@ -56,6 +56,10 @@ static struct stat before;
 static int attr;
 void fixture_make(void) {
     // The caller supplies a new empty scratch directory on Btrfs/XFS.
+    assert(!mkdir("parent", 0700) && !symlink("parent", "through"));
+    assert(!mkdir("parent/root", 0700) && !mkdir("parent/root/sub", 0700));
+    put("parent/root/sub/a", 128, 1);
+    put("parent/root/sub/b", 128, 1);
     assert(mkdir("small", 0700) == 0);
     put("small/a", 128, 1);
     put("small/b", 128, 1);
