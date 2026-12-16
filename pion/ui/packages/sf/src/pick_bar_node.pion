@@ -1,4 +1,5 @@
 import "collections"
+import "comma_ui"
 import "glass"
 import "headless"
 import "signals"
@@ -82,7 +83,7 @@ pub fn pick_bar_node(parent : view::View, items : Array[PickBarItem], compact? :
     (base_density, true)
   }
   let comma_made = comma_look_set.untracked()
-  let bar = glass::liquid_pill_group_node(parent, height=pick_bar_h, pad=pick_bar_pad, gap=0.0, popover=true, solid=if comma_made { pick_bar_ground } else { panel_ground }, shadow=if comma_made { pick_bar_shadow } else { glass_control_shadow }, solid_edge=fn() { (if comma_made && comma_look() { comma_control_edge_w } else { control_edge_w }, theme().p.line) }, fn(bar) {
+  let bar = glass::liquid_pill_group_node(parent, height=pick_bar_h, pad=pick_bar_pad, gap=0.0, popover=true, solid=if comma_made { pick_bar_ground } else { panel_ground }, shadow=if comma_made { pick_bar_shadow } else { glass_control_shadow }, solid_edge=fn() { if comma_made && comma_look() { comma_ui::surface_hairline(edge_w=comma_control_edge_w, color=fn() { theme().p.line }) } else { (control_edge_w, theme().p.line) } }, fn(bar) {
     comma_group_round(bar, pick_bar_h, pick_bar_pad)
     for it in items {
       if !it.mark {
@@ -179,7 +180,7 @@ pub fn pick_bar_action(label : () -> String, icon? : String, press_at : ((Double
 
 pub fn pick_bar_desk_node(parent : view::View, actions : Array[PickBarAction], loc~ : String = "") -> view::View {
   let comma_made = comma_look_set.untracked()
-  let bar = glass::liquid_pill_group_node(parent, height=pick_bar_desk_h, pad=pick_bar_desk_pad, gap=0.0, floating=false, solid=if comma_made { pick_bar_ground } else { panel_ground }, shadow=if comma_made { pick_bar_shadow } else { glass_control_shadow }, solid_edge=fn() { (if comma_made && comma_look() { comma_control_edge_w } else { control_edge_w }, theme().p.line) }, fn(bar) {
+  let bar = glass::liquid_pill_group_node(parent, height=pick_bar_desk_h, pad=pick_bar_desk_pad, gap=0.0, floating=false, solid=if comma_made { pick_bar_ground } else { panel_ground }, shadow=if comma_made { pick_bar_shadow } else { glass_control_shadow }, solid_edge=fn() { if comma_made && comma_look() { comma_ui::surface_hairline(edge_w=comma_control_edge_w, color=fn() { theme().p.line }) } else { (control_edge_w, theme().p.line) } }, fn(bar) {
     comma_group_round(bar, pick_bar_desk_h, pick_bar_desk_pad)
     for i, act in actions {
       if i > 0 {
@@ -307,5 +308,5 @@ fn pick_bar_ground() -> Int64 {
 
 ///|
 fn pick_bar_shadow() -> (Double, Double, Int64) {
-  if comma_look() { comma_shadow_xs() } else { glass_control_shadow() }
+  if comma_look() { comma_ui::elevation_shadow(.Xs, dark=theme().dark) } else { glass_control_shadow() }
 }

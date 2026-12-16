@@ -1,4 +1,5 @@
 import "collections"
+import "comma_ui"
 import "headless"
 import "motion"
 import "signals"
@@ -85,7 +86,7 @@ pub fn select_node(parent : view::View, value : () -> String, options : () -> Ar
     |> ignore
     // (in Comma's look its field's xs shadow, Dropdown's shadow-xs)
     if comma_look_set.untracked() {
-      b.shadow(.By(fn() { comma_shadow_xs() }), loc="src/controls/select_node.pion@ui") |> ignore
+      b.shadow(.By(fn() { comma_ui::elevation_shadow(.Xs, dark=theme().dark) }), loc="src/controls/select_node.pion@ui") |> ignore
     }
     motion::press_feel(b, live=fn() { !d.disabled() }, hovers=false, loc="src/controls/select_node.pion@ui") |> ignore
     if !whole {

@@ -1794,3 +1794,44 @@ test "Comma shared title hides the key wash through entrance and exit and restor
     ui::set_glass_solid(None)
   }
 }
+
+///|
+test "Comma shared title clears only its own key wash in a multi-key pill" {
+  let open = signals::signal(false)
+  let trigger : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let sibling : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  // Drive the sibling's lit state independently of the menu's pointer capture.
+  let lit = signals::signal(false)
+  let t = bridge_pill_menu_tester(open, true, selected_row=true, anchored=true, comma_pill=fn(pill) {
+    sibling.v = Some(pill.box(fn(v) {
+      v.width(.Is(Some(32.0))).height(.Is(Some(32.0))) |> ignore
+      presses_node(v, fn() { })
+      hover_ground_node(v, lit=Some(fn() { lit.get() }))
+    }))
+  }, press_key=fn(v) { trigger.v = Some(v) })
+  let key = collections::opt_unwrap(trigger.v)
+  let other = collections::opt_unwrap(sibling.v)
+  let (x, y, w, h) = key.placed_window_now()
+  let hover = fn() {
+    t.move_to(x + w / 2.0, y + h / 2.0)
+    t.run_for(ui::move_most_ms)
+    if look_drawn(key).0 <= 0L { panic("missing trigger hover") }
+  }
+  hover()
+  open.set(true)
+  t.draw()
+  if !key.opener_active() || look_drawn(key).0 != 0L { panic("trigger wash on the first morph frame") }
+  lit.set(true)
+  t.run_for_exact(64.0)
+  if look_drawn(key).0 != 0L || look_drawn(other).0 <= 0L { panic("morph hid the sibling wash") }
+  lit.set(false)
+  t.move_to(10.0, 10.0)
+  t.run_for(bridge_test_settle_ms)
+  open.set(false)
+  t.run_for(bridge_test_settle_ms)
+  if look_drawn(other).0 != 0L { panic("sibling wash did not clear") }
+  hover()
+  set_comma_look(false)
+  set_dark(None)
+  ui::set_glass_solid(None)
+}

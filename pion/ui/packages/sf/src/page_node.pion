@@ -78,14 +78,17 @@ pub fn hover_ground_node(target : view::View, by? : view::View, on? : () -> Bool
   let src = by.unwrap_or(target)
   let lit_fn = lit.unwrap_or(fn() { lit_node(src) })
   let labels = if comma_look_set.untracked() { target.lent(popover_labels_lent) } else { None }
-  let active = fn() { on() && (src.opener_active() || lit_fn() || extra()) && !(labels is Some(l) && l.morphing.get()) }
+  let morphs = fn() {
+    if labels is Some(l) && l.morph_target.get() is Some(id) { id == src.id() || id == target.id() } else { false }
+  }
+  let active = fn() { on() && (src.opener_active() || lit_fn() || extra()) && !morphs() }
   let fade = motion::hover_fade(target, active, duration_ms=dur_ms, instant_off=fn() { ui::pointing() is .Finger }, loc="src/controls/page_node.pion@ui")
   target.ground_over(.By(fn() {
     // (read as it was before the fade, untracked: View::ground_over still learns it follows the hand and the focus,
     // its corners' and focus's checks, with no further subscription)
     signals::untracked(active) |> ignore
     // The expanding pill carries the menu. Hide the key's wash even on the first frame of its fade.
-    if labels is Some(l) && l.morphing.get() { return 0L }
+    if morphs() { return 0L }
     let p = fade()
     if p <= 0.0 {
       0L

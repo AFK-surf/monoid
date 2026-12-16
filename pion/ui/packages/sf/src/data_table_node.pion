@@ -1,4 +1,5 @@
 import "collections"
+import "comma_ui"
 import "headless"
 import "signals"
 import "ui"
@@ -377,11 +378,10 @@ pub fn data_table_node(parent : view::View, build : (DataTableScope) -> Unit, su
       let (pad, corner) = list_card_in(outer)
       let ends = pad
       let comma_made = comma_look_set.untracked()
-      outer.radius(.Is(page_list_corner(outer, corner)), loc="src/controls/data_table_node.pion@ui").ground(.By(fn() { if comma_made && comma_look() { theme().p.raised } else { ui::tree_theme().color(ui::Color::Card) } }), loc="src/controls/data_table_node.pion@ui").clips(.Is(true), loc="src/controls/data_table_node.pion@ui") |> ignore
       if comma_made {
-        outer
-        .edge(.By(fn() { surface_outline() }), loc="src/controls/data_table_node.pion@ui")
-        |> ignore
+        comma_ui::raised_card_surface_decorate(outer, radius=page_list_corner(outer, corner), clips=true, ground=fn() { theme().p.raised }, edge_w=comma_surface_edge_w, edge_color=fn() { theme().p.line }) |> ignore
+      } else {
+        outer.radius(.Is(page_list_corner(outer, corner)), loc="src/controls/data_table_node.pion@ui").ground(.By(fn() { ui::tree_theme().color(ui::Color::Card) }), loc="src/controls/data_table_node.pion@ui").clips(.Is(true), loc="src/controls/data_table_node.pion@ui") |> ignore
       }
       corner_card_node(outer, fn() { page_list_corner(outer, corner) }, inset=fn() { pad })
       (pad, ends)
