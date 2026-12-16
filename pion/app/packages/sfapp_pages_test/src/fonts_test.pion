@@ -42,6 +42,7 @@ test "外观's 字体 row: the faces at a glance, opening the page: the places, 
   if !(t.find("458 kB") is Some(_)) { panic("assertion failed at fonts_test.mbt:27: expected true") }
   if !(t.query(.Button, label="思源黑体") is Option::None) { panic("assertion failed at fonts_test.mbt:28: expected true") }
   if !(t.query(.Button, label="JetBrains Mono") is Option::None) { panic("assertion failed at fonts_test.mbt:29: expected true") }
+  if t.query(.Button, label="Geist Mono") is Some(_) { panic("Geist Mono in the Latin interface picker") }
   // each shown in itself: its preview given to a face of its own
   if !(ui::face_given(sfbase::preview_faces_from)) { panic("assertion failed at fonts_test.mbt:31: expected true") }
   // close popover by tapping outside, then open 界面中文 slot popover: strictly CJK curated faces
@@ -52,6 +53,7 @@ test "外观's 字体 row: the faces at a glance, opening the page: the places, 
   if !(t.query(.Button, label="思源黑体") is Some(_)) { panic("assertion failed at fonts_test.mbt:37: expected true") }
   if !(t.find("11 MB") is Some(_)) { panic("assertion failed at fonts_test.mbt:38: expected true") }
   if !(t.query(.Button, label="Inter") is Option::None) { panic("assertion failed at fonts_test.mbt:39: expected true") }
+  if t.query(.Button, label="Geist Mono") is Some(_) { panic("Geist Mono in the CJK interface picker") }
   // code's: close popover and open 代码等宽 slot -> code faces, 默认 in the app's own (JetBrains Mono)
   t.tap(8.0, 8.0)
   t.run_for(ui::move_most_ms)
@@ -62,6 +64,20 @@ test "外观's 字体 row: the faces at a glance, opening the page: the places, 
   if !(t.find("91 kB") is Some(_)) { panic("assertion failed at fonts_test.mbt:47: expected true") }
   if !(t.query(.Button, label="思源黑体") is Option::None) { panic("assertion failed at fonts_test.mbt:48: expected true") }
   if !(ui::face_given(sfbase::own_code_face)) { panic("assertion failed at fonts_test.mbt:49: expected true") }
+}
+
+///|
+test "selecting Geist Mono downloads and verifies the code face" {
+  let t = wide_fonts_tester()
+  tap_matrix_slot(t, 2, false)
+  t.run_for(ui::move_most_ms)
+  if sfbase::face_here("geist-mono") { panic("Geist Mono already loaded") }
+  tap_picker_row(t, "Geist Mono")
+  t.run_for(ui::move_most_ms)
+  if !sfbase::face_here("geist-mono") { panic("Geist Mono download failed") }
+  if sfbase::faces_in[hostapi::face_code] != "geist-mono" || !ui::face_given(hostapi::face_code) {
+    panic("Geist Mono missing from the host code slot")
+  }
 }
 
 ///|

@@ -198,6 +198,12 @@ test "prefs.set: the maps prefs.ts checks whole are checked" {
   ps_must(ps_err(empty, "{\"jobsSeen\":{\"ws\":[1]}}") == "invalid:jobsSeen", "jobs seen are strings")
 }
 
+test "Geist Mono is a code face without CJK glyphs" {
+  let face = match font_entry("geist-mono") { Some(e) => e; None => panic("Geist Mono missing") }
+  ps_must(face.mono && !face.has_cjk, "Geist Mono classification")
+  ps_must(font_known(base_codec::json_str(face.id), "code") == Some(face.id), "Geist Mono as code")
+}
+
 test "prefs.set: fonts put place by place, a face not known and a value not an object refused, null none kept" {
   let empty = base_codec::json_obj([])
   let a = ps_ok(empty, "{\"fonts\":{\"ui\":\"inter\",\"textCjk\":\"none\"}}")
