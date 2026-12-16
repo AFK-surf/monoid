@@ -1072,7 +1072,7 @@ fn chat_composer_bar_node(o : view::View, src : sfbase::Source, r : sfbase::Chat
         let on_press = if click_model {
           fn(at : view::View) {
             let (x, y, w, h) = at.placed_window_now()
-            sfpages::open_session_model_picker(src, r, key, sf::Anchor::At(x, y, w, h), side=view::Side::Top)
+            sfpages::open_session_model_picker(src, r, key, sf::Anchor::At(x, y, w, h), side=view::Side::Top, opener=sf::Anchor::Node(at))
           }
         } else if n == 1 {
           fn(_ : view::View) { open_agent(src, r, key) }

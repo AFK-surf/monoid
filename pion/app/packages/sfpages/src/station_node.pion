@@ -166,8 +166,17 @@ fn station_unprotected_node(p : view::View, core : settings::Core, here : () -> 
   }, on_back=on_back, frame=frame, said?=said, width?=width, tips=tips, actions=fn(a) {
     if manager {
       let on = fn() { [("station", id())] }
-      doing_mark_node(a, fn() { settings::is_doing(core, ["workspace.renameStation", "workspace.removeStation", "rig.setMode"], on()) }, fn() {
-        settings::failed_of(core, ["workspace.renameStation", "workspace.removeStation", "rig.setMode"], on())
+      // (a restart asked of the station itself, by its address)
+      let at = fn() { [("station", settings::text(s(), "station"))] }
+      doing_mark_node(a, fn() { settings::is_doing(core, ["workspace.renameStation", "workspace.removeStation", "rig.setMode"], on()) || settings::is_doing(core, ["station.restart"], at()) || station_serverless_deleting(core, here(), id()) }, fn() {
+        match settings::failed_of(core, ["workspace.renameStation", "workspace.removeStation", "rig.setMode"], on()) {
+          Some(why) => Some(why)
+          Option::None =>
+          match settings::failed_of(core, ["station.restart"], at()) {
+            Some(why) => Some(why)
+            Option::None => station_serverless_failed(core, here(), id())
+          }
+        }
       }, tips=tips)
       sf::icon_action_opens_node(a, "more", fn() { sf::t("common.more") }, fn(m) {
         sf::menu(station_menu_items(core, signals::untracked(here), signals::untracked(s)), from=.Node(m), along=.End)
@@ -756,9 +765,18 @@ fn station_actions_node(a : view::View, core : settings::Core, here : () -> sett
   }, loc="src/sfpages/station_node.pion@stillfail")
   if manager {
     let on = fn() { [("station", id())] }
-    // (its mode changing too: asked of the station, then the cloud, a while in all)
-    doing_mark_node(a, fn() { settings::is_doing(core, ["workspace.renameStation", "workspace.removeStation", "rig.setMode"], on()) }, fn() {
-      settings::failed_of(core, ["workspace.renameStation", "workspace.removeStation", "rig.setMode"], on())
+    // (its mode changing too: asked of the station, then the cloud, a while in all; a restart asked of the station
+    // itself, by its address)
+    let at = fn() { [("station", settings::text(s(), "station"))] }
+    doing_mark_node(a, fn() { settings::is_doing(core, ["workspace.renameStation", "workspace.removeStation", "rig.setMode"], on()) || settings::is_doing(core, ["station.restart"], at()) || station_serverless_deleting(core, here(), id()) }, fn() {
+      match settings::failed_of(core, ["workspace.renameStation", "workspace.removeStation", "rig.setMode"], on()) {
+        Some(why) => Some(why)
+        Option::None =>
+        match settings::failed_of(core, ["station.restart"], at()) {
+          Some(why) => Some(why)
+          Option::None => station_serverless_failed(core, here(), id())
+        }
+      }
     }, tips=tips)
     // its ⋯ (station_menu's), beside it
     sf::icon_action_opens_node(a, "more", fn() { sf::t("common.more") }, fn(m) {

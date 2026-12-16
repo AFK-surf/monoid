@@ -195,7 +195,7 @@ pub fn me_node(v : view::View, core : settings::Core, here : () -> settings::Her
       _ => {
         sf::section_heading_node(b, fn() { sf::t("android-settings.me.danger") }, loc="src/sfpages/account.pion@stillfail")
         sf::group_node(b, fn(g) {
-          sf::link_row_node(g, fn() { sf::t("android-settings.me.delete") }, delete, danger=true, chevron=false, loc="src/sfpages/account.pion@stillfail")
+          sf::link_row_node(g, fn() { sf::t("android-settings.me.delete") }, delete, danger=true, chevron=false, busy=fn() { settings::is_doing(core, ["auth.deleteAccount"], [("account", here().sub)]) }, loc="src/sfpages/account.pion@stillfail")
         }, loc="src/sfpages/account.pion@stillfail")
       }
     }

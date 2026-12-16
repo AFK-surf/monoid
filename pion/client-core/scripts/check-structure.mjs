@@ -114,22 +114,28 @@
 // 17. SQLite must serve the two outline reads from entry_person alone. Node's SQLite can cover
 //     JSON expressions even on runners whose system SQLite predates that optimization.
 //
-// 18. A control the app ships (`sf::button_node`, `sf::action_box_node`, `sf::icon_button_node`, `sf::text_action_node`
-//    in a production source of a package `stillfail` depends on) shows a write of its own on its way: a press never
-//    answered by nothing. One whose `disabled=` names its write on its way (a name with a word of `R18_INFLIGHT`'s,
-//    `busy`, `saving`, `row_busy`, or `is_doing(`) and one whose call names a `server` write of `write-classes.json` (a
-//    station's or the cloud's alone, never shown at once; one named in a comment is none) each say it: `busy=` (a
-//    button's ring; one always false is none), a ring or a doing mark in it, or on the lines just before it under a
-//    condition naming a write on its way (`spinner_node`, `doing_mark_node`, `progress_node`), or its words while it is
-//    (`if saving() { sf::t(…) }`); never a `disabled=` alone, which draws a still control. A control beside the one that
-//    acts (Cancel, Close, Clear, Back: its words' key ends so, `R18_COMPANION`) is kept still while the other turns. The
-//    few whose feedback is elsewhere (the page shown at once, the row it acts on) are each in `R18_ELSEWHERE`, by their
-//    file and words, with where; it only falls (`R18_ELSEWHERE_MOST`), and an entry no control has fails. A menu's item
+// 18. A control the app ships (`R18_CONTROLS`: `sf::button_node`, `sf::link_row_node`, `sf::panel_row_node` and the
+//    other buttons, rows, choosers and chips, in a production source of a package `stillfail` depends on) shows a write
+//    of its own on its way: a press never answered by nothing. One whose `disabled=` names its write on its way (a name
+//    with a word of `R18_INFLIGHT`'s, `busy`, `saving`, `row_busy`, or `is_doing(`) and one whose press names a `server`
+//    write of `write-classes.json` (a station's or the cloud's alone, never shown at once; one named in a comment is
+//    none), or hands on to a `let` or helper `fn` naming one (two hops, `r18Expand`), each say it: `busy=` (a button's
+//    ring; one always false is none), a ring or a doing mark in it, or on the lines just before it under a condition
+//    naming a write on its way (`spinner_node`, `doing_mark_node`, `progress_node`), or its words while it is
+//    (`if saving() { sf::t(…) }`); never a `disabled=` alone, which draws a still control. Its press is its `press=` or
+//    the argument it stands at (`R18_PRESS_AT`), never its look or what it holds (`control=`, a control inside it
+//    answering for itself). A write it hands on to, and one a row, choice or chooser asks itself (all but `R18_TURNS`),
+//    may be shown where it acts instead (`r18MenuShown`), and one opening a form of its own (`R18_OPENS`) is shown by
+//    that form's controls; a write `cc_call_doing.pion` keeps off `doing` (`Silent`: what it does shows at once) asks
+//    nothing to show. A control beside the one that acts (Cancel, Close, Clear, Back: its words' key ends so,
+//    `R18_COMPANION`), or a row or chooser whose press asks nothing, is kept still while the other turns. The few whose
+//    feedback is elsewhere (the page shown at once, the row it acts on) are each in `R18_ELSEWHERE`, by their file and
+//    words, with where; it only falls (`R18_ELSEWHERE_MOST`), and an entry no control has fails. A menu's item
 //    (`sf::menu_item_of`) shuts the menu as it is pressed, so one whose call (or a `let … = fn` of its file it hands
 //    on, a `confirm` in it too) names a `server` write shows that write where it acts instead: a page or row of the
 //    app's shipped sources shows that write on its way (its name, or a `let` naming it, in a doing mark, ring or bar,
-//    a `busy=`, or words under `if`), else it opens what acts (`further=`) or says at once (`toast_later(`). Those
-//    showing it nowhere yet are each in `R18_MENU_OWED` by file and write; it only falls (`R18_MENU_OWED_MOST`).
+//    a `busy=`, or words under `if`), else it opens what acts (`further=`) or says at once (`toast_later(`). None shows
+//    it nowhere (`R18_MENU_OWED` is empty and `R18_MENU_OWED_MOST` 0, which only fall).
 //
 // 19. Every event `ClientCore::station_memory_told` (`packages/sync/src/cc_station_reads.pion`) takes by its name
 //    (`name == "…"`) is one `is_memory_event` (`packages/sync/src/station_events.pion`) hands it, but those the stream
@@ -239,7 +245,20 @@ const MEMORY_TOLD = { file: "packages/sync/src/cc_station_reads.pion", fn: "Clie
 const MEMORY_GATE = { file: "packages/sync/src/station_events.pion", fn: "is_memory_event" };
 // Rule 18: the controls, what names a write on its way, the words of a control beside the one that acts, and the
 // controls whose feedback is elsewhere (`<package>/src/<file>#<its words' key>`: where), which only fall.
-const R18_CONTROLS = ["button_node", "action_box_node", "icon_button_node", "text_action_node"];
+const R18_CONTROLS = [
+  "button_node", "action_box_node", "icon_button_node", "text_action_node", "link_row_node", "panel_row_node", "choice_row_node",
+  "switch_row_node", "panel_switch_row_node", "row_end_button_node", "panel_button_node", "row_action_node", "way_in_button_node",
+  "press_chip_node", "float_button_node", "float_pill_item_node", "notice_end_action_node", "card_link_node", "setting_link_node",
+  "note_link_node", "card_select_node", "card_choice_node", "panel_select_row_node", "seg_node", "chooser_button_node",
+  "foot_chooser_node", "row_box_node", "fixed_row_node", "segmented_node", "switch_node", "select_node", "action_node", "check_row_node", "toggle_chip_node", "setting_switch_node", "card_switch_node", "setting_choice_node", "chip_node", "icon_action_node", "page_action_node", "send_button_node", "quiet_action_node", "panel_link_button_node", "words_button_node", "capsule_chooser_node", "chooser_node", "radio_rows_node", "check_node", "row_corner_button_node",
+];
+// Rule 18: where a control's press stands among its arguments not named, where it is not the last (-1: `press=` alone).
+const R18_PRESS_AT = { action_box_node: 2, choice_row_node: -1, row_box_node: -1, fixed_row_node: -1, switch_node: 2, check_node: 2, radio_rows_node: 4 };
+// Rule 18: the controls that turn themselves (a button's ring), whose own `server` write is shown on them alone.
+const R18_TURNS = ["button_node", "action_box_node", "icon_button_node", "text_action_node"];
+// Rule 18: what opens a form of its own (a panel, dialog or sheet, a screen), whose own controls show its write: a
+// control or menu item handing on to one shows nothing more of it itself.
+const R18_OPENS = /\b(?:sf::panel_nodes|open_dialog_nodes|sf::dialog_nodes|sf::sheet_nodes|hub_action_dialog)\s*\(|\(\s*core\.open_screen\s*\)\s*\(/;
 const R18_INFLIGHT = /(?<![A-Za-z0-9_])(?:[a-z0-9]+_)*(?:busy|doing|saving|checking|testing|stopping|updating|sending|submitting|removing|deleting|installing|switching|working|retiring|restoring|joining|signing|verifying|connecting|uploading|approving|pending)(?:_[a-z0-9]+)*(?![A-Za-z0-9_])|\bis_doing\s*\(/g;
 const R18_COMPANION = /"[a-zA-Z0-9-]+(?:\.[A-Za-z0-9]+)*\.(?:cancel|close|clear|back|notNow|later|skip|dismiss)"/;
 const R18_ELSEWHERE = {
@@ -255,15 +274,8 @@ const R18_ELSEWHERE = {
 const R18_ELSEWHERE_MOST = 8;
 // Rule 18: the menus' items naming a `server` write the app shows nowhere on its way (`<package>/src/<file>#<write>`:
 // what it owes), which only fall.
-const R18_MENU_OWED = {
-  "sfpages/src/hub_connect.pion#connect.hubVerify": "said only as answered",
-  "sfpages/src/hub_connect.pion#connect.hubReconnect": "said only as answered",
-  "sfpages/src/hub_connect.pion#connect.hubUpsert": "said only as answered",
-  "sfpages/src/hub_connect.pion#connect.hubDelete": "said only as answered",
-  "sfpages/src/station_mcp_node.pion#mcpServers.reload": "said only as answered",
-  "sfpages/src/station_page.pion#station.restart": "said only as answered",
-};
-const R18_MENU_OWED_MOST = 6;
+const R18_MENU_OWED = {};
+const R18_MENU_OWED_MOST = 0;
 const NEW_CHAT_KEY = '"core-views.new_chat"';
 // Rule 16: the sources that read a station row's `named` (what it is called) and put the row in words.
 const NAMED_READERS = ["packages/views/src/titles_view.pion", "packages/views/src/station_row_norm.pion"];
@@ -1305,6 +1317,13 @@ function armsOf(body) {
   return out;
 }
 
+/// Rule 18: the writes `text` (cc_call_doing.pion) keeps off `doing` (`Silent`), each shown by what it does at once (a
+/// message sent, a sheet gone, a prompt of the system's): nothing a page could show on its way.
+function silentWrites(text) {
+  const written = fnBodyOf(text ?? "", "call_doing_written") ?? "";
+  return new Set(armsOf(written).filter(([, what]) => what === "Some(CallDoingPolicy::Silent)").map(([n]) => n));
+}
+
 /// Rule 10: what `text` (cc_call_doing.pion) gets wrong of `classes` (write-classes.json).
 function checkCallDoing(classes, text) {
   const errors = [];
@@ -1482,7 +1501,7 @@ function controlCalls(raw, code) {
       const c = code.slice(cuts[k], cuts[k + 1] - 1).trim();
       if (c === "") continue;
       const named = /^([a-z_]+)\s*=(?!=)/.exec(c);
-      args.push({ name: named ? named[1] : null, code: c, raw: raw.slice(cuts[k], cuts[k + 1] - 1).trim() });
+      args.push({ name: named ? named[1] : null, code: c, raw: raw.slice(cuts[k], cuts[k + 1] - 1).trim(), from: cuts[k] - m.index, to: cuts[k + 1] - 1 - m.index });
     }
     out.push({ control: m[1], at: m.index, line: code.slice(0, m.index).split("\n").length, code: code.slice(m.index, i), raw: raw.slice(m.index, i), args });
   }
@@ -1505,6 +1524,20 @@ function r18Shows(c, code, names) {
   const before = code.slice(0, c.at).split("\n").slice(-4).join("\n");
   for (const m of before.matchAll(/\b([\w.]+)\.(?:show|pick)\(([^\n]*?)\b(?:spinner_node|doing_mark_node|progress_node)\s*\(/g)) {
     const signals = inflightOf(m[2].split(/,\s*fn\b/)[0]);
+    if (signals.length && (names.length ? signals.some((x) => names.includes(x)) : m[1] === c.args[0]?.code)) return true;
+  }
+  // (one ended on the lines just before it, over several: its condition its first argument, its ring in what it shows)
+  const from = Math.max(0, code.lastIndexOf("\n", c.at) - 1);
+  let start = from;
+  for (let k = 0; k < 8 && start > 0; k++) start = code.lastIndexOf("\n", start - 1);
+  for (const m of code.slice(Math.max(0, start), c.at).matchAll(/\b([\w.]+)\.(?:show|pick)\(/g)) {
+    const open = Math.max(0, start) + m.index + m[0].length - 1;
+    const close = closeOf(code, open);
+    if (close > c.at) continue;
+    const whole = code.slice(open, close + 1);
+    if (!/\b(?:spinner_node|doing_mark_node|progress_node)\s*\(/.test(whole)) continue;
+    const args = listParts(code, open + 1, close).map(([a, b]) => code.slice(a, b).trim()).filter((x) => !/^[a-z_]+\s*=(?!=)/.test(x));
+    const signals = inflightOf(args[0] ?? "");
     if (signals.length && (names.length ? signals.some((x) => names.includes(x)) : m[1] === c.args[0]?.code)) return true;
   }
   return names.some((x) => new RegExp(`\\bif\\s+!?\\s*(?:\\w+::)?${x.replace(/[^\w]/g, "")}\\s*\\(\\s*\\)\\s*\\{\\s*(?:sf::t|i18n::tr|tr|"|\\w+\\()`).test(c.raw));
@@ -1537,21 +1570,68 @@ function r18Words(c, raw) {
   return label;
 }
 
-/// Rule 18, of the app's shipped production sources (`files`, read by `read`) and `classes` (write-classes.json).
-function checkControlsShowWrites(files, read, classes, elsewhere = R18_ELSEWHERE, most = R18_ELSEWHERE_MOST) {
+/// Rule 18, of the app's shipped production sources (`files`, read by `read`) and `classes` (write-classes.json): each
+/// control naming a write on its way in its `disabled=`, or a `server` write in its call, shows it itself; one asking a
+/// `server` write through a `let` or helper `fn` it hands on to (`r18Expand`, two hops; none opening a form of its own,
+/// `R18_OPENS`) shows it itself or where it acts (`r18MenuShown`, a page or row of the app's).
+function checkControlsShowWrites(files, read, classes, elsewhere = R18_ELSEWHERE, most = R18_ELSEWHERE_MOST, silent = new Set()) {
   const errors = [];
   const server = new Set(Object.values(classes.server ?? {}).flat());
   const used = new Set();
-  for (const rel of files) {
-    const raw = read(rel);
-    if (!/\bsf::(?:button_node|action_box_node|icon_button_node|text_action_node)\(/.test(raw)) continue;
-    const code = codeOnly(raw);
-    for (const c of controlCalls(raw, code)) {
+  const any = new RegExp(`\\bsf::(?:${R18_CONTROLS.join("|")})\\(`);
+  const env = r18BuildEnv(files, read);
+  let shown = null;
+  for (const f of env.parsed) {
+    const { rel, raw, code, str } = f;
+    if (!any.test(raw)) continue;
+    const calls = controlCalls(raw, code);
+    for (const c of calls) {
       const off = c.args.find((a) => a.name === "disabled");
-      const names = off ? inflightOf(off.code) : [];
-      const writes = [...withoutLineComments(c.raw).matchAll(/"([a-z][A-Za-z0-9]*(?:\.[A-Za-z0-9]+)+)"/g)].map((m) => m[1]).filter((n) => server.has(n));
-      if (names.length === 0 && writes.length === 0) continue;
-      if (r18Shows(c, code, names)) continue;
+      let names = off ? inflightOf(off.code) : [];
+      // (a control inside it, in what it holds, answers for its own press: its text left out of this one's)
+      const end = c.at + c.code.length;
+      const inner = calls.filter((d) => d !== c && d.at > c.at && d.at + d.code.length <= end);
+      const own = (text) => {
+        let out = text;
+        for (const d of inner) out = out.slice(0, d.at - c.at) + " ".repeat(d.code.length) + out.slice(d.at - c.at + d.code.length);
+        return out;
+      };
+      // (what its press hands on to: its `press=`, or its press where it stands among its arguments, never its look
+      // or what it holds, `busy=`, `control=` and so)
+      const placed = c.args.filter((a) => a.name === null);
+      const at = R18_PRESS_AT[c.control] ?? placed.length - 1;
+      const parts = [...(at > 0 && at < placed.length ? [placed[at]] : []), ...c.args.filter((a) => a.name === "press")];
+      const keep = (text) => {
+        const mine = own(text.slice(c.at, end));
+        let out = " ".repeat(mine.length);
+        for (const a of parts) out = out.slice(0, a.from) + mine.slice(a.from, a.to) + out.slice(a.to);
+        return out;
+      };
+      // (what it hands a form of its own is that form's to show, never all its press asks beside it)
+      const formed = parts.length === 0 ? null : r18FormBlank(f, keep(code), keep(str), c.at, env);
+      const press = () => (formed === null ? null : r18Expand(f, formed.code, formed.str, c.at, env, 2, true));
+      let writes = formed === null ? [] : [...new Set(r18Writes(formed.str, server))];
+      let handed = [];
+      // (a row, choice or chooser asking nothing itself, kept still while the write of one beside it is on its way,
+      // is that one's companion, as a Cancel is)
+      let namesCount = R18_TURNS.includes(c.control) || writes.length > 0;
+      if (!R18_TURNS.includes(c.control) && writes.length > 0) {
+        // (a row or choice acting on a thing the page shows, its write shown there on its way, shows it where it acts)
+        shown ??= r18MenuShown(env, server);
+        writes = writes.filter((w) => !shown.has(w) && !silent.has(w));
+      }
+      // (what it hands on to besides, whatever it asks itself)
+      const expanded = press();
+      if (expanded) {
+        const direct = new Set(r18Writes(formed.str, server));
+        const all = [...new Set(r18Writes(expanded.str, server))].filter((w) => !direct.has(w));
+        namesCount ||= all.length > 0;
+        shown ??= r18MenuShown(env, server);
+        handed = all.filter((w) => !shown.has(w) && !silent.has(w));
+      }
+      if (!namesCount) names = [];
+      if (names.length === 0 && writes.length === 0 && handed.length === 0) continue;
+      if (r18Shows({ ...c, code: own(c.code), raw: own(c.raw) }, code, names)) continue;
       const words = r18Words(c, raw);
       if (writes.length === 0 && R18_COMPANION.test(`"${words}"`)) continue;
       const key = `${rel}#${words}`;
@@ -1559,7 +1639,11 @@ function checkControlsShowWrites(files, read, classes, elsewhere = R18_ELSEWHERE
         used.add(key);
         continue;
       }
-      const what = names.length > 0 ? `its \`disabled=\` says ${names.map((n) => `\`${n}\``).join(", ")} on its way` : `it asks ${writes.map((n) => `\`${n}\``).join(", ")}, a station's or the cloud's alone`;
+      const what = names.length > 0
+        ? `its \`disabled=\` says ${names.map((n) => `\`${n}\``).join(", ")} on its way`
+        : writes.length > 0
+          ? `it asks ${writes.map((n) => `\`${n}\``).join(", ")}, a station's or the cloud's alone`
+          : `it asks ${handed.map((n) => `\`${n}\``).join(", ")} through what it hands on to, a station's or the cloud's alone, shown on its way nowhere else`;
       errors.push(`rule 18: pion/app/packages/${rel}:${c.line}: sf::${c.control} (${words}): ${what}, and shows nothing of it: give it \`busy=\`, a ring or a doing mark, or its words while it is (a still \`disabled=\` alone answers a press with nothing)`);
     }
   }
@@ -1672,6 +1756,7 @@ function r18ParseFile(rel, raw) {
       pub: Boolean(m[1]),
       name: m[2],
       pos: kwAt,
+      start: at,
       blockStart: blk.start,
       blockEnd: blk.end,
       depth: blk.depth,
@@ -1710,6 +1795,7 @@ function r18ParseFile(rel, raw) {
       pub: Boolean(m[1]),
       name: m[2],
       pos: openBrace,
+      start: openBrace,
       code: code.slice(openBrace, end),
       str: str.slice(openBrace, end),
     };
@@ -1774,11 +1860,12 @@ function r18LookupLet(file, name, pos, env) {
 
 /// Rule 18: expand `let` bindings (in lexical scope) and helper `fn` bodies (same file, same package, or `pkg::fn`) up
 /// to `maxDepth` hops from `startCode`/`startStr` at `startPos` in `startFile`.
-function r18Expand(startFile, startCode, startStr, startPos, env, maxDepth = 2) {
+function r18Expand(startFile, startCode, startStr, startPos, env, maxDepth = 2, forms = false) {
   const visited = new Set();
+  if (forms) ({ code: startCode, str: startStr } = r18FormBlank(startFile, startCode, startStr, startPos, env));
   const outCode = [startCode];
   const outStr = [startStr];
-  const queue = [{ file: startFile, code: startCode, str: startStr, pos: startPos, depth: 0 }];
+  const queue = [{ file: startFile, code: startCode, str: startStr, pos: startPos, start: startPos, depth: 0 }];
   while (queue.length > 0) {
     const cur = queue.shift();
     if (cur.depth >= maxDepth) continue;
@@ -1787,9 +1874,11 @@ function r18Expand(startFile, startCode, startStr, startPos, env, maxDepth = 2) 
       const key = `${kind}:${target.file.rel}:${target.pos}`;
       if (visited.has(key)) return;
       visited.add(key);
-      outCode.push(target.code);
-      outStr.push(target.str);
-      queue.push({ file: target.file, code: target.code, str: target.str, pos: target.pos, depth: cur.depth + 1 });
+      const start = target.start ?? target.pos;
+      const { code, str } = forms ? r18FormBlank(target.file, r18LetsBlank(target.code), r18LetsBlank(target.code, target.str), start, env) : target;
+      outCode.push(code);
+      outStr.push(str);
+      queue.push({ file: target.file, code, str, pos: target.pos, start, depth: cur.depth + 1 });
     };
     for (const m of cur.code.matchAll(/\b([a-z_][a-z0-9_]*)::([A-Za-z_][A-Za-z0-9_]*)\b/g)) {
       pushTarget("pubFn", env.pubTopFns.get(m[1])?.get(m[2]));
@@ -1799,7 +1888,8 @@ function r18Expand(startFile, startCode, startStr, startPos, env, maxDepth = 2) 
       const prev = m.index > 0 ? cur.code[m.index - 1] : "";
       if (prev === "." || prev === ":") continue;
       const id = m[1];
-      const localLet = r18LookupLet(cur.file, id, cur.pos, env);
+      // (where it stands, so a `let` of the body it is in is found)
+      const localLet = r18LookupLet(cur.file, id, forms ? cur.start + m.index : cur.pos, env);
       if (localLet) {
         pushTarget("let", localLet);
         continue;
@@ -1809,6 +1899,75 @@ function r18Expand(startFile, startCode, startStr, startPos, env, maxDepth = 2) 
     }
   }
   return { code: outCode.join("\n"), str: outStr.join("\n") };
+}
+
+/// Rule 18: the `let` or `fn` named `id` (or `pkg::id`) seen from `file` at `pos`, else null.
+function r18Resolve(file, pkg, id, pos, env) {
+  if (pkg) return env.pubTopFns.get(pkg)?.get(id) ?? env.pubTopLets.get(pkg)?.get(id) ?? null;
+  return r18LookupLet(file, id, pos, env) ?? file.topFns.get(id) ?? env.pkgTopFns.get(file.pkg)?.get(id) ?? null;
+}
+
+/// Rule 18: whether `entry` (a `let` or `fn`) opens a form of its own (`R18_OPENS`), itself or through one it calls.
+function r18OpensForm(entry, env, hops = 1) {
+  if (R18_OPENS.test(entry.code)) return true;
+  if (hops <= 0) return false;
+  for (const m of entry.code.matchAll(/(?<![.\w])(?:([a-z_][a-z0-9_]*)::)?([A-Za-z_][A-Za-z0-9_]*)\s*\(/g)) {
+    const next = r18Resolve(entry.file, m[1], m[2], (entry.start ?? entry.pos) + m.index, env);
+    if (next && next !== entry && r18OpensForm(next, env, hops - 1)) return true;
+  }
+  return false;
+}
+
+/// Rule 18: `text` (or `str` beside it, at the same places) with what a helper's own `let`s declare blanked: a closure
+/// (`let go = fn(…) { … }`) runs only as it is called, from a form's controls as often as not (a call of one beside the
+/// form is followed by its name where it is in scope), so it is blanked whole; any other's value runs as it is
+/// declared and is kept, its name alone blanked (a declaration is no call of itself).
+function r18LetsBlank(code, str = code) {
+  let out = str;
+  for (const m of code.matchAll(/(?<![\w.])let[ \t]+(?:mut[ \t]+)?([A-Za-z_][A-Za-z0-9_]*)[ \t]*(?::[^=\n]*)?=(?!=)[ \t]*/g)) {
+    const at = m.index + m[0].length;
+    if (/^fn\s*\(/.test(code.slice(at))) {
+      const end = r18ValueEnd(code, at);
+      if (end > at) out = out.slice(0, m.index) + " ".repeat(end - m.index) + out.slice(end);
+    } else {
+      out = out.slice(0, m.index) + " ".repeat(at - m.index) + out.slice(at);
+    }
+  }
+  return out;
+}
+
+/// Rule 18: `code` and `str` (at the same places) with each call opening a form of its own (`R18_OPENS`) blanked, all
+/// it is given with it: where each ends is read of `code` alone (a string's bracket is none).
+function r18OpensBlank(code, str = code) {
+  let outCode = code;
+  let outStr = str;
+  for (const m of code.matchAll(new RegExp(R18_OPENS.source, "g"))) {
+    const to = Math.min(code.length, closeOf(code, m.index + m[0].lastIndexOf("(")) + 1);
+    outCode = outCode.slice(0, m.index) + " ".repeat(to - m.index) + outCode.slice(to);
+    outStr = outStr.slice(0, m.index) + " ".repeat(to - m.index) + outStr.slice(to);
+  }
+  return { code: outCode, str: outStr };
+}
+
+/// Rule 18: `code` and `str` (of `file`, at `pos`) with what a form of its own is handed blanked: each call opening one
+/// (`R18_OPENS`), with all it is given, the writes its own controls show; and what is given to a `let` or `fn` that
+/// only hands on to one (nothing else asked beside it: what it is given is the form's), its name kept so that what it
+/// asks beside a form is still followed (the rest, a write asked beside it, kept).
+function r18FormBlank(file, code, str, pos, env) {
+  let { code: outCode, str: outStr } = r18OpensBlank(code, str);
+  const blank = (from, to) => {
+    outCode = outCode.slice(0, from) + " ".repeat(to - from) + outCode.slice(to);
+    outStr = outStr.slice(0, from) + " ".repeat(to - from) + outStr.slice(to);
+  };
+  for (const m of outCode.matchAll(/(?<![.\w])(?:([a-z_][a-z0-9_]*)::)?([A-Za-z_][A-Za-z0-9_]*)\s*\(/g)) {
+    const entry = r18Resolve(file, m[1], m[2], pos + m.index, env);
+    if (!entry || !r18OpensForm(entry, env)) continue;
+    const rest = r18OpensBlank(entry.code, entry.str).str;
+    if (/\bact(?:_answer)?\s*\(|\(\s*[\w.]*call\s*\)\s*\(|"[a-z][A-Za-z0-9]*(?:\.[A-Za-z0-9]+)+"/.test(rest)) continue;
+    const open = m.index + m[0].length - 1;
+    blank(open + 1, Math.min(outCode.length, closeOf(outCode, open)));
+  }
+  return { code: outCode, str: outStr };
 }
 
 /// Rule 18: the `server` writes the app's shipped sources show on their way somewhere (named, or through a scoped `let`
@@ -2189,6 +2348,44 @@ debug_assert(z, "w")`).join() === "2,4", "an interpolation over lines is code un
     assert(r18('other.show(saving, fn(s) { sf::spinner_node(s) })\nsf::button_node(a, label, go, disabled=saving)').length === 0, "rule 18: the same write shown beside the control passes");
     assert(r18('a.show(open, fn(s) { sf::spinner_node(s) })\nsf::text_action_node(a, fn() { sf::t("a.auto") }, go, disabled=busy)').length === 1, "rule 18: a ring before it under no write on its way fails");
     assert(r18('sf::spinner_node(top)\nsf::text_action_node(a, fn() { sf::t("a.auto") }, go, disabled=busy)').length === 1, "rule 18: a ring before it shown always fails");
+    // (rule 18 of what a control's press hands on to, of every kind of control, and of where it is shown)
+    const cls2 = { server: { "the station's": ["x.remove", "x.send"] } };
+    const r18in = (a, b = "", silent = new Set()) => checkControlsShowWrites(["sfpages/src/a.pion", "sfpages/src/b.pion"], (rel) => (rel.endsWith("a.pion") ? a : b), cls2, {}, 0, silent);
+    const asks = 'let go = fn() { act(core, "w", "x.remove", obj) }\n';
+    assert(r18in(asks + 'sf::button_node(v, fn() { sf::t("a.go") }, fn() { go() })').length === 1, "rule 18: a write handed on to a let, shown nowhere, fails");
+    assert(r18in('fn gone(core : Core) -> Unit {\n  act(core, "w", "x.remove", obj)\n}\nfn page(v : View) -> Unit {\n  sf::link_row_node(v, fn() { sf::t("a.gone") }, fn() { gone(core) })\n}\n').length === 1, "rule 18: a write handed on to a helper fn, shown nowhere, fails");
+    assert(r18in('fn gone(core : Core) -> Unit {\n  act(core, "w", "x.remove", obj)\n}\n', 'fn page(v : View) -> Unit {\n  sf::link_row_node(v, fn() { sf::t("a.gone") }, fn() { gone(core) })\n}\n').length === 1, "rule 18: a helper fn of another file of the package is followed");
+    assert(r18in(asks + 'sf::button_node(v, fn() { sf::t("a.go") }, fn() { go() }, busy=fn() { is_doing(core, ["x.remove"], []) })').length === 0, "rule 18: a write handed on to, turning on the button, passes");
+    assert(r18in('sf::link_row_node(v, fn() { sf::t("a.gone") }, fn() { act(core, "w", "x.remove", obj) })').length === 1, "rule 18: a link_row_node asking a write shown nowhere fails");
+    assert(r18in('sf::link_row_node(v, fn() { sf::t("a.gone") }, fn() { act(core, "w", "x.remove", obj) }, busy=fn() { is_doing(core, ["x.remove"], []) })').length === 0, "rule 18: a link_row_node with busy= passes");
+    assert(r18in('sf::panel_row_node(v, fn() { sf::t("a.gone") }, fn() { act(core, "w", "x.remove", obj) })').length === 1, "rule 18: a panel_row_node asking a write shown nowhere fails");
+    assert(r18in(asks + 'sf::icon_button_node(v, "close", fn() { sf::t("a.go") }, fn() { go() })').length === 1, "rule 18: an icon_button_node handing on a write shown nowhere fails");
+    assert(r18in(asks + 'let doing = fn() { is_doing(core, ["x.remove"], []) }\nk.show(doing, fn(s) { sf::spinner_node(s) |> ignore })\nsf::icon_button_node(k, "close", fn() { sf::t("a.go") }, fn() { go() }, disabled=doing)').length === 0, "rule 18: a ring in its place, it still meanwhile, passes");
+    assert(r18in('let doing = fn() { is_doing(core, ["x.remove"], []) }\nk.show(doing, fn(s) {\n  s.padding(p) |> ignore\n  sf::spinner_node(s) |> ignore\n})\nsf::icon_button_node(k, "close", fn() { sf::t("a.go") }, go, disabled=doing)').length === 0, "rule 18: a ring shown over lines just before it passes");
+    assert(r18in('sf::link_row_node(v, fn() { sf::t("a.gone") }, fn() { act(core, "w", "x.remove", obj) })', 'doing_mark_node(row, fn() { is_doing(core, ["x.remove"], on()) }, failed)').length === 0, "rule 18: a row's write shown where it acts (a doing mark of another file) passes");
+    assert(r18in('sf::button_node(v, fn() { sf::t("a.go") }, fn() { act(core, "w", "x.remove", obj) })', 'doing_mark_node(row, fn() { is_doing(core, ["x.remove"], on()) }, failed)').length === 1, "rule 18: a button's own write shown only elsewhere still fails");
+    assert(r18in(asks + 'sf::link_row_node(v, fn() { sf::t("a.go") }, fn() { go() })', 'doing_mark_node(row, fn() { is_doing(core, ["x.remove"], on()) }, failed)').length === 0, "rule 18: a write handed on to, shown where it acts, passes");
+    assert(r18in('let ask = fn() { sf::panel_nodes(t, fn(v, close) { body(v) }, from=f) }\nsf::link_row_node(v, fn() { sf::t("a.go") }, fn() { ask(); act(core, "w", "x.remove", obj) })').length === 1, "rule 18: a write asked beside a form it opens, shown nowhere, fails");
+    assert(r18in('let ask = fn() { sf::panel_nodes(t, fn(v, close) { act(core, "w", "x.remove", obj) }, from=f) }\nsf::link_row_node(v, fn() { sf::t("a.go") }, fn() { ask() })').length === 0, "rule 18: a row opening a form whose own controls ask the write passes");
+    assert(r18in('fn start(op : String) -> Unit {\n  hub_action_dialog(core, t, "", op, params)\n}\nfn page(v : View) -> Unit {\n  sf::link_row_node(v, fn() { sf::t("a.go") }, fn() { start("x.remove") })\n}\n').length === 0, "rule 18: a write handed to a helper opening a form is that form's");
+    assert(r18in('sf::button_node(v, fn() { sf::t("a.go") }, fn() { sf::panel_nodes(t, fn(v, close) { body(v) }, from=f); act(core, "w", "x.remove", obj) })').length === 1, "rule 18: a write beside a form opened in place still fails");
+    assert(r18in('sf::link_row_node(v, fn() { sf::t("a.gone") }, fn() { act(core, "w", "x.remove", obj) }, control=fn(c) {\n  sf::button_node(c, fn() { sf::t("a.other") }, fn() { }, busy=fn() { busy() }, look=fn(k) { sf::spinner_node(k) })\n})').length === 1, "rule 18: a ring of a control inside a row is not the row's");
+    assert(r18in('let vouch = fn(close : () -> Unit) {\n  close()\n  act(core, "w", "x.remove", obj)\n}\nsf::panel_nodes(t, fn(v, close) { body(v) }, from=f, foot=fn(v, close) {\n  sf::button_node(v, fn() { sf::t("a.confirm") }, fn() { vouch(close) }, disabled=fn() { code() == "" })\n})').length === 1, "rule 18: a form's own confirm handing on a write shown nowhere fails");
+    assert(r18in('sf::link_row_node(v, fn() { sf::t("a.send") }, fn() { act(core, "w", "x.send", obj) })', "", new Set(["x.send"])).length === 0, "rule 18: a write kept off doing (Silent) asks nothing to show");
+    assert(r18in('sf::link_row_node(v, fn() { sf::t("a.gone") }, fn() { }, control=fn(c) {\n  sf::button_node(c, fn() { sf::t("a.go") }, fn() { act(core, "w", "x.remove", obj) }, busy=fn() { is_doing(core, ["x.remove"], []) })\n})').length === 0, "rule 18: a control inside a row answers for its own press");
+    assert(r18in('sf::foot_chooser_node(v, words, choices, chosen, fn(k) { keep.set(k) }, disabled=busy_end)').length === 0, "rule 18: a chooser asking nothing, still while another turns, passes");
+    assert(r18in('let busy = fn() { is_doing(core, ["x.remove"], []) }\nsf::card_select_node(v, title, value, options, fn(k) { act(core, "w", "x.remove", obj) }, disabled=busy)').length === 1, "rule 18: a select still alone while its own write goes fails");
+    assert(r18in('sf::action_box_node(v, label, fn(_) { open() }, fn(b) { b.on_menu(fn(e) { act(core, "w", "x.remove", obj) }) |> ignore })').length === 0, "rule 18: an action box's look is not its press");
+    assert(r18in('sf::segmented_node(k, labels, chosen, fn(i) { act(core, "w", "x.remove", obj) })').length === 1, "rule 18: a segmented choice asking a write shown nowhere fails");
+    assert(r18in('sf::switch_node(k, on, fn(to) { act(core, "w", "x.remove", obj) }, label)').length === 1, "rule 18: a switch's turn is its press, though not its last argument");
+    assert(r18in('let go = fn() {\n  sf::panel_nodes(t, fn(v, close) { body(v) }, from=f)\n  act(core, "w", "x.remove", obj)\n}\nsf::link_row_node(v, fn() { sf::t("a.go") }, fn() { go() })').length === 1, "rule 18: a let opening a form and asking a write beside it is followed");
+    assert(r18in('fn go(core : Core) -> Unit {\n  sf::panel_nodes(t, fn(v, close) { body(v) }, from=f)\n  act(core, "w", "x.remove", obj)\n}\nfn page(v : View) -> Unit {\n  sf::link_row_node(v, fn() { sf::t("a.go") }, fn() { go(core) })\n}\n').length === 1, "rule 18: a fn opening a form and asking a write beside it is followed");
+    assert(r18in('let quiet = fn() { act(core, "w", "x.remove", obj) }\nsf::link_row_node(v, fn() { sf::t("a.go") }, fn() {\n  act(core, "w", "x.send", obj)\n  quiet()\n})', "", new Set(["x.send"])).length === 1, "rule 18: a write handed on to is followed beside one it asks itself");
+    assert(r18in('fn go(core : Core) -> Unit {\n  let what = "Remove"\n  act(core, what, "x.remove", obj)\n}\nfn page(v : View) -> Unit {\n  sf::button_node(v, fn() { sf::t("a.go") }, fn() { go(core) })\n}\n').length === 1, "rule 18: a let's value is no closure: what follows it is asked");
+    assert(r18in('fn go(core : Core) -> Unit {\n  let unused = fn() { act(core, "w", "x.remove", obj) }\n  ()\n}\nfn page(v : View) -> Unit {\n  sf::button_node(v, fn() { sf::t("a.go") }, fn() { go(core) })\n}\n').length === 0, "rule 18: a closure a helper never calls asks nothing");
+    assert(r18in('sf::button_node(v, fn() { sf::t("a.go") }, fn() { sf::panel_nodes("(", fn(v, close) { body(v) }, from=f); act(core, "w", "x.remove", obj) })').length === 1, "rule 18: a bracket in a form's words ends nothing");
+    assert(Object.keys(R18_MENU_OWED).length === 0 && R18_MENU_OWED_MOST === 0, "rule 18: no menu item owes its write any more");
+    assert(silentWrites('fn call_doing_written(name : String) -> Option[CallDoingPolicy] {\n  match name {\n    "a.b" => Some(CallDoingPolicy::TrackInFlight)\n    "c.send" | "s.read" => Some(CallDoingPolicy::Silent)\n    _ => None\n  }\n}\n').size === 2, "rule 18: the Silent writes read of cc_call_doing.pion");
     // (rule 18 of a menu's items: the write shown where it acts, anywhere the app ships)
     const menu = (src, more = "", owed = {}, most = 0) => checkMenuItemsShowWrites(["sfpages/src/a.pion", "sfpages/src/b.pion"], (rel) => (rel.endsWith("a.pion") ? src : more), cls, owed, most);
     const item = 'sf::menu(\n  [Some(sf::menu_item_of(sf::t("a.remove"), fn() { act(core, "w", "x.remove", obj) }))],\n)';
@@ -2483,7 +2680,7 @@ if (process.argv.includes("--self-test")) {
     ...checkNeverServed(routed, read),
     ...checkChatTitles(files, read),
     ...checkOutlinePlans(read),
-    ...checkControlsShowWrites(shipped, (rel) => fs.readFileSync(path.join(appRoot, rel), "utf8"), classes),
+    ...checkControlsShowWrites(shipped, (rel) => fs.readFileSync(path.join(appRoot, rel), "utf8"), classes, R18_ELSEWHERE, R18_ELSEWHERE_MOST, silentWrites(read(CALL_DOING))),
     ...checkMenuItemsShowWrites(shipped, (rel) => fs.readFileSync(path.join(appRoot, rel), "utf8"), classes),
     ...checkMemoryEvents(read(MEMORY_TOLD.file), read(MEMORY_GATE.file)),
   ];

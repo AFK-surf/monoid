@@ -535,6 +535,7 @@ fn browser_seen(s : ScreenSess) -> Unit {
 /// panel (each pressed shown) with 新标签页 at its head (when allowed) and, when the current tab is closable, 关闭此标签页
 /// at its foot.
 fn tabs_button_node(k : view::View, pg : ScreenPage, side? : Double) -> Unit {
+  let browser_count_ring = 12.0
   let s = pg.s
   let u = pg.u
   let label = fn() {
@@ -565,7 +566,14 @@ fn tabs_button_node(k : view::View, pg : ScreenPage, side? : Double) -> Unit {
     b.box(fn(sq) {
       sf::style_node(sq, fn() { browser_count_square() }, in_row=true, loc="src/sfpages/screen_browser.pion@stillfail")
       sq.shapes(.By(fn() { browser_count_square_shapes(sf::theme().p.text, sf::radii.sm) }), loc="src/sfpages/screen_browser.pion@stillfail") |> ignore
-      sf::mark_words_node(sq, fn() { "\{count()}" }, fn() { browser_count_words }, loc="src/sfpages/screen_browser.pion@stillfail") |> ignore
+      // (a tab being opened on its station: a ring in its count's place till the station has it)
+      sq.pick(fn() { sfbase::core_doing(s.src, ["screen.openBrowser"], [("station", s.station)]) }, fn(w, opening) {
+        if opening {
+          sf::spinner_node(w, size=browser_count_ring, loc="src/sfpages/screen_browser.pion@stillfail") |> ignore
+        } else {
+          sf::mark_words_node(w, fn() { "\{count()}" }, fn() { browser_count_words }, loc="src/sfpages/screen_browser.pion@stillfail") |> ignore
+        }
+      }, loc="src/sfpages/screen_browser.pion@stillfail")
     }, loc="src/sfpages/screen_browser.pion@stillfail")
     |> ignore
   }, loc="src/sfpages/screen_browser.pion@stillfail")

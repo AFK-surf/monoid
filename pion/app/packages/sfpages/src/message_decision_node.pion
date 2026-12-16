@@ -978,6 +978,8 @@ fn chat_cache_cold_node(v : view::View, src : sfbase::Source, here : MessageNode
         .row(.Is(true), loc="src/sfpages/message_decision_node.pion@stillfail")
         .lines_up(.Is(Some(.Middle)), loc="src/sfpages/message_decision_node.pion@stillfail")
         |> ignore
+        // (its change on its way to the station: a ring before it)
+        at.show(fn() { sfbase::doing(doing()) }, fn(r) { sf::spinner_node(r, size=sf::spinner_size, loc="src/sfpages/message_decision_node.pion@stillfail") |> ignore }, loc="src/sfpages/message_decision_node.pion@stillfail")
         sf::capsule_chooser_node(at, fn() {
           if collections::opt_map(cold(), fn(c) { c.3 }).unwrap_or(false) {
             sf::t("web-main.chat.afresh")

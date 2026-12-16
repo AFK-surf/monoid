@@ -46,6 +46,11 @@ fn hub_connect_head(h : view::View, src : sfbase::Source, core : settings::Core,
 /// Its ⋯ (cd_menu_node's), an administrator's alone: pressed, its menu by it at its end, as the connect is then.
 fn hub_menu_node(a : view::View, src : sfbase::Source, core : settings::Core, here : () -> settings::Here, item : () -> Option[codec::Json], on_back : () -> Unit) -> Unit {
   let _ = src
+  let on = fn() { hub_on(here(), item()) }
+  // (what its ⋯ asked, on its way: a ring by it till Monoid Hub answers, a red mark a moment where it failed)
+  doing_mark_node(a, fn() { settings::is_doing(core, ["connect.hubVerify", "connect.hubReconnect", "connect.hubUpsert", "connect.hubDelete"], on()) }, fn() {
+    settings::failed_of(core, ["connect.hubVerify", "connect.hubReconnect", "connect.hubUpsert", "connect.hubDelete"], on())
+  })
   a.show(fn() { settings::flag(item(), "hubCanManage") }, fn(m) {
     sf::icon_action_opens_node(m, "more", fn() { sf::t("common.more") }, fn(k) {
       sf::menu(hub_menu_items(core, signals::untracked(here), signals::untracked(item), on_back), from=.Node(k), along=.End)
@@ -55,6 +60,11 @@ fn hub_menu_node(a : view::View, src : sfbase::Source, core : settings::Core, he
     })
     |> ignore
   }, loc="src/sfpages/hub_connect.pion@stillfail")
+}
+
+/// What the `doing` of a write of connect `item`'s is matched by (`hub_params`' locators).
+fn hub_on(here : settings::Here, item : Option[codec::Json]) -> Array[(String, String)] {
+  [("workspace", here.workspace), ("id", settings::text(settings::field(item, "connect"), "id"))]
 }
 
 /// A write of the connect's own (`connect.hubUpsert` of `config`, at its revision), said by a toast as it is done.
@@ -74,6 +84,8 @@ fn hub_menu_items(core : settings::Core, here : settings::Here, item : Option[co
   let cv = settings::field(item, "connect")
   let id = settings::text(cv, "id")
   let revision = settings::field(item, "revision").unwrap_or(codec::Json::Null)
+  // (not again while one is on its way: its ring by the ⋯, hub_menu_node's)
+  let busy = settings::is_doing(core, ["connect.hubVerify", "connect.hubReconnect", "connect.hubUpsert", "connect.hubDelete"], hub_on(here, item))
   let act = fn(op : String, said : String) {
     (core.call)(op, hub_params(here.workspace, id, [("revision", revision), ("config", codec::Json::Null)]), fn(r) {
       match r { Ok(_) => (core.say)(said); Err(e) => (core.say)(settings::error_text(e)) }
@@ -90,24 +102,24 @@ fn hub_menu_items(core : settings::Core, here : settings::Here, item : Option[co
     }, danger=true, facts=[(sf::t("web-pages.connect.hub.name"), settings::text(cv, "name"))])
   }
   [
-    Some(sf::menu_item_of(sf::t("web-pages.connect.hub.verify"), icon="shield-check", fn() { act("connect.hubVerify", sf::t("web-pages.connect.hub.verified")) })),
-    Some(sf::menu_item_of(sf::t("web-pages.connect.reconnect"), icon="refresh", fn() { act("connect.hubReconnect", sf::t("web-pages.connect.reconnected")) })),
+    Some(sf::menu_item_of(sf::t("web-pages.connect.hub.verify"), icon="shield-check", disabled=busy, fn() { act("connect.hubVerify", sf::t("web-pages.connect.hub.verified")) })),
+    Some(sf::menu_item_of(sf::t("web-pages.connect.reconnect"), icon="refresh", disabled=busy, fn() { act("connect.hubReconnect", sf::t("web-pages.connect.reconnected")) })),
     Some(sf::menu_item_of(sf::t("web-pages.connect.hub.rename"), icon="edit", fn() { hub_rename_dialog(core, here, item) })),
     Some(sf::menu_item_of(sf::t(if settings::text(cv, "kind") == "feishu" { "web-pages.connect.feishu.replace" } else { "web-pages.connect.replaceToken" }), icon="key", fn() {
       hub_credentials_dialog(core, here, item)
     })),
     None,
     Some(if settings::flag(cv, "enabled") {
-      sf::menu_item_of(sf::t("web-pages.profiles.disable"), icon="power", fn() {
+      sf::menu_item_of(sf::t("web-pages.profiles.disable"), icon="power", disabled=busy, fn() {
         hub_put(core, here, item, settings::obj([("enabled", hub_bool(false))]), sf::t(cd_kind_key("web-pages.connect.disabled", cv)))
       })
     } else {
-      sf::menu_item_of(sf::t("web-pages.connect.enable"), icon="power", fn() {
+      sf::menu_item_of(sf::t("web-pages.connect.enable"), icon="power", disabled=busy, fn() {
         hub_put(core, here, item, settings::obj([("enabled", hub_bool(true))]), sf::t("web-pages.connect.enabled"))
       })
     }),
     None,
-    Some(sf::menu_item_of(sf::t("common.delete"), icon="trash", danger=true, delete)),
+    Some(sf::menu_item_of(sf::t("common.delete"), icon="trash", danger=true, disabled=busy, delete)),
   ]
 }
 

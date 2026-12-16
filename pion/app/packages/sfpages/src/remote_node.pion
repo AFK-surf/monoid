@@ -349,9 +349,23 @@ fn remote_row_open(src : sfbase::Source, r : RemoteRow) -> Unit {
 }
 
 ///|
+/// Whether row `r`'s end is on its way (its terminal ended or its window closed, as the station is asked): its × a
+/// ring meanwhile, its menu's item still.
+fn remote_row_doing(src : sfbase::Source, r : RemoteRow) -> Bool {
+  match r.kind {
+    "terminal" => sfbase::core_doing(src, ["terminal.end"], [("station", r.station), ("terminal", r.id)])
+    "tab" | "window" => false
+    _ => sfbase::core_doing(src, ["screen.close"], [("station", r.station), ("screen", r.id)])
+  }
+}
+
+///|
 /// Row `r` closed (its tab of the browser closed, its terminal ended, its window closed, what was kept ended).
 /// Re-reads live confirmed `terminals`/`screens` and re-verifies target existence & close capability at invocation time.
 fn remote_row_close(src : sfbase::Source, ws : String, r : RemoteRow) -> Unit {
+  if signals::untracked(fn() { remote_row_doing(src, r) }) {
+    return
+  }
   if r.kind == "tab" {
     let (tab_ws, id) = remote_tab_of_row(r)
     sfbase::remote_space_close(tab_ws, id)
@@ -368,7 +382,7 @@ fn remote_row_close(src : sfbase::Source, ws : String, r : RemoteRow) -> Unit {
     let exists = remote_live_terminal(settings::items(tr.value, "terminals"), r.id) is Some(_)
     guard exists else { return }
     on.set("terminal", codec::Json::String(r.id))
-    (src.call)("terminal.end", codec::Json::Object(on), sfbase::answer_unread)
+    (src.call)("terminal.end", codec::Json::Object(on), failed_said(sf::t("web-pages.terminal.endWhat")))
   } else {
     let sr = signals::untracked(fn() { src.topic("screens", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(r.station))]; collections::ordered_map_from_array(pairs) })).get() })
     guard sr.is_confirmed_known() && settings::flag(sr.value, "control") else { return }
@@ -418,7 +432,7 @@ fn remote_row_menu_items(src : sfbase::Source, ws : String, r : RemoteRow) -> Ar
       out.push(Option::None)
     }
     let label = if r.kind == "terminal" { sf::t("web-pages.terminal.end") } else { sf::t("web-pages.screen.closeTab") }
-    out.push(Some(sf::menu_item_of(label, icon="close", danger=true, fn() { remote_row_close(src, ws, r) })))
+    out.push(Some(sf::menu_item_of(label, icon="close", danger=true, disabled=signals::untracked(fn() { remote_row_doing(src, r) }), fn() { remote_row_close(src, ws, r) })))
   }
   out
 }

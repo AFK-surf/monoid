@@ -1224,6 +1224,12 @@ fn debug_act(s : ScreenSess, d : DebugLogs, op : String, more : collections::Ord
 }
 
 ///|
+/// Whether one of `ops` asked of the device `s` shows is on its way (a debug panel's row turning meanwhile).
+fn debug_doing(s : ScreenSess, ops : Array[String]) -> () -> Bool {
+  fn() { sfbase::core_doing(s.src, ops, [("station", s.station), ("screen", s.screen)]) }
+}
+
+///|
 /// Beside the device, in `k` (a wide page's, 320 wide, the page's height): App, 日志 and 设备 to choose between and 复制日志
 /// over the log, what is over it staying as it scrolls; what came of what was done, and the files sent to the device,
 /// staying under it.
@@ -1325,6 +1331,9 @@ fn debug_apps_open(s : ScreenSess, u : ScreenUi, from : sf::Anchor, push? : Stri
 /// The apps on the device in `v` (debug_apps_open's), each pressed what the panel is for: started again (the next
 /// 重启 App's), sent the notification, or taken off (not offered again); what came of it said under them.
 fn debug_apps_node(v : view::View, s : ScreenSess, u : ScreenUi, d : DebugApps) -> Unit {
+  // (the app pressed, its row turning while what was asked of it is on its way)
+  let pressed = signals::signal("")
+  let doing = debug_doing(s, ["screen.push", "screen.uninstall", "screen.relaunch"])
   sf::panel_group_node(v, fn() { "" }, fn(g) {
     g.show(at_once=true, fn() { d.apps.get() is Option::None }, fn(n) { sf::panel_note_node(n, fn() { sf::t("web-pages.screen.debug.appsLoading") }, loc="src/sfpages/screen_debug.pion@stillfail") }, loc="src/sfpages/screen_debug.pion@stillfail")
     g.show(at_once=true, fn() { (match d.apps.get() { Some(xs) => (xs.length() == 0), _ => false }) && d.said.get() == "" }, fn(n) {
@@ -1337,6 +1346,7 @@ fn debug_apps_node(v : view::View, s : ScreenSess, u : ScreenUi, d : DebugApps) 
         }
         let (id, name, _) = a.untracked()
         d.going = true
+        pressed.set(id)
         let params = ({ let pairs = [("station", codec::Json::String(s.station)), ("screen", codec::Json::String(s.screen)), ("app", codec::Json::String(id))]; collections::ordered_map_from_array(pairs) })
         let (op, done) = match d.push {
           Some(words) => {
@@ -1366,7 +1376,7 @@ fn debug_apps_node(v : view::View, s : ScreenSess, u : ScreenUi, d : DebugApps) 
         // (the panel's last: the last app, nothing said under it)
         let all = d.apps.get().unwrap_or([])
         all.length() > 0 && settings::text(Some(all[all.length() - 1]), "id") == a.get().0 && d.said.get() == ""
-      }, loc="src/sfpages/screen_debug.pion@stillfail")
+      }, busy=fn() { doing() && pressed.get() == a.get().0 }, loc="src/sfpages/screen_debug.pion@stillfail")
     }, loc="src/sfpages/screen_debug.pion@stillfail")
     g.show(at_once=true, fn() { d.said.get() != "" }, fn(n) { sf::panel_note_node(n, fn() { d.said.get() }, loc="src/sfpages/screen_debug.pion@stillfail") }, loc="src/sfpages/screen_debug.pion@stillfail")
   }, loc="src/sfpages/screen_debug.pion@stillfail")

@@ -2462,7 +2462,7 @@ fn board_chat_card(row : view::View, src : sfbase::Source, tips : sf::TipLayer, 
       if held {
         sf::menu_held_node()
       }
-      sf::menu(chat_menu_items(src, i, share_from=fn() { from }, archived=unpick), from=from)
+      sf::menu(chat_menu_items(src, i, share_from=fn() { from }, archived=unpick), from=from, opener?=card_at.v)
       rows.menu_for = name
       rows.menu_serial = sf::last_presented()
       lift.put_up(held)

@@ -825,7 +825,7 @@ fn table_copy_button_node(slot : view::View, keeps : view::View, key : String, t
           }, fn(png) { if (picture_out_now_by.v)(png, !album) && !album { said() } }, scale=dmax(slot.pixel_scale(), table_shot_scale))
         }),))
         let (x, y, w, h) = b.rect()
-        menu(items, from=Beside::At(x, y, w, h), along=view::Along::End, gone=closed)
+        menu(items, from=Beside::At(x, y, w, h), along=view::Along::End, gone=closed, opener=b)
       }
       _ => ()
     }
