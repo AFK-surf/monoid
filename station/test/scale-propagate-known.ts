@@ -36,9 +36,9 @@ export const KNOWN_RUN: Record<string, number> = {
   "a message, propagated | station | ec7afd1d89688f7f | calls": 6,
   "a message, propagated | station | ec7afd1d89688f7f | steps": 12018,
   "a message, propagated | station | ec7afd1d89688f7f | stepsMax": 16018,
-  "a message, propagated | station | ff28cd5a90c5234c | calls": 6,
-  "a message, propagated | station | ff28cd5a90c5234c | steps": 27018,
-  "a message, propagated | station | ff28cd5a90c5234c | stepsMax": 36017,
+  "a message, propagated | station | 5393f0fc2ab22e47 | calls": 6,
+  "a message, propagated | station | 5393f0fc2ab22e47 | steps": 11261,
+  "a message, propagated | station | 5393f0fc2ab22e47 | stepsMax": 15010,
 };
 
 /// The daily run checks each violation against its own 10x upper limit. Keys use the same format as KNOWN_RUN.
@@ -75,9 +75,9 @@ export const KNOWN_TEN: Record<string, number> = {
   "a message, propagated | station | ec7afd1d89688f7f | calls": 15,
   "a message, propagated | station | ec7afd1d89688f7f | steps": 16018,
   "a message, propagated | station | ec7afd1d89688f7f | stepsMax": 16018,
-  "a message, propagated | station | ff28cd5a90c5234c | calls": 15,
-  "a message, propagated | station | ff28cd5a90c5234c | steps": 36018,
-  "a message, propagated | station | ff28cd5a90c5234c | stepsMax": 36018,
+  "a message, propagated | station | 5393f0fc2ab22e47 | calls": 15,
+  "a message, propagated | station | 5393f0fc2ab22e47 | steps": 15011,
+  "a message, propagated | station | 5393f0fc2ab22e47 | stepsMax": 15011,
 };
 
 export const GROWS_RUN: Record<string, number> = {};
@@ -119,6 +119,6 @@ export const WHY: Record<string, string> = {
     "The reader's schema check before each read (PRAGMA schema_version, its schema probes' cache since #11582, in place of the sqlite_master probes it took away), run once an outflowChats page read again: grows with the pages as 1a1a33b839bb217e does. Mender: the monitoring line, as 1a1a33b839bb217e.",
   "ec7afd1d89688f7f":
     "Part of outflowChats, read again whole after a chat moves: the Comma statistics' fast rebuild (stats.ts, a second after the change) and each peer's read its whole 31-day window, this station's chats in it a page of 1000 at a time, so its runs and steps grow with the chats in the window while the change is one message. Mender: the monitoring line, moving the Comma statistics to an incremental read (the outflowChats profile's fix 2); until it lands this is known.",
-  "ff28cd5a90c5234c":
-    "Part of outflowChats, read again whole after a chat moves: the Comma statistics' fast rebuild (stats.ts, a second after the change) and each peer's read its whole 31-day window, this station's chats in it a page of 1000 at a time, so its runs and steps grow with the chats in the window while the change is one message. Mender: the monitoring line, moving the Comma statistics to an incremental read (the outflowChats profile's fix 2); until it lands this is known.",
+  "5393f0fc2ab22e47":
+    "outflowChats reads the members of each page of up to 1000 chats. The Comma statistics rebuild and peer reads still cover the full 31-day window after one message. Mender: the monitoring line, moving the Comma statistics to an incremental read.",
 };
