@@ -1,6 +1,7 @@
 import "codec"
 import "collections"
 import "paint"
+import "pixels"
 import "sf"
 import "signals"
 import "ui"
@@ -1135,12 +1136,26 @@ let mark_picture_read : Int = 768
 // origin: station_mark.mbt:179:1:32:44
 let mark_pictures : signals::Ref[Int] = signals::ref_new(0)
 
-// origin: station_mark.mbt:491:1:31:31
+// origin: station_mark.mbt:494:1:36:36
 let mark_none_cell : String = "none:"
 
+// (circle with diagonal slash: universal "none / no icon" mark, 24×24 grid, 1.75 stroke)
+let mark_none_vector : pixels::Vector = pixels::Vector::{
+  w: 24.0,
+  h: 24.0,
+  layers: [
+    pixels::VectorPath::{ d: "M3 12a9 9 0 1 0 18 0a9 9 0 1 0 -18 0Z", fill: 0L, stroke: 0x000000FFL, width: 1.75, even_odd: false, sx: 1.0, sy: 1.0, tx: 0.0, ty: 0.0 },
+    pixels::VectorPath::{ d: "M5.64 5.64L18.36 18.36", fill: 0L, stroke: 0x000000FFL, width: 1.75, even_odd: false, sx: 1.0, sy: 1.0, tx: 0.0, ty: 0.0 },
+  ],
+}
+
 // origin: station_mark.mbt:614:1:29:29
-fn mark_body() -> ui::Style {
-  style_kept("mark_body", fn() { sf::pg_room.then(ui::style(h=sf::grow)) })
+fn mark_body_wide() -> ui::Style {
+  style_kept("mark_body_wide", fn() { ui::style(w=.Full, h=sf::grow) })
+}
+
+fn mark_body_narrow() -> ui::Style {
+  style_kept("mark_body_narrow", fn() { ui::style(w=.Full, h=sf::grow, px=sf::room_of(sf::panel_words)) })
 }
 
 // origin: station_mark.mbt:618:1:26:26
@@ -1148,22 +1163,25 @@ let mark_tall : Double = 0.78
 
 // origin: station_mark.mbt:623:1:29:29
 fn mark_head() -> ui::Style {
-  css_kept("w=Full pb=S2_5")
+  css_kept("w=Full pb=S2")
 }
 
 // origin: station_mark.mbt:628:1:30:30
 fn mark_field() -> ui::Style {
-  css_kept("w=Full pb=S2_5")
+  css_kept("w=Full pb=S2")
 }
 
 // origin: station_mark.mbt:634:1:32:32
+// (inset 2pt so the first/last 28pt swatches center at 40pt from the panel edge, matching the outer icon centers)
+let mark_colour_inset : Double = 2.0
+
 fn mark_colours() -> ui::Style {
-  css_kept("row w=Full pb=S2_5 justify=JBetween")
+  style_kept("mark_colours", fn() { ui::css("row w=Full pb=S2 justify=JBetween").then(ui::style(px=sf::room_of(mark_colour_inset))) })
 }
 
 // origin: station_mark.mbt:638:1:31:31
 fn mark_colour() -> ui::Style {
-  css_kept("w=S8 h=S8 radius=Full align=ACenter justify=JCenter")
+  css_kept("w=S7 h=S7 radius=Full align=ACenter justify=JCenter")
 }
 
 // origin: station_mark.mbt:645:1:25:25
@@ -1178,24 +1196,35 @@ fn mark_colour_dot() -> ui::Style {
 let mark_ring : Double = 2.0
 
 // origin: station_mark.mbt:654:1:34:34
-fn mark_grid_room() -> ui::Style {
-  style_kept("mark_grid_room", fn() { ui::style(w=.Full, h=sf::grow) })
+// (bleed the grid out so the first/last icon centers sit at 40pt from the panel edge, aligned with the first/last colour dots)
+let mark_grid_bleed_narrow : Double = 5.0
+
+let mark_grid_bleed_wide : Double = 7.5
+
+fn mark_grid_room_narrow() -> ui::Style {
+  style_kept("mark_grid_room_narrow", fn() { ui::style(h=sf::grow, mx=sf::room_of(-mark_grid_bleed_narrow)) })
+}
+
+fn mark_grid_room_wide() -> ui::Style {
+  style_kept("mark_grid_room_wide", fn() { ui::style(h=sf::grow, mx=sf::room_of(-mark_grid_bleed_wide)) })
 }
 
 // origin: station_mark.mbt:657:1:29:29
-let mark_row_est : Double = 64.0
+let mark_row_est : Double = 46.0
 
 // origin: station_mark.mbt:661:1:25:25
-let mark_across : Int = 6
+let mark_across : Int = 8
+
+let mark_across_wide : Int = 10
 
 // origin: station_mark.mbt:665:1:28:28
 fn mark_row() -> ui::Style {
-  css_kept("row w=Full pb=S1 gap=S1")
+  css_kept("row w=Full pb=S0_5 gap=S0_5")
 }
 
 // origin: station_mark.mbt:670:1:29:29
 fn mark_cell() -> ui::Style {
-  style_kept("mark_cell", fn() { ui::style(w=sf::grow, radius=.Xl2, align=.ACenter, justify=.JCenter) })
+  style_kept("mark_cell", fn() { ui::style(w=sf::grow, radius=.Lg, align=.ACenter, justify=.JCenter).then(ui::css("hovered{bg=Hover}")) })
 }
 
 // origin: station_mark.mbt:674:1:32:32
