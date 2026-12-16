@@ -341,7 +341,8 @@ fn foot_long(mine : Bool) -> codec::Json {
 ///|
 /// The wide frame with no bell in its rail (home-foot), what is left up long `long`, 收件箱 on where `inbox`, and the
 /// stations' trouble (Maple 离线) on the sidebar's foot where `trouble`.
-fn foot_jobs_tester(long : codec::Json, inbox : Bool, trouble : Bool) -> ui::Tester {
+fn foot_jobs_tester(long : codec::Json, inbox : Bool, trouble : Bool, comma? : Bool) -> ui::Tester {
+  let comma = comma.unwrap_or(false)
   new_run()
   let base = sffixture::fixture("home-foot")
   let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) {
@@ -354,7 +355,11 @@ fn foot_jobs_tester(long : codec::Json, inbox : Bool, trouble : Bool) -> ui::Tes
         Some(codec::Json::Object(o)) => o.copy()
         _ => collections::ordered_map_new()
       }
-      m.set("features", codec::Json::Object(collections::ordered_map_from_array([("inbox", if inbox { codec::Json::True } else { codec::Json::False })])))
+      let feats : Array[(String, codec::Json)] = [("inbox", if inbox { codec::Json::True } else { codec::Json::False })]
+      if comma {
+        feats.push(("commaLook", codec::Json::True))
+      }
+      m.set("features", codec::Json::Object(collections::ordered_map_from_array(feats)))
       return sfbase::Topic::{ ..got, value: Some(codec::Json::Object(m)) }
     }
     if name == "chats" && !trouble {
@@ -369,7 +374,8 @@ fn foot_jobs_tester(long : codec::Json, inbox : Bool, trouble : Bool) -> ui::Tes
     }
     got
   } }
-  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/side_foot_wbtest_test.pion@stillfail")
+  let env : Array[(String, String)] = if comma { [("STILLFAIL_LOOK", "comma")] } else { [] }
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, env=env, loc="src/sfapp/side_foot_wbtest_test.pion@stillfail")
   t.run_for(ui::move_most_ms)
   t
 }
@@ -384,7 +390,7 @@ fn foot_jobs_opened(t : ui::Tester) -> ((Double, Double, Double, Double), ui::La
   t.tap(chip.0 + chip.2 / 2.0, chip.1 + chip.3 / 2.0)
   t.run_for(ui::move_most_ms)
   if !(sfdesk::wide.jobs_open.get()) { panic("the chip pressed: its panel not said open") }
-  match collections::arr_iter(t.boxes_held()).find_first(fn(b) { b.kind != "text" && (b.bg != 0L || b.glass) && (b.w - 280.0).abs() < 0.5 && b.y + b.h <= chip.1 }) {
+  match collections::arr_iter(t.boxes_held()).find_first(fn(b) { b.kind != "text" && (b.bg != 0L || b.glass) && b.w >= 220.0 && b.w <= 280.5 && b.y + b.h >= chip.1 - 12.0 && b.y + b.h <= chip.1 }) {
     Some(p) => (chip, p)
     _ => panic("abort: no 280-wide panel over the chip")
   }
@@ -430,4 +436,61 @@ test "wide, 收件箱 off, no bell: with the others' alone 运行中 1 opens str
   foot_jobs_opened(t) |> ignore
   if !(t.find("Willow · 整理发布清单") is Some(_)) { panic("the others' service not shown at once: " + collections::arr_map(t.words(), fn(w) { w.0 }).join("|")) }
   if !(t.find("其他运行中 · 1") is Option::None) { panic("a fold of the others' alone still asks a second press") }
+}
+
+///|
+test "wide: 运行中 chip keeps symmetric 12pt right/bottom margins beside trouble and 8pt bottom margin alone" {
+  for comma in [false, true] {
+    let t = foot_jobs_tester(foot_long(true), true, true, comma=comma)
+    if sf::comma_look_now() != comma {
+      sf::set_comma_look(false)
+      panic("expected comma_look_now=\{comma}")
+    }
+    let side = match side_panel(t) {
+      Some(p) => p
+      _ => {
+        sf::set_comma_look(false)
+        panic("abort: no sidebar's panel (comma=\{comma})")
+      }
+    }
+    let chip = match t.query(.Button, label="长时间运行的服务和任务") {
+      Some(s) => s.rect
+      _ => {
+        sf::set_comma_look(false)
+        panic("abort: no 运行中 chip beside trouble (comma=\{comma})")
+      }
+    }
+    let right_m = side.x + side.w - (chip.0 + chip.2)
+    let bottom_m = side.y + side.h - (chip.1 + chip.3)
+    if !((right_m - 12.0).abs() <= 0.5 && (bottom_m - 12.0).abs() <= 0.5) {
+      sf::set_comma_look(false)
+      panic("comma=\{comma}: chip margins beside trouble right=\{dmath::format_double_shortest(right_m)} bottom=\{dmath::format_double_shortest(bottom_m)}, want 12x12")
+    }
+    if !(t.corner_faults() == []) {
+      sf::set_comma_look(false)
+      panic("comma=\{comma}: corner faults beside trouble")
+    }
+    // Without trouble the chip leads the foot band on the left, keeping 8pt bottom margin.
+    let t_alone = foot_jobs_tester(foot_long(true), true, false, comma=comma)
+    let side_alone = match side_panel(t_alone) {
+      Some(p) => p
+      _ => {
+        sf::set_comma_look(false)
+        panic("abort: no sidebar's panel without trouble (comma=\{comma})")
+      }
+    }
+    let chip_alone = match t_alone.query(.Button, label="长时间运行的服务和任务") {
+      Some(s) => s.rect
+      _ => {
+        sf::set_comma_look(false)
+        panic("abort: no 运行中 chip without trouble (comma=\{comma})")
+      }
+    }
+    let bottom_alone = side_alone.y + side_alone.h - (chip_alone.1 + chip_alone.3)
+    if !((bottom_alone - 8.0).abs() <= 0.5) {
+      sf::set_comma_look(false)
+      panic("comma=\{comma}: chip bottom without trouble=\{dmath::format_double_shortest(bottom_alone)}, want 8")
+    }
+    sf::set_comma_look(false)
+  }
 }

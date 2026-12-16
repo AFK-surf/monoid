@@ -84,7 +84,12 @@ fn lists_foot_node(o : view::View, src : sfbase::Source, workspace : () -> Optio
     foot_live_node(line, src)
   }, loc="src/sfdesk/lists.pion@stillfail")
   o.show(at_once=true, band_shows, fn(band) {
-    sf::style_node(band, fn() { foot_band().then(ui::style(pb=sf::room_of(ui::Space::S2.px() + side_foot_inset(at().bar)))) }, loc="src/sfdesk/lists.pion@stillfail")
+    // When `trouble` (S8, 32pt) shares the row with `运行中 N` (S6, 24pt), vertical centering puts the chip
+    // `S2 + (S8 - S6)/2 = 12pt` above the foot; match `pr` so the bottom-right corner stays symmetric.
+    sf::style_node(band, fn() {
+      let pr = ui::Space::S2.px() + (if trouble() is Some(_) && jobs() > 0 { (ui::Space::S8.px() - ui::Space::S6.px()) / 2.0 } else { 0.0 })
+      foot_band().then(ui::style(pr=sf::room_of(pr), pb=sf::room_of(ui::Space::S2.px() + side_foot_inset(at().bar))))
+    }, loc="src/sfdesk/lists.pion@stillfail")
     band.fades(.Is((0.0, 14.0, 0.0, 0.0)), smooth=true, loc="src/sfdesk/lists.pion@stillfail") |> ignore
     band.box(fn(scrim) {
       scrim
@@ -200,12 +205,22 @@ fn open_jobs_pop_node(chip : view::View, src : sfbase::Source, workspace : () ->
       return
     }
     guard signals::untracked(workspace) is Some(w) else { return }
-    let along : view::Along = if signals::untracked(has_trouble) { .End } else { .Start }
+    let has_t = signals::untracked(has_trouble)
+    let along : view::Along = if has_t { .End } else { .Start }
+    // When end-aligned to the chip at the sidebar's foot, cap width to what fits before the window's 8pt margin
+    // so clamping never pushes the panel's right edge past the chip.
+    let pop_w = if has_t {
+      let (cx, _, cw, _) = chip.placed_window_now()
+      let avail = cx + cw - ui::Space::S2.px()
+      if avail > 0.0 { sf::dmax(220.0, sf::dmin(open_jobs_pop_w, avail)) } else { open_jobs_pop_w }
+    } else {
+      open_jobs_pop_w
+    }
     sf::panel_nodes("", fn(v, close) {
       // (in a box of its own: its rows as far in as their own room says, the dot's column where the headings start; a
       // row pressed closes it as it leads where it is)
       v.box(fn(b) { open_jobs_node(b, src, w, close, alone=true) }, loc="src/sfdesk/lists.pion@stillfail") |> ignore
-    }, most=fn() { sf::dmin(open_jobs_pop_most, chip.window_h() * 0.6) }, from=.Node(chip), w=open_jobs_pop_w, side=view::Side::Top, along=along, offset=6.0, gone=fn() { wide.jobs_open.set(false) })
+    }, most=fn() { sf::dmin(open_jobs_pop_most, chip.window_h() * 0.6) }, from=.Node(chip), w=pop_w, side=view::Side::Top, along=along, offset=6.0, gone=fn() { wide.jobs_open.set(false) })
     mine.v = sf::last_presented()
   })
   chip.reacts(fn() { sf::presented_open_now(mine.v) }, fn(shown) {
