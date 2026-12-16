@@ -364,3 +364,171 @@ test "thread and outline projections match session_detail including marks, order
   }
   sh.dispose()
 }
+
+test "split detail survives a heartbeat but never a trigger deletion or rollback" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  let db = sar_ok(store::open_account_db(s.sh, "reuse")).db
+  let st = "ws/a"
+  let run = fn(q : String) -> Unit { let _ = sar_ok(db.run_typed(q, params=[])) }
+  let read = fn() -> store::SessionAgentCard {
+    match store::session_agent_cards_many(db, st, ["k"]).get("k") { Some(c) => c; None => panic("missing k") }
+  }
+  let probe = fn(check : Bool, own : String) -> store::ElsewhereProbe {
+    match store::elsewhere_probes_many(db, st, ["k"], check, fn(v : String) -> Bool { v == own }).get("k") {
+      Some(p) => p
+      None => panic("missing probe")
+    }
+  }
+  sar_session(db, st, "k", 1, Some("{}"), None, Some("{\"jobs\":\"[1]\",\"jobs\":[2],\"session\":{\"connect\":\"first\"},\"session\":{\"connect\":\"last\"},\"threadIds\":[3,3,1.5,\"2\"]}"))
+  run("INSERT INTO thread(station,id,surface,json) VALUES ('ws/a',1,'a','{}'),('ws/a',2,'b','{}'),('ws/a',3,'a','{}')")
+  run("INSERT INTO thread_member VALUES ('ws/a','k',1),('ws/a','k',2)")
+  let c = read()
+  sar_must(sar_jobs(c.session_jobs) == "[1]" && sar_jobs(c.jobs) == "[2]", "both jobs")
+  let before = s.ran.length()
+  sar_must(!probe(false, "").heard && s.ran.length() == before, "no check")
+  sar_must(probe(true, "").heard && s.ran.length() == before + 1, "shared base")
+  sar_must(probe(true, "a").heard && s.ran.length() == before + 1, "second member was cached")
+  run("DELETE FROM thread_member WHERE thread=2")
+  sar_must(!probe(true, "a").heard, "missing id owned")
+  run("INSERT INTO session(station,key) VALUES ('ws/a','heartbeat')")
+  let at = s.ran.length()
+  sar_must(sar_jobs(read().jobs) == "[2]" && !probe(true, "a").heard, "reuse")
+  sar_must(s.ran.length() == at + 1 && s.ran[at].contains("EXISTS") && !s.ran[at].contains("sd.detail") && !s.ran[at].contains("json_"), "only parent key")
+  run("UPDATE thread SET surface='b' WHERE id=3")
+  sar_must(probe(true, "a").heard, "missing id changed")
+  run("UPDATE session SET summary=NULL WHERE key='k'")
+  sar_must(sar_text(read().detail_session) == "{\"connect\":\"last\"}" && probe(true, "last").heard, "first connect and last session")
+  run("UPDATE session SET detail='{\"jobs\":[]}' WHERE key='k'")
+  sar_must(sar_jobs(read().jobs) == "[]", "inline")
+  run("DELETE FROM session WHERE key='k'")
+  sar_must(!probe(true, "").has_detail, "deleted")
+  sar_session(db, st, "k", 0, Some("{\"connect\":\"other\"}"), None, None)
+  sar_must(!read().detail_is_obj && !probe(true, "").heard, "unlisted, no resurrected detail")
+  sar_must(store::session_detail_put(db, st, "k", base_codec::json_obj([("jobs", base_codec::json_arr([]))])), "put")
+  sar_must(read().detail_is_obj && probe(true, "").heard, "put invalidated")
+  let burst = sql::Burst::new(db)
+  sar_must(sar_ok(store::session_detail_job_in_burst(burst, st, "k", base_codec::json_obj([("id", base_codec::json_int(7))]))), "patch")
+  sar_must(sar_jobs(read().jobs) == "[{\"id\":7}]", "transaction")
+  burst.rollback()
+  sar_must(sar_jobs(read().jobs) == "[]", "rollback")
+  db.set_read_only(true)
+  let _ = read()
+  let _ = probe(true, "")
+  sar_must(db.row_caches.length() == 0, "read only")
+  db.close()
+  sar_must(db.row_caches.length() == 0, "closed")
+  s.dispose()
+}
+
+test "probe first shares split jobs and reloads a session omitted under a summary" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  let db = sar_ok(store::open_account_db(s.sh, "probe-first")).db
+  for key in ["a", "b"] {
+    sar_session(db, "st", key, 1, Some("{}"), None, Some("{\"jobs\":[1],\"session\":2,\"session\":3}"))
+  }
+  let _ = store::elsewhere_probes_many(db, "st", ["a", "b"], false, fn(_ : String) -> Bool { false })
+  let at = s.ran.length()
+  sar_must(store::session_agent_cards_many(db, "st", ["a", "b"]).length() == 2 && s.ran.length() == at, "probe fills cards")
+  let _ = sar_ok(db.run_typed("UPDATE session SET summary=CASE WHEN key='a' THEN ? ELSE NULL END", params=[sql::SqlParam::Text(sar_deep(513))]))
+  let cards = store::session_agent_cards_many(db, "st", ["a", "b"])
+  for key in ["a", "b"] {
+    match cards.get(key) {
+      Some(c) => sar_must(sar_text(c.detail_session) == "3", "missing or deep summary")
+      None => panic("no card")
+    }
+  }
+  db.close()
+  s.dispose()
+}
+
+test "session projections keep first connect apart from last session and support a database without the split table" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  let db = sar_ok(store::open_account_db(s.sh, "connect-order")).db
+  let detail = "{\"session\":{\"connect\":\"a\"},\"session\":{\"connect\":\"b\"},\"jobs\":[3]}"
+  sar_session(db, "st", "k", 1, Some("broken"), None, Some(detail))
+  let heard = fn(own : String) -> Bool {
+    let ps = store::elsewhere_probes_many(db, "st", ["k"], true, fn(v : String) -> Bool { v == own })
+    match ps.get("k") { Some(p) => p.has_detail && p.heard; None => panic("missing k") }
+  }
+  for i in 0..<2 {
+    if i == 1 { let _ = sar_ok(db.run("UPDATE session SET listed=0 WHERE key='k'")) }
+    let start = s.ran.length()
+    sar_must(!heard("a") && heard("b"), "first connect")
+    let cards = store::session_agent_cards_many(db, "st", ["k"])
+    match cards.get("k") {
+      Some(c) => sar_must(sar_text(c.detail_session) == "{\"connect\":\"b\"}", "last session")
+      None => panic("missing card")
+    }
+    if i == 0 {
+      sar_must(s.ran[start].split("sd.detail").length() == 2, "one detail column reference")
+    } else {
+      sar_must(s.ran.length() == start + 1 && !s.ran[start].contains("sd.detail"), "reused with invalid summary")
+    }
+  }
+  let _ = sar_ok(db.run("UPDATE session SET detail=? WHERE key='k'", params=[base_codec::json_str(detail)]))
+  let _ = sar_ok(db.exec("DROP TABLE session_detail"))
+  db.verified_tables.remove("session_detail")
+  sar_must(!store::has_session_detail(db) && heard("a") && !heard("b"), "legacy session")
+  match store::session_agent_cards_many(db, "st", ["k"]).get("k") {
+    Some(c) => sar_must(sar_jobs(c.jobs) == "[3]", "legacy jobs")
+    None => panic("missing legacy card")
+  }
+  db.close()
+  s.dispose()
+}
+
+test "the summary threshold matches SQLite for multibyte text" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  let db = sar_ok(store::open_account_db(s.sh, "summary-bytes")).db
+  sar_session(db, "st", "k", 1, Some("{}"), None, Some("{\"session\":42}"))
+  let read = fn() -> store::SessionAgentCard {
+    match store::session_agent_cards_many(db, "st", ["k"]).get("k") {
+      Some(c) => c
+      None => panic("missing card")
+    }
+  }
+  let _ = read()
+  let mut text = ""
+  for _ in 0..<400 { text += "中" }
+  let summary = "{\"name\":\"" + text + "\"}"
+  sar_must(summary.to_bytes().length() == 1211, "400 BMP characters and 11 ASCII bytes")
+  let _ = sar_ok(db.run_typed("UPDATE session SET summary=?", params=[sql::SqlParam::Text(summary)]))
+  let start = s.ran.length()
+  sar_must(sar_text(read().summary) == summary && s.ran.length() == start + 2 && s.ran[start + 1].contains("sd.detail"), "load the omitted session at the byte threshold")
+  let _ = sar_ok(db.run("UPDATE session SET summary=NULL"))
+  let next = s.ran.length()
+  sar_must(sar_text(read().detail_session) == "42" && s.ran.length() == next + 1 && !s.ran[next].contains("sd.detail"), "reuse the loaded session")
+  db.close()
+  s.dispose()
+}
+
+test "a known detail write invalidates only its key and a raw write invalidates all keys" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  let db = sar_ok(store::open_account_db(s.sh, "detail-write")).db
+  for key in ["a", "b"] {
+    sar_session(db, "st", key, 1, Some("{}"), None, Some("{\"jobs\":[1]}"))
+  }
+  let _ = store::session_agent_cards_many(db, "st", ["a", "b"])
+  let check = fn(key : String, jobs : String, payload : Bool) -> Unit {
+    let at = s.ran.length()
+    match store::session_agent_cards_many(db, "st", [key]).get(key) {
+      Some(c) => sar_must(sar_jobs(c.jobs) == jobs, "jobs " + key)
+      None => panic("missing " + key)
+    }
+    sar_must(s.ran.length() == at + 1 && s.ran[at].contains("sd.detail") == payload, "detail read " + key)
+  }
+  let answer = base_codec::json_obj([("jobs", base_codec::json_arr([base_codec::json_int(2)]))])
+  sar_must(store::session_detail_put(db, "st", "a", answer), "put changed a")
+  check("a", "[2]", true)
+  check("b", "[1]", false)
+  let burst = sql::Burst::new(db)
+  sar_must(sar_ok(store::session_detail_job_in_burst(burst, "st", "a", base_codec::json_obj([("id", base_codec::json_int(3))]))), "job changed a")
+  let _ = sar_ok(burst.commit())
+  check("b", "[1]", false)
+  check("a", "[{\"id\":3},2]", true)
+  let _ = sar_ok(db.run("UPDATE session_detail SET detail='{\"jobs\":[4]}' WHERE key='a'"))
+  check("b", "[1]", true)
+  check("a", "[4]", true)
+  db.close()
+  s.dispose()
+}
