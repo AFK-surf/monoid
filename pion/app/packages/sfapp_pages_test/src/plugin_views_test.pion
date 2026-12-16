@@ -549,4 +549,3 @@ test "plugin views: rail and view station selection skips non-plugin stations an
   if sfbase::plugin_views_station(src, "ws1") != "st1" { panic("fallback station: " + sfbase::plugin_views_station(src, "ws1")) }
   if !sfdesk::rail_items(src, "ws1").contains(place) { panic("rail place shown after fallback: " + sfdesk::rail_items(src, "ws1").join(",")) }
 }
-

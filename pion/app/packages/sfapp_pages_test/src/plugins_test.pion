@@ -471,5 +471,3 @@ test "plugins: workspace with only non-plugin stations issues no empty-station p
   if t.find("工作区还没有 station。插件装在 station 上，添加 station 后在这里管理。") is Option::None { panic("noStation note shown, got: " + said) }
   if !(t.audit() == []) { panic("noStation audit: " + said) }
 }
-
-
