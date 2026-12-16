@@ -6,7 +6,7 @@
 // app is not fetched and the page says how to turn acceleration on in the browser it is in (gpu-page.ts).
 // Its words, those of the load under the mark (boot.ts) and those of the handoff page (handoff-page.ts), are the catalog's web-boot part in each language: the
 // app's words are not there yet, and the page loads no web/src/i18n.ts.
-// Kept free of the DOM's globals so test/mbui-gpu.test.ts runs it in Node.
+// Kept free of the DOM's globals so test/app-gpu.test.ts runs it in Node.
 import { STILLFAIL } from "../../../client/i18n/brand.ts";
 import type { HandoffTarget } from "./link-handoff.ts";
 import zhBoot from "../../../client/i18n/catalog/zh/web-boot.json" with { type: "json" };

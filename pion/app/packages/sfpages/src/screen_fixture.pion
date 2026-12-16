@@ -7,7 +7,7 @@ import "signals"
 import "ui"
 import "utf16"
 
-// A station's screen over the fixture (APP=sffix MBUI_FIXTURE=screen-…; still.fail apps/android ScreenViewerTest's shots,
+// A station's screen over the fixture (APP=sffix STILLFAIL_FIXTURE=screen-…; still.fail apps/android ScreenViewerTest's shots,
 // the same states said the same way): the screen's view opened over the chats, its states and frames (a JPEG of a
 // browser's tab: screen_fixture_frame.mbt) as the core would say them, each mode one of the Android test's pictures.
 //
@@ -126,7 +126,7 @@ pub fn screen_fixture_input(params : codec::Json) -> Unit {
 // moved to 00_init_order.pion: screen_fix_at
 
 ///|
-/// MBUI_FIXTURE=screen-…: the screen's viewer over the chats.
+/// STILLFAIL_FIXTURE=screen-…: the screen's viewer over the chats.
 pub fn open_screen_fixture(mode : String) -> Unit {
   register_screen_fixture()
   screen_fix_by_screen.v = mode.starts_with("place-remote")

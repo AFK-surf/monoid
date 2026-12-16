@@ -502,7 +502,7 @@ pub fn web_link_is_page(href : String) -> Bool {
 let cloud_app_hosts : Array[String] = ["app.still.fail", "app.youdid.wtf", "ember.3720.org", "app.monoid.build", "app.monoid.zone"]
 
 ///|
-/// Whether `path` (before `?` and `#`) is an app route that `web/src/mbui/core.ts` hands back to the desktop app on
+/// Whether `path` (before `?` and `#`) is an app route that `web/src/app/core.ts` hands back to the desktop app on
 /// initial load (`/o/…`, `/w/…`, `/invite`).
 fn is_app_link_path(path : String) -> Bool {
   path.starts_with("/o/") || path.starts_with("/w/") || path == "/invite"

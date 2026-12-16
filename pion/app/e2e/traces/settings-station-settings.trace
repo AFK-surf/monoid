@@ -1,4 +1,4 @@
-{"env":{"MBUI_CLOUD":"http://127.0.0.1:28840","MBUI_CORE_ACCOUNT":"{\"sub\":\"alice\",\"email\":\"alice@example.test\",\"name\":\"Name of alice\",\"picture\":\"\",\"access\":\"-\",\"refresh\":\"-\",\"accessExpires\":1794099503}","MBUI_DOWNLOADS_DIR":"/test-worktree/apps/mbui/out/e2e/mac/06-settings_station_settings/downloads"}}
+{"env":{"STILLFAIL_APP_CLOUD":"http://127.0.0.1:28840","STILLFAIL_CORE_ACCOUNT":"{\"sub\":\"alice\",\"email\":\"alice@example.test\",\"name\":\"Name of alice\",\"picture\":\"\",\"access\":\"-\",\"refresh\":\"-\",\"accessExpires\":1794099503}","MBUI_DOWNLOADS_DIR":"/test-worktree/apps/mbui/out/e2e/mac/06-settings_station_settings/downloads"}}
 {"host":{"localStation":null}}
 {"settings":{"w":390.0,"h":844.0,"scale":2,"platform":2,"pointing":1,"utc":0,"motion":0,"glass":0,"dark":0,"inset":0,"ime":0,"copy":0,"font":1,"from":"replay"}}
 {"out":{"id":1,"call":"client.device","params":{"client":"still.fail mbui","app":"android","model":""}},"w":1794099261518.452}
@@ -86,8 +86,8 @@
 {"step":"wheelat 2000 =设置","acted":true,"w":1794099262848.1}
 {"step":"tap =Agent 环境变量","w":1794099262848.5}
 {"step":"tap =Agent 环境变量","acted":true,"w":1794099262848.6}
-{"out":{"id":31,"subscribe":{"topic":"agentEnvForm","station":"01M6WAAH2DP72DPMV55PP3WSST/d28c82e1eea63a88fe9bac533f8e6fb98ed9260ffae49d7f3f1aa3089c29d98c","form":"mbui-env-1"},"keyed":true},"w":1794099262849.124}
-{"out":{"id":32,"call":"agentEnv.form.open","params":{"station":"01M6WAAH2DP72DPMV55PP3WSST/d28c82e1eea63a88fe9bac533f8e6fb98ed9260ffae49d7f3f1aa3089c29d98c","form":"mbui-env-1"}},"w":1794099262850.354}
+{"out":{"id":31,"subscribe":{"topic":"agentEnvForm","station":"01M6WAAH2DP72DPMV55PP3WSST/d28c82e1eea63a88fe9bac533f8e6fb98ed9260ffae49d7f3f1aa3089c29d98c","form":"env-form-1"},"keyed":true},"w":1794099262849.124}
+{"out":{"id":32,"call":"agentEnv.form.open","params":{"station":"01M6WAAH2DP72DPMV55PP3WSST/d28c82e1eea63a88fe9bac533f8e6fb98ed9260ffae49d7f3f1aa3089c29d98c","form":"env-form-1"}},"w":1794099262850.354}
 {"step":"answered agentEnv.form.open","w":1794099262859.772}
 {"in":{"id":31,"value":null},"w":1794099262859.924}
 {"in":{"id":32,"ok":{"text":"","dirty":false,"pending":false,"lines":[{"parts":[],"problem":null,"error":false}],"errors":0}},"w":1794099262863.156}
@@ -99,15 +99,15 @@
 {"step":"type E2E_PROXY_080726=http://127.0.0.1:9","acted":true,"w":1794099262920.802}
 {"step":"answered agentEnv.form.edit","w":1794099262932.311}
 {"in":{"id":31,"value":{"text":"","dirty":false,"pending":false,"lines":[{"parts":[],"problem":null,"error":false}],"errors":0}},"w":1794099262932.371}
-{"out":{"id":33,"call":"agentEnv.form.edit","params":{"station":"01M6WAAH2DP72DPMV55PP3WSST/d28c82e1eea63a88fe9bac533f8e6fb98ed9260ffae49d7f3f1aa3089c29d98c","form":"mbui-env-1","input":{"text":"E2E_PROXY_080726=http://127.0.0.1:9"}}},"w":1794099262946.907}
+{"out":{"id":33,"call":"agentEnv.form.edit","params":{"station":"01M6WAAH2DP72DPMV55PP3WSST/d28c82e1eea63a88fe9bac533f8e6fb98ed9260ffae49d7f3f1aa3089c29d98c","form":"env-form-1","input":{"text":"E2E_PROXY_080726=http://127.0.0.1:9"}}},"w":1794099262946.907}
 {"in":{"id":33,"ok":{"text":"E2E_PROXY_080726=http://127.0.0.1:9","dirty":true,"pending":false,"lines":[{"parts":[{"kind":"name","text":"E2E_PROXY_080726"},{"kind":"other","text":"="},{"kind":"value","text":"http://127.0.0.1:9"}],"problem":null,"error":false}],"errors":0}},"w":1794099262964.497}
 {"in":{"id":31,"delta":[{"path":["dirty"],"set":true},{"path":["lines",0,"parts"],"append":[{"kind":"name","text":"E2E_PROXY_080726"},{"kind":"other","text":"="},{"kind":"value","text":"http://127.0.0.1:9"}]},{"path":["text"],"set":"E2E_PROXY_080726=http://127.0.0.1:9"}]},"w":1794099263030.296}
 {"step":"until =取消","w":1794099263047.447}
 {"step":"tap =保存","w":1794099263047.471}
 {"step":"tap =保存","acted":true,"w":1794099263047.61}
-{"out":{"id":35,"call":"agentEnv.form.save","params":{"station":"01M6WAAH2DP72DPMV55PP3WSST/d28c82e1eea63a88fe9bac533f8e6fb98ed9260ffae49d7f3f1aa3089c29d98c","form":"mbui-env-1"}},"w":1794099263063.304}
+{"out":{"id":35,"call":"agentEnv.form.save","params":{"station":"01M6WAAH2DP72DPMV55PP3WSST/d28c82e1eea63a88fe9bac533f8e6fb98ed9260ffae49d7f3f1aa3089c29d98c","form":"env-form-1"}},"w":1794099263063.304}
 {"step":"answered agentEnv.form.save","w":1794099263064.061}
-{"in":{"id":11,"value":{"doing":[{"call":"agentEnv.form.save","params":{"station":"01M6WAAH2DP72DPMV55PP3WSST/d28c82e1eea63a88fe9bac533f8e6fb98ed9260ffae49d7f3f1aa3089c29d98c","form":"mbui-env-1"},"since":1794099263063,"stage":"running"}]}},"w":1794099263075.116}
+{"in":{"id":11,"value":{"doing":[{"call":"agentEnv.form.save","params":{"station":"01M6WAAH2DP72DPMV55PP3WSST/d28c82e1eea63a88fe9bac533f8e6fb98ed9260ffae49d7f3f1aa3089c29d98c","form":"env-form-1"},"since":1794099263063,"stage":"running"}]}},"w":1794099263075.116}
 {"in":{"id":31,"delta":[{"path":["pending"],"set":true}]},"w":1794099263075.428}
 {"in":{"id":35,"ok":{"env":[{"key":"E2E_PROXY_080726","value":"http://127.0.0.1:9","secret":false}]}},"w":1794099263096.368}
 {"step":"until 已保存","w":1794099263114.35}
@@ -122,14 +122,14 @@
 {"step":"tap field:E2E_PROXY_080726=http","acted":true,"w":1794099265847.274}
 {"step":"clear","w":1794099265863.999}
 {"step":"clear","acted":true,"w":1794099265864.096}
-{"out":{"id":36,"call":"agentEnv.form.edit","params":{"station":"01M6WAAH2DP72DPMV55PP3WSST/d28c82e1eea63a88fe9bac533f8e6fb98ed9260ffae49d7f3f1aa3089c29d98c","form":"mbui-env-1","input":{"text":""}}},"w":1794099265880.322}
+{"out":{"id":36,"call":"agentEnv.form.edit","params":{"station":"01M6WAAH2DP72DPMV55PP3WSST/d28c82e1eea63a88fe9bac533f8e6fb98ed9260ffae49d7f3f1aa3089c29d98c","form":"env-form-1","input":{"text":""}}},"w":1794099265880.322}
 {"step":"answered agentEnv.form.edit","w":1794099265880.915}
 {"in":{"id":36,"ok":{"text":"","dirty":true,"pending":false,"lines":[{"parts":[],"problem":null,"error":false}],"errors":0}},"w":1794099265896.337}
 {"in":{"id":31,"delta":[{"path":["dirty"],"set":true},{"path":["lines",0,"parts"],"set":[]},{"path":["text"],"set":""}]},"w":1794099265963.051}
 {"step":"until =取消","w":1794099265980.614}
 {"step":"tap =保存","w":1794099265980.64}
 {"step":"tap =保存","acted":true,"w":1794099265980.783}
-{"out":{"id":37,"call":"agentEnv.form.save","params":{"station":"01M6WAAH2DP72DPMV55PP3WSST/d28c82e1eea63a88fe9bac533f8e6fb98ed9260ffae49d7f3f1aa3089c29d98c","form":"mbui-env-1"}},"w":1794099265996.601}
+{"out":{"id":37,"call":"agentEnv.form.save","params":{"station":"01M6WAAH2DP72DPMV55PP3WSST/d28c82e1eea63a88fe9bac533f8e6fb98ed9260ffae49d7f3f1aa3089c29d98c","form":"env-form-1"}},"w":1794099265996.601}
 {"step":"answered agentEnv.form.save","w":1794099265997.227}
 {"in":{"id":37,"ok":{"env":[]}},"w":1794099266029.669}
 {"step":"until 已保存","w":1794099266047.302}

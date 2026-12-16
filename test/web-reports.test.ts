@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { webReports } from "../web/src/mbui/reports.ts";
+import { webReports } from "../web/src/app/reports.ts";
 
 test("the web keeps an existing opt-out and drops the previous account identifier", () => {
   const saved = new Map([["stillfail:reporting", "0"], ["stillfail:reports_account", "old"]]);

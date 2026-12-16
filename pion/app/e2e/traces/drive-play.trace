@@ -2,7 +2,7 @@
 {"start":"signal-play-snapshot-v1"}
 {"step":"drive-seed 105609"}
 {"step":"drive-media 105609"}
-{"env":{"MBUI_CLOUD":"http://127.0.0.1:28840","MBUI_CORE_ACCOUNT":"{\"sub\":\"alice\",\"email\":\"alice@example.test\",\"name\":\"Name of alice\",\"picture\":\"\",\"access\":\"-\",\"refresh\":\"-\",\"accessExpires\":1794121583}","MBUI_DOWNLOADS_DIR":"/test-worktree/apps/mbui/out/e2e/mac/01-drive_play/downloads"}}
+{"env":{"STILLFAIL_APP_CLOUD":"http://127.0.0.1:28840","STILLFAIL_CORE_ACCOUNT":"{\"sub\":\"alice\",\"email\":\"alice@example.test\",\"name\":\"Name of alice\",\"picture\":\"\",\"access\":\"-\",\"refresh\":\"-\",\"accessExpires\":1794121583}","MBUI_DOWNLOADS_DIR":"/test-worktree/apps/mbui/out/e2e/mac/01-drive_play/downloads"}}
 {"host":{"localStation":null}}
 {"out":{"id":1,"call":"client.device","params":{"client":"still.fail mbui","app":"android","model":""}},"w":1794121307945.638}
 {"out":{"id":2,"subscribe":{"topic":"prefs"},"keyed":true},"w":1794121307946.18}
@@ -42,7 +42,7 @@
 {"out":{"id":19,"subscribe":{"topic":"notify"},"keyed":true},"w":1794121308074.767}
 {"out":{"id":20,"subscribe":{"topic":"notify","workspace":"01M6WZCAF5XEXE0K85E3P3PNRB"},"keyed":true},"w":1794121308074.795}
 {"step":"#before drive-media 105609","w":1794121308081.472}
-{"step":"#env MBUI_OPEN_PAGE=files","w":1794121308081.48}
+{"step":"#env STILLFAIL_OPEN_PAGE=files","w":1794121308081.48}
 {"step":"answered notify.permission","w":1794121308081.486}
 {"out":{"id":5,"unsubscribe":true},"w":1794121308081.511}
 {"in":{"id":14,"value":{"groups":[],"lit":false,"ids":[]}},"w":1794121308082}

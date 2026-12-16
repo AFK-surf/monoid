@@ -1,4 +1,4 @@
-// Desktop deep-link handoff on initial web page load (`web/src/mbui/core.ts` `tellLink`).
+// Desktop deep-link handoff on initial web page load (`web/src/app/core.ts` `tellLink`).
 // A link opened from another app (such as Slack or Feishu) can also open in the desktop app, by its URL scheme
 // (`stillfail://`, `stillfail-beta://`, `monoid://`, `monoid-beta://`). A browser cannot tell whether that app is
 // installed, and going to a scheme nothing takes shows the person an error (Safari's "address is invalid"), so the
@@ -95,7 +95,7 @@ export function handoffTarget(pathname: string, search = ""): HandoffTarget {
 
 export function planLinkHandoff(input: LinkHandoffInput): LinkHandoffResult {
   const p = input.pathname;
-  if (p === "/" || p === "/mbui.html" || p === "/mbui" || p === "/share") {
+  if (p === "/" || p === "/app.html" || p === "/mbui.html" || p === "/mbui" || p === "/share") {
     return { appLink: null, replaceUrl: null, saveStay: null, desktopUrl: null, offerUrl: null };
   }
   const params = new URLSearchParams(input.search);

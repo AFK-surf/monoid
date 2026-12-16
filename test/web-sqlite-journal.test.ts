@@ -7,7 +7,7 @@ import { stripTypeScriptTypes } from "node:module";
 import { test } from "node:test";
 import { runInNewContext } from "node:vm";
 import type { WasmSqlite } from "../web/src/core/wasm-sql.ts";
-import { retryBoot } from "../web/src/mbui/boot-fetch.ts";
+import { retryBoot } from "../web/src/app/boot-fetch.ts";
 
 const source = readFileSync(new URL("../web/src/core/sqlite.ts", import.meta.url), "utf8");
 const adapter = stripTypeScriptTypes(source.slice(source.indexOf("export async function loadSqlite"))

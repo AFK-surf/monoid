@@ -152,7 +152,7 @@ fn rail_workspace_shown(t : ui::Tester, name : String) -> (Double, Double, Doubl
 ///|
 test "opener active: the rail key owns its fixed-position menu in both looks" {
   for comma in [false, true] {
-    let t = wide_tester([], env=if comma { [("MBUI_LOOK", "comma")] } else { [] })
+    let t = wide_tester([], env=if comma { [("STILLFAIL_LOOK", "comma")] } else { [] })
     t.host_says_finger(Some(false))
     t.run_for(ui::move_most_ms)
     let (x, y) = rr_mid(t, "文件")

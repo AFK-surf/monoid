@@ -44,7 +44,7 @@ DEFAULT_REPOS = (
     "https://dl.google.com/dl/android/maven2",
     "https://repo1.maven.org/maven2",
 )
-USER_AGENT = "mbui-apk/1"
+USER_AGENT = "stillfail-apk/1"
 HTTP_TIMEOUT_S = 30
 HTTP_RETRIES = 3
 

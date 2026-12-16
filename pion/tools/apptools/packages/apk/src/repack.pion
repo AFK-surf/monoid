@@ -103,7 +103,7 @@ pub fn cmd_repack(w : World, a : RepackArgs) -> Result[Unit, String] {
   }
   let vc = if a.version_code != "" { a.version_code } else { meta.version_code }
   let vn = if a.version_name != "" { a.version_name } else { meta.version_name }
-  let mfile = if a.manifest == "" || a.manifest == "@mbui" {
+  let mfile = if a.manifest == "" || a.manifest == "@app" {
     join(getenv(w, "APK_HOME").unwrap_or("."), "../../android/app/src/main/AndroidManifest.xml")
   } else {
     a.manifest

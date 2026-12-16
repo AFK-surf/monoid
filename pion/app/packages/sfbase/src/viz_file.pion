@@ -189,7 +189,7 @@ pub fn viz_csp(sheets? : Array[String]) -> String {
 /// What shows under a page that draws nothing there (the message's ground, as the Android app's WebView, which is
 /// see-through, shows it): the root's ground, over the stylesheet's transparent one.
 pub fn viz_ground_style(ground : Int64) -> String {
-  "<style id=\"mbui-ground\">:root:root{background:" + viz_css_color(ground) + "}</style>"
+  "<style id=\"viz-ground\">:root:root{background:" + viz_css_color(ground) + "}</style>"
 }
 
 ///|
@@ -365,7 +365,7 @@ pub struct VizLoad {
   places : Array[String]
   pub mut asked : Bool
   pub mut state_asked : Bool
-  mut parsed : Option[(String, Option[VizMbuiWidget])]
+  mut parsed : Option[(String, Option[VizWidget])]
   edits : collections::OrderedMap[String, codec::Json]
 }
 
@@ -615,7 +615,7 @@ pub fn VizLoad::ask_once(self : VizLoad, src : Source, station : String, key : S
       self.generation += 1
       self.parsed = None
       self.failed.set(false)
-      viz_mbui_meta_cache.remove(id)
+      viz_widget_meta_cache.remove(id)
       if self.asked || !self.places.is_empty() {
         self.drop_pages(station, key, path)
       }
@@ -818,7 +818,7 @@ fn viz_unplaced(station : String, key : String, path : String, next : Option[(St
   if old.placements > 0 { return }
   old.generation += 1
   old.drop_pages(station, key, path)
-  viz_mbui_meta_cache.remove(id)
+  viz_widget_meta_cache.remove(id)
   collections::arr_retain(pv_read, fn(pair) { pair.0 != id })
   viz_loads.remove(id)
 }
@@ -864,20 +864,20 @@ pub fn viz_attachment_node(v : view::View, src : Source, station : String, key :
 ///|
 /// Only a chat can show defaults while the saved state is on its way. A fragment
 /// reads widgetState from its document and mbui_init takes the state as input.
-pub fn VizLoad::inline_preview(self : VizLoad, name : String) -> Option[Result[(String, Option[VizMbuiWidget]), Unit]] {
+pub fn VizLoad::inline_preview(self : VizLoad, name : String) -> Option[Result[(String, Option[VizWidget]), Unit]] {
   if self.failed.get() { return Some(Err(())) }
   guard self.html.get() is Some(raw) else { return None }
   let widget = match self.parsed {
     Some((file, w)) if file == name => w
     _ => {
-      let w = viz_mbui_parse(name, raw)
+      let w = viz_widget_parse(name, raw)
       self.parsed = Some((name, w))
       w
     }
   }
   match widget {
     Some(w) if w.wasm_bytes is Some(_) && !self.state_ready.get() => None
-    None if is_mbui_viz(name) => Some(Err(()))
+    None if is_widget_viz(name) => Some(Err(()))
     None if viz_is_fragment(raw) && !self.state_ready.get() => None
     _ => Some(Ok((raw, widget)))
   }

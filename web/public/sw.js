@@ -31,7 +31,7 @@ self.addEventListener("activate", (event) => event.waitUntil((async () => {
 })()));
 
 /**
- * How long a page is given to say it takes a notice (src/mbui/core.ts answers as soon as its app runs): one that says
+ * How long a page is given to say it takes a notice (src/app/core.ts answers as soon as its app runs): one that says
  * nothing (the sign-in page, a page whose app has not started, one frozen) is not the app's.
  */
 const NOTICE_ANSWER_MS = 1000;
@@ -171,8 +171,8 @@ function isImmutableAsset(request, url) {
   if (request.method !== "GET" || request.mode === "navigate") return false;
   if (request.headers && request.headers.has("range")) return false;
   if (url.origin !== self.location.origin || url.pathname.startsWith("/__drive/")) return false;
-  const mbuiVersioned = url.pathname.startsWith("/mbui/") && !url.pathname.endsWith(".br") && Boolean(url.searchParams.get("b"));
-  return mbuiVersioned || VITE_ASSET.test(url.pathname);
+  const appVersioned = url.pathname.startsWith("/mbui/") && !url.pathname.endsWith(".br") && Boolean(url.searchParams.get("b"));
+  return appVersioned || VITE_ASSET.test(url.pathname);
 }
 
 function assetCacheKey(url) {

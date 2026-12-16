@@ -156,7 +156,7 @@ pub fn profile_carried_of(station : String, id : String) -> Option[codec::Json] 
 
 ///|
 /// What a press opening the settings' route `r` in workspace `w` asks before the page opens (open_answered), on `src`:
-/// route_asks, and where a card, a panel or a sheet waits for what it reads too (gates_opens, MBUI_OPEN_WHOLE) all its
+/// route_asks, and where a card, a panel or a sheet waits for what it reads too (gates_opens, STILLFAIL_OPEN_WHOLE) all its
 /// page reads as it is first drawn (page_reads.mbt route_reads, the same table the pane's and the stack's waits read),
 /// so none opens on its bones while the core reads what the device holds; one that waits on a station opens at once,
 /// showing that it waits.
@@ -340,7 +340,7 @@ pub fn switch_answered(src : Source, asks : Array[(String, collections::OrderedM
 
 ///|
 /// A panel or a sheet drawn by the old view (`@sf.panel`, whose body reads as frames build it, not as it is made: no
-/// OpenGate of its own) opened by a press: where what opens waits for what it shows (gates_opens, MBUI_OPEN_WHOLE),
+/// OpenGate of its own) opened by a press: where what opens waits for what it shows (gates_opens, STILLFAIL_OPEN_WHOLE),
 /// once `asks` (what its body reads as it is first drawn, said by the code it reads them by) are answered, the screen as
 /// it was meanwhile (press_wait, open_hold_ms at most); else, or asking nothing, at once. What was asked is held by
 /// what it opened, as long as that is drawn (presented_held): it puts nothing on the stack (app.nav), so open_answered's

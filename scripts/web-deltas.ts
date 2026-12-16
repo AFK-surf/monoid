@@ -2,7 +2,7 @@
 // (`web-deltas/bases.json`, `web-deltas/bases/<name>-<hash16>.wasm.zst`) and publishes them to
 // `web-deltas/<name>-<from16>-to-<to16>.delta` for `web/public/sw.js` to reconstruct and verify with SHA-256.
 // Never fails or holds back a release: any error warns and exits 0.
-//   node scripts/web-deltas.ts <mbui-dir> [--bases N] [--jobs N] [--deadline SECONDS] [--dry-run] [--local-store DIR]
+//   node scripts/web-deltas.ts <app-dir> [--bases N] [--jobs N] [--deadline SECONDS] [--dry-run] [--local-store DIR]
 // Needs CLOUDFLARE_API_TOKEN (and CLOUDFLARE_ACCOUNT_ID, else the token's first account) unless --local-store is set.
 
 import { createHash } from "node:crypto";
@@ -42,7 +42,7 @@ export interface DeltaStore {
 }
 
 export interface WebDeltaOptions {
-  mbuiDir: string;
+  appDir: string;
   store: DeltaStore;
   bases?: number;
   jobs?: number;
@@ -237,7 +237,7 @@ export async function runWebDeltas(opts: WebDeltaOptions): Promise<WebDeltaSumma
     };
 
     const prepareTarget = async ({ file, baseName }: (typeof TARGETS)[number]) => {
-      const newPath = join(opts.mbuiDir, file);
+      const newPath = join(opts.appDir, file);
       if (!existsSync(newPath)) {
         warn(`missing ${newPath}, skipping ${baseName}`);
         return null;
@@ -388,7 +388,7 @@ export async function runWebDeltas(opts: WebDeltaOptions): Promise<WebDeltaSumma
 }
 
 export function parseArgs(argv: string[]): {
-  mbuiDir: string;
+  appDir: string;
   bases: number;
   jobs: number;
   deadlineSeconds: number;
@@ -397,7 +397,7 @@ export function parseArgs(argv: string[]): {
   extraBases: Partial<Record<BaseName, string[]>>;
   localStore: string | null;
 } {
-  let mbuiDir = "";
+  let appDir = "";
   let bases = DEFAULT_BASES;
   let jobs = defaultJobs();
   let deadlineSeconds = DEFAULT_DEADLINE_SECONDS;
@@ -432,14 +432,14 @@ export function parseArgs(argv: string[]): {
     } else if (arg === "--local-store" || arg.startsWith("--local-store=")) {
       localStore = (arg === "--local-store" ? argv[++i] : arg.slice("--local-store=".length)) ?? "";
       if (!localStore) throw new Error("Missing --local-store path");
-    } else if (!arg.startsWith("-") && !mbuiDir) {
-      mbuiDir = arg;
+    } else if (!arg.startsWith("-") && !appDir) {
+      appDir = arg;
     } else {
       throw new Error(`Unknown argument: ${arg}`);
     }
   }
-  if (!mbuiDir) throw new Error("Usage: node scripts/web-deltas.ts <mbui-dir> [--bases N] [--jobs N] [--deadline SECONDS] [--dry-run] [--no-manifest-write] [--extra-base NAME:HASH16] [--local-store DIR]");
-  return { mbuiDir, bases, jobs, deadlineSeconds, dryRun, writeManifest, extraBases, localStore };
+  if (!appDir) throw new Error("Usage: node scripts/web-deltas.ts <app-dir> [--bases N] [--jobs N] [--deadline SECONDS] [--dry-run] [--no-manifest-write] [--extra-base NAME:HASH16] [--local-store DIR]");
+  return { appDir, bases, jobs, deadlineSeconds, dryRun, writeManifest, extraBases, localStore };
 }
 
 if (import.meta.main) {
@@ -455,7 +455,7 @@ if (import.meta.main) {
       store = await createR2Store(token, deadlineMs);
     }
     await runWebDeltas({
-      mbuiDir: args.mbuiDir,
+      appDir: args.appDir,
       store,
       bases: args.bases,
       jobs: args.jobs,

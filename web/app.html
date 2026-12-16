@@ -27,9 +27,9 @@
   <meta property="og:image:height" content="630">
   <meta property="og:image:alt" content="still.fail · One devices.">
   <meta name="twitter:card" content="summary_large_image">
-  <!-- still.fail's app as every device runs it (`pion/app`), drawn by Invar's web host: src/mbui/core.ts, started by
-       src/mbui/start.ts once it is what the person gets (src/mbui/boot-gate.ts) and the browser gives WebGL 2
-       (src/mbui/gpu.ts) -->
+  <!-- still.fail's app as every device runs it (`pion/app`), drawn by Invar's web host: src/app/core.ts, started by
+       src/app/start.ts once it is what the person gets (src/app/boot-gate.ts) and the browser gives WebGL 2
+       (src/app/gpu.ts) -->
   <style>
     :root { --ground: #F5F3EF; --ink: #24272B; --muted: #565B62; --chip: #24272B13;
             --safe-top: env(safe-area-inset-top, 0px); --safe-right: env(safe-area-inset-right, 0px);
@@ -48,7 +48,7 @@
     #ime { position: fixed; left: 0; top: 0; width: 2px; height: 20px; opacity: 0; padding: 0; border: 0;
            resize: none; white-space: pre; overflow-wrap: normal; overflow: hidden; font-size: 16px; tab-size: 8;
            pointer-events: none; caret-color: transparent; color: transparent; background: transparent; outline: none; }
-    /* still.fail's mark in one colour while the app comes (src/mbui/boot.ts fades it out once the core is ready, then
+    /* still.fail's mark in one colour while the app comes (src/app/boot.ts fades it out once the core is ready, then
        fades the bare ground off once both the first frame and the core are ready):
        it shows after a moment, so a load from the cache shows none of it, and a light passes over it while it waits */
     #boot { position: fixed; inset: 0; z-index: 1; display: flex; flex-direction: column; align-items: center;
@@ -94,6 +94,6 @@
   <canvas id="c"></canvas>
   <textarea id="ime" aria-label="Input" autocapitalize="off" autocomplete="off" spellcheck="false"></textarea>
   <div id="boot" role="status" aria-label="still.fail"><div class="mark"><svg viewBox="0 0 32 32" aria-hidden="true"><path fill="currentColor" fill-rule="evenodd" d="M7.2 0h17.6A7.2 7.2 0 0 1 32 7.2v17.6a7.2 7.2 0 0 1-7.2 7.2H7.2A7.2 7.2 0 0 1 0 24.8V7.2A7.2 7.2 0 0 1 7.2 0ZM10.37 13.12a2.11 2.11 0 1 0 0 4.22a2.11 2.11 0 1 0 0-4.22ZM21.63 13.12a2.11 2.11 0 1 0 0 4.22a2.11 2.11 0 1 0 0-4.22ZM5.73 21.7a1.245 1.245 0 0 0 0 2.49h2.11a1.245 1.245 0 0 0 0-2.49ZM24.16 21.7a1.245 1.245 0 0 0 0 2.49h2.11a1.245 1.245 0 0 0 0-2.49Z"/></svg></div></div>
-  <script type="module" src="/src/mbui/start.ts"></script>
+  <script type="module" src="/src/app/start.ts"></script>
 </body>
 </html>

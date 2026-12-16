@@ -2006,7 +2006,7 @@ const UPLOAD_RETRY_MS = (() => {
   return Number.isFinite(n) && n >= 0 ? n : 5_000;
 })();
 // A file put on the release, tried again twice when GitHub's answer does not get through (EOF from the CI Mac,
-// mbui-media-runtime 41766375019, 2026-11-04) or a stalled TCP connection hangs `gh release upload` until the 5-minute
+// a media-runtime run's 41766375019, 2026-11-04) or a stalled TCP connection hangs `gh release upload` until the 5-minute
 // job limit (#45638035846, #45639766227). Never pass `--clobber`: deleting an already-uploaded asset before re-uploading
 // creates a 404 window for concurrent downloaders. On failure, verify whether a complete asset is already published (same
 // content-addressed key); only delete confirmed incomplete/starter assets by asset ID before retrying.
@@ -2066,7 +2066,7 @@ async function upload(file: string): Promise<"uploaded" | "already_published"> {
 // most 1000 assets on a release:
 // - GET /releases/tags/<tag> truncates its inline assets array (829 of 1000 on 2026-11-27), and `gh api --paginate`
 //   does not paginate a single-object release endpoint, so both prune() and published() paginate /releases/<id>/assets.
-// - With 60+ (part, target) slots (and store-only publishers like mbui-figure no longer calling prune), KEEP=20 hit
+// - With 60+ (part, target) slots (and store-only publishers, a figure workflow's, no longer calling prune), KEEP=20 hit
 //   the 1000-asset cap and broke main's natives-build with HTTP 422 (45945559207, 2026-11-27). R2 store keeps 14 days
 //   and is queried first, so KEEP=10 with a global RELEASE_ASSET_CAP=800 sweep across all groups keeps headroom.
 const KEEP = 10;
@@ -2202,7 +2202,7 @@ async function listReleaseAssets(): Promise<ReleaseAsset[] | null> {
 
 async function prune(keep: number, only?: Set<string>): Promise<void> {
   // (a list GitHub's answer did not get through for prunes nothing, left for the next prune as one DELETE dropped is
-  // below: an EOF on it failed main's mbui-media-runtime film with both its programs already published, 89ddb06c
+  // below: an EOF on it failed main's media-runtime film with both its programs already published, 89ddb06c
   // 42961511598, 2026-11-11)
   const assets = await listReleaseAssets();
   if (!assets) {
@@ -2490,7 +2490,7 @@ async function main(argv: string[]) {
       const needRemote = publish || publishStore || Boolean(outbox);
       // Those not here yet, each in a process of its own, three side by side: one after another a branch that changed
       // the shell built shell-station and the reader for each target in turn, its natives job stopped at its 5 minutes
-      // (opus-screen-audio 43149224744; the reader's three alone 217 s, mbui-halt-flush-prototype 43154389365,
+      // (opus-screen-audio 43149224744; the reader's three alone 217 s, a halt-flush prototype's 43154389365,
       // 2026-11-12). What two of them share (shell-apple, a reader's moon build) one takes and the other waits for
       // (`get`'s lock, moon's).
       const todo = wanted.filter(([p, t]) => !complete(cached(p, t, key(p, t)), p, t));
@@ -2502,7 +2502,7 @@ async function main(argv: string[]) {
         : null;
       const remote = listed ?? new Set<string>();
       // Its assets listed: it is there. Else asked again, and said missing only when GitHub says so: a request that did
-      // not get through (EOF) was taken for a missing release (mbui-media-runtime 41457910309).
+      // not get through (EOF) was taken for a missing release (a media-runtime run's 41457910309).
       if (publish && listed === null) {
         try {
           gh(["release", "view", RELEASE, "-R", REPO, "--json", "name"], { timeout: 30_000 });

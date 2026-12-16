@@ -1041,7 +1041,7 @@ fn inline_preview_changes(short : Bool, history : Bool, w : Double, h : Double, 
   let board = "{\"title\":\"版本发布进度\",\"root\":[" + body + ",\"结果已同步\"]}"
   new_run()
   sf::presenters_reset()
-  let base = sffixture::fixture("chat-mbui")
+  let base = sffixture::fixture("chat-widget")
   let arrived = signals::signal(false)
   let files : Array[() -> Unit] = []
   let states : Array[() -> Unit] = []
@@ -1236,7 +1236,7 @@ test "inline preview switches four tabs above the unread line" {
     let (w, h, platform) = screen
     new_run()
     sf::presenters_reset()
-    let base = sffixture::fixture("chat-mbui")
+    let base = sffixture::fixture("chat-widget")
     let src = sfbase::Source::{ ..base, topic_read: fn(name, params) {
       let got = (base.topic_read)(name, params)
       guard name == "chat" && got.value is Some(.Object(chat)) else { return got }
@@ -3029,7 +3029,7 @@ test "小屏, a chat's composer: the bottom bar's liquid glass and outside shado
     new_run()
     let src = sffixture::fixture("chat")
     sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
-    let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, env=if dark { [("MBUI_DARK", "1")] } else { [] }, loc="src/sfapp/chat_page_nodes_wbtest.mbt:2435:13-2442:6@stillfail")
+    let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, env=if dark { [("STILLFAIL_DARK", "1")] } else { [] }, loc="src/sfapp/chat_page_nodes_wbtest.mbt:2435:13-2442:6@stillfail")
     t.run_for(ui::move_most_ms)
     let want_shadow = Some(sf::glass_control_shadow())
     match composer_glass_drawn(t) {
@@ -3115,7 +3115,7 @@ test "大屏, composer and composer-top glass capsules cast outside-only glass_c
     new_run()
     let src = sffixture::fixture("chat")
     sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
-    let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, env=if dark { [("MBUI_DARK", "1")] } else { [] }, loc="src/sfapp/chat_page_nodes_wbtest.mbt:2508:13-2515:6@stillfail")
+    let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, env=if dark { [("STILLFAIL_DARK", "1")] } else { [] }, loc="src/sfapp/chat_page_nodes_wbtest.mbt:2508:13-2515:6@stillfail")
     t.run_for(ui::move_most_ms)
     let want_shadow = Some(sf::glass_control_shadow())
     match composer_glass_drawn(t) {

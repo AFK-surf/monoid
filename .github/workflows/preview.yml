@@ -4,7 +4,7 @@
 # from is out in a few minutes, on GitHub's own runners, without waiting for the pipeline's checks: its Windows app's
 # installer, signed (/releases/latest/win-mbui, win-arm64-mbui), its Linux app tarred with its installer for x64 and
 # arm64 (/releases/latest/linux-mbui, linux-arm64-mbui; Linux has no other channel), and its iOS app built unsigned for
-# a device and kept as an Actions artifact (TestFlight is the separate manual mbui-testflight.yml workflow). Its Android
+# a device and kept as an Actions artifact (TestFlight is the separate manual testflight.yml workflow). Its Android
 # and Mac preview builds were taken out on 2026-11-03 (the beta, pipeline.yml, is the test channel there; their feeds
 # android/mbui and mac/mbui stay as they were). The feeds and the app's id keep the name mbui: installed preview apps
 # update by them.
@@ -261,7 +261,7 @@ jobs:
       # (scripts/native.ts: GitHub's release API, asked when the release's download fails, with the job's token, not
       # the runners' shared address's anonymous quota: 403 there, main eb3f3a3a's ios, 43992166607)
       GH_TOKEN: ${{ github.token }}
-      MBUI_CACHE: ${{ github.workspace }}/.ci/release
+      STILLFAIL_CACHE: ${{ github.workspace }}/.ci/release
     steps:
       # (when the job is cut, its timeout-minutes above, for its build's own limit to the second (scripts/with-timeout.sh))
       # (less the 1-5 s of "Set up job" before it, as windows')
@@ -296,7 +296,7 @@ jobs:
       # the background so dpkg overlaps with node, native fetches, mq-prebuilt, and pion-ui cache restores)
       - uses: ./.github/actions/apt
         with:
-          name: mbui-linux-${{ matrix.arch }}
+          name: app-linux-${{ matrix.arch }}
           packages: libgtk-4-dev libepoxy-dev libsoup-3.0-dev libsecret-1-dev clang
           background: 'true'
       # (Node alone here)
@@ -348,11 +348,11 @@ jobs:
         id: start
         run: |
           TA0="$(date +%s)"
-          while [ ! -f "$RUNNER_TEMP/apt-mbui-linux-${{ matrix.arch }}.rc" ]; do sleep 0.2; done
-          APT_RC="$(cat "$RUNNER_TEMP/apt-mbui-linux-${{ matrix.arch }}.rc" 2>/dev/null || echo 1)"
-          echo "Phase wait apt (mbui-linux-${{ matrix.arch }}): $(( $(date +%s) - TA0 ))s (exit $APT_RC)"
+          while [ ! -f "$RUNNER_TEMP/apt-app-linux-${{ matrix.arch }}.rc" ]; do sleep 0.2; done
+          APT_RC="$(cat "$RUNNER_TEMP/apt-app-linux-${{ matrix.arch }}.rc" 2>/dev/null || echo 1)"
+          echo "Phase wait apt (app-linux-${{ matrix.arch }}): $(( $(date +%s) - TA0 ))s (exit $APT_RC)"
           if [ "$APT_RC" -ne 0 ]; then
-            cat "$RUNNER_TEMP/apt-mbui-linux-${{ matrix.arch }}.log" 2>/dev/null || true
+            cat "$RUNNER_TEMP/apt-app-linux-${{ matrix.arch }}.log" 2>/dev/null || true
             exit "$APT_RC"
           fi
           B=$RUNNER_TEMP/build
@@ -361,7 +361,7 @@ jobs:
           # (every process of the build's carries this mark, for the step after to stop what is left of it when it was
           # cut: a step stopped leaves its children running, and they wrote the store as the cache's tar read it)
           echo "$$-$(date +%s%N)" > "$RUNNER_TEMP/build-tree"
-          export MBUI_BUILD_TREE=$(cat "$RUNNER_TEMP/build-tree")
+          export STILLFAIL_BUILD_TREE=$(cat "$RUNNER_TEMP/build-tree")
           reserve=$([ "$GITHUB_REF" = refs/heads/main ] && echo 42 || echo 35)
           nohup bash -c 'set +e; bash scripts/with-timeout.sh "@$1" bash pion/app/scripts/linux.sh build > "$0/log" 2>&1; code=$?; printf "%s\n" "$code" > "$0/status.tmp"; mv "$0/status.tmp" "$0/status"; exit "$code"' "$B" "$((JOB_END - reserve))" > "$B/worker.log" 2>&1 < /dev/null &
           echo "$!" > "$B/pid"
@@ -395,7 +395,7 @@ jobs:
         run: |
           t=$(cat "$RUNNER_TEMP/build-tree" 2>/dev/null || true)
           for i in 1 2 3 4 5; do
-            p=$( [ -z "$t" ] || grep -lsz "^MBUI_BUILD_TREE=$t\$" /proc/[0-9]*/environ 2>/dev/null | cut -d/ -f3 || true)
+            p=$( [ -z "$t" ] || grep -lsz "^STILLFAIL_BUILD_TREE=$t\$" /proc/[0-9]*/environ 2>/dev/null | cut -d/ -f3 || true)
             [ -n "$p" ] || p=$(pgrep -x 'pionc|qbe|clang|clang\+\+|clang-[0-9]+' || true)
             [ -n "$p" ] || break
             echo "stopping $(echo $p | wc -w) left running: $(for x in $p; do cat /proc/$x/comm 2>/dev/null; done | sort | uniq -c | tr -s ' \n' ' ')"
@@ -429,7 +429,7 @@ jobs:
           STILLFAIL_DELTAS_SECONDS=$dl bash pion/app/scripts/beta.sh publish ${{ matrix.part }}
       - uses: actions/upload-artifact@v7
         if: github.ref != 'refs/heads/main'
-        with: { name: "mbui-linux-${{ matrix.arch }}-${{ github.sha }}", path: ".ci/release/release/${{ matrix.part }}", retention-days: 7 }
+        with: { name: "app-linux-${{ matrix.arch }}-${{ github.sha }}", path: ".ci/release/release/${{ matrix.part }}", retention-days: 7 }
 
   # Whether the iOS app's shell (shell-apple ios-arm64) is prebuilt for this push. main's pipeline publishes it (its
   # natives job, from macos-ci's cache), behind the runs before it, and this workflow waits for no pipeline: the push
@@ -523,7 +523,7 @@ jobs:
             libs/mesh-transport
             vendor
             web/public/avatars
-      # (the build's mark: every process of it carries it (MBUI_BUILD_TREE), for the step after the build to stop what a
+      # (the build's mark: every process of it carries it (STILLFAIL_BUILD_TREE), for the step after the build to stop what a
       # cut one left running)
       - name: The build's mark
         id: start
@@ -535,7 +535,7 @@ jobs:
       - uses: actions/cache@v6
         with:
           path: pion/app/out/ios-assets-*
-          key: mbui-ios-icon-${{ hashFiles('pion/app/scripts/mac-icon.swift', 'pion/app/scripts/ios.sh') }}
+          key: app-ios-icon-${{ hashFiles('pion/app/scripts/mac-icon.swift', 'pion/app/scripts/ios.sh') }}
       # (shell-apple ios-arm64 in the native cache by its key, as the other jobs keep their engine and shell: a shell not
       # prebuilt yet is built here with cargo, ~4.5 min, in a run by hand alone: a push without it does not come here,
       # ios-shell)
@@ -548,7 +548,7 @@ jobs:
           path: ~/Library/Caches/stillfail-native/shell-apple
           key: ${{ steps.native-keys.outputs.key }}
       # The pure-Pion UI's pionc, its checkouts and this job's CAS (.github/actions/pion-ui), for ios.sh's link
-      # (link-stillfail.sh ios: pionc's ios_arm64), main's kept as mbui-testflight.yml's release's seed
+      # (link-stillfail.sh ios: pionc's ios_arm64), main's kept as testflight.yml's release's seed
       - id: pion-ui
         uses: ./.github/actions/pion-ui
         with: { slot: preview-ios, token: "${{ secrets.PION_TOKEN }}" }
@@ -568,8 +568,8 @@ jobs:
       - name: The iOS app for a device, as an .ipa
         id: build
         run: |
-          export MBUI_BUILD_TREE=$(cat "$RUNNER_TEMP/build-tree")
-          MBUI_IOS_SDK=iphoneos MBUI_IOS_ID=fail.still.mbui SF_SRC=$PWD bash scripts/with-timeout.sh @$((JOB_END - 36)) bash -ec '
+          export STILLFAIL_BUILD_TREE=$(cat "$RUNNER_TEMP/build-tree")
+          STILLFAIL_IOS_SDK=iphoneos STILLFAIL_IOS_ID=fail.still.mbui SF_SRC=$PWD bash scripts/with-timeout.sh @$((JOB_END - 36)) bash -ec '
             bash pion/app/scripts/core.sh shell-apple aarch64-apple-ios
             bash pion/app/scripts/ios.sh build
             cd pion/app/out/ios-device && rm -rf Payload *.ipa && mkdir Payload && mv MBUI.app Payload/
@@ -579,7 +579,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         continue-on-error: true
         with:
-          name: mbui-ios-unsigned-${{ github.sha }}
+          name: app-ios-unsigned-${{ github.sha }}
           path: pion/app/out/ios-device/stillfail-mbui.ipa
           if-no-files-found: error
           retention-days: 14
@@ -596,14 +596,14 @@ jobs:
         run: |
           t=$(cat "$RUNNER_TEMP/build-tree" 2>/dev/null || true)
           for i in 1 2 3 4 5; do
-            p=$( [ -z "$t" ] || ps -Eww -axo pid=,command= 2>/dev/null | grep -F "MBUI_BUILD_TREE=$t" | grep -v grep | awk '{print $1}' || true)
+            p=$( [ -z "$t" ] || ps -Eww -axo pid=,command= 2>/dev/null | grep -F "STILLFAIL_BUILD_TREE=$t" | grep -v grep | awk '{print $1}' || true)
             [ -n "$p" ] || p=$(pgrep -x 'pionc|qbe|clang|clang\+\+|clang-[0-9]+' || true)
             [ -n "$p" ] || break
             echo "stopping $(echo $p | wc -w | tr -d ' ') left running"
             kill -KILL $p 2>/dev/null || true
             sleep 1
           done
-      # (its CAS, main's, where it changed: the next push's and mbui-testflight.yml's release's seed)
+      # (its CAS, main's, where it changed: the next push's and testflight.yml's release's seed)
       - if: always() && !cancelled() && github.ref == 'refs/heads/main'
         uses: ./.github/actions/pion-ui
         timeout-minutes: 1
@@ -805,15 +805,15 @@ jobs:
           [ "$(cat "$B/status")" = 0 ] || exit 1
           bash pion/app/scripts/win.sh put
           # the installer (pion/app/windows/setup.c) made of the app as built (out/setup, made anew), its raw form beside it
-          MBUI_SETUP_RAW="$PWD/pion/app/out/setup/stillfail-setup-0.1.$(git rev-list --count HEAD).exe.raw" bash pion/app/scripts/win.sh setup
+          STILLFAIL_SETUP_RAW="$PWD/pion/app/out/setup/stillfail-setup-0.1.$(git rev-list --count HEAD).exe.raw" bash pion/app/scripts/win.sh setup
       # (main's push: the installer signed and its raw form made while the checks below run: beta.sh win reads out/setup's
-      # installer, copies it and writes only its own folders (MBUI_CACHE's); its put is started only once they passed)
+      # installer, copies it and writes only its own folders (STILLFAIL_CACHE's); its put is started only once they passed)
       - name: The Windows app's installer signed, started
         if: github.ref == 'refs/heads/main' && github.event_name == 'push'
         env:
           # its .sig, which the feed carries (the app takes a build only as it says it: scripts/release-sign.ts)
           RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
-          MBUI_CACHE: ${{ runner.temp }}/mbui-release
+          STILLFAIL_CACHE: ${{ runner.temp }}/app-release
         run: |
           # (beta.sh's python3: Windows' is `python`, UTF-8 for the feed's news; its shasum -a 256: Git Bash's sha256sum,
           # without the backslash it puts before a line whose name has one)
@@ -857,7 +857,7 @@ jobs:
         if: github.ref == 'refs/heads/main' && github.event_name == 'push'
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          MBUI_CACHE: ${{ runner.temp }}/mbui-release
+          STILLFAIL_CACHE: ${{ runner.temp }}/app-release
           # (its deltas within the 150 s the step after waits for the whole of it: what is not made by then is left out)
           STILLFAIL_DELTAS_SECONDS: 25
         run: |
@@ -892,7 +892,7 @@ jobs:
         uses: actions/upload-artifact@v7
         continue-on-error: true
         with:
-          name: mbui-windows-${{ github.sha }}
+          name: app-windows-${{ github.sha }}
           path: |
             pion/app/out/setup/*.log
             pion/app/out/setup/setup.env
@@ -917,7 +917,7 @@ jobs:
           path: ~/AppData/Local/stillfail-native
           key: ${{ steps.native-keys.outputs.key }}
 
-  # Windows on ARM64's app (pion/app/scripts/win.sh MBUI_WIN_ARCH=arm64): the same pure-Pion app cross-built on GitHub's
+  # Windows on ARM64's app (pion/app/scripts/win.sh STILLFAIL_WIN_ARCH=arm64): the same pure-Pion app cross-built on GitHub's
   # x64 Windows (Visual Studio's clang for aarch64-pc-windows-msvc, MSVC's, the SDK's and WebView2's ARM64 libraries; its
   # shell win32-arm64's, prebuilt: scripts/native.ts), its installer's program built for ARM64 and packed by
   # x64's; every file of it checked to be ARM64's and to need no Visual C++ redistributable (win.sh setup). On a branch,
@@ -935,7 +935,7 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       MSYS: winsymlinks:nativestrict
-      MBUI_WIN_ARCH: arm64
+      STILLFAIL_WIN_ARCH: arm64
     steps:
       - name: The job's end
         run: echo "JOB_END=$(( $(date +%s) + ${{ github.event_name == 'push' && 5 || 10 }} * 60 - 8 ))" >> "$GITHUB_ENV"
@@ -1066,7 +1066,7 @@ jobs:
           path: |
             pion/app/out/reports-arm64/reports_test_win-arm64.exe
             pion/app/out/reports-arm64/reports_test_win-x64.exe
-          key: mbui-win-reports-arm64-pion-v1-${{ hashFiles('pion/app/packages/stillfail_host/native/stillfail_reports_win_test.c', 'pion/app/packages/stillfail_host/native/stillfail_reports_win.c', 'pion/app/scripts/win.sh', 'pion/app/scripts/win-compiler.sh') }}
+          key: app-win-reports-arm64-pion-v1-${{ hashFiles('pion/app/packages/stillfail_host/native/stillfail_reports_win_test.c', 'pion/app/packages/stillfail_host/native/stillfail_reports_win.c', 'pion/app/scripts/win.sh', 'pion/app/scripts/win-compiler.sh') }}
       - if: steps.reports-arm64-cache.outputs.cache-hit == 'true'
         run: |
           touch pion/app/out/reports-arm64/reports_test_win-arm64.exe pion/app/out/reports-arm64/reports_test_win-x64.exe
@@ -1095,7 +1095,7 @@ jobs:
           path: |
             pion/app/out/reports-arm64/reports_test_win-arm64.exe
             pion/app/out/reports-arm64/reports_test_win-x64.exe
-          key: mbui-win-reports-arm64-pion-v1-${{ hashFiles('pion/app/packages/stillfail_host/native/stillfail_reports_win_test.c', 'pion/app/packages/stillfail_host/native/stillfail_reports_win.c', 'pion/app/scripts/win.sh', 'pion/app/scripts/win-compiler.sh') }}
+          key: app-win-reports-arm64-pion-v1-${{ hashFiles('pion/app/packages/stillfail_host/native/stillfail_reports_win_test.c', 'pion/app/packages/stillfail_host/native/stillfail_reports_win.c', 'pion/app/scripts/win.sh', 'pion/app/scripts/win-compiler.sh') }}
       - if: github.ref == 'refs/heads/main' && steps.setup-bare-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         timeout-minutes: 1
@@ -1122,7 +1122,7 @@ jobs:
           bash pion/app/scripts/win.sh put
           n=$(git rev-list --count HEAD)
           raw="$PWD/pion/app/out/setup-arm64/stillfail-setup-0.1.$n.exe.raw"
-          MBUI_SETUP_RAW="$raw" bash pion/app/scripts/win.sh setup
+          STILLFAIL_SETUP_RAW="$raw" bash pion/app/scripts/win.sh setup
           # (its raw form's SHA-256 beside it, for windows-arm64-setup to hold the --raw the ARM64 installer makes there to it)
           sha256sum < "$raw" | awk '{ print $1 }' > "$raw.sha256"
           ls -la pion/app/out/setup-arm64
@@ -1131,7 +1131,7 @@ jobs:
         env:
           RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          MBUI_CACHE: ${{ runner.temp }}/mbui-release
+          STILLFAIL_CACHE: ${{ runner.temp }}/app-release
           STILLFAIL_DELTAS_SECONDS: 25
         run: |
           # (beta.sh's python3 and shasum, as the windows job gives them: Windows' python, Git Bash's sha256sum)
@@ -1149,7 +1149,7 @@ jobs:
       - if: steps.build.outcome == 'success'
         uses: actions/upload-artifact@v7
         with:
-          name: mbui-windows-arm64-${{ github.sha }}
+          name: app-windows-arm64-${{ github.sha }}
           path: |
             pion/app/out/setup-arm64/*.exe
             pion/app/out/setup-arm64/*.exe.raw.sha256
@@ -1204,7 +1204,7 @@ jobs:
           sparse-checkout-cone-mode: false
       - uses: actions/download-artifact@v8
         with:
-          name: mbui-windows-arm64-${{ github.sha }}
+          name: app-windows-arm64-${{ github.sha }}
           path: ${{ runner.temp }}/setup
       # (the watchdog's stack capture, stillfail_reports_win.c's, on ARM64 natively and x64's under Prism)
       - name: The reports' test (native ARM64 and x64 under Prism) on ARM64 Windows
@@ -1225,7 +1225,7 @@ jobs:
         uses: actions/upload-artifact@v7
         continue-on-error: true
         with:
-          name: mbui-windows-arm64-setup-${{ github.sha }}
+          name: app-windows-arm64-setup-${{ github.sha }}
           path: |
             ${{ runner.temp }}/setup/setup-arm64/*.log
             ${{ runner.temp }}/setup/setup-arm64/result.txt

@@ -9,7 +9,7 @@ import "view"
 
 // The chats' list as both frames read it (the phone's Home, the desktop's sidebar): the core's `chats` view of a
 // workspace by its filter, the filter chosen, a row's name and tone, its agents by their mark, the days as last shown
-// and held while a finger is on the list; a chat to open once it is listed (MBUI_OPEN_CHAT).
+// and held while a finger is on the list; a chat to open once it is listed (STILLFAIL_OPEN_CHAT).
 
 ///|
 /// The chats of workspace `scope` in list `filter` (all, mine, watching) as the core's view says them, worked out once
@@ -600,7 +600,7 @@ pub fn filter_of(src : Source, ws : String) -> String {
 }
 
 ///|
-/// A chat to open once Home lists it, by words in its title, or `#n` the n-th row (MBUI_OPEN_CHAT, for scripted
+/// A chat to open once Home lists it, by words in its title, or `#n` the n-th row (STILLFAIL_OPEN_CHAT, for scripted
 /// runs): "" none.
 // moved to 00_init_order.pion: open_titled
 

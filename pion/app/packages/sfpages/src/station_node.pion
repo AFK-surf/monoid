@@ -1731,7 +1731,7 @@ fn station_env_form(core : settings::Core, address : String) -> String {
     Some(f) => f
     Option::None => {
       env_forms_made.v += 1
-      let f = "mbui-env-" + env_forms_made.v.to_string()
+      let f = "env-form-" + env_forms_made.v.to_string()
       env_forms.set(address, f)
       settings::act(core, sf::t("web-pages.stations.agentEnvRead"), "agentEnv.form.open", settings::obj([("station", settings::str(address)), ("form", settings::str(f))]))
       f

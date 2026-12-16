@@ -178,7 +178,7 @@ case $(uname -m) in aarch64 | arm64) feed=linux-arm64/mbui ;; esac
 
 # Seamless migration from legacy flat `$root/app/stillfail`: move legacy dir aside only AFTER the new slot and
 # updater are verified, and place a thin compatibility wrapper script at `$root/app/stillfail` that exports the
-# app's identity environment (`MBUI_APP_ID`, `MBUI_APP_NAME`, `MBUI_UPDATE_FEED`, `MBUI_BETA`) so CLI and login
+# app's identity environment (`MBUI_APP_ID`, `MBUI_APP_NAME`, `STILLFAIL_UPDATE_FEED`, `STILLFAIL_APP_BETA`) so CLI and login
 # autostart launches commit update health identically to the `.desktop` launcher.
 legacy_moved=""
 if [ -d "$app" ] && [ ! -f "$app/.updater-wrapper" ]; then
@@ -192,8 +192,8 @@ cat > "$wrapper_tmp" <<WRAP
 #!/bin/sh
 export MBUI_APP_ID="\${MBUI_APP_ID:-$id}"
 export MBUI_APP_NAME="\${MBUI_APP_NAME:-still.fail preview}"
-export MBUI_UPDATE_FEED="\${MBUI_UPDATE_FEED:-$feed}"
-export MBUI_BETA="\${MBUI_BETA:-1}"
+export STILLFAIL_UPDATE_FEED="\${STILLFAIL_UPDATE_FEED:-$feed}"
+export STILLFAIL_APP_BETA="\${STILLFAIL_APP_BETA:-1}"
 exec "$root/stillfail-updater" launch-slot --root "$root" --state-dir "$state_dir" --exe stillfail --initial-build "$build" -- "\$@"
 WRAP
 chmod 755 "$wrapper_tmp"
@@ -208,7 +208,7 @@ cat > "$desktop_tmp" <<ENTRY
 Type=Application
 Name=still.fail preview
 Comment=still.fail preview
-Exec=env MBUI_APP_ID=$id "MBUI_APP_NAME=still.fail preview" MBUI_UPDATE_FEED=$feed MBUI_BETA=1 "$root/stillfail-updater" launch-slot --root "$root" --state-dir "$state_dir" --exe stillfail --initial-build "$build" --
+Exec=env MBUI_APP_ID=$id "MBUI_APP_NAME=still.fail preview" STILLFAIL_UPDATE_FEED=$feed STILLFAIL_APP_BETA=1 "$root/stillfail-updater" launch-slot --root "$root" --state-dir "$state_dir" --exe stillfail --initial-build "$build" --
 Icon=$id
 Terminal=false
 Categories=Network;Chat;Development;

@@ -3,7 +3,7 @@
 # The native parts (scripts/native.ts: the station's mesh addon, launcher and runner, the web's iroh, Android's shell,
 # the media service's ffmpeg) are prebuilt: the natives job builds those whose key the release
 # native-artifacts lacks, on macos-ci, and on main publishes them there; every other job gets them from the release (a
-# branch's: from R2 using the receipts in its natives job's run artifact), so a change that is not to a native part compiles no Rust. The mbui
+# branch's: from R2 using the receipts in its natives job's run artifact), so a change that is not to a native part compiles no Rust. The
 # app's Windows shell is prebuilt on a development Mac instead (node scripts/native.ts prebuild: cross-built,
 # put in the releases bucket by their keys) and never built here: windows-natives fetches them and runs the shell's tests.
 # Stable: the manual Publish stable workflow. Relay remains manual (deploying it drops every connection).
@@ -1796,7 +1796,7 @@ jobs:
           # dots need no history.
           if [ "$range" != all ]; then
             ci_changed=$(git diff --name-only "$range")
-            if printf '%s\n' "$ci_changed" | grep '^\.github/' | grep -vE '^\.github/(workflows/(mbui-|preview\.yml$|scale-(corpus|daily)\.yml$|cache-prune\.yml$|apptools\.yml$|side\.yml$|main-natives-linux\.yml$|macos-pion-cache\.yml$|monoid(-ci-r2-signer|-station-image)?\.yml$|beta-station\.yml$|contributions\.yml$|move-cloud\.yml$|native-cargo-cache\.yml$|mq-cancel-stale\.yml$|pipeline-after\.yml$|prebuild\.yml$|relay\.yml$|rules\.yml$|security-checks\.yml$|stable(-release-drop|-updater-cache)?\.yml$|station-(docker|sign-parity)\.yml$|status-incidents\.yml$|pion-(ui|station|station-main|updater|runner|launcher|tui|plugin-registry|plugin-sdk|wasm-vm)\.yml$)|actions/(apt|ensure-sqlite-dev|pion-ui)/)' >/dev/null; then range=all; fi
+            if printf '%s\n' "$ci_changed" | grep '^\.github/' | grep -vE '^\.github/(workflows/(testflight(-distribute)?\.yml$|preview\.yml$|scale-(corpus|daily)\.yml$|cache-prune\.yml$|apptools\.yml$|side\.yml$|main-natives-linux\.yml$|macos-pion-cache\.yml$|monoid(-ci-r2-signer|-station-image)?\.yml$|beta-station\.yml$|contributions\.yml$|move-cloud\.yml$|native-cargo-cache\.yml$|mq-cancel-stale\.yml$|pipeline-after\.yml$|prebuild\.yml$|relay\.yml$|rules\.yml$|security-checks\.yml$|stable(-release-drop|-updater-cache)?\.yml$|station-(docker|sign-parity)\.yml$|status-incidents\.yml$|pion-(ui|station|station-main|updater|runner|launcher|tui|plugin-registry|plugin-sdk|wasm-vm)\.yml$)|actions/(apt|ensure-sqlite-dev|pion-ui)/)' >/dev/null; then range=all; fi
           fi
           # Its guards beside it: the stable release's selection, and (a branch) nothing merged into main taken back by
           # a squash onto a main that moved (scripts/undone.sh), and the changelog's trailers (scripts/changelog.ts: no
@@ -1939,7 +1939,7 @@ jobs:
         run: |
           range='${{ needs.plan.outputs.range }}'
           if [ "$range" = all ]; then changed=$(git ls-files); else changed=$(git diff --name-only "$range"); fi
-          if printf '%s\n' "$changed" | grep '^\.github/' | grep -qvE '^\.github/workflows/(mbui-|preview\.yml$|scale-(corpus|daily)\.yml$|cache-prune\.yml$|mq-cancel-stale\.yml$|apptools\.yml$|side\.yml$|pion-(ui|station|station-main|updater|runner|launcher)\.yml$)'; then changed=$(git ls-files); fi
+          if printf '%s\n' "$changed" | grep '^\.github/' | grep -qvE '^\.github/workflows/(testflight(-distribute)?\.yml$|preview\.yml$|scale-(corpus|daily)\.yml$|cache-prune\.yml$|mq-cancel-stale\.yml$|apptools\.yml$|side\.yml$|pion-(ui|station|station-main|updater|runner|launcher)\.yml$)'; then changed=$(git ls-files); fi
           touches() { printf '%s\n' "$changed" | grep -qE "$1"; }
           status=0
           if touches '^(station/native/helper/|vendor/(PermissionFlow|serve-sim)/)'; then
@@ -2031,7 +2031,7 @@ jobs:
           # dots need no history.
           if [ "$range" != all ]; then
             ci_changed=$(git diff --name-only "$range")
-            if printf '%s\n' "$ci_changed" | grep '^\.github/' | grep -vE '^\.github/(workflows/(mbui-|preview\.yml$|scale-(corpus|daily)\.yml$|cache-prune\.yml$|apptools\.yml$|side\.yml$|main-natives-linux\.yml$|macos-pion-cache\.yml$|monoid(-ci-r2-signer|-station-image)?\.yml$|beta-station\.yml$|contributions\.yml$|move-cloud\.yml$|native-cargo-cache\.yml$|mq-cancel-stale\.yml$|pipeline-after\.yml$|prebuild\.yml$|relay\.yml$|rules\.yml$|security-checks\.yml$|stable(-release-drop|-updater-cache)?\.yml$|station-(docker|sign-parity)\.yml$|status-incidents\.yml$|pion-(ui|station|station-main|updater|runner|launcher|tui|plugin-registry|plugin-sdk|wasm-vm)\.yml$)|actions/(apt|ensure-sqlite-dev|pion-ui)/)' >/dev/null; then range=all; fi
+            if printf '%s\n' "$ci_changed" | grep '^\.github/' | grep -vE '^\.github/(workflows/(testflight(-distribute)?\.yml$|preview\.yml$|scale-(corpus|daily)\.yml$|cache-prune\.yml$|apptools\.yml$|side\.yml$|main-natives-linux\.yml$|macos-pion-cache\.yml$|monoid(-ci-r2-signer|-station-image)?\.yml$|beta-station\.yml$|contributions\.yml$|move-cloud\.yml$|native-cargo-cache\.yml$|mq-cancel-stale\.yml$|pipeline-after\.yml$|prebuild\.yml$|relay\.yml$|rules\.yml$|security-checks\.yml$|stable(-release-drop|-updater-cache)?\.yml$|station-(docker|sign-parity)\.yml$|status-incidents\.yml$|pion-(ui|station|station-main|updater|runner|launcher|tui|plugin-registry|plugin-sdk|wasm-vm)\.yml$)|actions/(apt|ensure-sqlite-dev|pion-ui)/)' >/dev/null; then range=all; fi
           fi
           # exec: the runner's signal when the job's time is up goes to this shell alone; so it reaches the check, which
           # says then which steps were still running and where each had got to.
@@ -2974,7 +2974,7 @@ jobs:
   # 2026-10-22): every job a branch runs, one skipped as passing, one failed or cancelled failing it. Its list
   # is the branch's jobs: a job added to them goes here too, or the protection does not wait for it.
   gate:
-    needs: [plan, natives-build-linux, natives-readers-linux, natives-build, natives-linux-readers, natives, natives-win-reader, natives-mac, natives-mac-reader, natives-mac-shell-station, natives-mac-station-pion, windows-natives, launcher-windows, ui-windows, station-win-arm64, station-win-arm64-tests, station-win-arm64-installer, check-base, check-rust, check-mac, check-linux, check-station, check-station-pr, pion-scale-gate, station-host-sessions, station-host-macos, station-host-macos-sessions, station-host-macos-build, bundle, mac-build, mbui-web, static, desktop-updater-mac, desktop-build, desktop, check-cold-start]
+    needs: [plan, natives-build-linux, natives-readers-linux, natives-build, natives-linux-readers, natives, natives-win-reader, natives-mac, natives-mac-reader, natives-mac-shell-station, natives-mac-station-pion, windows-natives, launcher-windows, ui-windows, station-win-arm64, station-win-arm64-tests, station-win-arm64-installer, check-base, check-rust, check-mac, check-linux, check-station, check-station-pr, pion-scale-gate, station-host-sessions, station-host-macos, station-host-macos-sessions, station-host-macos-build, bundle, mac-build, app-web, static, desktop-updater-mac, desktop-build, desktop, check-cold-start]
     if: always() && github.ref != 'refs/heads/main' && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft))
     runs-on: ubuntu-24.04
     timeout-minutes: 2
@@ -3067,7 +3067,7 @@ jobs:
   # pure-Pion one, built as pion-ui.yml's pion-app-web-build builds it (sparse checkout, actions/node, pionc of
   # pion/app/TOOLCHAIN, binaryen's wasm-opt and esbuild, the web CAS pion-ui.yml keeps, and scripts/assets reading the
   # Pion asset packages; zero MoonBit/pnpm).
-  mbui-web:
+  app-web:
     needs: [plan, natives-build-linux]
     if: ${{ !cancelled() && !failure() && contains(fromJSON('["success","skipped"]'), needs.natives-build-linux.result) && ((github.ref == 'refs/heads/main' && needs.plan.outputs.web_beta == 'true') || needs.plan.outputs.release_smoke == 'true') }}
     runs-on: ubuntu-24.04
@@ -3238,8 +3238,8 @@ jobs:
           cp -f "$HOME/.cache/pion-pdf-worker/${{ steps.pdf-key.outputs.hash }}/pdf-worker.wasm" "$out/pdf-worker.wasm"
           rm -f "$out/index.html"
           big=$(find "$out" -type f -size +25600k)
-          [ -z "$big" ] || { echo "mbui-web: over Cloudflare's 25 MiB a file: $big" >&2; exit 1; }
-          echo "mbui-web: reused merge_group run ${{ steps.mq-web.outputs.run_id }} (tree ${{ steps.mq-web.outputs.tree_id }}) + cached pdf-worker.wasm"
+          [ -z "$big" ] || { echo "app-web: over Cloudflare's 25 MiB a file: $big" >&2; exit 1; }
+          echo "app-web: reused merge_group run ${{ steps.mq-web.outputs.run_id }} (tree ${{ steps.mq-web.outputs.tree_id }}) + cached pdf-worker.wasm"
       # (the web's core, core.wasm, is pion/client-core's core_runtime: its packages checked out too, a cold cache's;
       # pdf-worker.wasm the one its key names when restored, else built and kept there for main to save)
       - name: Build web bundle locally (fallback)
@@ -3287,13 +3287,13 @@ jobs:
           path: ~/.cache/pion-pdf-worker/${{ steps.pdf-key.outputs.hash }}
           key: pion-pdf-worker-linux-x64-v1-${{ steps.pdf-key.outputs.hash }}
       - uses: actions/upload-artifact@v7
-        with: { name: "mbui-web-${{ github.sha }}", path: web/public/mbui, retention-days: 7 }
+        with: { name: "app-web-${{ github.sha }}", path: web/public/mbui, retention-days: 7 }
 
   static:
-    needs: [plan, natives-build-linux, api, mbui-web]
-    # After the API (a page may need what it adds), or without it when it did not change. The app's page (mbui-web) only
+    needs: [plan, natives-build-linux, api, app-web]
+    # After the API (a page may need what it adds), or without it when it did not change. The app's page (app-web) only
     # when the web app goes out (web_beta, or a branch's release smoke): planned, it must have succeeded.
-    if: ${{ !cancelled() && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.natives-build-linux.result) && contains(fromJSON('["success","skipped"]'), needs.mbui-web.result) && (needs.mbui-web.result == 'success' || (needs.plan.outputs.web_beta != 'true' && needs.plan.outputs.release_smoke != 'true')) && ((github.ref == 'refs/heads/main' && needs.plan.outputs.static == 'true' && contains(fromJSON('["success","skipped"]'), needs.api.result)) || needs.plan.outputs.release_smoke == 'true') }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.natives-build-linux.result) && contains(fromJSON('["success","skipped"]'), needs.app-web.result) && (needs.app-web.result == 'success' || (needs.plan.outputs.web_beta != 'true' && needs.plan.outputs.release_smoke != 'true')) && ((github.ref == 'refs/heads/main' && needs.plan.outputs.static == 'true' && contains(fromJSON('["success","skipped"]'), needs.api.result)) || needs.plan.outputs.release_smoke == 'true') }}
     runs-on: ubuntu-24.04
     environment: ${{ github.ref == 'refs/heads/main' && 'production' || '' }}
     timeout-minutes: 5
@@ -3311,17 +3311,17 @@ jobs:
       - if: needs.plan.outputs.web_beta == 'true' || needs.plan.outputs.release_smoke == 'true'
         uses: ./.github/actions/natives
         with: { targets: wasm32, manifests: "${{ needs.plan.outputs.branch_manifests }}" }
-      # (the app's page, each of the web app's pages: the app as mbui-web built it, which deploy.py takes as it is. Asked again once when
+      # (the app's page, each of the web app's pages: the app as app-web built it, which deploy.py takes as it is. Asked again once when
       # GitHub's artifact service is not reached: macos-ci's connection to it reset, the web's deploy failed with the page
       # there, 2026-10-31, 41207363758)
       - if: needs.plan.outputs.web_beta == 'true' || needs.plan.outputs.release_smoke == 'true'
         id: page
         uses: actions/download-artifact@v8
         continue-on-error: true
-        with: { name: "mbui-web-${{ github.sha }}", path: web/public/mbui }
+        with: { name: "app-web-${{ github.sha }}", path: web/public/mbui }
       - if: (needs.plan.outputs.web_beta == 'true' || needs.plan.outputs.release_smoke == 'true') && steps.page.outcome == 'failure'
         uses: actions/download-artifact@v8
-        with: { name: "mbui-web-${{ github.sha }}", path: web/public/mbui }
+        with: { name: "app-web-${{ github.sha }}", path: web/public/mbui }
       - name: Deploy ${{ needs.plan.outputs.parts }}
         if: github.ref == 'refs/heads/main'
         env:
@@ -3411,10 +3411,10 @@ jobs:
         id: page
         uses: actions/download-artifact@v8
         continue-on-error: true
-        with: { name: "mbui-web-${{ github.sha }}", path: web/public/mbui }
+        with: { name: "app-web-${{ github.sha }}", path: web/public/mbui }
       - if: steps.parts.outputs.parts != '' && needs.plan.outputs.web_beta == 'true' && steps.page.outcome == 'failure'
         uses: actions/download-artifact@v8
-        with: { name: "mbui-web-${{ github.sha }}", path: web/public/mbui }
+        with: { name: "app-web-${{ github.sha }}", path: web/public/mbui }
       - name: Deploy ${{ steps.parts.outputs.parts }} to monoid
         if: steps.parts.outputs.parts != ''
         env:
@@ -3632,13 +3632,13 @@ jobs:
           ANDROID_DEBUG_KEYSTORE_B64: ${{ secrets.ANDROID_DEBUG_KEYSTORE_B64 }}
           RELEASE_DIR: ${{ runner.temp }}/release
         run: sh .github/release.sh android
-      # Its files put (named by its version, nothing points at them until put writes the feed; mbui-size.yml reads the
+      # Its files put (named by its version, nothing points at them until put writes the feed; the retired size workflow read the
       # published APK from app.still.fail/releases instead of an actions/upload-artifact from Mini1, whose proxy stalled
       # 60 s on every run and cancelled android at 304 s in 45517890562), then what is left handed to put through the
       # bucket (scripts/release-put.sh --hand), beside monoid's beta Android app (build.monoid.android.beta, the same
       # key) built from the same build: the put is the network's ~15-30 s and monoid's the CPU's, one after the other
       # until 2026-11-20. Neither writes where the other reads: the put reads and empties $RUNNER_TEMP/release alone;
-      # monoid's is made in $RUNNER_TEMP/monoid and its own mktemp, in the warm mbui cache under scripts/release.sh's
+      # monoid's is made in $RUNNER_TEMP/monoid and its own mktemp, in the app's warm cache under scripts/release.sh's
       # lockf. Monoid's, in the same warm cache (its native code is this one's; only the package is made again: its id,
       # name and links are in its manifest and resources), is handed to monoid-android through monoid's bucket below;
       # left for the next release where this job has not the time for it, as desktop-win's (main 43e63e625's was cut at
@@ -3910,7 +3910,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: pion/app/out/mac/AppIcon-*
-          key: mbui-mac-icon-beta-${{ hashFiles('pion/app/scripts/mac-icon.swift') }}
+          key: app-mac-icon-beta-${{ hashFiles('pion/app/scripts/mac-icon.swift') }}
       # Take the prebuilt helper from `desktop-updater-mac` when updater/toolchain inputs changed; on the other ~99% of
       # runs restore `mbui-mac-updater-v2-*` inline from cache (falling back to the prebuilt station toolchain cache if
       # evicted so an inline rebuild only compiles `pion/updater` in ~10 s). On Mini1 keep content-hashed binaries on
@@ -4007,7 +4007,7 @@ jobs:
         run: |
           set -eu
           case "$MBUI_BUILD" in ''|*[!0-9]*|0*) echo "::error::desktop-build: missing/invalid plan.outputs.build_number: '$MBUI_BUILD'"; exit 1 ;; esac
-          MBUI_VARIANT=beta MBUI_SIGN_AFTER_BUILD=1 MBUI_UPDATER_BIN="$GITHUB_WORKSPACE/pion/app/out/mac/stillfail-updater-darwin-arm64" \
+          STILLFAIL_VARIANT=beta STILLFAIL_SIGN_AFTER_BUILD=1 MBUI_UPDATER_BIN="$GITHUB_WORKSPACE/pion/app/out/mac/stillfail-updater-darwin-arm64" \
             bash scripts/with-timeout.sh @$((JOB_END - 40)) bash pion/app/scripts/mac-app.sh build
           exe=pion/app/out/mac/youdid.wtf.app/Contents/MacOS/youdid.wtf
           # (the pure-Pion UI's: Pion's runtime in it, none of MoonBit's generated code; the engine's own
@@ -4082,8 +4082,8 @@ jobs:
     timeout-minutes: 5
     env:
       STILLFAIL_BUILD: ${{ needs.plan.outputs.build_number }}
-      MBUI_CACHE: ${{ github.workspace }}/.ci/release
-      MBUI_MAC_FROM: ${{ github.workspace }}/.ci/mac-unsigned/youdid.wtf.app
+      STILLFAIL_CACHE: ${{ github.workspace }}/.ci/release
+      STILLFAIL_MAC_FROM: ${{ github.workspace }}/.ci/mac-unsigned/youdid.wtf.app
     steps:
       # (Apple's notary is waited for until STILLFAIL_NOTARY_UNTIL at most: the job's end less 90 s for the staple, the
       # release's checks and the hand-over after the verdict. The 90 s is a budget, not a measured bound: on main
@@ -4108,7 +4108,7 @@ jobs:
             /.node-version
             /scripts/
             /shared/
-            /pion/app/mbui.json
+            /pion/app/variants.json
             /pion/app/scripts/
           sparse-checkout-cone-mode: false
       # (Node alone: signing, release-desktop.sh --out and release-put.sh through Cloudflare's API install no packages)
@@ -4134,7 +4134,7 @@ jobs:
           set -eu
           case "${STILLFAIL_BUILD:-}" in ''|*[!0-9]*|0*) echo "::error::desktop: missing/invalid STILLFAIL_BUILD: '${STILLFAIL_BUILD:-}'"; exit 1 ;; esac
           ditto -x -k .ci/mac-unsigned/bundle.zip .ci/mac-unsigned
-          plist="$MBUI_MAC_FROM/Contents/Info.plist"
+          plist="$STILLFAIL_MAC_FROM/Contents/Info.plist"
           test "$(plutil -extract CFBundleIdentifier raw "$plist")" = fail.still.desktop.beta
           test "$(plutil -extract CFBundleExecutable raw "$plist")" = youdid.wtf
           test "$(plutil -extract CFBundleVersion raw "$plist")" = "$STILLFAIL_BUILD"
@@ -4423,7 +4423,7 @@ jobs:
             } >> "$GITHUB_ENV"
           fi
       # The beta app built in the background from here on, as the
-      # release builds it (MBUI_VARIANT, MBUI_BUILD: release.sh takes it as built, MBUI_WIN_BUILT); "Build, pack and sign"
+      # release builds it (STILLFAIL_VARIANT, MBUI_BUILD: release.sh takes it as built, STILLFAIL_WIN_BUILT); "Build, pack and sign"
       # waits for it. The pure-Pion UI's pionc, its checkouts and this job's CAS (.github/actions/pion-ui; main's falls
       # back to pion-ui.yml's pion-app-host-windows', which builds the same library), and Visual Studio's own clang, whose
       # MSVC STL alone it takes, for the UI's C and C++ and lld-link (win.sh's link, pion/app/scripts/win.sh)
@@ -4450,7 +4450,7 @@ jobs:
           build=$STILLFAIL_BUILD
           B=$RUNNER_TEMP/build; mkdir -p "$B"
           printf '%s' "$build" > "$B/build"
-          nohup bash -c 'MBUI_VARIANT=beta MBUI_BUILD="$1" bash pion/app/scripts/win.sh build > "$0/log" 2>&1; echo $? > "$0/status"' "$B" "$build" > /dev/null 2>&1 &
+          nohup bash -c 'STILLFAIL_VARIANT=beta MBUI_BUILD="$1" bash pion/app/scripts/win.sh build > "$0/log" 2>&1; echo $? > "$0/status"' "$B" "$build" > /dev/null 2>&1 &
           # (its Windows process, for taskkill to stop all it runs (pionc, qbe, clang) where it is cut: below)
           cat "/proc/$!/winpid" > "$B/winpid" 2>/dev/null || true
       # Cache the compiled setup-bare.exe by exact source hash (shared with preview.yml's windows job); intentionally
@@ -4499,7 +4499,7 @@ jobs:
           cat "$B/log"
           [ "$(cat "$B/status")" = 0 ] || exit 1
           bash pion/app/scripts/win.sh put
-          MBUI_WIN_BUILT="beta:$(cat "$B/build")" bash scripts/with-timeout.sh @$((JOB_END - 25)) sh scripts/release.sh --beta desktop-win
+          STILLFAIL_WIN_BUILT="beta:$(cat "$B/build")" bash scripts/with-timeout.sh @$((JOB_END - 25)) sh scripts/release.sh --beta desktop-win
           echo "WIN_BUILD_SECONDS=$(( $(date +%s) - JOB_BEGAN ))" >> "$GITHUB_ENV"
           mkdir -p "$RUNNER_TEMP/packages/desktop"
           mv "$RELEASE_DIR"/desktop/*.exe* "$RUNNER_TEMP/packages/desktop/"
@@ -4573,7 +4573,7 @@ jobs:
     outputs:
       monoid: ${{ steps.monoid.outputs.packed == '1' && steps.monoid-upload.outcome == 'success' && '1' || '' }}
 
-  # The beta Windows app for Windows on ARM64 (fail.still.desktop.beta's, MBUI_WIN_ARCH=arm64: pion/app/scripts/win.sh),
+  # The beta Windows app for Windows on ARM64 (fail.still.desktop.beta's, STILLFAIL_WIN_ARCH=arm64: pion/app/scripts/win.sh),
   # on win-arm64/beta/latest.json alone (no Electron app was made for that machine: no .yml): cross-built on GitHub's
   # x64 Windows as preview.yml's windows-arm64 builds it, packed in its installer (setup.c's ARM64 program, packed by x64's), every file of it checked to
   # be ARM64's and to need no Visual C++ redistributable, and signed: its .sig, --kind stillfail-desktop-win as x64's.
@@ -4591,7 +4591,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       STILLFAIL_BUILD: ${{ needs.plan.outputs.build_number }}
       MSYS: winsymlinks:nativestrict
-      MBUI_WIN_ARCH: arm64
+      STILLFAIL_WIN_ARCH: arm64
     steps:
       - run: |
           git config --global core.autocrlf false
@@ -4700,7 +4700,7 @@ jobs:
           case "${STILLFAIL_BUILD:-}" in ''|*[!0-9]*|0*) echo "::error::desktop-win-arm64: missing/invalid STILLFAIL_BUILD: '${STILLFAIL_BUILD:-}'"; exit 1 ;; esac
           B=$RUNNER_TEMP/build; mkdir -p "$B"
           printf '%s' "$STILLFAIL_BUILD" > "$B/build"
-          nohup bash -c 'MBUI_VARIANT=beta MBUI_BUILD="$1" bash pion/app/scripts/win.sh build > "$0/log" 2>&1; echo $? > "$0/status"' "$B" "$STILLFAIL_BUILD" > /dev/null 2>&1 &
+          nohup bash -c 'STILLFAIL_VARIANT=beta MBUI_BUILD="$1" bash pion/app/scripts/win.sh build > "$0/log" 2>&1; echo $? > "$0/status"' "$B" "$STILLFAIL_BUILD" > /dev/null 2>&1 &
           cat "/proc/$!/winpid" > "$B/winpid" 2>/dev/null || true
       # Cache compiled x64 + arm64 setup-bare.exe by exact source hash (shared with preview.yml's windows-arm64; includes
       # win-compiler.sh where arm64_env lives; intentionally omits runner image/MSVC version, checked every run by
@@ -4746,7 +4746,7 @@ jobs:
           cat "$B/log"
           [ "$(cat "$B/status")" = 0 ] || exit 1
           bash pion/app/scripts/win.sh put
-          MBUI_WIN_BUILT="beta:$(cat "$B/build")" bash scripts/with-timeout.sh @$((JOB_END - 25)) sh scripts/release.sh --beta desktop-win-arm64
+          STILLFAIL_WIN_BUILT="beta:$(cat "$B/build")" bash scripts/with-timeout.sh @$((JOB_END - 25)) sh scripts/release.sh --beta desktop-win-arm64
           echo "WIN_BUILD_SECONDS=$(( $(date +%s) - JOB_BEGAN ))" >> "$GITHUB_ENV"
           mkdir -p "$RUNNER_TEMP/packages/desktop"
           mv "$RELEASE_DIR"/desktop/*.exe* "$RUNNER_TEMP/packages/desktop/"
@@ -4937,8 +4937,8 @@ jobs:
       PART: desktop-win-arm64
     steps: *deltas-steps
   deltas-web:
-    needs: [plan, mbui-web]
-    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.plan.outputs.web_beta == 'true' && needs.mbui-web.result == 'success' }}
+    needs: [plan, app-web]
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.plan.outputs.web_beta == 'true' && needs.app-web.result == 'success' }}
     runs-on: ubuntu-24.04
     environment: production
     timeout-minutes: 5
@@ -4957,11 +4957,11 @@ jobs:
           sparse-checkout-cone-mode: false
       - uses: ./.github/actions/node
       - uses: actions/download-artifact@v8
-        with: { name: "mbui-web-${{ github.sha }}", path: "${{ runner.temp }}/mbui" }
+        with: { name: "app-web-${{ github.sha }}", path: "${{ runner.temp }}/app" }
       - name: Web WASM deltas
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-        run: node scripts/web-deltas.ts "$RUNNER_TEMP/mbui" --deadline 180
+        run: node scripts/web-deltas.ts "$RUNNER_TEMP/app" --deadline 180
 
   # Each client part's release goes out as soon as its own chain is done: put-android, put-mac, put-win and
   # put-win-arm64, one definition (put-steps) told its part by PART (station releases run in beta-station.yml). None
@@ -5199,8 +5199,8 @@ jobs:
   # runs after the run in pipeline-after.yml; on its own it waits only for what it reads (all ended before put in the
   # runs measured), on Mini1's quick runner as done, with nothing to check out. Independent of done and the tag.
   planned-out:
-    needs: [plan, natives-build-linux, natives-readers-linux, natives-build, natives-linux-readers, natives-mac, natives-mac-reader, natives-mac-shell-station, natives-mac-station-pion, natives-win-reader, natives-win-reader-main, mbui-web, api, desktop-updater-mac, desktop-build, desktop-updater-win, static, android, desktop, desktop-win, desktop-win-arm64]
-    if: always() && github.ref == 'refs/heads/main' && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.natives-build-linux.result) && contains(fromJSON('["success","skipped"]'), needs.natives-readers-linux.result) && contains(fromJSON('["success","skipped"]'), needs.natives-build.result) && contains(fromJSON('["success","skipped"]'), needs.natives-linux-readers.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-reader.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-shell-station.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-station-pion.result) && contains(fromJSON('["success","skipped"]'), needs.natives-win-reader.result) && contains(fromJSON('["success","skipped"]'), needs.natives-win-reader-main.result) && contains(fromJSON('["success","skipped"]'), needs.mbui-web.result) && contains(fromJSON('["success","skipped"]'), needs.api.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-updater-mac.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-build.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-updater-win.result)
+    needs: [plan, natives-build-linux, natives-readers-linux, natives-build, natives-linux-readers, natives-mac, natives-mac-reader, natives-mac-shell-station, natives-mac-station-pion, natives-win-reader, natives-win-reader-main, app-web, api, desktop-updater-mac, desktop-build, desktop-updater-win, static, android, desktop, desktop-win, desktop-win-arm64]
+    if: always() && github.ref == 'refs/heads/main' && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.natives-build-linux.result) && contains(fromJSON('["success","skipped"]'), needs.natives-readers-linux.result) && contains(fromJSON('["success","skipped"]'), needs.natives-build.result) && contains(fromJSON('["success","skipped"]'), needs.natives-linux-readers.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-reader.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-shell-station.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-station-pion.result) && contains(fromJSON('["success","skipped"]'), needs.natives-win-reader.result) && contains(fromJSON('["success","skipped"]'), needs.natives-win-reader-main.result) && contains(fromJSON('["success","skipped"]'), needs.app-web.result) && contains(fromJSON('["success","skipped"]'), needs.api.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-updater-mac.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-build.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-updater-win.result)
     runs-on: [self-hosted, quick]
     timeout-minutes: 2
     steps:
@@ -5209,7 +5209,7 @@ jobs:
           planned() { [ "$1" = true ] && [ "$2" = skipped ] && missed="$missed $3"; return 0; }
           planned '${{ needs.plan.outputs.api }}' '${{ needs.api.result }}' api
           planned '${{ needs.plan.outputs.static }}' '${{ needs.static.result }}' static
-          planned '${{ needs.plan.outputs.web_beta }}' '${{ needs.mbui-web.result }}' mbui-web
+          planned '${{ needs.plan.outputs.web_beta }}' '${{ needs.app-web.result }}' app-web
           planned '${{ needs.plan.outputs.android_beta }}' '${{ needs.android.result }}' android
           planned '${{ needs.plan.outputs.mac_beta }}' '${{ needs.desktop.result }}' desktop
           planned '${{ needs.plan.outputs.win_beta }}' '${{ needs.desktop-win.result }}' desktop-win

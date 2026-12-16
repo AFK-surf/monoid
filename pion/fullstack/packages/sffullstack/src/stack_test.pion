@@ -125,7 +125,7 @@ fn fs_p2p_events(st : FsStation, p2p : FsP2p) -> sync::StationEventStream {
 
 /// The app's environment: motion reduced (as the system's setting says it), unless the run says the person keeps it.
 fn fs_env(motion : Bool) -> Array[(String, String)] {
-  if motion { [("MBUI_LOCALE", "en")] } else { [("MBUI_LOCALE", "en"), ("MBUI_REDUCE_MOTION", "1")] }
+  if motion { [("STILLFAIL_LOCALE", "en")] } else { [("STILLFAIL_LOCALE", "en"), ("MBUI_REDUCE_MOTION", "1")] }
 }
 
 enum FsWireEvent {

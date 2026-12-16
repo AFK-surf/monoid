@@ -1,5 +1,5 @@
 # The pure-Pion UI's toolchain for a release job that builds an app with STILLFAIL_UI=pion (pipeline.yml's desktop-build,
-# desktop-win, desktop-win-arm64, mbui-testflight.yml's release, preview.yml's linux): pionc at pion/app/TOOLCHAIN
+# desktop-win, desktop-win-arm64, testflight.yml's release, preview.yml's linux): pionc at pion/app/TOOLCHAIN
 # (seeded when pion/app/TOOLCHAIN_SEED names the same commit), from the Actions cache pion-ui.yml's jobs keep (Linux's and Windows' their keys; the Mac's its own),
 # else built here by ci_build_pion_toolchain.sh (~30 s on an M-series Mac, ~70 s on GitHub's) and saved by main; then
 # pion.lock's git checkouts and the job's own CAS slot restored, so a push rebuilds only what changed. PIONC, PION_QBE,
@@ -160,7 +160,7 @@ runs:
     # will read of it, LLVM, the CAS's headers and the libraries, read ahead in the background: .github/win-warm.py)
     - if: inputs.mode == 'restore' && runner.os == 'Windows'
       shell: bash
-      run: nohup python .github/win-warm.py build "${MBUI_WIN_ARCH:-x64}" "$(cygpath -w "$HOME/.cache/pion/cas")" "$RUNNER_TEMP/win-warm.log" > /dev/null 2>&1 &
+      run: nohup python .github/win-warm.py build "${STILLFAIL_WIN_ARCH:-x64}" "$(cygpath -w "$HOME/.cache/pion/cas")" "$RUNNER_TEMP/win-warm.log" > /dev/null 2>&1 &
     - id: build
       if: inputs.mode == 'restore'
       shell: bash

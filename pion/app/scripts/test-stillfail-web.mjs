@@ -2,7 +2,7 @@
 // End-to-end check of the pure-Pion web bundle (`sh pion/app/scripts/build-stillfail.sh web`): the real
 // `stillfail_web.wasm` instantiated with Invar's `pion_wasm_rt_web.mjs` + `pion_host_bridge.mjs` and this app's
 // `pion_mbcore_bridge.mjs` (through `stillfail_web.mjs`), over an in-memory `globalThis.__mbhost` (host.js's message
-// queue as it is) and `globalThis.__mbcore` (web/src/mbui/core.ts's surface).
+// queue as it is) and `globalThis.__mbcore` (web/src/app/core.ts's surface).
 //
 // Usage: node pion/app/scripts/test-stillfail-web.mjs [bundle_dir]   (default pion/app/out/web)
 import { readFileSync } from "node:fs";
@@ -137,7 +137,7 @@ globalThis.__mbhost = new Proxy(H, {
   },
 });
 
-// ---- the page's core (web/src/mbui/core.ts's __mbcore), answering through the host's queue on "core" ----
+// ---- the page's core (web/src/app/core.ts's __mbcore), answering through the host's queue on "core" ----
 const core = { starts: [], sends: [], stops: 0, signIns: [] };
 const pageCore = {
   start(dataDir, cloud, beta) {

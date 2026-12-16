@@ -104,7 +104,7 @@ fn terminals_to_show(core : settings::Core, address : String, s : Option[codec::
 /// Station `address`'s terminals in group `g` (station_all_screens_node's), `s` the station whole: a row each, then
 /// 打开终端.
 fn station_terminal_rows_node(g : view::View, core : settings::Core, address : String, s : () -> Option[codec::Json]) -> Unit {
-  // (not in a replay of a run from before the app asked for them: @sfcore's MBUI_TERMINALS)
+  // (not in a replay of a run from before the app asked for them: @sfcore's STILLFAIL_TERMINALS)
   guard (core.terminals_on)() else { return }
   let tr = fn() { (core.topic)("terminals", ({ let pairs : Array[(String, codec::Json)] = [("station", settings::str(address))]; collections::ordered_map_from_array(pairs) })).get() }
   let v = fn() { tr().value }

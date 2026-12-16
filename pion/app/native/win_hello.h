@@ -13,8 +13,8 @@
 // Each IID is its own here: the SDK's C headers declare the parameterized ones without defining them anywhere, and
 // userconsentverifierinterop.h shows its interface only from NTDDI_WIN10_RS3 (win_core.c is built for 0x0A00). The
 // parameterized ones are WinRT's (pinterface: SHA-1 of its namespace and the signature), checked by win_hello_test.c.
-#ifndef MBUI_WIN_HELLO_H
-#define MBUI_WIN_HELLO_H
+#ifndef STILLFAIL_WIN_HELLO_H
+#define STILLFAIL_WIN_HELLO_H
 #ifndef COBJMACROS
 #define COBJMACROS
 #endif
@@ -241,8 +241,8 @@ static const char *win_hello_ask(HWND window, const char *reason_utf8) {
   // app's, as the Mac's prompt comes over whatever is in front)
   if (!window || !IsWindow(window) || !IsWindowVisible(window) || IsIconic(window)) return "not_in_front";
   if (!reason_utf8 || !*reason_utf8) {
-    // (its product's name: MBUI_PRODUCT, monoid's apps; else still.fail)
-    const char *product = getenv("MBUI_PRODUCT");
+    // (its product's name: STILLFAIL_PRODUCT, monoid's apps; else still.fail)
+    const char *product = getenv("STILLFAIL_PRODUCT");
     reason_utf8 = product && *product ? product : "still.fail";
   }
   int mine = 0;

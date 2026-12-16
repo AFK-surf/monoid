@@ -101,7 +101,7 @@ fn sl_press(t : ui::Tester, label : String) -> Unit {
 }
 
 ///|
-/// Fixture `mode`'s source, made once the Tester's env is in (MBUI_LOOK is read as a fixture is made: Comma's look
+/// Fixture `mode`'s source, made once the Tester's env is in (STILLFAIL_LOOK is read as a fixture is made: Comma's look
 /// from its first frame), opened as fixture_app opens it.
 fn sl_source(mode : String) -> () -> sfbase::Source {
   let kept : signals::Ref[Option[sfbase::Source]] = signals::ref_new(Option::None)
@@ -124,7 +124,7 @@ fn sl_source(mode : String) -> () -> sfbase::Source {
 fn sl_desk(mode : String, windows? : Bool) -> ui::Tester {
   new_run()
   let made = sl_source(mode)
-  let t = ui::Tester::new(fn(c) { view(c, made()) }, tree=fn(root) { app_tree(made())(root) }, w=1280.0, h=820.0, platform=0, windows_beside=windows == Some(true), env=[("MBUI_LOOK", "comma")], loc="src/sfapp/side_lists_comma_wbtest_test.pion:1@stillfail")
+  let t = ui::Tester::new(fn(c) { view(c, made()) }, tree=fn(root) { app_tree(made())(root) }, w=1280.0, h=820.0, platform=0, windows_beside=windows == Some(true), env=[("STILLFAIL_LOOK", "comma")], loc="src/sfapp/side_lists_comma_wbtest_test.pion:1@stillfail")
   t.host_says_finger(Some(false))
   t.run_for(first_page_ms + ui::move_most_ms)
   if !sf::comma_look_now() { panic("side lists: not drawn in Comma's look") }

@@ -42,11 +42,11 @@ final class CoreHost {
     // the first core starts.
     static {
         try {
-            Os.setenv("MBUI_DEVICE_MODEL", android.os.Build.MANUFACTURER + " " + android.os.Build.MODEL, true);
-            Os.setenv("MBUI_LOCALE", java.util.Locale.getDefault().toLanguageTag(), false);
+            Os.setenv("STILLFAIL_DEVICE_MODEL", android.os.Build.MANUFACTURER + " " + android.os.Build.MODEL, true);
+            Os.setenv("STILLFAIL_LOCALE", java.util.Locale.getDefault().toLanguageTag(), false);
             String name = StillfailApp.app == null ? null
                 : android.provider.Settings.Global.getString(StillfailApp.app.getContentResolver(), android.provider.Settings.Global.DEVICE_NAME);
-            if (name != null && !name.isBlank()) Os.setenv("MBUI_DEVICE_NAME", name.trim(), false);
+            if (name != null && !name.isBlank()) Os.setenv("STILLFAIL_DEVICE_NAME", name.trim(), false);
         } catch (Exception e) {
             Host.log("device model: " + e);
         }
@@ -94,12 +94,12 @@ final class CoreHost {
      * writes through one .tmp file and ask() has one biometric prompt up at a time.
      */
     private static final ExecutorService calls = Executors.newSingleThreadExecutor(
-            factory("mbui-core-calls", android.os.Process.THREAD_PRIORITY_DEFAULT));
+            factory("stillfail-core-calls", android.os.Process.THREAD_PRIORITY_DEFAULT));
     private static final ExecutorService listenCalls = Executors.newSingleThreadExecutor(
-            factory("mbui-core-listen", android.os.Process.THREAD_PRIORITY_BACKGROUND));
+            factory("stillfail-core-listen", android.os.Process.THREAD_PRIORITY_BACKGROUND));
     /** A picked file's parts as they go up: a thread of their own (reading a video through takes a while). */
     private static final ExecutorService pickedCalls = Executors.newSingleThreadExecutor(
-            factory("mbui-core-picked", android.os.Process.THREAD_PRIORITY_BACKGROUND));
+            factory("stillfail-core-picked", android.os.Process.THREAD_PRIORITY_BACKGROUND));
 
     private final String dataDir;
     /** The engine's handle once its start returned (a call can come before); 0 until then. */
@@ -1064,7 +1064,7 @@ final class CoreHost {
     }
 
     /**
-     * MBUI_SECURE_TEST=1 (src/coredemo): secure.set, secure.get, secure.delete and secure.get again of a value of its
+     * STILLFAIL_SECURE_TEST=1 (src/coredemo): secure.set, secure.get, secure.delete and secure.get again of a value of its
      * own, through the very code that answers the core's calls, on their thread; what each answered is said in the log
      * (SECURE_TEST …, never the value). From the UI's thread: returns at once.
      */
@@ -1072,7 +1072,7 @@ final class CoreHost {
         String dir = dataDir();
         calls.execute(() -> {
             CoreHost h = new CoreHost(dir);
-            String key = "mbui.secure-test";
+            String key = "stillfail.secure-test";
             String args = "{\"key\":" + JSONObject.quote(key) + "}";
             byte[] value = new byte[48];
             new java.security.SecureRandom().nextBytes(value);
@@ -1086,7 +1086,7 @@ final class CoreHost {
                 ok &= same;
                 Host.log("SECURE_TEST secure.get " + got.json + " " + (got.bytes != null ? got.bytes.length : 0)
                         + " bytes, " + (same ? "the same" : "NOT the same"));
-                Answer many = h.secure("secure.getMany", new JSONObject("{\"keys\":[" + JSONObject.quote(key) + ",\"mbui.secure-test.missing\"]}"), null);
+                Answer many = h.secure("secure.getMany", new JSONObject("{\"keys\":[" + JSONObject.quote(key) + ",\"stillfail.secure-test.missing\"]}"), null);
                 boolean manyOk = "{\"sizes\":[48,-1]}".equals(many.json) && many.bytes != null && java.util.Arrays.equals(many.bytes, value);
                 ok &= manyOk;
                 Host.log("SECURE_TEST secure.getMany " + many.json + " " + (many.bytes != null ? many.bytes.length : 0) + " bytes");
@@ -1102,7 +1102,7 @@ final class CoreHost {
                 Host.log("SECURE_TEST secure.get after delete " + gone.json);
                 // one kept as still.fail's Android app kept it (user: false): read as it was, kept
                 // again as this app keeps it, the former file gone with secure.delete
-                String fkey = "mbui.secure-test.former";
+                String fkey = "stillfail.secure-test.former";
                 String fargs = "{\"key\":" + JSONObject.quote(fkey) + "}";
                 File ffile = former(fkey);
                 ffile.getParentFile().mkdirs();

@@ -109,7 +109,7 @@ pub fn serve_end() -> Unit {
 // moved to 00_init_order.pion: client
 
 ///|
-/// Starts the core: its files in `data_dir` (empty: the platform's place for the app's data, or $MBUI_CORE_DATA),
+/// Starts the core: its files in `data_dir` (empty: the platform's place for the app's data, or $STILLFAIL_CORE_DATA),
 /// still.fail cloud at `cloud`. What it says is taken as a frame begins (Invar's queue, the app's handler for "core":
 /// `receive`). False when this build has no engine linked in.
 pub fn start(data_dir? : String, cloud? : String, beta? : Bool) -> Bool {
@@ -1047,7 +1047,7 @@ fn receive_said_now(text : String, bytes : Option[Bytes]) -> Bool {
 fn receive_said_msg(text : String, msg : codec::Json, bytes : Option[Bytes], t0 : Double, size? : Int) -> Bool {
   let len = size.unwrap_or(wire_byte_len(text))
   match msg {
-    codec::Json::Object(m) if !collections::ordered_map_contains_mapkey(m, "mbui_auth") && !collections::ordered_map_contains_mapkey(m, "clocked") && (client.topic_said(m) || client.call_said(m)) => {
+    codec::Json::Object(m) if !collections::ordered_map_contains_mapkey(m, "app_auth") && !collections::ordered_map_contains_mapkey(m, "clocked") && (client.topic_said(m) || client.call_said(m)) => {
       let began = hostapi::work_began()
       let what = client.perf_name(msg)
       drag_delta_base(msg)
@@ -1072,7 +1072,7 @@ fn receive_said_msg(text : String, msg : codec::Json, bytes : Option[Bytes], t0 
 ///|
 fn take(msg : codec::Json, bytes : Option[Bytes]) -> Unit {
   match msg {
-    codec::Json::Object(m) if collections::ordered_map_contains_mapkey(m, "mbui_auth") => web_auth_done(m)
+    codec::Json::Object(m) if collections::ordered_map_contains_mapkey(m, "app_auth") => web_auth_done(m)
     codec::Json::Object(m) if collections::ordered_map_contains_mapkey(m, "clocked") => clocked(m)
     // (the web's: the tab whose worker ran the core went, another tab's runs it now, web/src/core/worker.ts: asked
     // again what this client had asked of the one before)
@@ -1235,9 +1235,9 @@ fn error_json(code : String, message : String) -> codec::Json {
 }
 
 ///|
-/// The browser session's end (core_native.c queues it as `{mbui_auth, url}` or `{mbui_auth, error}`).
+/// The browser session's end (core_native.c queues it as `{app_auth, url}` or `{app_auth, error}`).
 fn web_auth_done(m : collections::OrderedMap[String, codec::Json]) -> Unit {
-  let token = match collections::ordered_map_get_mapkey(m, "mbui_auth") {
+  let token = match collections::ordered_map_get_mapkey(m, "app_auth") {
     Some(codec::Json::Number(d, _)) => d.to_int()
     _ => return
   }

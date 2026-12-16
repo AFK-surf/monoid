@@ -5,7 +5,7 @@ import "settings"
 // What each page and each settings' page reads of the core as it is first drawn at rest, every one of it read there
 // whatever the core answers (a topic read only for some answers is not said, or is said by `then` after what decides
 // it): what a page opening waits for where a card, a panel or a sheet waits for what it reads too (gates_opens,
-// MBUI_OPEN_WHOLE), the screen as it was meanwhile: a press through open_answered (route_open_asks, route_open_then),
+// STILLFAIL_OPEN_WHOLE), the screen as it was meanwhile: a press through open_answered (route_open_asks, route_open_then),
 // a page come on top by any way through the pane's or the stack's wait (sfapp's page_opens_by, sfdesk's pane_opens).
 // One table, matched whole: a page or a route added says what it reads here or the compiler stops it.
 
@@ -19,7 +19,7 @@ pub struct OpenReads {
 
 ///|
 /// `asks`, and what a page deciding of the lock asks besides (`lockLive`, sfpages `lock_live`): nothing more where
-/// `MBUI_LOCK_LIVE` is off.
+/// `STILLFAIL_LOCK_LIVE` is off.
 fn with_lock_live(asks : Array[(String, collections::OrderedMap[String, codec::Json])], of : codec::Json) -> Array[(String, collections::OrderedMap[String, codec::Json])] {
   if (lock_live_enabled.v)() {
     let pairs : Array[(String, codec::Json)] = [("workspace", of)]

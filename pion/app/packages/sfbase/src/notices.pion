@@ -136,8 +136,8 @@ pub fn push_sync(src : Source, wanted : Option[Bool]) -> Unit {
         let registration : Option[collections::OrderedMap[String, codec::Json]] = match (notice_host.v.service)() {
           "apns" => Some(({ let pairs : Array[(String, codec::Json)] = [("kind", codec::Json::String("apns")), ("token", codec::Json::String(token)), ("sandbox", codec::Json::False)]; collections::ordered_map_from_array(pairs) }))
           "apns-sandbox" => Some(({ let pairs : Array[(String, codec::Json)] = [("kind", codec::Json::String("apns")), ("token", codec::Json::String(token)), ("sandbox", codec::Json::True)]; collections::ordered_map_from_array(pairs) }))
-          // a browser's: its push subscription as the page has it (`{endpoint, keys}`, web/src/mbui/core.ts)
-          // a browser's: its push subscription as the page has it (`{endpoint, keys}`, web/src/mbui/core.ts)
+          // a browser's: its push subscription as the page has it (`{endpoint, keys}`, web/src/app/core.ts)
+          // a browser's: its push subscription as the page has it (`{endpoint, keys}`, web/src/app/core.ts)
           "web" =>
           match (match codec::parse_json(token) { Ok(x) => Some(x), Err(_) => None }) {
             Some(.Object(sub)) =>

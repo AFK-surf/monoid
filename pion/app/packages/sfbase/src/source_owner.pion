@@ -140,14 +140,14 @@ fn view_owner_follow(owner : ViewSourceOwner, name : String, params : collection
 }
 
 ///|
-/// Whether `Source::owned_by` automatically parks/wakes with its owning view (`MBUI_PARK_SOURCES`, on by default).
+/// Whether `Source::owned_by` automatically parks/wakes with its owning view (`STILLFAIL_PARK_SOURCES`, on by default).
 fn park_sources_enabled() -> Bool {
-  ui::env("MBUI_PARK_SOURCES") != "0"
+  ui::env("STILLFAIL_PARK_SOURCES") != "0"
 }
 
 ///|
 /// A source whose reads belong to `view`. A topic is released when this view explicitly leaves it or is let go;
-/// another view or graph reader may still hold the same core subscription. When `MBUI_PARK_SOURCES` is enabled
+/// another view or graph reader may still hold the same core subscription. When `STILLFAIL_PARK_SOURCES` is enabled
 /// (default), deep-parking `view` parks untracked reads and wakes them in pre-order before descendants restore.
 pub fn Source::owned_by(src : Source, view : view::View) -> Source {
   Source::owned_by_parkable(src, view, auto_park=park_sources_enabled()).0

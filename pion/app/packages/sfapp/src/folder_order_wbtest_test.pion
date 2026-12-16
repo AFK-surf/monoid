@@ -2,7 +2,7 @@
 fn order_phone(mode : String, width : Double) -> (ui::Tester, sfbase::Source) {
   new_run()
   let src = fixture_app(mode)
-  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=width, h=if width < 390.0 { 640.0 } else { 844.0 }, platform=2, scale=3.0, env=[("MBUI_LOOK", "comma")], loc="src/sfapp/folder_order_wbtest_test.pion:5@stillfail")
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=width, h=if width < 390.0 { 640.0 } else { 844.0 }, platform=2, scale=3.0, env=[("STILLFAIL_LOOK", "comma")], loc="src/sfapp/folder_order_wbtest_test.pion:5@stillfail")
   t.set_frame_period(1000.0 / 60.0)
   t.drive("wait 800\nhold 700 同步离线改动\nwait 600\ntap 分类\nwait 700\ntap 排序\nwait 800") |> ignore
   (t, src)
@@ -140,7 +140,7 @@ test "folders: a phone puts a folder and a pinned chat in the same top order" {
   for pin in [true, false] {
     new_run()
     let src = fixture_app("projects-arc-order")
-    let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, scale=3.0, env=[("MBUI_LOOK", "comma")], loc="src/sfapp/folder_order_wbtest_test.pion:120@stillfail")
+    let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, scale=3.0, env=[("STILLFAIL_LOOK", "comma")], loc="src/sfapp/folder_order_wbtest_test.pion:120@stillfail")
     t.set_frame_period(1000.0 / 60.0)
     t.drive(if pin { "wait 800\nhold 700 盯着 CI，绿了告诉我\nwait 600\ntap 分类\nwait 700" } else { "wait 800\nhold 700 board\nwait 600" }) |> ignore
     let before = folder_keys(src)
@@ -192,7 +192,7 @@ test "folders: the floating sorter's buttons have equal outer insets" {
         source.v = Some(src)
         src
       }
-      let t = ui::Tester::new(fn(c) { view(c, made()) }, tree=fn(root) { app_tree(made())(root) }, w=width, h=height, platform=2, scale=3.0, display_corners=FixedArray::make(4,corner), env=[("MBUI_LOOK", "comma"),("MBUI_LOCALE",if en { "en" } else { "zh" })], loc="src/sfapp/folder_order_wbtest_test.pion:188@stillfail")
+      let t = ui::Tester::new(fn(c) { view(c, made()) }, tree=fn(root) { app_tree(made())(root) }, w=width, h=height, platform=2, scale=3.0, display_corners=FixedArray::make(4,corner), env=[("STILLFAIL_LOOK", "comma"),("STILLFAIL_LOCALE",if en { "en" } else { "zh" })], loc="src/sfapp/folder_order_wbtest_test.pion:188@stillfail")
       ui::set_system_bars(0.0,bar,0.0,0.0)
       t.set_frame_period(1000.0 / 60.0)
       t.drive(if en { "wait 800\nhold 700 board\nwait 600\ntap Sort\nwait 800" } else if top { "wait 800\nhold 700 board\nwait 600\ntap 排序\nwait 800" } else { "wait 800\nhold 700 同步离线改动\nwait 600\ntap 分类\nwait 700\ntap 排序\nwait 800" }) |> ignore

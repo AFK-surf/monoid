@@ -263,7 +263,7 @@ pub fn workspace_window_dock(src : Source, wid : Int) -> Option[() -> Unit] {
 }
 
 ///|
-/// The first window drawn as a workspace's own window (sffilm's MBUI_FILM_WORKSPACE: a window beside the first is not
+/// The first window drawn as a workspace's own window (sffilm's STILLFAIL_FILM_WORKSPACE: a window beside the first is not
 /// drawn there), pinned to `ws`: its 移回主窗口 shown as that window's.
 pub fn workspace_window_drawn(ws : String) -> Unit {
   ws_window_drawn.v = ws != ""

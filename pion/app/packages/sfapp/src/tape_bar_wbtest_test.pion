@@ -48,7 +48,7 @@ fn tape_bar_in(mode : String, lang : signals::Signal[String], platform? : Int, w
       }
     }
   }
-  let t = ui::Tester::new(fn(c) { view(c, made()) }, tree=fn(root) { app_tree(made())(root) }, w=w, h=h, platform=platform, env=[("MBUI_LOCALE", "zh")], loc="src/sfapp/tape_bar_wbtest.mbt:44:11-51:4@stillfail")
+  let t = ui::Tester::new(fn(c) { view(c, made()) }, tree=fn(root) { app_tree(made())(root) }, w=w, h=h, platform=platform, env=[("STILLFAIL_LOCALE", "zh")], loc="src/sfapp/tape_bar_wbtest.mbt:44:11-51:4@stillfail")
   if platform == 2 {
     say_room(t, "medium", "medium")
   }

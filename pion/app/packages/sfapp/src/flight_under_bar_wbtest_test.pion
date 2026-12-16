@@ -32,7 +32,7 @@ fn last_kind_at(t : ui::Tester, x : Double, y : Double) -> Int {
 }
 
 ///|
-/// The chat's 演示录屏.mp4 (a long reply after it: MBUI_FIXTURE=chat-download-on) in a window `w` wide (`platform`'s), a
+/// The chat's 演示录屏.mp4 (a long reply after it: STILLFAIL_FIXTURE=chat-download-on) in a window `w` wide (`platform`'s), a
 /// row up at a time from the chat's end until it is drawn; where it is. `answer`: what the host does for the app (Tester's
 /// `finish`) done by it instead, at each frame's start.
 fn film_in_chat(platform? : Int, w? : Double, answer? : Option[(ui::Tester) -> Unit]) -> (ui::Tester, Double, Double) {

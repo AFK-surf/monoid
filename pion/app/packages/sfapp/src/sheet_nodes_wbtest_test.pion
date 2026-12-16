@@ -480,7 +480,7 @@ test "小屏: floating island sheet casts outside-only glass_overlay_shadow in l
     let src = sffixture::fixture("chat")
     wide_src.v = Some(src)
     sfbase::open_chat(chat_a)
-    let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, env=if dark { [("MBUI_DARK", "1")] } else { [] }, loc="src/sfapp/sheet_nodes_wbtest.mbt:513:13-520:6@stillfail")
+    let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, env=if dark { [("STILLFAIL_DARK", "1")] } else { [] }, loc="src/sfapp/sheet_nodes_wbtest.mbt:513:13-520:6@stillfail")
     t.run_for(ui::move_most_ms)
     sf::panel_nodes("面板", from=.Unanchored, fn(v, _) { ink_node(v, 40.0, 36.0, body_ink) })
     t.run_for(sheet_way_ms(t))

@@ -258,7 +258,7 @@ fn place_reads(src : Source, ws : String, scope_ : String, place : String, shown
     // (as their pages ask them with nothing chosen in them: sfpages usage_ask's seven days, the archive's first page)
     "usage" if shown => {
       let asks = [("usage", ({ let pairs = [("scope", of), ("days", codec::Json::Number(7.0, Option::None))]; collections::ordered_map_from_array(pairs) }))]
-      // Replay compatibility for pre-#9289 traces recorded with MBUI_AGENT_RATES on and MBUI_USAGE_WORKLOAD off;
+      // Replay compatibility for pre-#9289 traces recorded with STILLFAIL_AGENT_RATES on and STILLFAIL_USAGE_WORKLOAD off;
       // production keeps usage_workload_enabled() true so agentRates stays unsubscribed on Usage cold open.
       if (src.asks_agent_rates)() && !(usage_workload_enabled.v)() {
         asks.push(("agentRates", ({ let pairs = [("scope", of)]; collections::ordered_map_from_array(pairs) })))

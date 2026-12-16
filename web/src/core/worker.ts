@@ -8,7 +8,7 @@
 // The core is the Pion Wasm core (`pion/client-core` wasm32 via `pion-worker.ts`); of Rust only iroh is left,
 // client/iroh-wasm, loaded once the mesh is first needed while the core starts from its database.
 import { CORE_LOCK } from "./sqlite.ts";
-import { createRetryableLoader } from "../mbui/boot-fetch.ts";
+import { createRetryableLoader } from "../app/boot-fetch.ts";
 import { BUILT_AT } from "./built.ts";
 import { pageChannel } from "./worker-page.ts";
 import initIroh, * as iroh from "./iroh-pkg/stillfail_iroh_wasm.js";
@@ -19,9 +19,9 @@ import { startPionWeb, type PionCoreUrls, type PionWebCore } from "./pion-worker
 /// starts, which says it to the stations with every request.
 declare const __BUILD__: string | null;
 /// Content hash of `/mbui/` assets (`web/vite.config.ts`, `web/build-assets.ts`).
-declare const __MBUI_VERSION__: string;
+declare const __APP_VERSION__: string;
 /// SHA-256 digests of delta-capable WASM assets (`web/vite.config.ts`, `web/build-assets.ts`).
-declare const __MBUI_WASM_HASHES__: Record<string, string> | undefined;
+declare const __APP_WASM_HASHES__: Record<string, string> | undefined;
 
 // Typed by hand: the web tsconfig has the DOM lib, not the worker's.
 interface Port {
@@ -187,7 +187,7 @@ scope.onmessage = (event) => {
 
 /**
  * A page's message as the core takes it: itself, or (`{withBytes, bytes?, pickedFiles?}`: still.fail's app,
- * src/mbui/core.ts) one with raw bytes and/or host-held Blobs beside it.
+ * src/app/core.ts) one with raw bytes and/or host-held Blobs beside it.
  */
 function unwrap(data: unknown): [unknown, Uint8Array | undefined, ReadonlyArray<readonly [number, Blob]> | undefined] {
   const d = data as { withBytes?: unknown; bytes?: unknown; pickedFiles?: unknown } | null;
@@ -471,8 +471,8 @@ void navigator.locks.request(tabLock(tab), () => {
 type PionBootConfig = PionCoreUrls & { dir?: string; origin?: string };
 
 function defaultPionUrls(): PionCoreUrls {
-  const version = typeof __MBUI_VERSION__ === "string" ? __MBUI_VERSION__ : String(BUILT_AT);
-  const rawHash = typeof __MBUI_WASM_HASHES__ === "object" && __MBUI_WASM_HASHES__ !== null ? __MBUI_WASM_HASHES__["core.wasm"] : undefined;
+  const version = typeof __APP_VERSION__ === "string" ? __APP_VERSION__ : String(BUILT_AT);
+  const rawHash = typeof __APP_WASM_HASHES__ === "object" && __APP_WASM_HASHES__ !== null ? __APP_WASM_HASHES__["core.wasm"] : undefined;
   const coreHash = typeof rawHash === "string" && /^[0-9a-f]{64}$/.test(rawHash) ? rawHash : null;
   return {
     wasmUrl: coreHash !== null ? `/mbui/core.wasm?b=${version}&h=${coreHash}` : `/mbui/core.wasm?b=${version}`,

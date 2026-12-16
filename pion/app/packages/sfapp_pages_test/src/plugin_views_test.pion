@@ -35,7 +35,7 @@ fn pvw_tester(mode : String, w : Double, asked : Array[String], calls : Array[St
   }
   sfapp::new_run()
   sfbase::plugin_views_clear()
-  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=w, h=if w > 1000.0 { 900.0 } else { 844.0 }, platform=if w > 1000.0 { 0 } else { 2 }, env=[("MBUI_LOCALE", "zh")], loc="src/sfapp_pages_test/plugin_views_test.pion:31@stillfail")
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=w, h=if w > 1000.0 { 900.0 } else { 844.0 }, platform=if w > 1000.0 { 0 } else { 2 }, env=[("STILLFAIL_LOCALE", "zh")], loc="src/sfapp_pages_test/plugin_views_test.pion:31@stillfail")
   t.draw()
   sfapp::open_fixture_over(mode, src)
   t.draw()
@@ -104,7 +104,7 @@ test "plugin views: on a wide screen the applet is a rail's place, its sidebar t
   t.run_for(ui::move_most_ms)
   if sfbase::plugin_view_value(pvw_view(), "count") != codec::Json::Number(1.0, Option::None) { panic("counted: " + pvw_said(t)) }
   // (gone behind: let go of, its memory 0; pressed again, begun again, the count kept)
-  sfbase::viz_mbui_release_idle(true)
+  sfbase::viz_widget_release_idle(true)
   if sfbase::plugin_view_memory(pvw_view()) != 0L { panic("let go of") }
   t.tap_text("+1")
   t.run_for(ui::move_most_ms)
@@ -245,7 +245,7 @@ test "plugin views: another place of the rail gone to, the applet is gone from t
   t.draw()
   t.run_for(ui::move_most_ms)
   if sfbase::plugin_view_memory(v) != 0L { panic("left: " + sfbase::plugin_view_memory(v).to_string()) }
-  sfbase::viz_mbui_release_idle(false)
+  sfbase::viz_widget_release_idle(false)
   // (pressed by nothing, stopped or not: none of it runs)
   if t.find("+1") is Some(_) { panic("still in the sidebar") }
   sfbase::app.nav.replace(.Place("plugin:" + pvw_plugin + "/counter"))
@@ -414,7 +414,7 @@ test "plugin views: a main_page view sits in the rail with its allowlisted icon,
   sfapp::new_run()
   sfbase::plugin_views_clear()
   let place = "plugin:" + pvw_plugin + "/counter"
-  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1440.0, h=900.0, platform=0, env=[("MBUI_LOCALE", "zh")], loc="src/sfapp_pages_test/plugin_views_test.pion:415@stillfail")
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1440.0, h=900.0, platform=0, env=[("STILLFAIL_LOCALE", "zh")], loc="src/sfapp_pages_test/plugin_views_test.pion:415@stillfail")
   t.draw()
   sfapp::open_fixture_over("plugin-view-side", src)
   t.draw()
@@ -487,7 +487,7 @@ test "plugin views: a main_page navigated before the plugins topic arrives switc
   sfapp::new_run()
   sfbase::plugin_views_clear()
   let place = "plugin:" + pvw_plugin + "/counter"
-  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1440.0, h=900.0, platform=0, env=[("MBUI_LOCALE", "zh")], loc="src/sfapp_pages_test/plugin_views_test.pion:495@stillfail")
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1440.0, h=900.0, platform=0, env=[("STILLFAIL_LOCALE", "zh")], loc="src/sfapp_pages_test/plugin_views_test.pion:495@stillfail")
   t.draw()
   // Navigate to the plugin place BEFORE the `plugins` topic has arrived (cold-start / restored rail state).
   sfapp::open_fixture_over("plugin-view-side", src)
@@ -540,7 +540,7 @@ test "plugin views: rail and view station selection skips non-plugin stations an
   sfapp::new_run()
   sfbase::plugin_views_clear()
   let place = "plugin:" + pvw_plugin + "/counter"
-  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1440.0, h=900.0, platform=0, env=[("MBUI_LOCALE", "zh")], loc="src/sfapp_pages_test/plugin_views_test.pion:520@stillfail")
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1440.0, h=900.0, platform=0, env=[("STILLFAIL_LOCALE", "zh")], loc="src/sfapp_pages_test/plugin_views_test.pion:520@stillfail")
   t.draw()
   sfapp::open_fixture_over("plugin-view-side", src)
   t.draw()

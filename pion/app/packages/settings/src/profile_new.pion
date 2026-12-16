@@ -34,7 +34,7 @@ pub fn new_profile_opened(core : Core, station : String, start : Option[Array[(S
     _ => {
       profile_forms.v += 1
       let n = NewProfile::{
-        form: "mbui-profile-" + profile_forms.v.to_string(),
+        form: "profile-form-" + profile_forms.v.to_string(),
         dropped: false,
         gen: 0,
         login: signals::signal(""),

@@ -9,17 +9,17 @@ final class Reports {
     private Reports() {}
 
     /**
-     * Restores the last active workspace into {@code MBUI_LAST_WORKSPACE} before Pion starts (app-side so
+     * Restores the last active workspace into {@code STILLFAIL_LAST_WORKSPACE} before Pion starts (app-side so
      * {@code libs/ui} knows nothing about workspaces). Preserves an explicit process env override if already present.
      */
     static void restoreLastWorkspace(android.content.Context c) {
-        if (System.getenv("MBUI_LAST_WORKSPACE") != null) {
+        if (System.getenv("STILLFAIL_LAST_WORKSPACE") != null) {
             workspaceEnvPinned = true;
             return;
         }
         try {
             String ws = c.getSharedPreferences(PREFS, android.content.Context.MODE_PRIVATE).getString(WORKSPACE_KEY, "");
-            if (ws != null && !ws.isEmpty()) android.system.Os.setenv("MBUI_LAST_WORKSPACE", ws, false);
+            if (ws != null && !ws.isEmpty()) android.system.Os.setenv("STILLFAIL_LAST_WORKSPACE", ws, false);
         } catch (Throwable ignored) {}
     }
 
@@ -32,24 +32,24 @@ final class Reports {
         // Keep the process env in sync for same-process Activity recreation unless pinned by an external test env.
         if (!workspaceEnvPinned) {
             try {
-                if (ws.isEmpty()) android.system.Os.unsetenv("MBUI_LAST_WORKSPACE");
-                else android.system.Os.setenv("MBUI_LAST_WORKSPACE", ws, true);
+                if (ws.isEmpty()) android.system.Os.unsetenv("STILLFAIL_LAST_WORKSPACE");
+                else android.system.Os.setenv("STILLFAIL_LAST_WORKSPACE", ws, true);
             } catch (Throwable ignored) {}
         }
     }
 
     /**
-     * Restores the last active chat list query into {@code MBUI_LAST_LIST_QUERY} before Pion starts. Preserves an
+     * Restores the last active chat list query into {@code STILLFAIL_LAST_LIST_QUERY} before Pion starts. Preserves an
      * explicit process env override if already present.
      */
     static void restoreLastListQuery(android.content.Context c) {
-        if (System.getenv("MBUI_LAST_LIST_QUERY") != null) {
+        if (System.getenv("STILLFAIL_LAST_LIST_QUERY") != null) {
             listQueryEnvPinned = true;
             return;
         }
         try {
             String q = c.getSharedPreferences(PREFS, android.content.Context.MODE_PRIVATE).getString(LIST_QUERY_KEY, "");
-            if (q != null && !q.isEmpty()) android.system.Os.setenv("MBUI_LAST_LIST_QUERY", q, false);
+            if (q != null && !q.isEmpty()) android.system.Os.setenv("STILLFAIL_LAST_LIST_QUERY", q, false);
         } catch (Throwable ignored) {}
     }
 
@@ -61,8 +61,8 @@ final class Reports {
         }
         if (!listQueryEnvPinned) {
             try {
-                if (q.isEmpty()) android.system.Os.unsetenv("MBUI_LAST_LIST_QUERY");
-                else android.system.Os.setenv("MBUI_LAST_LIST_QUERY", q, true);
+                if (q.isEmpty()) android.system.Os.unsetenv("STILLFAIL_LAST_LIST_QUERY");
+                else android.system.Os.setenv("STILLFAIL_LAST_LIST_QUERY", q, true);
             } catch (Throwable ignored) {}
         }
     }

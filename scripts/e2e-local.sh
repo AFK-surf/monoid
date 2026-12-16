@@ -365,8 +365,8 @@ EOF
   peer setup >$RUN/peer-setup.log 2>&1 || { cat $RUN/peer-setup.log; die "the peer could not make the chat"; }
   account=$(curl -sf "$ORIGIN/__dev/account?user=alice") || die "no mock account"
   cat > $RUN/e2e-env.sh <<EOF
-export MBUI_CLOUD=$ORIGIN
-export MBUI_CORE_ACCOUNT_B64=$(printf '%s' "$account" | base64 | tr -d '\n')
+export STILLFAIL_APP_CLOUD=$ORIGIN
+export STILLFAIL_CORE_ACCOUNT_B64=$(printf '%s' "$account" | base64 | tr -d '\n')
 export E2E_PORT=$PORT E2E_RELAY=$RELAY_PORT E2E_STATION=$STATION
 EOF
   say "up: cloud $ORIGIN, relay :$RELAY_PORT, station $(cat $RUN/station.pid), $(tail -1 $RUN/peer-setup.log)"

@@ -132,9 +132,9 @@ test "apply_manifest_overrides injects label, meta-data, urlSchemes, and deduped
   apk_must(count("android:scheme=\"myapp\"", out2) == 1, "myapp once")
 }
 
-test "resolve_manifest_path falls back to @mbui default when omitted or @mbui" {
+test "resolve_manifest_path falls back to @app default when omitted or @app" {
   let empty_cfg = parsed("{}")
-  let at_cfg = parsed("{\"manifest\":\"@mbui\"}")
+  let at_cfg = parsed("{\"manifest\":\"@app\"}")
   let custom_cfg = parsed("{\"manifest\":\"custom/AndroidManifest.xml\"}")
   apk_must(
     resolve_manifest_path(empty_cfg, "/proj", "/mbui/scripts") == "/mbui/scripts/../../android/app/src/main/AndroidManifest.xml",
@@ -142,7 +142,7 @@ test "resolve_manifest_path falls back to @mbui default when omitted or @mbui" {
   )
   apk_must(
     resolve_manifest_path(at_cfg, "/proj", "/mbui/scripts") == "/mbui/scripts/../../android/app/src/main/AndroidManifest.xml",
-    "@mbui",
+    "@app",
   )
   apk_must(resolve_manifest_path(custom_cfg, "/proj", "/mbui/scripts") == "/proj/custom/AndroidManifest.xml", "custom")
 }

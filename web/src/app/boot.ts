@@ -1,4 +1,4 @@
-// The mark mbui.html shows from its first paint while the app comes (`#boot`: its font, Invar's host and the app's
+// The mark app.html shows from its first paint while the app comes (`#boot`: its font, Invar's host and the app's
 // script on their way), taken away once the app's first frame is on the canvas, so nothing of it is left to lay out or
 // draw after. A load that fails, or that takes far longer than it should, says so under the mark with a way to load the
 // page again, as an app on the home screen has no reload of its own.
@@ -478,31 +478,31 @@ function groundOff(readyGate?: ReadyGate, onRemoved?: () => void): void {
   }, 160);
 }
 
-declare const __MBUI_VERSION__: string;
-declare const __MBUI_WASM_HASHES__: Record<string, string> | undefined;
-declare const __MBUI_WASM_SIZES__: Record<string, number> | undefined;
+declare const __APP_VERSION__: string;
+declare const __APP_WASM_HASHES__: Record<string, string> | undefined;
+declare const __APP_WASM_SIZES__: Record<string, number> | undefined;
 
 const SHA256_HEX = /^[0-9a-f]{64}$/;
 
 export function appVersion(): string {
-  return typeof __MBUI_VERSION__ === "string" ? __MBUI_VERSION__ : "";
+  return typeof __APP_VERSION__ === "string" ? __APP_VERSION__ : "";
 }
 
 export function appWasmHash(name: string): string | null {
-  if (typeof __MBUI_WASM_HASHES__ !== "object" || __MBUI_WASM_HASHES__ === null) return null;
-  const hash = __MBUI_WASM_HASHES__[name];
+  if (typeof __APP_WASM_HASHES__ !== "object" || __APP_WASM_HASHES__ === null) return null;
+  const hash = __APP_WASM_HASHES__[name];
   return typeof hash === "string" && SHA256_HEX.test(hash) ? hash : null;
 }
 
 export function appWasmSize(name: string): number | null {
-  if (typeof __MBUI_WASM_SIZES__ !== "object" || __MBUI_WASM_SIZES__ === null) return null;
-  const size = __MBUI_WASM_SIZES__[name];
+  if (typeof __APP_WASM_SIZES__ !== "object" || __APP_WASM_SIZES__ === null) return null;
+  const size = __APP_WASM_SIZES__[name];
   return typeof size === "number" && Number.isFinite(size) && size > 0 ? size : null;
 }
 
 export function appFile(name: string): string {
   const hash = appWasmHash(name);
-  return hash !== null ? `/mbui/${name}?b=${__MBUI_VERSION__}&h=${hash}` : `/mbui/${name}?b=${__MBUI_VERSION__}`;
+  return hash !== null ? `/mbui/${name}?b=${__APP_VERSION__}&h=${hash}` : `/mbui/${name}?b=${__APP_VERSION__}`;
 }
 
 /** Start downloads only after the gate selects the app. The ordinary loads handle any failures. */

@@ -141,7 +141,7 @@ test "topic_policy_gen matches lasting, home_lasting, views_kept, chat, and q/qu
     if !(topic_policy_keep_by(name, empty, false, false) == 0) { panic("assert_eq failed at topic_policy_wbtest.mbt:178") }
   }
 
-  // workspaces remains LIVE regardless of MBUI_TOPIC_POLICY
+  // workspaces remains LIVE regardless of STILLFAIL_TOPIC_POLICY
   if topic_policy_lasting_by("workspaces", empty, true) { panic("assertion failed at topic_policy_wbtest.mbt:182: expected false") }
   if topic_policy_lasting_by("workspaces", empty, false) { panic("assertion failed at topic_policy_wbtest.mbt:183: expected false") }
   if !(topic_policy_keep_by("workspaces", empty, true, true) == 0) { panic("assert_eq failed at topic_policy_wbtest.mbt:184") }

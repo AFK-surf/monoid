@@ -21,7 +21,7 @@ import "view"
 // on 小屏 the same press opens the whole window, and nothing offers beside.
 
 ///|
-/// The first row's chat of the made-up core (MBUI_FIXTURE `mode`), in a window `w` by `h` of `platform`'s (its buttons
+/// The first row's chat of the made-up core (STILLFAIL_FIXTURE `mode`), in a window `w` by `h` of `platform`'s (its buttons
 /// in its top row where `inset` says, its corner `corner`), at rest.
 fn beside_tester(mode? : String, w? : Double, h? : Double, platform? : Int, inset? : Bool, corner? : Double) -> ui::Tester {
   let mode = match mode { Some(x) => x, None => "chat" }

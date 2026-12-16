@@ -5270,7 +5270,7 @@ pub let page_bridge_js : String =
 #|  const top = window === window.top;
 #|  if (top) say({ p: "page" });
 #|  let port = null;
-#|  window.__mbuiPort = (data) => { if (port) port.postMessage(data); };
+#|  window.__appPort = (data) => { if (port) port.postMessage(data); };
 #|  window.StillFailPreviewNative = {
 #|    open: (sid, path, protocols, ported) => say({ p: "open", sid, path, protocols }),
 #|    send: (sid, text) => say({ p: "send", sid, text }),
@@ -5280,7 +5280,7 @@ pub let page_bridge_js : String =
 #|    marked: (json) => say({ p: "marked", json }),
 #|    fetchBytes: () => false,
 #|    fetchPort: (token) => {
-#|      if (!top || port || !window.__mbuiFetch) return false;
+#|      if (!top || port || !window.__appFetch) return false;
 #|      const ch = new MessageChannel();
 #|      port = ch.port1;
 #|      port.onmessage = ({ data }) => {
@@ -5390,27 +5390,27 @@ pub let usage_workload_enabled : signals::Ref[() -> Bool] = signals::ref_new(fn(
 
 // origin: bars.pion: places_seed_enabled
 /// Whether what the bar's places open on is let go of once each has told what it is (places_ahead_node), not held while
-/// the bar is there. Production keeps it true; `sfreplay` wires it to `@sfcore.trace_switch("MBUI_PLACES_SEED")` so a
+/// the bar is there. Production keeps it true; `sfreplay` wires it to `@sfcore.trace_switch("STILLFAIL_PLACES_SEED")` so a
 /// trace from before it asks as its run's app did.
 pub let places_seed_enabled : signals::Ref[() -> Bool] = signals::ref_new(fn() { true })
 
 // origin: narrow_shell.pion: covered_park_enabled
 /// Whether a page of the narrow stack put by under another come to rest over it lets go of what it read (sfapp's
 /// covered_parked), not held while it is covered. Production keeps it true; `sfreplay` wires it to
-/// `@sfcore.trace_switch("MBUI_COVERED_PARK")` so a trace from before it asks as its run's app did.
+/// `@sfcore.trace_switch("STILLFAIL_COVERED_PARK")` so a trace from before it asks as its run's app did.
 pub let covered_park_enabled : signals::Ref[() -> Bool] = signals::ref_new(fn() { true })
 
 // origin: source.mbt:406:5:54:66
 pub let passwords_plugin_enabled : signals::Ref[() -> Bool] = signals::ref_new(fn() { true })
 
 ///|
-/// Whether `MBUI_HUB` (the workspace's Monoid Hub on a row of its own, `hub {scope}`) is on for this run: production
-/// keeps it `true`; `sfreplay` wires it to `@sfcore.trace_switch("MBUI_HUB")`, so traces from before ask nothing of it.
+/// Whether `STILLFAIL_HUB` (the workspace's Monoid Hub on a row of its own, `hub {scope}`) is on for this run: production
+/// keeps it `true`; `sfreplay` wires it to `@sfcore.trace_switch("STILLFAIL_HUB")`, so traces from before ask nothing of it.
 pub let hub_enabled : signals::Ref[() -> Bool] = signals::ref_new(fn() { true })
 
 ///|
-/// Whether `MBUI_LOCK_LIVE` (a page deciding of the lock says it is shown, `lockLive {workspace}`) is on for this run:
-/// production keeps it `true`; `sfreplay` wires it to `@sfcore.trace_switch("MBUI_LOCK_LIVE")`, so traces from before
+/// Whether `STILLFAIL_LOCK_LIVE` (a page deciding of the lock says it is shown, `lockLive {workspace}`) is on for this run:
+/// production keeps it `true`; `sfreplay` wires it to `@sfcore.trace_switch("STILLFAIL_LOCK_LIVE")`, so traces from before
 /// ask nothing of it.
 pub let lock_live_enabled : signals::Ref[() -> Bool] = signals::ref_new(fn() { true })
 
@@ -9127,7 +9127,7 @@ let words_keys : String =
 "web-pages.plugins.view.apiPluginTooOld\u{1e}" +
 "web-pages.plugins.view.away\u{1e}" +
 "web-pages.plugins.view.embedFileTooLarge\u{1e}" +
-"web-pages.plugins.view.embedInvalidMbui\u{1e}" +
+"web-pages.plugins.view.embedInvalidWidget\u{1e}" +
 "web-pages.plugins.view.embedRootMissing\u{1e}" +
 "web-pages.plugins.view.embedStationMissing\u{1e}" +
 "web-pages.plugins.view.failed\u{1e}" +
@@ -39183,128 +39183,128 @@ pub let viz_relay : String = "addEventListener(\"message\",function(e){if(e.sour
 // origin: viz_file.mbt:353:5:44:63
 pub let viz_loads : collections::OrderedMap[String, VizLoad] = collections::ordered_map_new()
 
-// origin: viz_mbui_node.mbt:35:1:45:45
-let viz_mbui_stores : Array[VizMbuiStore] = []
+// origin: viz_widget_node.mbt:35:1:45:45
+let viz_widget_stores : Array[VizWidgetStore] = []
 
-// origin: viz_mbui_node.mbt:39:1:64:83
-let viz_mbui_meta_cache : collections::OrderedMap[String, (Int, String, String)] = collections::ordered_map_new()
+// origin: viz_widget_node.mbt:39:1:64:83
+let viz_widget_meta_cache : collections::OrderedMap[String, (Int, String, String)] = collections::ordered_map_new()
 
-// origin: viz_mbui_node.mbt:191:1:30:30
+// origin: viz_widget_node.mbt:191:1:30:30
 let viz_zero_len : ui::Len = viz_fixed_len(0.0)
 
-// origin: viz_mbui_node.mbt:195:1:29:29
+// origin: viz_widget_node.mbt:195:1:29:29
 let viz_dot_len : ui::Len = viz_fixed_len(8.0)
 
-// origin: viz_mbui_node.mbt:199:1:32:32
+// origin: viz_widget_node.mbt:199:1:32:32
 fn viz_root_col() -> ui::Style {
   css_kept("w=Full gap=S2_5")
 }
 
-// origin: viz_mbui_node.mbt:203:1:32:32
+// origin: viz_widget_node.mbt:203:1:32:32
 fn viz_card_box() -> ui::Style {
   style_kept("viz_card_box", fn() { ui::style(w=.Full, p=.S4_5, gap=.S2_5, radius=sf::look_radius(sf::row_radius), bg=.Card) })
 }
 
-// origin: viz_mbui_node.mbt:207:1:38:38
+// origin: viz_widget_node.mbt:207:1:38:38
 fn viz_inner_card_box() -> ui::Style {
   style_kept("viz_inner_card_box", fn() { ui::style(w=.Full, p=.S3, gap=.S2, radius=sf::look_radius(sf::small_radius), bg=.Neutral) })
 }
 
-// origin: viz_mbui_node.mbt:211:1:32:32
+// origin: viz_widget_node.mbt:211:1:32:32
 fn viz_stat_box() -> ui::Style {
   style_kept("viz_stat_box", fn() { ui::style(w=.Full, p=.S3_5, gap=.S1, radius=sf::look_radius(sf::small_radius), bg=.Card) })
 }
 
-// origin: viz_mbui_node.mbt:215:1:38:38
+// origin: viz_widget_node.mbt:215:1:38:38
 fn viz_inner_stat_box() -> ui::Style {
   style_kept("viz_inner_stat_box", fn() { ui::style(w=.Full, p=.S3, gap=.S1, radius=sf::look_radius(sf::small_radius), bg=.Neutral) })
 }
 
-// origin: viz_mbui_node.mbt:219:1:37:37
+// origin: viz_widget_node.mbt:219:1:37:37
 fn viz_flow_node_box() -> ui::Style {
   style_kept("viz_flow_node_box", fn() { ui::style(p=.S3, gap=.S0_5, radius=sf::look_radius(sf::small_radius), bg=.Card) })
 }
 
-// origin: viz_mbui_node.mbt:223:1:43:43
+// origin: viz_widget_node.mbt:223:1:43:43
 fn viz_inner_flow_node_box() -> ui::Style {
   style_kept("viz_inner_flow_node_box", fn() { ui::style(p=.S3, gap=.S0_5, radius=sf::look_radius(sf::small_radius), bg=.Neutral) })
 }
 
-// origin: viz_mbui_node.mbt:227:1:32:32
+// origin: viz_widget_node.mbt:227:1:32:32
 fn viz_code_box() -> ui::Style {
   style_kept("viz_code_box", fn() { ui::style(w=.Full, p=.S3, gap=.S1, radius=sf::look_radius(sf::small_radius), bg=.Card) })
 }
 
-// origin: viz_mbui_node.mbt:231:1:38:38
+// origin: viz_widget_node.mbt:231:1:38:38
 fn viz_inner_code_box() -> ui::Style {
   style_kept("viz_inner_code_box", fn() { ui::style(w=.Full, p=.S3, gap=.S1, radius=sf::look_radius(sf::small_radius), bg=.Neutral) })
 }
 
-// origin: viz_mbui_node.mbt:235:1:33:33
+// origin: viz_widget_node.mbt:235:1:33:33
 fn viz_table_box() -> ui::Style {
   css_kept("w=Full py=S1 gap=S1_5")
 }
 
-// origin: viz_mbui_node.mbt:239:1:36:36
+// origin: viz_widget_node.mbt:239:1:36:36
 fn viz_divider_line() -> ui::Style {
   style_kept("viz_divider_line", fn() { sf::rule_line })
 }
 
-// origin: viz_mbui_node.mbt:243:1:35:35
+// origin: viz_widget_node.mbt:243:1:35:35
 fn viz_row_wrap_s2() -> ui::Style {
   css_kept("row w=Full gap=S2 align=ACenter")
 }
 
-// origin: viz_mbui_node.mbt:247:1:32:32
+// origin: viz_widget_node.mbt:247:1:32:32
 fn viz_row_s1_5() -> ui::Style {
   css_kept("row gap=S1_5 align=ACenter")
 }
 
-// origin: viz_mbui_node.mbt:251:1:38:38
+// origin: viz_widget_node.mbt:251:1:38:38
 fn viz_row_first_line() -> ui::Style {
   css_kept("row min_h=S5 align=ACenter")
 }
 
-// origin: viz_mbui_node.mbt:255:1:44:44
+// origin: viz_widget_node.mbt:255:1:44:44
 fn viz_row_between_start_s2() -> ui::Style {
   css_kept("row w=Full gap=S2 align=AStart justify=JBetween")
 }
 
-// origin: viz_mbui_node.mbt:259:1:36:36
+// origin: viz_widget_node.mbt:259:1:36:36
 fn viz_details_head() -> ui::Style {
   style_kept("viz_details_head", fn() { ui::style(row=true, w=.Full, px=.S2_5, py=.S2, gap=.S2, align=.AStart, radius=sf::look_radius(sf::small_radius), hovered=ui::patch(bg=.Hover)) })
 }
 
-// origin: viz_mbui_node.mbt:271:1:32:32
+// origin: viz_widget_node.mbt:271:1:32:32
 let viz_details_out : Double = 10.0
 
-// origin: viz_mbui_node.mbt:275:1:44:44
+// origin: viz_widget_node.mbt:275:1:44:44
 fn viz_details_head_in_card() -> ui::Style {
   style_kept("viz_details_head_in_card", fn() { viz_details_head().then(ui::style(mx=sf::room_of(-viz_details_out))) })
 }
 
-// origin: viz_mbui_node.mbt:281:1:36:36
+// origin: viz_widget_node.mbt:281:1:36:36
 fn viz_details_body() -> ui::Style {
   css_kept("w=Full pt=S2 gap=S2")
 }
 
-// origin: viz_mbui_node.mbt:285:1:30:30
+// origin: viz_widget_node.mbt:285:1:30:30
 fn viz_w_full() -> ui::Style {
   css_kept("w=Full")
 }
 
-// origin: viz_mbui_node.mbt:289:1:34:34
+// origin: viz_widget_node.mbt:289:1:34:34
 fn viz_row_end_s1() -> ui::Style {
   css_kept("row gap=S1 align=AEnd")
 }
 
-// origin: viz_mbui_node.mbt:298:1:36:36
+// origin: viz_widget_node.mbt:298:1:36:36
 let viz_stat_val : ui::TextStyle = sf::title.then(ui::text_style(wrap=false))
 
-// origin: viz_mbui_node.mbt:302:1:37:37
+// origin: viz_widget_node.mbt:302:1:37:37
 let viz_stat_unit : ui::TextStyle = sf::caption.then(ui::text_style(wrap=false))
 
-// origin: viz_mbui_node.mbt:2416:1:32:32
+// origin: viz_widget_node.mbt:2416:1:32:32
 fn viz_col_s2_5() -> ui::Style {
   css_kept("w=Full gap=S2_5")
 }
@@ -39433,8 +39433,8 @@ pub let viz_full : ShellSignal[Option[VizFull]] = ShellSignal::new(signals::sign
 pub let viz_full_page : ui::Style = ui::style(w=.Full, h=sf::grow, px=.S3)
 
 // origin: viz_page.mbt:808:1:37:37
-fn viz_full_mbui_box() -> ui::Style {
-  style_kept("viz_full_mbui_box", fn() { ui::style(w=.Full, h=sf::grow, py=.S3) })
+fn viz_full_widget_box() -> ui::Style {
+  style_kept("viz_full_widget_box", fn() { ui::style(w=.Full, h=sf::grow, py=.S3) })
 }
 
 // origin: viz_page.mbt:812:5:39:39

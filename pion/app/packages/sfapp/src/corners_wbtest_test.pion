@@ -30,7 +30,7 @@ import "utf16"
 /// sweep each, Chinese's screens were opened twice: of a sweep's 1939 screens, opening them was some seven tenths of
 /// its time, the checks the rest, none of them long (27 ms each at the median, 0.3 s the longest), 2026-11-05.) (In two
 /// halves of the windows, a run each: one run a language was 150-165 s of one core on main and 253-277 s on a slow runner,
-/// app corners 289 and 292 s of its 5 minutes on feat/history-turn-time 43714223337 and mbui-player-node 43717281884,
+/// app corners 289 and 292 s of its 5 minutes on feat/history-turn-time 43714223337 and a player-node branch's 43717281884,
 /// 2026-11-15, two of the runner's four cores idle.)
 fn corners_check(lang : String, start : Int, stride? : Int, press_room? : Bool) -> Result[Unit, MbtFailure] {
   let stride = match stride { Some(v) => v, None => 2 }

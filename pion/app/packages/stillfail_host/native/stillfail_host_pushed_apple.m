@@ -407,13 +407,13 @@ void mb_core_pushed(NSString *workspace, NSString *station, NSString *session, N
     finish(NO);
     return;
   }
-  const char *cloud = getenv("MBUI_CLOUD");
+  const char *cloud = getenv("STILLFAIL_APP_CLOUD");
   if (!cloud || !*cloud) {
-    id env = NSBundle.mainBundle.infoDictionary[@"MBUIEnvironment"];
-    id val = [env isKindOfClass:NSDictionary.class] ? env[@"MBUI_CLOUD"] : nil;
+    id env = NSBundle.mainBundle.infoDictionary[@"StillfailEnvironment"];
+    id val = [env isKindOfClass:NSDictionary.class] ? env[@"STILLFAIL_APP_CLOUD"] : nil;
     if ([val isKindOfClass:NSString.class] && [val length] > 0) cloud = [val UTF8String];
   }
-  const char *beta = getenv("MBUI_BETA");
+  const char *beta = getenv("STILLFAIL_APP_BETA");
   if (!pushed_bring_begin(dir, cloud && *cloud ? cloud : "https://app.still.fail", beta && !strcmp(beta, "1"))) {
     finish(NO);
     return;

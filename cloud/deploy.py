@@ -735,7 +735,7 @@ def main() -> None:
             # (web/vite.config.ts).
             env |= {"STILLFAIL_PREVIEW_ORIGIN": rehost("https://preview.still.fail")}
         # still.fail's app for the browser (pion/app/scripts/web-app.sh into web/public/mbui), the page of every one of
-        # the web app's pages (web/vite.config.ts): as it is when it is there (CI's static job has it from mbui-web), else
+        # the web app's pages (web/vite.config.ts): as it is when it is there (CI's static job has it from app-web), else
         # built where pionc is (PIONC, or on PATH). Without it the web app would be a page with nothing to draw. Only
         # for the web app: the console and the preview host carry no app.
         if not {"web", "web-beta"} & set(parts):

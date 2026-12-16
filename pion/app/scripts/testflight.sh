@@ -16,7 +16,7 @@ done
 [[ $IOS_SIGNING_SHA1 =~ ^[0-9A-Fa-f]{40}$ ]] || fail 'IOS_SIGNING_SHA1 must identify the Apple Distribution certificate'
 [[ $ASC_KEY_ID =~ ^[A-Z0-9]{10}$ ]] || fail 'invalid ASC key ID'
 umask 077
-T=$(mktemp -d "$RUNNER_TEMP/mbui-testflight.XXXXXX")
+T=$(mktemp -d "$RUNNER_TEMP/testflight.XXXXXX")
 KEYCHAIN=$T/signing.keychain-db
 TESTFLIGHT_UPLOADED=no
 trap testflight_cleanup EXIT
@@ -68,8 +68,8 @@ profile() {
 }
 profile app "$IOS_BUNDLE_ID"
 profile share "$IOS_BUNDLE_ID.share"
-export APP=stillfail MBUI_IOS_SDK=iphoneos MBUI_IOS_ID=$IOS_BUNDLE_ID MBUI_IOS_PRODUCT=$RELEASE_PRODUCT
-export MBUI_BUILD=$RELEASE_BUILD MBUI_IOS_BUILD=$RELEASE_BUILD MBUI_IOS_VERSION=$RELEASE_VERSION SF_SRC=$PWD
+export APP=stillfail STILLFAIL_IOS_SDK=iphoneos STILLFAIL_IOS_ID=$IOS_BUNDLE_ID STILLFAIL_IOS_PRODUCT=$RELEASE_PRODUCT
+export MBUI_BUILD=$RELEASE_BUILD STILLFAIL_IOS_BUILD=$RELEASE_BUILD STILLFAIL_IOS_VERSION=$RELEASE_VERSION SF_SRC=$PWD
 bash "$D/ios.sh" build
 APPDIR=$PWD/pion/app/out/ios-device/MBUI.app
 SHARE=$APPDIR/PlugIns/Share.appex
@@ -82,8 +82,8 @@ for kind in app share; do
   cp "$T/$kind.mobileprovision" "$bundle/embedded.mobileprovision"
 done
 if [ "$RELEASE_PRODUCT" = monoid ]; then
-  [ "$(/usr/libexec/PlistBuddy -c 'Print :MBUIEnvironment:MBUI_CLOUD' "$APPDIR/Info.plist")" = https://app.monoid.build ] || fail 'monoid cloud mismatch'
-  [ "$(/usr/libexec/PlistBuddy -c 'Print :MBUIEnvironment:MBUI_PRODUCT' "$APPDIR/Info.plist")" = monoid ] || fail 'monoid product mismatch'
+  [ "$(/usr/libexec/PlistBuddy -c 'Print :StillfailEnvironment:STILLFAIL_APP_CLOUD' "$APPDIR/Info.plist")" = https://app.monoid.build ] || fail 'monoid cloud mismatch'
+  [ "$(/usr/libexec/PlistBuddy -c 'Print :StillfailEnvironment:STILLFAIL_PRODUCT' "$APPDIR/Info.plist")" = monoid ] || fail 'monoid product mismatch'
 fi
 password=$(openssl rand -hex 32)
 security create-keychain -p "$password" "$KEYCHAIN"
@@ -123,5 +123,5 @@ else
   fail 'unsupported altool authentication syntax'
 fi
 echo "Upload accepted for $RELEASE_PRODUCT ($IOS_ASC_APP_ID): $RELEASE_VERSION ($RELEASE_BUILD), $RELEASE_SHA. Processing/tester availability is NOT confirmed." >> "$GITHUB_STEP_SUMMARY"
-printf '%s\n' "$RELEASE_SHA" > "$RUNNER_TEMP/mbui-testflight-uploaded"
+printf '%s\n' "$RELEASE_SHA" > "$RUNNER_TEMP/testflight-uploaded"
 TESTFLIGHT_UPLOADED=yes

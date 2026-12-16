@@ -3,13 +3,13 @@ import { readFileSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
 import test from "node:test";
 import { runInNewContext } from "node:vm";
-import { ClientErrors, fatalText, isNoise, thrownText, WEB_FATAL } from "../web/src/mbui/client-error.ts";
-import { CoreWorker } from "../web/src/mbui/core-worker.ts";
-import { createHostBackendTracker } from "../web/src/mbui/host-backend.ts";
-import { pageLife } from "../web/src/mbui/page-life.ts";
+import { ClientErrors, fatalText, isNoise, thrownText, WEB_FATAL } from "../web/src/app/client-error.ts";
+import { CoreWorker } from "../web/src/app/core-worker.ts";
+import { createHostBackendTracker } from "../web/src/app/host-backend.ts";
+import { pageLife } from "../web/src/app/page-life.ts";
 
 // Run the app's worker setup through its first start, before the host loads.
-const core = readFileSync(new URL("../web/src/mbui/core.ts", import.meta.url), "utf8");
+const core = readFileSync(new URL("../web/src/app/core.ts", import.meta.url), "utf8");
 const setup = stripTypeScriptTypes(core.slice(0, core.indexOf("\nstartWorker();") + "\nstartWorker();".length)
   .replace(/^import .*$/gm, "").replaceAll("import.meta.url", JSON.stringify(import.meta.url)));
 

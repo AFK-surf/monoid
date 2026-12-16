@@ -2,14 +2,14 @@
  *
  * - Resolves `dev.mbui.CoreHost` on the UI/GL thread (`stillfail_host_android_init`, called from
  *   `pion_stillfail_host_attach` before `mb_core_start` spawns the core worker thread). Finding `CoreHost`
- *   there also runs its static initializer (`MBUI_DEVICE_MODEL`, `MBUI_LOCALE`, `MBUI_DEVICE_NAME`) and lets us:
+ *   there also runs its static initializer (`STILLFAIL_DEVICE_MODEL`, `STILLFAIL_LOCALE`, `STILLFAIL_DEVICE_NAME`) and lets us:
  *     1. Hand `CoreHost` to `core_secure_android.c` via `pion_core_secure_android_use(env, cls)` so the core's
  *        worker thread (whose system class loader cannot find app classes) can reach Keystore / BiometricPrompt.
  *     2. Initialize `libstillfail_shell.so`'s Android DNS resolver once via `sf_shell_init_android(vm, app_ctx)`
  *        with `CoreHost.context()` promoted to a process-lifetime global ref (matching `host/android_core.c`).
  *        Resolved dynamically via `dlsym` so `check-native-host.sh`'s stub link does not need to export it.
  * - Supplies the core's writable data directory (`stillfail_host_android_data_dir`, called by
- *   `stillfail_host_data_dir`), honoring `MBUI_CORE_DATA` first and otherwise asking `CoreHost.dataDir()`
+ *   `stillfail_host_data_dir`), honoring `STILLFAIL_CORE_DATA` first and otherwise asking `CoreHost.dataDir()`
  *   (`<files>/core`, compatible with existing installs and `core_secure_android.c`). Fails closed (returns NULL)
  *   if unavailable rather than falling back to unwritable `/tmp/stillfail-core`.
  *
@@ -365,7 +365,7 @@ const char *stillfail_host_android_data_dir(void) {
   }
   pthread_mutex_unlock(&g_host_lock);
 
-  const char *env_dir = getenv("MBUI_CORE_DATA");
+  const char *env_dir = getenv("STILLFAIL_CORE_DATA");
   if (env_dir && *env_dir) {
     char *copy = strdup(env_dir);
     if (!copy) return NULL;

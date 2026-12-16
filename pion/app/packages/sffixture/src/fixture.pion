@@ -87,7 +87,7 @@ pub fn fixture_chat_tabs(mode : String) -> collections::OrderedMap[String, codec
     "chat-history-side" | "chat-history-side-working" | "chat-model-pop" | "chat-model-pop-acp" | "chat-model-accounts" => ({ let pairs : Array[(String, codec::Json)] = [("ws1/st1:s-c1", kept("s-c1"))]; collections::ordered_map_from_array(pairs) })
     "chat-tabs-side" => ({ let pairs : Array[(String, codec::Json)] = [("ws1/st1:s-c1", codec::Json::Object(collections::ordered_map_from_array([("tabs", codec::Json::Array([codec::Json::String("s-c1"), codec::Json::String("jobs")])), ("active", codec::Json::String("jobs"))])))]; collections::ordered_map_from_array(pairs) })
     "chat-terminal-side" => ({ let pairs : Array[(String, codec::Json)] = [("ws1/st1:s-c1", codec::Json::Object(collections::ordered_map_from_array([("tabs", codec::Json::Array([codec::Json::String("terminal:[\"ws1/st1\",\"term-2\",\"~/still.fail\"]"), codec::Json::String("s-c1")])), ("active", codec::Json::String("terminal:[\"ws1/st1\",\"term-2\",\"~/still.fail\"]"))])))]; collections::ordered_map_from_array(pairs) })
-    "chat-view-side" | "chat-view-side-md-long" | "chat-view-side-md-wide" | "chat-view-side-image" | "chat-view-side-video" | "chat-view-side-audio" | "chat-view-side-mbui" | "chat-view-side-memory-mbui" =>
+    "chat-view-side" | "chat-view-side-md-long" | "chat-view-side-md-wide" | "chat-view-side-image" | "chat-view-side-video" | "chat-view-side-audio" | "chat-view-side-widget" | "chat-view-side-memory-widget" =>
     ({ let pairs : Array[(String, codec::Json)] = [("ws1/st1:s-c1", kept(fixture_view_tab(mode)))]; collections::ordered_map_from_array(pairs) })
     _ => collections::ordered_map_new()
   }
@@ -96,7 +96,7 @@ pub fn fixture_chat_tabs(mode : String) -> collections::OrderedMap[String, codec
 ///|
 /// The file of the first row's chat open beside it in the viewer (chat-view-side: 说明.md; chat-view-side-md-long:
 /// 长说明.md; chat-view-side-md-wide: 宽表格说明.md; chat-view-side-image: 界面草图.png; chat-view-side-video:
-/// 演示录屏.mp4; chat-view-side-audio: 会议录音.m4a; chat-view-side-mbui: release.mbui; chat-view-side-memory-mbui:
+/// 演示录屏.mp4; chat-view-side-audio: 会议录音.m4a; chat-view-side-widget: release.mbui; chat-view-side-memory-widget:
 /// memory-schemes.mbui), its tab as the app keeps it (sfbase's view_tab_key).
 pub fn fixture_view_tab(mode : String) -> String {
   let name = match mode {
@@ -105,8 +105,8 @@ pub fn fixture_view_tab(mode : String) -> String {
     "chat-view-side-image" => "界面草图.png"
     "chat-view-side-video" => "演示录屏.mp4"
     "chat-view-side-audio" => "会议录音.m4a"
-    "chat-view-side-mbui" => "release.mbui"
-    "chat-view-side-memory-mbui" => "memory-schemes.mbui"
+    "chat-view-side-widget" => "release.mbui"
+    "chat-view-side-memory-widget" => "memory-schemes.mbui"
     _ => "说明.md"
   }
   for f in preview_files() {
@@ -125,7 +125,7 @@ pub fn fixture_tabs_shown(mode : String) -> collections::OrderedMap[String, code
     "chat-screen-tab" | "chat-browser-tab" | "chat-browser-agent-driving" => ({ let pairs : Array[(String, codec::Json)] = [("ws1/st1:s-c1", codec::Json::Object(collections::ordered_map_from_array([("open", codec::Json::Array([codec::Json::String("screen:[\"ws-1/st-1\",\"browser:tab-1\"]")])), ("shown", codec::Json::String("screen:[\"ws-1/st-1\",\"browser:tab-1\"]"))])))]; collections::ordered_map_from_array(pairs) })
     "chat-tabs-side" => ({ let pairs : Array[(String, codec::Json)] = [("ws1/st1:s-c1", codec::Json::Object(collections::ordered_map_from_array([("open", codec::Json::Array([codec::Json::String("s-c1"), codec::Json::String("jobs")])), ("shown", codec::Json::String("jobs"))])))]; collections::ordered_map_from_array(pairs) })
     "chat-terminal-side" => ({ let pairs : Array[(String, codec::Json)] = [("ws1/st1:s-c1", codec::Json::Object(collections::ordered_map_from_array([("open", codec::Json::Array([codec::Json::String("terminal:[\"ws1/st1\",\"term-2\",\"~/still.fail\"]"), codec::Json::String("s-c1")])), ("shown", codec::Json::String("terminal:[\"ws1/st1\",\"term-2\",\"~/still.fail\"]"))])))]; collections::ordered_map_from_array(pairs) })
-    "chat-view-side" | "chat-view-side-md-long" | "chat-view-side-md-wide" | "chat-view-side-image" | "chat-view-side-video" | "chat-view-side-audio" | "chat-view-side-mbui" | "chat-view-side-memory-mbui" => {
+    "chat-view-side" | "chat-view-side-md-long" | "chat-view-side-md-wide" | "chat-view-side-image" | "chat-view-side-video" | "chat-view-side-audio" | "chat-view-side-widget" | "chat-view-side-memory-widget" => {
       let tab = fixture_view_tab(mode)
       ({ let pairs : Array[(String, codec::Json)] = [("ws1/st1:s-c1", codec::Json::Object(collections::ordered_map_from_array([("open", codec::Json::Array([codec::Json::String(tab)])), ("shown", codec::Json::String(tab))])))]; collections::ordered_map_from_array(pairs) })
     }
@@ -366,7 +366,7 @@ pub fn last(text : String) -> codec::Json {
 
 ///|
 /// The web's demo's chats, its one station's, as its core lists them:
-/// MBUI_FIXTURE=webdemo, the wide frame beside the web's story app-chat with the same chats (their people's pictures
+/// STILLFAIL_FIXTURE=webdemo, the wide frame beside the web's story app-chat with the same chats (their people's pictures
 /// letters here).
 pub fn webdemo_days() -> Array[codec::Json] {
   let lin = person("lin@acme.dev", "林晓", false)
@@ -1897,13 +1897,13 @@ pub fn fixture_topic_inner(f : Fixture, name : String, params : collections::Ord
     Some(codec::Json::Object(collections::ordered_map_from_array([("workspaces", codec::Json::Object(collections::ordered_map_from_array([(// (each with what the other has waiting)
       "ws1", codec::Json::Object(collections::ordered_map_from_array([("alert", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("unread", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("wait", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("tone", codec::Json::String("alert")), ("others", codec::Json::String("done"))]))), ("ws2", codec::Json::Object(collections::ordered_map_from_array([("alert", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("unread", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("tone", codec::Json::String("done")), ("others", codec::Json::String("alert"))])))]))), (// what the badge counts, as the core says it (the prefs' badgeKinds, or their defaults)
       "badgeKinds", codec::Json::Object(collections::ordered_map_from_array([("on", codec::Json::True), ("wait", codec::Json::True), ("failed", codec::Json::True), ("done", codec::Json::True), ("message", codec::Json::True), ("services", codec::Json::True)])))])))
-    // (the workspaces read slowly, the device's data not opened: with MBUI_HOLD=workspaces, the splash saying so)
-    // (the workspaces read slowly, the device's data not opened: with MBUI_HOLD=workspaces, the splash saying so)
+    // (the workspaces read slowly, the device's data not opened: with STILLFAIL_HOLD=workspaces, the splash saying so)
+    // (the workspaces read slowly, the device's data not opened: with STILLFAIL_HOLD=workspaces, the splash saying so)
     "status" if f.mode == "reading-slow" =>
     Some(codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::String("trouble")), ("text", codec::Json::String("本机数据无法打开，只能从网络读取 · 共 4 项 · 172 KB/s")), ("items", codec::Json::Array([])), ("lines", codec::Json::Array([codec::Json::String("本机数据无法打开，只能从网络读取")]))])))
     "status" => Some(codec::Json::Object(collections::ordered_map_from_array([("items", codec::Json::Array([]))])))
-    // what the last update brought: said on MBUI_FIXTURE=home-news only
-    // what the last update brought: said on MBUI_FIXTURE=home-news only
+    // what the last update brought: said on STILLFAIL_FIXTURE=home-news only
+    // what the last update brought: said on STILLFAIL_FIXTURE=home-news only
     "changelog" if f.mode == "home-news" =>
     Some(codec::Json::Object(collections::ordered_map_from_array([("build", codec::Json::Number(Double::from_bits(0x4094780000000000UL.reinterpret_as_int64()), Option::None)), ("tabs", codec::Json::Array([])), ("news", codec::Json::Object(collections::ordered_map_from_array([("build", codec::Json::String("0.1.1310")), ("entries", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::Array([codec::Json::String("设置里可以注销账号"), codec::Json::String("聊天顶栏会提示 station 更新")]))])), codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::Array([codec::Json::String("执行历史里可以认领 Slack 用户"), codec::Json::String("后台任务的面板可以拖高")]))]))]))])))])))
     // (chat-screens-pc: the same chat on a device with no adb to lend, a Mac's or a PC's)
@@ -2018,14 +2018,14 @@ pub fn fixture_stations_way(v : Option[codec::Json]) -> Option[codec::Json] {
 
 ///|
 /// `base` answering `ms` late, as a phone's core across its thread does: each call's answer and each topic's first value
-/// (src/sffilm's MBUI_CORE_MS: what shows meanwhile filmed too). What is due comes at its moment, told then as the
+/// (src/sffilm's STILLFAIL_CORE_MS: what shows meanwhile filmed too). What is due comes at its moment, told then as the
 /// made-up core's change (fix_later), what reads it reading it anew.
 pub fn round_trip(base : sfbase::Source, ms : Double) -> sfbase::Source {
   round_trip_by(base, fn() { ms })
 }
 
 ///|
-/// `base` with the calls `spec` names answered late, each its own (`name=ms,name=ms`, src/sffilm's MBUI_CALL_MS: a
+/// `base` with the calls `spec` names answered late, each its own (`name=ms,name=ms`, src/sffilm's STILLFAIL_CALL_MS: a
 /// station's round trip on what a page might wait for), every other as it was.
 pub fn calls_late(base : sfbase::Source, spec : String) -> sfbase::Source {
   let late : collections::OrderedMap[String, Double] = collections::ordered_map_new()
@@ -2331,7 +2331,7 @@ pub fn round_trip_again(base : sfbase::Source, ms : Double, heard? : (String) ->
 // moved to 00_init_order.pion: init_fixture
 
 ///|
-/// `base` with the topics named in `held` never come (src/sffilm's MBUI_HOLD): what shows while they are read the
+/// `base` with the topics named in `held` never come (src/sffilm's STILLFAIL_HOLD): what shows while they are read the
 /// first time, filmed.
 pub fn held_topics(base : sfbase::Source, held : Array[String]) -> sfbase::Source {
   let held = of_wholes(held)
@@ -2345,7 +2345,7 @@ pub fn held_topics(base : sfbase::Source, held : Array[String]) -> sfbase::Sourc
 }
 
 ///|
-/// `base` with the topics named in `failed` failing to be read, the core saying why as `why` (src/sffilm's MBUI_FAILED):
+/// `base` with the topics named in `failed` failing to be read, the core saying why as `why` (src/sffilm's STILLFAIL_FAILED):
 /// what shows when reading them fails, filmed.
 pub fn failed_topics(base : sfbase::Source, failed : Array[String], why : String) -> sfbase::Source {
   let failed = of_wholes(failed)
@@ -2466,8 +2466,8 @@ fn fixture_experimental_items_json(test_channel : Bool, on : collections::Ordere
 /// board sees it).
 fn fixture_experimental(mode : String) -> collections::OrderedMap[String, Bool] {
   let on = fixture_experimental_of(mode)
-  // (MBUI_LOOK=comma: a picture or film of any mode in Comma's look)
-  if ui::env("MBUI_LOOK") == "comma" {
+  // (STILLFAIL_LOOK=comma: a picture or film of any mode in Comma's look)
+  if ui::env("STILLFAIL_LOOK") == "comma" {
     on.set("commaLook", true)
   }
   if fix_speech_plugins() {
@@ -2650,13 +2650,13 @@ fn made_fixture(mode : String) -> Fixture {
     device_approved: false,
     mode: if mode == "" { "home" } else { mode },
     workspace: "ws1",
-    appearance: if mode.ends_with("-dark") || ui::env("MBUI_DARK") == "1" {
+    appearance: if mode.ends_with("-dark") || ui::env("STILLFAIL_DARK") == "1" {
       "dark"
     } else {
       "light"
     },
     motion: "",
-    glass: ui::env("MBUI_GLASS_MATERIAL"),
+    glass: ui::env("STILLFAIL_GLASS_MATERIAL"),
     glass_frost: "",
     window_zoom: "",
     haptics: "",
@@ -2777,10 +2777,10 @@ pub fn fixture(mode : String) -> sfbase::Source {
     }
   }
   if f.mode == "home-motion" {
-    // the list changing on its own, a step every 1.6 s from MBUI_MOTION_AT ms (2000) after it starts: rows moving,
+    // the list changing on its own, a step every 1.6 s from STILLFAIL_MOTION_AT ms (2000) after it starts: rows moving,
     // coming, going, for the recordings of the Home rows' motion
     let at = {
-      let w = ui::env("MBUI_MOTION_AT")
+      let w = ui::env("STILLFAIL_MOTION_AT")
       let mut v = 0
       { let str = w; let count = str.length(); let mut pos = 0; while pos < count { let (c, nxt) = utf16::cursor_step(str, pos); pos = nxt; let ch = c;
         let d = ch.to_int() - 48
@@ -3501,7 +3501,7 @@ pub fn fixture(mode : String) -> sfbase::Source {
     },
     read_bytes: read_bytes,
     // a chat's made-up files, whole: here at once, nothing said of how far they have got; a picture coming never whole
-    // (MBUI_FIXTURE=chat-preview-coming, -coming-part: how much has come said once, preview_coming)
+    // (STILLFAIL_FIXTURE=chat-preview-coming, -coming-part: how much has come said once, preview_coming)
     read_going: fn(name, params, on_value, done) {
       if name == "station.file" && preview_coming.v is Some((held, said)) && settings::text(Some(params), "name") == held {
         match said {
@@ -3614,7 +3614,7 @@ pub fn fixture(mode : String) -> sfbase::Source {
 ///|
 /// A newer build of the app offered, `version` (its 更新 in the wide frame's sidebar, the settings' version row, the
 /// update dialog with what it brings), as an update source would say it, from the made-up source (fixture_updates)
-/// unless one is given: for a made-up run's pictures of it (src/sffix, src/sffilm: MBUI_UPDATE=<version>).
+/// unless one is given: for a made-up run's pictures of it (src/sffix, src/sffilm: STILLFAIL_UPDATE=<version>).
 pub fn fixture_update(version : String) -> Unit {
   sfbase::update.available.set(Some(codec::Json::Object(collections::ordered_map_from_array([("versionName", codec::Json::String(version)), ("file", codec::Json::String("android/stillfail-beta-\{version}.apk")), ("size", codec::Json::Number(23515867.0, Option::None)), ("news", codec::Json::Array([codec::Json::String("改进：对话列表滑到底时不再多停一下"), codec::Json::String("修复：图片预览关闭后偶尔留下一块空白"), codec::Json::String("新增：设置里可以给 station 起别名")]))]))))
   if sfbase::update.source is Option::None {
@@ -3636,7 +3636,7 @@ pub fn fixture_update_goes(version : String, phase : String, percent? : Int, awa
 ///|
 /// A made-up source of newer builds, this build's version code 1300 (the changelog's build): asked, it answers the
 /// build offered then (fixture_update; none newer where none is), `ms` later (a round trip's; src/sffilm:
-/// MBUI_UPDATES_MS=<ms>).
+/// STILLFAIL_UPDATES_MS=<ms>).
 pub fn fixture_updates(ms? : Double) -> Unit {
   let ms = match ms { Some(x) => x, None => 0.0 }
 

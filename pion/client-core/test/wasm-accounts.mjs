@@ -3,7 +3,7 @@ import { WebStorage } from "../../../web/src/core/web-idb.ts";
 import { idbWords } from "./wasm-old-host.mjs";
 import { CORE_LOCK } from "../../../web/src/core/sqlite.ts";
 import { pionDirectory } from "../../../web/src/core/pion-directory.ts";
-import { probeAuth } from "../../../web/src/mbui/auth-probe.ts";
+import { probeAuth } from "../../../web/src/app/auth-probe.ts";
 import { SqlMeter } from "../../../web/src/core/sql-meter.ts";
 import { memoryDatabase } from "./wasm-db.mjs";
 import { instance } from "./wasm-session.mjs";

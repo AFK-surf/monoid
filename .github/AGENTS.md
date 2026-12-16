@@ -72,11 +72,11 @@
   dropped Hermes) still gets the engine and `core.hbc` it builds with. Validate both toolchain pins bytewise as `check-toolchain.sh --read` does.
   Promote the beta web artifact (`cloud-web-pion-<sha>`, prefixed with `monoid-` for monoid) unchanged when present.
   Use main's `scripts/promote-web.py` with `STILLFAIL_REPO_ROOT` set to the release checkout. Otherwise build it there.
-- Every beta and preview ships the pure-Pion app: `pipeline.yml`'s `mbui-web` (sparse checkout, `actions/node`,
+- Every beta and preview ships the pure-Pion app: `pipeline.yml`'s `app-web` (sparse checkout, `actions/node`,
   `pion/app/scripts/web-app.sh` with no MoonBit or pnpm), `desktop-build` (links it in its bundling step), `desktop-win`
   and `desktop-win-arm64` (no MoonBit installed; `setup-bare.exe` cached by exact source hash and shared with
   `preview.yml`'s `windows`/`windows-arm64`) and `android`,
-  `mbui-testflight.yml` (its `tests` `pion-ui.yml`'s jobs, called) and `preview.yml`'s Linux, Windows and iOS apps (the
+  `testflight.yml` (its `tests` `pion-ui.yml`'s jobs, called) and `preview.yml`'s Linux, Windows and iOS apps (the
   unsigned iOS app's CAS slot `preview-ios` seeds the TestFlight's `testflight-ios`). Their pionc, the lockfiles'
   checkouts and each job's CAS slot come from `actions/pion-ui` (a slot falls back to `pion-ui.yml`'s job building the
   same library; main saves).
@@ -112,7 +112,7 @@
   `filter: "blob:none"` on actions/checkout (checkout's lazy promisor blob fetch has no retries). Quote `'0'` in
   GitHub Actions expressions because numeric `0` is falsy in `&&` and `||`.
 - Windows on ARM64's app (`preview.yml` `windows-arm64`, `pipeline.yml` and `stable.yml` `desktop-win-arm64`) is
-  cross-built on `windows-2025` (`MBUI_WIN_ARCH=arm64`, `pion/app/scripts/win.sh`, Visual Studio's x64 clang named
+  cross-built on `windows-2025` (`STILLFAIL_WIN_ARCH=arm64`, `pion/app/scripts/win.sh`, Visual Studio's x64 clang named
   `aarch64-pc-windows-msvc-clang`); its native shell (`shell`:
   `win32-arm64`) is built natively on `windows-11-arm` by `prebuild.yml`, whose shell tests run there in `windows-natives`.
   Windows on ARM64's station parts (`launcher`, `mesh`, `runner`, `rescue`, `screen`, `shell-station`, `pion-reader`,

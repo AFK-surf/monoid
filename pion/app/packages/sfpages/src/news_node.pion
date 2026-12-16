@@ -138,7 +138,7 @@ pub fn stale_build_card_node(parent : view::View, src : sfbase::Source) -> Unit 
 ///|
 /// Platform- and channel-adaptive primary action label and destination URL for the monoid migration guide dialog.
 fn monoid_hint_action() -> (String, String) {
-  let (key, args, url) = sfbase::monoid_hint_target(ui::platform(), sfbase::is_test_channel(), ui::env("MBUI_UPDATE_FEED"))
+  let (key, args, url) = sfbase::monoid_hint_target(ui::platform(), sfbase::is_test_channel(), ui::env("STILLFAIL_UPDATE_FEED"))
   (sf::t(key, args=args), url)
 }
 

@@ -396,7 +396,7 @@ test "folders: 4 viewports in Comma's look draw the folders, the tidy-up card an
     for mode in ["projects-arc", "projects-arc-compact", "projects-arc-organize", "projects-arc-prompt"] {
       new_run()
       let kept : signals::Ref[Option[sfbase::Source]] = signals::ref_new(Option::None)
-      // (the fixture made once the Tester's env is in: MBUI_LOOK is read as a fixture is made)
+      // (the fixture made once the Tester's env is in: STILLFAIL_LOOK is read as a fixture is made)
       let made = fn() {
         match kept.v {
           Some(s) => s
@@ -407,7 +407,7 @@ test "folders: 4 viewports in Comma's look draw the folders, the tidy-up card an
           }
         }
       }
-      let t = ui::Tester::new(fn(c) { view(c, made()) }, tree=fn(root) { app_tree(made())(root) }, w=v.0, h=v.1, platform=v.2, corners_held=false, env=[("MBUI_LOOK", "comma")], loc="src/sfapp/folders_wbtest_test.pion:250@stillfail")
+      let t = ui::Tester::new(fn(c) { view(c, made()) }, tree=fn(root) { app_tree(made())(root) }, w=v.0, h=v.1, platform=v.2, corners_held=false, env=[("STILLFAIL_LOOK", "comma")], loc="src/sfapp/folders_wbtest_test.pion:250@stillfail")
       t.run_for(first_page_ms + 2500.0)
       let comma = sf::comma_look_now()
       // (but the new chat's composer on the page beside a wide list, its box's corner (20) none of Comma's ladder's
@@ -1284,7 +1284,7 @@ test "folders: a line each shows who is in each chat at its end, but 归档 wher
     for c in [(1280.0, 800.0, 0), (768.0, 1024.0, 0), (390.0, 844.0, 2), (320.0, 568.0, 2)] {
       new_run()
       let kept : signals::Ref[Option[sfbase::Source]] = signals::ref_new(Option::None)
-      // (the fixture made once the Tester's env is in: MBUI_LOOK is read as a fixture is made)
+      // (the fixture made once the Tester's env is in: STILLFAIL_LOOK is read as a fixture is made)
       let made = fn() {
         match kept.v {
           Some(s) => s
@@ -1295,7 +1295,7 @@ test "folders: a line each shows who is in each chat at its end, but 归档 wher
           }
         }
       }
-      let t = ui::Tester::new(fn(cx) { view(cx, made()) }, tree=fn(root) { app_tree(made())(root) }, w=c.0, h=c.1, platform=c.2, env=[("MBUI_LOOK", if comma { "comma" } else { "default" })], loc="src/sfapp/folders_wbtest_test.pion:1300@stillfail")
+      let t = ui::Tester::new(fn(cx) { view(cx, made()) }, tree=fn(root) { app_tree(made())(root) }, w=c.0, h=c.1, platform=c.2, env=[("STILLFAIL_LOOK", if comma { "comma" } else { "default" })], loc="src/sfapp/folders_wbtest_test.pion:1300@stillfail")
       t.run_for(first_page_ms + ui::move_most_ms)
       // Only pointer rows use the dense desktop target. Check touch targets in both looks.
       let audit = fn() {
@@ -1671,7 +1671,7 @@ fn folder_compact_scene(phone~ : Bool = true, look~ : String = "comma") -> ui::T
       }
     }
   }
-  let t = ui::Tester::new(fn(cx) { view(cx, made()) }, tree=fn(root) { app_tree(made())(root) }, w=if phone { 390.0 } else { 1280.0 }, h=if phone { 844.0 } else { 800.0 }, platform=if phone { 2 } else { 0 }, scale=3.0, env=[("MBUI_LOOK", look)], loc="src/sfapp/folders_wbtest_test.pion:1568@stillfail")
+  let t = ui::Tester::new(fn(cx) { view(cx, made()) }, tree=fn(root) { app_tree(made())(root) }, w=if phone { 390.0 } else { 1280.0 }, h=if phone { 844.0 } else { 800.0 }, platform=if phone { 2 } else { 0 }, scale=3.0, env=[("STILLFAIL_LOOK", look)], loc="src/sfapp/folders_wbtest_test.pion:1568@stillfail")
   t.set_frame_period(1000.0 / 60.0)
   t
 }

@@ -1,5 +1,5 @@
 import { type WasmDb, type WasmJournal, type WasmSqlite, wasmCapiOf } from "./wasm-sql.ts";
-import { retryBoot } from "../mbui/boot-fetch.ts";
+import { retryBoot } from "../app/boot-fetch.ts";
 
 export const CORE_LOCK = "stillfail-core";
 

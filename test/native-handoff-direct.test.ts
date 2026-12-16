@@ -934,7 +934,7 @@ test("restore recovers promptly when a stalled fetch or body read ignores its Ab
   const dir = mkdtempSync(join(tmpdir(), "native-handoff-ignore-abort-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const sha = "a".repeat(40);
-  const name = `mbui-realsize-${"1".repeat(24)}.tar.gz`;
+  const name = `app-realsize-${"1".repeat(24)}.tar.gz`;
   const chunk0 = Buffer.from("chunk-zero-payload");
   const chunk1 = Buffer.from("chunk-one-payload");
   const full = Buffer.concat([chunk0, chunk1]);
@@ -981,6 +981,6 @@ test("restore recovers promptly when a stalled fetch or body read ignores its Ab
     { encoding: "utf8", env: { ...process.env, STILLFAIL_DIRECT_DNS: "", STILLFAIL_NATIVE_CACHE: "" }, timeout: 5_000 },
   );
   assert.equal(run.status, 0, run.stderr);
-  assert.match(run.stdout, /Verified from R2: mbui-realsize-/);
+  assert.match(run.stdout, /Verified from R2: app-realsize-/);
   assert.deepEqual(readFileSync(join(cliDir, name)), full);
 });

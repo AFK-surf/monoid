@@ -952,12 +952,12 @@ fn reports_start() -> Unit {
     sf::set_comma_look(true)
   }
   sfbase::on_comma_look_pref.v = Some(fn(on) { host_tell("set_comma_look", "", "", if on { 1 } else { 0 }, 0) |> ignore })
-  let last_ws = ui::env("MBUI_LAST_WORKSPACE")
+  let last_ws = ui::env("STILLFAIL_LAST_WORKSPACE")
   if last_ws != "" {
     sfbase::cached_workspace.v = last_ws
   }
   sfbase::on_workspace_pref.v = Some(fn(ws) { host_tell("set_last_workspace", ws, "", 0, 0) |> ignore })
-  let last_lq = ui::env("MBUI_LAST_LIST_QUERY")
+  let last_lq = ui::env("STILLFAIL_LAST_LIST_QUERY")
   if last_lq != "" {
     sfbase::cached_list_query.v = last_lq
   }

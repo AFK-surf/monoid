@@ -350,7 +350,7 @@ fn side_kept_tester(mode? : String, a11y? : Bool, live_ready? : signals::Signal[
   new_run()
   let src = with_local_side_tabs(sffixture::fixture(mode), (["s-c1", "jobs"], "jobs"), live_ready?=live_ready)
   sfbase::open_chat(side_tab_chat)
-  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, env=[("MBUI_LOCALE", "zh")], loc="src/sfapp/side_tabs_nodes_wbtest.mbt:342:11-342:130@stillfail")
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, env=[("STILLFAIL_LOCALE", "zh")], loc="src/sfapp/side_tabs_nodes_wbtest.mbt:342:11-342:130@stillfail")
   if a11y {
     t.set_a11y(true)
   }
@@ -681,7 +681,7 @@ test "大屏: side-tab image load failure shows Retry button and recovers cleanl
     }
   } }
   sfbase::open_chat(side_tab_chat)
-  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, env=[("MBUI_LOCALE", "zh")], loc="src/sfapp/side_tabs_nodes_wbtest_test.pion@stillfail")
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, env=[("STILLFAIL_LOCALE", "zh")], loc="src/sfapp/side_tabs_nodes_wbtest_test.pion@stillfail")
   nav_rested(t)
   t.run_for(ui::move_most_ms)
   let a = sfbase::Attachment::{

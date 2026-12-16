@@ -704,7 +704,7 @@ test "小屏 ＋ 附件面板：390x844 中文 照片和视频 › 在照片条�
     let src = sffixture::fixture("chat")
     wide_src.v = Some(src)
     sfbase::open_chat(chat_a)
-    let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=h, platform=2, env=[("MBUI_LOCALE", locale)], loc="src/sfapp/chat_bar_node_wbtest.mbt:643:13-650:6@stillfail")
+    let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=h, platform=2, env=[("STILLFAIL_LOCALE", locale)], loc="src/sfapp/chat_bar_node_wbtest.mbt:643:13-650:6@stillfail")
     t.run_for(ui::move_most_ms)
     match collections::arr_iter(t.semantics()).find_first(fn(s) { !s.hidden && s.role == .Button && s.label == sfbase::tr("web-main.composer.attach") }) {
       Some(plus_btn) => {

@@ -142,13 +142,13 @@ static BOOL sf_move_is_bundle_path(NSString *path) {
 
 static BOOL sf_move_should_skip_env(const char *(*get_env)(const char *)) {
   if (!get_env) return NO;
-  const char *opt_out = get_env("MBUI_NO_MOVE_PROMPT");
+  const char *opt_out = get_env("STILLFAIL_NO_MOVE_PROMPT");
   if (opt_out && *opt_out && strcmp(opt_out, "0") != 0) return YES;
 
   // Automation, CI, offscreen rendering, latency, E2E, and updater-trial launches must never block on modal UI.
   static const char *const kSkipVars[] = {
     "MBUI_PROBE",
-    "MBUI_FILM",
+    "STILLFAIL_FILM",
     "MBUI_SCRIPT",
     "MBUI_RECORD",
     "MBUI_LATENCY",
@@ -156,9 +156,9 @@ static BOOL sf_move_should_skip_env(const char *(*get_env)(const char *)) {
     "MBUI_TEST_FPS",
     "MBUI_A11Y_SELFCHECK",
     "MBUI_CORE_TRACE",
-    "MBUI_CORE_DATA",
-    "MBUI_AUTH_DRY",
-    "MBUI_HEADLESS",
+    "STILLFAIL_CORE_DATA",
+    "STILLFAIL_AUTH_DRY",
+    "STILLFAIL_HEADLESS",
     "MBUI_DRIVE",
     "MBUI_DRIVE_B64",
     "MBUI_SHOT_DIR",
@@ -179,7 +179,7 @@ static BOOL sf_move_should_skip_launch(pid_t ppid, const char *(*get_env)(const 
   if (sf_move_should_skip_env(get_env)) return YES;
   // Explicit developer/QA opt-in for testing from a terminal.
   if (get_env) {
-    const char *force = get_env("MBUI_FORCE_MOVE_PROMPT");
+    const char *force = get_env("STILLFAIL_FORCE_MOVE_PROMPT");
     if (force && strcmp(force, "1") == 0) return NO;
   }
   // Finder double-click and `/usr/bin/open` both spawn via LaunchServices (`launchd`, PID 1).
@@ -854,7 +854,7 @@ void stillfail_host_mac_maybe_move_to_applications(void) {
         ? (NSString *)rawDisplay
         : [bundleName stringByDeletingPathExtension];
 
-    const char *envLocale = getenv("MBUI_LOCALE");
+    const char *envLocale = getenv("STILLFAIL_LOCALE");
     NSString *locale = (envLocale && *envLocale) ? @(envLocale) : NSLocale.preferredLanguages.firstObject;
     SFMoveCopy *copy = sf_move_copy_for_locale(locale, appName, mode, usingUserApps);
 

@@ -46,10 +46,10 @@ decide() {
   # what it is made of)
   if [ ${#static[@]} = 0 ] && { has_but '^(web/|client/)' '^(web/(admin/|src/(admin|annotate)/)|client/shell/)' || has '^(libs/mesh-transport/|vendor/(iroh-mdns-address-lookup|n0-mainline|netwatch|noq-udp|swarm-discovery)/|scripts/native\.ts$|shared/whitespace\.ts$|package\.json$|pnpm-lock\.yaml$|cloud/(deploy\.py|build-static\.ts|pack-web\.ts|wrangler\.web-beta\.jsonc|src/(web|web-assets|compat|guests)\.ts)$|pion/app/TOOLCHAIN(_SEED)?$)' || has_but '^(pion/(app|ui)/(packages/|scripts/|web/|pion\.(toml|lock)$)|pion/(client-core|base|rules|plugin_sdk|plugin_registry)/(packages/|pion\.(toml|lock)$))' "$pion_beta_excl"; }; then static+=(web-beta); fi
   # (the operator's console, vite's cloud-admin build: web/admin, the web's pages and styles it shares, web/ui, the
-  # client's words (every catalog: web/admin-build.ts) and helpers, web/public but its mbui; and its Worker,
-  # cloud/src/admin-web.ts with what it imports. Not the app's host (src/mbui, src/core: only types of the core reach
+  # client's words (every catalog: web/admin-build.ts) and helpers, web/public but the app's build in public/mbui; and its Worker,
+  # cloud/src/admin-web.ts with what it imports. Not the app's host (src/app, src/core: only types of the core reach
   # it), the web's own pages, the native shell or the browser's iroh)
-  if has_but '^(web/|client/)' '^(web/(src/(core|mbui|pages|annotate|viz)/|src/main\.tsx$|(mbui|index)\.html$|public/mbui/)|client/(shell|iroh-wasm|math|fixtures)/|client/Cargo\.(toml|lock)$)' || has '^(shared/whitespace\.ts$|package\.json$|pnpm-lock\.yaml$|cloud/(deploy\.py|build-static\.ts|wrangler\.admin\.jsonc|src/(web|web-assets|compat|guests|admin-web)\.ts)$)'; then static+=(admin); fi
+  if has_but '^(web/|client/)' '^(web/(src/(core|app|pages|annotate|viz)/|src/main\.tsx$|(app|index)\.html$|public/mbui/)|client/(shell|iroh-wasm|math|fixtures)/|client/Cargo\.(toml|lock)$)' || has '^(shared/whitespace\.ts$|package\.json$|pnpm-lock\.yaml$|cloud/(deploy\.py|build-static\.ts|wrangler\.admin\.jsonc|src/(web|web-assets|compat|guests|admin-web)\.ts)$)'; then static+=(admin); fi
   # (the preview host, cloud/src/preview.ts's files written by cloud/build-static.ts: its words (cloud/src/i18n.ts, the
   # client's common and cloud catalogs, the brand), its socket's script, and web/src/annotate bundled into it by vite
   # with what the lockfiles pin)
@@ -57,7 +57,7 @@ decide() {
   # (the official site, website/, with the legal pages it serves from web/public)
   if has '^website/' || has '^(web/public/((en/)?(terms|privacy|trademark|support)\.html|legal\.css|favicon-beta\.svg|favicon-beta-32\.png|apple-touch-icon-beta\.png)$|cloud/wrangler\.site-beta\.jsonc$)'; then static+=(site-beta); fi
   if has '^cloud/(status/|wrangler\.status\.jsonc$)'; then static+=(status); fi
-  # (whether the web app goes out: only then do the static jobs need the app's page (mbui-web) and the browser's iroh)
+  # (whether the web app goes out: only then do the static jobs need the app's page (app-web) and the browser's iroh)
   web_beta=false
   case " ${static[*]-} " in *" web-beta "*) web_beta=true ;; esac
   api=false
@@ -92,14 +92,14 @@ decide() {
   # pion/station/scripts/ensure-pionc.sh) are what it is made of too, and the Pion core it carries (STILLFAIL_CORE=pion:
   # pion/client-core and the workspaces it is built on), here and for the Mac's and Windows' below.
   android_beta=false
-  if has '^(pion/app/(android|ios|native|assets)/|pion/tools/apptools/|pion/app/mbui\.json$|client/(shell/|i18n/|Cargo\.(toml|lock)$)|libs/mesh-transport/|web/public/avatars/index\.json$|media/|vendor/|scripts/(release\.sh|native\.ts|delta\.ts|delta-fast\.c|release-deltas\.ts)$|shared/delta\.ts$|\.github/release\.sh$|pion/app/TOOLCHAIN(_SEED)?$|pion/station/scripts/ensure-pionc\.sh$)' || has_but '^(pion/(app|ui)/(packages/|scripts/|pion\.(toml|lock)$)|pion/(client-core|base|rules|sched)/(packages/|pion\.(toml|lock)$))' "$pion_beta_excl"; then android_beta=true; fi
+  if has '^(pion/app/(android|ios|native|assets)/|pion/tools/apptools/|pion/app/variants\.json$|client/(shell/|i18n/|Cargo\.(toml|lock)$)|libs/mesh-transport/|web/public/avatars/index\.json$|media/|vendor/|scripts/(release\.sh|native\.ts|delta\.ts|delta-fast\.c|release-deltas\.ts)$|shared/delta\.ts$|\.github/release\.sh$|pion/app/TOOLCHAIN(_SEED)?$|pion/station/scripts/ensure-pionc\.sh$)' || has_but '^(pion/(app|ui)/(packages/|scripts/|pion\.(toml|lock)$)|pion/(client-core|base|rules|sched)/(packages/|pion\.(toml|lock)$))' "$pion_beta_excl"; then android_beta=true; fi
   # The beta Mac app: pion/app's in the Electron one's place (scripts/release.sh --beta desktop), released, as the
   # Android one, for a change to what its Mac app is made of (its code, its Mac host, the client's, media's, vendor's)
   # or to how it is built and released, as Windows' below: pion/app and pion/ui, their invar pin and the pionc they are
   # built with (pion/app/TOOLCHAIN, .github/actions/pion-ui) are what both are made of too, and, as Android's, the Pion
   # core both carry (STILLFAIL_CORE=pion: pion/client-core and the workspaces it is built on).
   mac_beta=false
-  if has '^(pion/app/(macos|native|assets)/|pion/app/mbui\.json$|client/(shell/|i18n/|Cargo\.(toml|lock)$)|libs/mesh-transport/|web/public/avatars/index\.json$|media/|vendor/|scripts/(release|mac-feeds)\.sh$|scripts/(native|delta|release-deltas|release-sign|release-included|changelog)\.ts$|shared/(release-(keys|signed)|delta)\.ts$|scripts/delta-fast\.c$|\.github/(release-desktop(-both)?\.sh|mac_signing\.py)$|pion/station/TOOLCHAIN$|pion/app/TOOLCHAIN(_SEED)?$|\.github/actions/pion-ui/)' || has_but '^(pion/(app|ui)/(packages/|scripts/|pion\.(toml|lock)$)|pion/(client-core|base|rules|sched)/(packages/|pion\.(toml|lock)$))' "$pion_beta_excl" || has_but '^(pion/updater/(packages/|scripts/build\.sh$|pion\.(toml|lock)$)|pion/base/packages/base_codec/)' '(_test\.(pion|c)$|/README\.md$)'; then mac_beta=true; fi
+  if has '^(pion/app/(macos|native|assets)/|pion/app/variants\.json$|client/(shell/|i18n/|Cargo\.(toml|lock)$)|libs/mesh-transport/|web/public/avatars/index\.json$|media/|vendor/|scripts/(release|mac-feeds)\.sh$|scripts/(native|delta|release-deltas|release-sign|release-included|changelog)\.ts$|shared/(release-(keys|signed)|delta)\.ts$|scripts/delta-fast\.c$|\.github/(release-desktop(-both)?\.sh|mac_signing\.py)$|pion/station/TOOLCHAIN$|pion/app/TOOLCHAIN(_SEED)?$|\.github/actions/pion-ui/)' || has_but '^(pion/(app|ui)/(packages/|scripts/|pion\.(toml|lock)$)|pion/(client-core|base|rules|sched)/(packages/|pion\.(toml|lock)$))' "$pion_beta_excl" || has_but '^(pion/updater/(packages/|scripts/build\.sh$|pion\.(toml|lock)$)|pion/base/packages/base_codec/)' '(_test\.(pion|c)$|/README\.md$)'; then mac_beta=true; fi
   # Prebuild the macOS Pion updater in its own job only when its inputs or station toolchain changed (<1% of commits);
   # otherwise desktop-build restores mbui-mac-updater-v2-* inline from cache without spending a hosted macos-26 slot.
   mac_updater=false
@@ -108,12 +108,12 @@ decide() {
   # the Mac one, for a change to what its Windows app is made of (its code, its Windows host, its installer, the
   # client's, media's, vendor's, the Pion core it carries) or to how it is built and released.
   win_beta=false
-  if has '^(pion/app/(windows|native|assets)/|pion/app/mbui\.json$|client/(shell/|i18n/|Cargo\.(toml|lock)$)|libs/mesh-transport/|web/public/avatars/index\.json$|media/|vendor/|scripts/(release|win-feeds)\.sh$|scripts/(native|delta|release-deltas|release-sign|release-included|changelog)\.ts$|shared/(release-(keys|signed)|delta)\.ts$|scripts/delta-fast\.c$|pion/station/TOOLCHAIN$|pion/app/TOOLCHAIN(_SEED)?$|\.github/actions/pion-ui/)' || has_but '^(pion/(app|ui)/(packages/|scripts/|pion\.(toml|lock)$)|pion/(client-core|base|rules|sched)/(packages/|pion\.(toml|lock)$))' "$pion_beta_excl" || has_but '^(pion/updater/(packages/|scripts/build\.sh$|pion\.(toml|lock)$)|pion/base/packages/base_codec/)' '(_test\.(pion|c)$|/README\.md$)'; then win_beta=true; fi
+  if has '^(pion/app/(windows|native|assets)/|pion/app/variants\.json$|client/(shell/|i18n/|Cargo\.(toml|lock)$)|libs/mesh-transport/|web/public/avatars/index\.json$|media/|vendor/|scripts/(release|win-feeds)\.sh$|scripts/(native|delta|release-deltas|release-sign|release-included|changelog)\.ts$|shared/(release-(keys|signed)|delta)\.ts$|scripts/delta-fast\.c$|pion/station/TOOLCHAIN$|pion/app/TOOLCHAIN(_SEED)?$|\.github/actions/pion-ui/)' || has_but '^(pion/(app|ui)/(packages/|scripts/|pion\.(toml|lock)$)|pion/(client-core|base|rules|sched)/(packages/|pion\.(toml|lock)$))' "$pion_beta_excl" || has_but '^(pion/updater/(packages/|scripts/build\.sh$|pion\.(toml|lock)$)|pion/base/packages/base_codec/)' '(_test\.(pion|c)$|/README\.md$)'; then win_beta=true; fi
   # The app's Windows shell, prebuilt: fetched and its tests run (windows-natives), for a change to what it is made of.
   windows_natives=false
   if has '^(client/shell/|libs/mesh-transport/|client/Cargo\.(toml|lock)$|vendor/|scripts/native\.ts$)'; then windows_natives=true; fi
   # Standalone workflows and actions that never affect launcher-windows, check-station, or check-mac.
-  local standalone_wf='^\.github/(workflows/(mbui-|preview\.yml$|scale-(corpus|daily)\.yml$|cache-prune\.yml$|apptools\.yml$|side\.yml$|main-natives-linux\.yml$|macos-pion-cache\.yml$|monoid(-ci-r2-signer|-station-image)?\.yml$|beta-station\.yml$|contributions\.yml$|move-cloud\.yml$|native-cargo-cache\.yml$|mq-cancel-stale\.yml$|pipeline-after\.yml$|prebuild\.yml$|relay\.yml$|rules\.yml$|security-checks\.yml$|stable(-release-drop|-updater-cache)?\.yml$|station-(docker|sign-parity)\.yml$|status-incidents\.yml$|pion-(ui|station|station-main|updater|runner|launcher|tui|plugin-registry|plugin-sdk|wasm-vm)\.yml$)|actions/(apt|ensure-sqlite-dev|pion-ui)/)'
+  local standalone_wf='^\.github/(workflows/(testflight(-distribute)?\.yml$|preview\.yml$|scale-(corpus|daily)\.yml$|cache-prune\.yml$|apptools\.yml$|side\.yml$|main-natives-linux\.yml$|macos-pion-cache\.yml$|monoid(-ci-r2-signer|-station-image)?\.yml$|beta-station\.yml$|contributions\.yml$|move-cloud\.yml$|native-cargo-cache\.yml$|mq-cancel-stale\.yml$|pipeline-after\.yml$|prebuild\.yml$|relay\.yml$|rules\.yml$|security-checks\.yml$|stable(-release-drop|-updater-cache)?\.yml$|station-(docker|sign-parity)\.yml$|status-incidents\.yml$|pion-(ui|station|station-main|updater|runner|launcher|tui|plugin-registry|plugin-sdk|wasm-vm)\.yml$)|actions/(apt|ensure-sqlite-dev|pion-ui)/)'
   # The launcher's and the screen's tests on Windows (launcher-windows: the launcher's own code there, a renew under
   # stillfail-station-w; the screen's service pipe and view), for a change to either, to the Windows installer that
   # hands over through the launcher, or to CI's own files.

@@ -7,7 +7,7 @@
 #
 # A job stuck on something (a flow waiting on what never comes, a simulator, a lock) fails within 5 minutes instead of
 # holding its PR for 10, or for GitHub's default of 6 hours. A job that needs longer is to be made faster, not given
-# longer (2026-10-22: mbui-ios hung 25 minutes on a PR). Only those in LONGER may exceed 5, up to their listed limits:
+# longer (2026-10-22: an iOS job hung 25 minutes on a PR). Only those in LONGER may exceed 5, up to their listed limits:
 # runs of the day's or by hand, which hold no push back, and two not yet made faster. A job whose own runs differ says
 # `${{ github.event_name == 'push' && A || B }}`: A for a push (5 at most), B for the others (its LONGER); or
 # `!= 'schedule'`: A for all but the day's run (a push's, the merge queue's). A job that calls a workflow (`uses:`) is
@@ -78,7 +78,7 @@ LONGER = {
     ("rules.yml", "built"): 10,
     ("rules.yml", "tools"): 10,
     ("prebuild.yml", "again"): 10,
-    ("mbui-testflight.yml", "release"): 10,
+    ("testflight.yml", "release"): 10,
     ("side.yml", "side"): 10,
     # The scale gate at ten times (daily schedule and manual dispatch only; blocks no PR or push).
     ("scale-daily.yml", "daily"): 10,

@@ -102,7 +102,7 @@ def make_mini_app_and_invar(root: Path, lock_content: str) -> tuple[Path, Path]:
         '                <action android:name="android.intent.action.MAIN" />\n'
         '            </intent-filter>\n'
         '        </activity>\n'
-        '        <meta-data android:name="dev.mbui.env" android:value="${mbuiEnv}" />\n'
+        '        <meta-data android:name="dev.mbui.env" android:value="${appEnv}" />\n'
         '    </application>\n'
         '</manifest>\n',
         encoding="utf-8",
@@ -124,7 +124,7 @@ def make_mini_app_and_invar(root: Path, lock_content: str) -> tuple[Path, Path]:
                     "beta": {
                         "applicationId": "fail.still.test.beta",
                         "res": ["app/src/beta/res"],
-                        "placeholders": {"appLabel": "Test Beta", "mbuiEnv": "MBUI_BETA=1"},
+                        "placeholders": {"appLabel": "Test Beta", "appEnv": "STILLFAIL_APP_BETA=1"},
                     }
                 },
             }

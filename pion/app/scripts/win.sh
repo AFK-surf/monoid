@@ -19,14 +19,14 @@
 # Its identity (as mac-app.sh's Info.plist has the Mac app's), in the program's resources: its icon
 # (windows/AppIcon-<mac-icon.swift's hash>.ico: that script draws it on a Mac, `--ico`), its version (0.1.<MBUI_BUILD>,
 # else the commits in still.fail's history), its name, and its own environment (RCDATA MBUI_ENV, which the host reads as
-# what the process's environment does not say): MBUI_APP_ID, MBUI_APP_NAME, MBUI_SCHEMES, MBUI_OWN, MBUI_BETA.
-# MBUI_VARIANT, which app it is built as (as mac-app.sh's): preview (the default) still.fail preview, an app beside
+# what the process's environment does not say): MBUI_APP_ID, MBUI_APP_NAME, MBUI_SCHEMES, MBUI_OWN, STILLFAIL_APP_BETA.
+# STILLFAIL_VARIANT, which app it is built as (as mac-app.sh's): preview (the default) still.fail preview, an app beside
 # still.fail's desktop app (fail.still.mbui, the test channel's, no links of that app's); stable and beta still.fail's
 # desktop app itself, to take its place (apps/desktop/package.json, build.sh): its id (fail.still.desktop, .beta: its
 # AppUserModelID, its pinned shortcuts'), its name (still.fail, youdid.wtf: its userData, %APPDATA%\<name>, whose data,
 # sign-in and sealed keys it takes: stillfail_host_win_dir.h, core_secure_win.c), its links (stillfail, stillfail-beta), MBUI_OWN; the
 # beta's core a beta's.
-# MBUI_WIN_ARCH=arm64: the app for Windows on ARM64, cross-built on x64 Windows, for aarch64-pc-windows-msvc (pionc's
+# STILLFAIL_WIN_ARCH=arm64: the app for Windows on ARM64, cross-built on x64 Windows, for aarch64-pc-windows-msvc (pionc's
 # arm64_win) into out/pion-ui/windows-arm64 with win32-arm64's shell: CC and CXX a clang that targets it by
 # itself (pionc passes them no target), Visual Studio's ARM64 LLVM on ARM64 Windows, else
 # aarch64-pc-windows-msvc-clang(++) on PATH (a copy of x64's clang under that name, beside it: clang takes its target
@@ -37,17 +37,17 @@ AD="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$AD/env.sh"
 # (clang-cl, where Visual Studio has it, for the installer's ARM64 program: arm64_env)
 . "$AD/win-compiler.sh"
-ARCH=${MBUI_WIN_ARCH:-x64}
+ARCH=${STILLFAIL_WIN_ARCH:-x64}
 case $ARCH in
   x64) WIN_OUT=out/win SETUP_OUT=out/setup MACHINE='8664 machine (x64)' ;;
   arm64) WIN_OUT=out/win-arm64 SETUP_OUT=out/setup-arm64 MACHINE='AA64 machine (ARM64)' ;;
-  *) echo "win.sh: MBUI_WIN_ARCH is x64 or arm64, not $ARCH" >&2; exit 1 ;;
+  *) echo "win.sh: STILLFAIL_WIN_ARCH is x64 or arm64, not $ARCH" >&2; exit 1 ;;
 esac
 case ${STILLFAIL_UI:-pion} in pion) ;; *) echo "win.sh: the UI is pion's alone, not $STILLFAIL_UI" >&2; exit 1 ;; esac
 STILLFAIL_CORE=${STILLFAIL_CORE:-pion}
 [ "$STILLFAIL_CORE" = pion ] || { echo "win.sh: STILLFAIL_CORE is pion alone, not $STILLFAIL_CORE" >&2; exit 1; }
-# (sourced with MBUI_IN_WIN_SH=1, test/app-nomoon-fallbacks.test.ts: its functions alone, nothing fetched or built)
-if [ -z "${MBUI_IN_WIN_SH:-}" ]; then
+# (sourced with STILLFAIL_IN_WIN_SH=1, test/app-nomoon-fallbacks.test.ts: its functions alone, nothing fetched or built)
+if [ -z "${STILLFAIL_IN_WIN_SH:-}" ]; then
   # (its commands, the dispatch's at its end: a word not among them refused before anything is fetched;
   # test/win-commands.test.ts holds the two to one list)
   WIN_COMMANDS="build run put collate sealed hello setup setup-bare reports-build"
@@ -70,19 +70,19 @@ app_dlls() {
   echo stillfail_shell.dll
   echo ghostty-vt.dll
 }
-# variant: what MBUI_VARIANT builds the app as (from pion/app/mbui.json): its id, its name, its program's name where
+# variant: what STILLFAIL_VARIANT builds the app as (from pion/app/variants.json): its id, its name, its program's name where
 # it is put (the desktop app's own program's in its place; preview uses stillfail.exe on Windows), the folder it is put
 # in (%LOCALAPPDATA%\Programs\<dir>: the desktop app's installer's, its package name), its company, and its own
 # environment beyond those
 variant() {
-  local v=${MBUI_VARIANT:-preview} meta kv feed
-  local MBUI_APP_ID MBUI_APP_NAME MBUI_EXECUTABLE MBUI_VERSION MBUI_BUILD MBUI_VARIANT \
-    MBUI_RUNTIME MBUI_MODULE_DIR MBUI_ENTRY MBUI_SCHEMES MBUI_UPDATE_FEED MBUI_UPDATE_CHANNEL \
-    MBUI_ENV_KV MBUI_MAC_MIN_VERSION MBUI_WIN_INSTALL_DIR MBUI_WIN_COMPANY
-  # (mbui.json read with node as its packager read it: the variant deep-merged over the top level, matching mac-app.sh's
+  local v=${STILLFAIL_VARIANT:-preview} meta kv feed
+  local MBUI_APP_ID MBUI_APP_NAME STILLFAIL_EXECUTABLE STILLFAIL_APP_VERSION MBUI_BUILD STILLFAIL_VARIANT \
+    STILLFAIL_RUNTIME STILLFAIL_MODULE_DIR STILLFAIL_ENTRY MBUI_SCHEMES STILLFAIL_UPDATE_FEED STILLFAIL_UPDATE_CHANNEL \
+    STILLFAIL_ENV_KV STILLFAIL_MAC_MIN_VERSION STILLFAIL_WIN_INSTALL_DIR STILLFAIL_WIN_COMPANY
+  # (variants.json read with node as its packager read it: the variant deep-merged over the top level, matching mac-app.sh's
   # python3)
   local manifest_path meta_js meta_js_path
-  manifest_path=$(cygpath -w "$A/mbui.json" 2>/dev/null || printf '%s' "$A/mbui.json")
+  manifest_path=$(cygpath -w "$A/variants.json" 2>/dev/null || printf '%s' "$A/variants.json")
   # (the program in a file of its own, as macOS's bash 3.2 cannot parse a heredoc inside $( ): check-shell-syntax.py)
   meta_js=$(mktemp "${TMPDIR:-/tmp}/win-variant.XXXXXX")
   meta_js_path=$(cygpath -w "$meta_js" 2>/dev/null || printf '%s' "$meta_js")
@@ -110,20 +110,20 @@ const quote = (s) => `'${String(s).replace(/'/g, "'\\''")}'`;
 for (const [k, x] of [
   ["MBUI_APP_ID", m.appId ?? ""],
   ["MBUI_APP_NAME", m.name ?? ""],
-  ["MBUI_EXECUTABLE", m.executable ?? ""],
+  ["STILLFAIL_EXECUTABLE", m.executable ?? ""],
   ["MBUI_SCHEMES", Array.isArray(m.urlSchemes) ? m.urlSchemes.join(",") : ""],
-  ["MBUI_UPDATE_FEED", obj("updater").feed ?? ""],
-  ["MBUI_ENV_KV", Object.keys(env).sort().map((ek) => `${ek}=${env[ek]}`).join(";")],
-  ["MBUI_MAC_MIN_VERSION", obj("macos").minVersion ?? "13.0"],
-  ["MBUI_WIN_INSTALL_DIR", obj("windows").installDir ?? ""],
-  ["MBUI_WIN_COMPANY", obj("windows").company ?? ""],
+  ["STILLFAIL_UPDATE_FEED", obj("updater").feed ?? ""],
+  ["STILLFAIL_ENV_KV", Object.keys(env).sort().map((ek) => `${ek}=${env[ek]}`).join(";")],
+  ["STILLFAIL_MAC_MIN_VERSION", obj("macos").minVersion ?? "13.0"],
+  ["STILLFAIL_WIN_INSTALL_DIR", obj("windows").installDir ?? ""],
+  ["STILLFAIL_WIN_COMPANY", obj("windows").company ?? ""],
 ]) {
   process.stdout.write(`${k}=${quote(x)}\n`);
 }
 JS
   meta=$(node "$meta_js_path" "$manifest_path" "$v") || {
     rm -f "$meta_js"
-    echo "win.sh: MBUI_VARIANT is preview, stable, beta, monoid or monoid-beta, not $v" >&2
+    echo "win.sh: STILLFAIL_VARIANT is preview, stable, beta, monoid or monoid-beta, not $v" >&2
     return 1
   }
   rm -f "$meta_js"
@@ -131,28 +131,28 @@ JS
   eval "$meta"
   id=$MBUI_APP_ID
   name=$MBUI_APP_NAME
-  exe=$MBUI_EXECUTABLE
+  exe=$STILLFAIL_EXECUTABLE
   [ "$v" != preview ] || exe=stillfail
-  dir=$MBUI_WIN_INSTALL_DIR
-  company=$MBUI_WIN_COMPANY
+  dir=$STILLFAIL_WIN_INSTALL_DIR
+  company=$STILLFAIL_WIN_COMPANY
   schemes=$MBUI_SCHEMES
   # (ARM64's its own: win-arm64, win-arm64/beta, win-arm64/mbui, never x64's)
-  feed=${MBUI_UPDATE_FEED/#mac/win}
-  [ "$ARCH" = x64 ] || feed=${MBUI_UPDATE_FEED/#mac/win-$ARCH}
-  case $feed in win/* | win | win-arm64 | win-arm64/*) ;; *) echo "win.sh: $v's feed $MBUI_UPDATE_FEED is not the Mac's to make Windows' of" >&2; return 1 ;; esac
-  extra="MBUI_UPDATE_FEED=$feed"
-  if [ -n "$MBUI_ENV_KV" ]; then
+  feed=${STILLFAIL_UPDATE_FEED/#mac/win}
+  [ "$ARCH" = x64 ] || feed=${STILLFAIL_UPDATE_FEED/#mac/win-$ARCH}
+  case $feed in win/* | win | win-arm64 | win-arm64/*) ;; *) echo "win.sh: $v's feed $STILLFAIL_UPDATE_FEED is not the Mac's to make Windows' of" >&2; return 1 ;; esac
+  extra="STILLFAIL_UPDATE_FEED=$feed"
+  if [ -n "$STILLFAIL_ENV_KV" ]; then
     local IFS=';'
-    for kv in $MBUI_ENV_KV; do
+    for kv in $STILLFAIL_ENV_KV; do
       case "$kv" in
-        MBUI_STATION_LABEL=*) ;;
+        STILLFAIL_STATION_LABEL=*) ;;
         *=*) extra="$extra
 $kv" ;;
       esac
     done
   fi
 }
-# res: the app's resources (out/win-res/app.res), linked into it (MBUI_WIN_RES)
+# res: the app's resources (out/win-res/app.res), linked into it (STILLFAIL_WIN_RES)
 res() {
   local n=${MBUI_BUILD:-$(git -C "$SF_SRC" rev-list --count HEAD 2>/dev/null || echo 1)}
   local icon=$A/windows/AppIcon-$(sha256sum "$AD/mac-icon.swift" | cut -c1-12).ico
@@ -163,7 +163,7 @@ res() {
   cp "$icon" "$r/app.ico"
   env_lines="MBUI_APP_ID=$id
 MBUI_APP_NAME=$name
-MBUI_VERSION=0.1.$n
+STILLFAIL_APP_VERSION=0.1.$n
 MBUI_BUILD=$n"
   [ -z "$schemes" ] || env_lines="$env_lines
 MBUI_SCHEMES=$schemes"
@@ -208,7 +208,7 @@ RC
   # (one name whatever is in it, the app's link flags the same from one build to the next)
   local res=$r/app.linked.res
   cp "$r/app.res" "$res"
-  export MBUI_WIN_RES=$res
+  export STILLFAIL_WIN_RES=$res
   echo "win.sh: $name 0.1.$n ($id), its resources $(wc -c < "$res") bytes ($(basename "$res"))"
 }
 # put: the shell and ghostty-vt.dll beside the app's .exe
@@ -248,12 +248,12 @@ hello() {
   "$out/hello_test_win.exe"
 }
 # setup: the installer (windows/setup.c) with the app as built and put (put: the program, the shell, ghostty-vt.dll)
-# packed after it, as MBUI_VARIANT has it: <MBUI_SETUP_OUT, else out/setup>/<name> (MBUI_SETUP_NAME, else
-# stillfail-setup-0.1.<n>.exe); with MBUI_SETUP_RAW (a path) its raw form (setup.c --raw's) written there as it is packed
+# packed after it, as STILLFAIL_VARIANT has it: <STILLFAIL_SETUP_OUT, else out/setup>/<name> (STILLFAIL_SETUP_NAME, else
+# stillfail-setup-0.1.<n>.exe); with STILLFAIL_SETUP_RAW (a path) its raw form (setup.c --raw's) written there as it is packed
 # the installer's own program (windows/setup.c), bare: made once for its source, apart from the app (CI makes it while
 # the app compiles: made in the installer's step, beside the e2e flow's app, it was 4 s alone and 15-56 s there,
 # 2026-10-28). -utf-8: its Chinese words, read in the build machine's code page without it, were garbled in the program
-# ARM64's (MBUI_WIN_ARCH=arm64): x64's, which packs, and out/setup-bare-arm64, the program the installer is, built by
+# ARM64's (STILLFAIL_WIN_ARCH=arm64): x64's, which packs, and out/setup-bare-arm64, the program the installer is, built by
 # clang-cl for aarch64 with ARM64's libraries (win-compiler.sh's arm64_env), never run here.
 setup_bare() {
   if [ "$ARCH" = x64 ]; then
@@ -388,7 +388,7 @@ win_sign_pe() {
 setup() {
   local n=${MBUI_BUILD:-$(git -C "$SF_SRC" rev-list --count HEAD 2>/dev/null || echo 1)} id name exe dir company schemes extra
   variant || return 1
-  local built out=${MBUI_SETUP_OUT:-$A/$SETUP_OUT} bare=$A/out/setup-bare/setup-bare.exe stub=()
+  local built out=${STILLFAIL_SETUP_OUT:-$A/$SETUP_OUT} bare=$A/out/setup-bare/setup-bare.exe stub=()
   built=$(built_dir)
   [ -f "$built/stillfail.exe" ] || { echo "win.sh: no app built (win.sh build, put)" >&2; return 1; }
   rm -rf "$out" && mkdir -p "$out/files"
@@ -403,7 +403,7 @@ setup() {
   mkdir -p "$stub_obj"
   cp "$icon" "$stub_obj/app.ico"
   write_asinvoker_manifest "$stub_obj/asinvoker.manifest"
-  printf 'MBUI_APP_ID=%s\nMBUI_APP_NAME=%s\nMBUI_VERSION=0.1.%s\nMBUI_BUILD=%s\n' "$id" "$name" "$n" "$n" > "$stub_obj/stub.env"
+  printf 'MBUI_APP_ID=%s\nMBUI_APP_NAME=%s\nSTILLFAIL_APP_VERSION=0.1.%s\nMBUI_BUILD=%s\n' "$id" "$name" "$n" "$n" > "$stub_obj/stub.env"
   cat > "$stub_obj/stub.rc" <<RC
 1 ICON "app.ico"
 1 24 "asinvoker.manifest"
@@ -475,11 +475,11 @@ RC
   win_sign_pe "$out/files/_launcher_stub.exe" || return 1
   win_sign_pe "$out/files/stillfail-updater.exe" || return 1
   printf 'APP_NAME=%s\nAPP_ID=%s\nEXE=%s\nDIR=%s\nSCHEMES=%s\nVERSION=0.1.%s\n' "$name" "$id" "$exe" "$dir" "$schemes" "$n" > "$out/setup.env"
-  local to=$out/${MBUI_SETUP_NAME:-stillfail-setup-0.1.$n.exe}
+  local to=$out/${STILLFAIL_SETUP_NAME:-stillfail-setup-0.1.$n.exe}
   local w=(); for f in "$out/files/"*; do w+=("$(cygpath -w "$f")"); done
-  # (MBUI_SETUP_RAW: its raw form too, written by --pack from the files as read, the same bytes as --raw writes: a
+  # (STILLFAIL_SETUP_RAW: its raw form too, written by --pack from the files as read, the same bytes as --raw writes: a
   # Windows path, which the program's CreateFileW takes)
-  MBUI_SETUP_RAW=${MBUI_SETUP_RAW:+$(cygpath -w "$MBUI_SETUP_RAW")} \
+  STILLFAIL_SETUP_RAW=${STILLFAIL_SETUP_RAW:+$(cygpath -w "$STILLFAIL_SETUP_RAW")} \
     "$A/out/setup-bare/setup-bare.exe" --pack "${stub[@]}" "$(cygpath -w "$to")" "$(cygpath -w "$out/setup.env")" "${w[@]}" || return 1
   win_sign_pe "$to" || return 1
   # (the installer itself: its program, what it carries after it, and no redistributable it needs)
@@ -487,13 +487,13 @@ RC
   echo "win.sh: $(basename "$to") $(wc -c < "$to") bytes ($name 0.1.$n, $ARCH)"
 }
 dir=$(built_dir)
-[ -z "${MBUI_IN_WIN_SH:-}" ] || { return 0 2>/dev/null || exit 0; }
+[ -z "${STILLFAIL_IN_WIN_SH:-}" ] || { return 0 2>/dev/null || exit 0; }
 case ${1:-build} in
   build)
     if [ "$ARCH" = arm64 ] && [ -z "${CC:-}" ] && command -v aarch64-pc-windows-msvc-clang >/dev/null 2>&1; then
       export CC=aarch64-pc-windows-msvc-clang CXX=aarch64-pc-windows-msvc-clang++
     fi
-    export MBUI_WIN_ARCH=$ARCH
+    export STILLFAIL_WIN_ARCH=$ARCH
     res || exit 1
     mkdir -p "$dir"
     if [ -n "${STILLFAIL_PREBUILT_LIB:-}" ] && [ -s "${STILLFAIL_PREBUILT_LIB}" ] &&
@@ -515,7 +515,7 @@ case ${1:-build} in
     # found none of the system's libraries under clang for either machine; without it clang finds Visual Studio's and
     # the SDK's for the target itself, as pion-ui.yml's Windows jobs link. The shell's import library named whole.)
     rm -rf "$dir" && mkdir -p "$dir"
-    env -u LIB -u LIBPATH STILLFAIL_CORE=pion sh "$AD/link-stillfail.sh" windows "$dir/stillfail.exe" "$MBUI_WIN_RES" \
+    env -u LIB -u LIBPATH STILLFAIL_CORE=pion sh "$AD/link-stillfail.sh" windows "$dir/stillfail.exe" "$STILLFAIL_WIN_RES" \
       "$(cygpath -m "$shell/stillfail_shell.dll.lib")" || exit 1
     cp "$shell/stillfail_shell.dll" "$ghostty_vt/bin/ghostty-vt.dll" "$dir/" || exit 1
     sh "$AD/check-zero-hermes.sh" windows "$dir" "$dir/stillfail.exe" "$dir/stillfail_shell.dll" "$dir/ghostty-vt.dll" || exit 1

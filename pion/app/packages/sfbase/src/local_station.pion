@@ -27,7 +27,7 @@ import "utf16"
 fn local_install_ask(token : String, lock? : String) -> String {
   let lock = match lock { Some(v) => v, None => "" }
 
-  let o : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("origin", codec::Json::String(cloud_origin())), ("channel", codec::Json::String(if ui::env("MBUI_BETA") == "1" { "beta" } else { "stable" }))])
+  let o : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("origin", codec::Json::String(cloud_origin())), ("channel", codec::Json::String(if ui::env("STILLFAIL_APP_BETA") == "1" { "beta" } else { "stable" }))])
   if token != "" {
     o.set("token", codec::Json::String(token))
     if lock != "" {

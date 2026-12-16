@@ -129,14 +129,14 @@ test("the web beta includes changes to the static build, the packer and its file
   assert.equal(plan("cloud/src/admin-web.ts").api, "false");
 });
 
-test("web_beta says whether the web app goes out: only then do the static jobs wait for mbui-web and the browser's iroh", () => {
+test("web_beta says whether the web app goes out: only then do the static jobs wait for app-web and the browser's iroh", () => {
   for (const f of ["web/src/admin/app.tsx", "website/index.html", "cloud/src/preview.ts", "cloud/status/index.html"]) {
     const p = plan(f);
     assert.equal(p.static, "true", f);
     assert.equal(p.web_beta, "false", f);
     assert.doesNotMatch(p.parts!, /\bweb-beta\b/, f);
   }
-  for (const f of ["web/src/mbui/boot.ts", "docs/releases/0.1.0.md", "pion/app/packages/sfapp/src/app.pion"]) {
+  for (const f of ["web/src/app/boot.ts", "docs/releases/0.1.0.md", "pion/app/packages/sfapp/src/app.pion"]) {
     const p = plan(f);
     assert.equal(p.static, "true", f);
     assert.equal(p.web_beta, "true", f);
@@ -201,10 +201,10 @@ test("the shared modules only the deleted TypeScript core bundled deploy no web,
 test("the console and the web app deploy only for what each is built from", () => {
   const console_ = plan("web/src/admin/console.tsx");
   assert.deepEqual(parts(console_), ["admin"]);
-  for (const f of ["web/src/mbui/boot.ts", "web/src/core/pion-worker.ts", "client/shell/src/lib.rs", "web/public/mbui/app.js", "web/mbui.html", "client/iroh-wasm/src/lib.rs"]) {
+  for (const f of ["web/src/app/boot.ts", "web/src/core/pion-worker.ts", "client/shell/src/lib.rs", "web/public/mbui/app.js", "web/app.html", "client/iroh-wasm/src/lib.rs"]) {
     assert.ok(!parts(plan(f)).includes("admin"), f);
   }
-  const boot = plan("web/src/mbui/boot.ts");
+  const boot = plan("web/src/app/boot.ts");
   assert.ok(parts(boot).includes("web-beta"));
   // (the cold start runs the core's worker host, web/src/core, never the page's: pion/app/scripts/cold-start-web.mjs)
   assert.equal(boot.cold_start, "false");

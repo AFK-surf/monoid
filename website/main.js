@@ -20,7 +20,7 @@
   // ---- A referral code this page was opened with (`?ref=CODE`, as the cloud's links name it) goes on to the app ----
   // It is read as the cloud reads it (directory/referrals.ts `normalizeReferral`), taken off the address (a link copied
   // from here is not the referrer's) and kept a while (a language or a later visit keeps it), then put on every link that
-  // opens the web app, which claims it as the account that signs in there (web/src/mbui/referral.ts). One the cloud
+  // opens the web app, which claims it as the account that signs in there (web/src/app/referral.ts). One the cloud
   // would refuse is left alone.
   {
     const KEY = "monoid.ref", KEPT_MS = 30 * 24 * 60 * 60 * 1000;

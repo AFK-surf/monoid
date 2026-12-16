@@ -1886,7 +1886,7 @@ class WorkflowConditionsTest(unittest.TestCase):
         )
 
     def test_the_called_workflows_caller_gives_the_plan_its_permissions(self) -> None:
-        with open(os.path.join(REPO_ROOT, ".github/workflows/mbui-testflight.yml"), encoding="utf-8") as fh:
+        with open(os.path.join(REPO_ROOT, ".github/workflows/testflight.yml"), encoding="utf-8") as fh:
             text = fh.read()
         m = re.search(r"permissions: \{([^}]*)\}\n    uses: \./\.github/workflows/pion-ui\.yml", text)
         self.assertIsNotNone(m)

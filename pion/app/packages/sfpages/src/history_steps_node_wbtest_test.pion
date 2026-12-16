@@ -21,7 +21,7 @@ test "a web call's history row names the tool and the pages opened" {
       sf::set_words(sfbase::fill)
       let src = sffixture::fixture("history")
       let step : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("WebSearch")), ("said", codec::Json::String(said)), ("hint", codec::Json::String("")), ("meta", codec::Json::String("")), ("call", codec::Json::String("{\"open\":[{\"ref_id\":\"turn8search2\"},{\"ref_id\":\"turn6search1\"}]}")), ("result", codec::Json::String("")), ("failed", codec::Json::False)]))
-      let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=w, h=160.0, env=[("MBUI_LOCALE", lang)], tree=fn(root) {
+      let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=w, h=160.0, env=[("STILLFAIL_LOCALE", lang)], tree=fn(root) {
         ui::set_tree_theme(sf::ui_theme_now)
         root.box(fn(v) {
           v.padding(.Is((16.0, 0.0, 16.0, 0.0)), loc="src/sfpages/history_steps_node_wbtest.mbt:23:11-23:48@stillfail") |> ignore
@@ -56,7 +56,7 @@ test "history reminder keeps its label on one line beside a long note and opens 
         ui::set_tree_theme(sf::ui_theme_now)
         let tips = sf::TipLayer::new(fn() { Some(root) })
         root.box(fn(v) { item_node(v, src, "ws1/st1", "s-c1", "reminder", Some(item), false, tips) }, loc="src/sfpages/history_steps_node_wbtest.mbt:58:11-58:104@stillfail") |> ignore
-      }, w=w, h=240.0, platform=platform, env=[("MBUI_LOCALE", lang)], loc="src/sfpages/history_steps_node_wbtest.mbt:50:15-64:8@stillfail")
+      }, w=w, h=240.0, platform=platform, env=[("STILLFAIL_LOCALE", lang)], loc="src/sfpages/history_steps_node_wbtest.mbt:50:15-64:8@stillfail")
       t.draw()
       // (its words read once its run has begun)
       let title = sf::t("web-main.history.reminder", args=[("name", "still.fail")])

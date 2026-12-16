@@ -81,7 +81,7 @@ on:
   schedule:
     - cron: "37 */4 * * *"
   workflow_dispatch:
-  # The iOS TestFlight's tests (mbui-testflight.yml's): the pure-Pion UI's own checks of the release's commit.
+  # The iOS TestFlight's tests (testflight.yml's): the pure-Pion UI's own checks of the release's commit.
   workflow_call:
 
 # (a push's or dispatch's: one per ref, a branch's newest push stopping the one before; merge_group is keyed per SHA
@@ -574,7 +574,7 @@ jobs:
       - name: Pion workspace check (all 30 pkgs), pion/ui + core app tests & wasm32 builds
         run: |
           set -euo pipefail
-          export MBUI_APP_MOD="$PWD/pion/app"
+          export STILLFAIL_APP_MOD="$PWD/pion/app"
           T0="$(date +%s)"
           # (start the four script tests at nice -n 10 so they yield peak CPUs to pionc and overlap with Phase 2 instead of
           # blocking Phase 2 behind a 20s wait barrier; each writes its own log and all 8 exit codes are asserted below)
@@ -606,7 +606,7 @@ jobs:
           (
             set -euo pipefail
             "$PIONC" test --release --json pion/ui > "$RUNNER_TEMP/test_ui.json"
-            env -u MBUI_APP_MOD MBUI_TEST_MOTION=judge python3 pion/app/scripts/ci_run_sharded_tests.py pion/ui/packages/sf \
+            env -u STILLFAIL_APP_MOD MBUI_TEST_MOTION=judge python3 pion/app/scripts/ci_run_sharded_tests.py pion/ui/packages/sf \
               --shard 1/1 \
               --fps 60,120 \
               --include-file-substr button_reshape \
@@ -807,7 +807,7 @@ jobs:
       - name: Run sfpages (1,032 tests)
         run: |
           set -euo pipefail
-          export MBUI_APP_MOD="$PWD/pion/app"
+          export STILLFAIL_APP_MOD="$PWD/pion/app"
           "$PIONC" fetch pion/app >/dev/null
           T0="$(date +%s)"
           python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfpages \
@@ -820,7 +820,7 @@ jobs:
       - name: Run graduated sfpages motion judge gates (60/120fps)
         run: |
           set -euo pipefail
-          export MBUI_APP_MOD="$PWD/pion/app"
+          export STILLFAIL_APP_MOD="$PWD/pion/app"
           T0="$(date +%s)"
           MBUI_TEST_MOTION=judge python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfpages \
             --shard 1/1 \
@@ -1244,7 +1244,7 @@ jobs:
       - name: Run sfapp_pages_test (616 tests)
         run: |
           set -euo pipefail
-          export MBUI_APP_MOD="$PWD/pion/app"
+          export STILLFAIL_APP_MOD="$PWD/pion/app"
           "$PIONC" fetch pion/app >/dev/null
           T0="$(date +%s)"
           "$PIONC" test --release --json pion/app/packages/sfapp_pages_test
@@ -1399,7 +1399,7 @@ jobs:
       - name: Run stillfail (20) + sfstorybook (32, 0 upstream-red sig gate)
         run: |
           set -euo pipefail
-          export MBUI_APP_MOD="$PWD/pion/app"
+          export STILLFAIL_APP_MOD="$PWD/pion/app"
           "$PIONC" fetch pion/app >/dev/null
           T0="$(date +%s)"
           "$PIONC" test --release --json pion/app/packages/stillfail > "$RUNNER_TEMP/stillfail.log" 2>&1 &
@@ -1425,7 +1425,7 @@ jobs:
       - name: Run sfapp smoke + core UI craftsmanship suites (1/1)
         run: |
           set -euo pipefail
-          export MBUI_APP_MOD="$PWD/pion/app"
+          export STILLFAIL_APP_MOD="$PWD/pion/app"
           T0="$(date +%s)"
           python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfapp \
             --shard 1/1 \
@@ -1885,7 +1885,7 @@ jobs:
       - name: Run sfapp motion judge gates (60/120fps, shard ${{ matrix.shard }})
         run: |
           set -euo pipefail
-          export MBUI_APP_MOD="$PWD/pion/app"
+          export STILLFAIL_APP_MOD="$PWD/pion/app"
           "$PIONC" fetch pion/app >/dev/null
           T0="$(date +%s)"
           MBUI_TEST_MOTION=judge python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfapp \
@@ -2033,7 +2033,7 @@ jobs:
       - name: Run sfapp_pages_test graduated motion judge gates (60/120fps, 1/1)
         run: |
           set -euo pipefail
-          export MBUI_APP_MOD="$PWD/pion/app"
+          export STILLFAIL_APP_MOD="$PWD/pion/app"
           "$PIONC" fetch pion/app >/dev/null
           T0="$(date +%s)"
           MBUI_TEST_MOTION=judge python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfapp_pages_test \
@@ -2180,7 +2180,7 @@ jobs:
       - name: Run sfapp_realsize layout & budget gates (1/1)
         run: |
           set -euo pipefail
-          export MBUI_APP_MOD="$PWD/pion/app"
+          export STILLFAIL_APP_MOD="$PWD/pion/app"
           "$PIONC" fetch pion/app >/dev/null
           T0="$(date +%s)"
           # All sfapp_realsize tests run on every push with 0 known-red, one a batch: the sweep's parts
@@ -2194,7 +2194,7 @@ jobs:
       - name: Run graduated sfapp_realsize motion judge gates (60/120fps)
         run: |
           set -euo pipefail
-          export MBUI_APP_MOD="$PWD/pion/app"
+          export STILLFAIL_APP_MOD="$PWD/pion/app"
           T0="$(date +%s)"
           MBUI_TEST_MOTION=judge python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfapp_realsize \
             --shard 1/1 \
@@ -2378,7 +2378,7 @@ jobs:
       - name: Run sffullstack (the whole stack's journeys)
         run: |
           set -euo pipefail
-          export MBUI_APP_MOD="$PWD/pion/app"
+          export STILLFAIL_APP_MOD="$PWD/pion/app"
           "$PIONC" fetch pion/fullstack >/dev/null
           T0="$(date +%s)"
           # (each journey runs its seeds on one core; the journeys share nothing, so they run four at a time)
@@ -2536,7 +2536,7 @@ jobs:
       - name: Run full sfreplay_flows suite (1/1) + graduated motion judge (60 & 120 fps, 1/2)
         run: |
           set -euo pipefail
-          export MBUI_APP_MOD="$PWD/pion/app"
+          export STILLFAIL_APP_MOD="$PWD/pion/app"
           "$PIONC" fetch pion/app >/dev/null
           # All 94/94 sfreplay_flows tests run and pass on every push (a flow whose page changed is recorded again:
           # pion/app/scripts/rerecord.sh, never pinned as known red).
@@ -2619,12 +2619,12 @@ jobs:
             pion/rules
             scripts
 
-      # Share preview.yml's warm mbui-linux-x64 .deb cache and unpack in the background on exact
+      # Share preview.yml's warm app-linux-x64 .deb cache and unpack in the background on exact
       # cache hits so dpkg overlaps with node setup, cache restores, toolchain setup, and Android gates.
       - name: Install Linux host headers (GTK4/libsoup/epoxy)
         uses: ./.github/actions/apt
         with:
-          name: mbui-linux-x64
+          name: app-linux-x64
           packages: libgtk-4-dev libepoxy-dev libsoup-3.0-dev libsecret-1-dev clang
           background: 'true'
 
@@ -2759,11 +2759,11 @@ jobs:
           ar rcs "$RUNNER_TEMP/libstillfail_shell.a" "$RUNNER_TEMP/sf_shell_ci_stub.o"
           GVT_DIR="$(node scripts/native.ts path ghostty-vt linux-x64 | tr -d '\r')"
           TA0="$(date +%s)"
-          while [ ! -f "$RUNNER_TEMP/apt-mbui-linux-x64.rc" ]; do sleep 0.2; done
-          APT_RC="$(cat "$RUNNER_TEMP/apt-mbui-linux-x64.rc" 2>/dev/null || echo 1)"
-          echo "Phase wait apt (mbui-linux-x64): $(( $(date +%s) - TA0 ))s (exit $APT_RC)"
+          while [ ! -f "$RUNNER_TEMP/apt-app-linux-x64.rc" ]; do sleep 0.2; done
+          APT_RC="$(cat "$RUNNER_TEMP/apt-app-linux-x64.rc" 2>/dev/null || echo 1)"
+          echo "Phase wait apt (app-linux-x64): $(( $(date +%s) - TA0 ))s (exit $APT_RC)"
           if [ "$APT_RC" -ne 0 ]; then
-            cat "$RUNNER_TEMP/apt-mbui-linux-x64.log" 2>/dev/null || true
+            cat "$RUNNER_TEMP/apt-app-linux-x64.log" 2>/dev/null || true
             exit "$APT_RC"
           fi
           T0="$(date +%s)"
@@ -2784,12 +2784,12 @@ jobs:
           done
           # Link and execute `stillfail_host` tests (`readonly_test` + `host_parity_test`) on Linux
           # against a minimal CI-only `sf_shell_*` link stub so full Linux link integrity,
-          # `MBUI_READONLY=1/0` startup env reads via `hostapi::startup_default_host()`, and
+          # `STILLFAIL_READONLY=1/0` startup env reads via `hostapi::startup_default_host()`, and
           # `local_station` native bridge parity are guarded on every push.
           # (the stand-in shell `check-native-host.sh` links the Android and Windows hosts over, `sqlite3_*` with it)
-          LIBRARY_PATH="$RUNNER_TEMP" MBUI_READONLY=1 "$PIONC" test --release --json -l stillfail_shell pion/app/packages/stillfail_host
-          LIBRARY_PATH="$RUNNER_TEMP" MBUI_READONLY=0 "$PIONC" test --release --json -l stillfail_shell pion/app/packages/stillfail_host
-          echo "OK: verified sffilm_linux link, libstillfail_host_linux.a symbols, and Linux stillfail_host MBUI_READONLY=1/0 tests"
+          LIBRARY_PATH="$RUNNER_TEMP" STILLFAIL_READONLY=1 "$PIONC" test --release --json -l stillfail_shell pion/app/packages/stillfail_host
+          LIBRARY_PATH="$RUNNER_TEMP" STILLFAIL_READONLY=0 "$PIONC" test --release --json -l stillfail_shell pion/app/packages/stillfail_host
+          echo "OK: verified sffilm_linux link, libstillfail_host_linux.a symbols, and Linux stillfail_host STILLFAIL_READONLY=1/0 tests"
           # The Linux app's link (pion/app/scripts/linux.sh) and the app's terminals end to end (check-terminal.sh)
           # use disjoint work dirs; run both in parallel.
           mkdir -p "$RUNNER_TEMP/ui-link"
@@ -3522,7 +3522,7 @@ jobs:
               -c pion/app/packages/stillfail_host/native/stillfail_host_glue.c -o "$RUNNER_TEMP/stillfail_host_glue.obj"
           ) > "$RUNNER_TEMP/win_native_tests.log" 2>&1 &
           PID_NATIVE_TESTS=$!
-          export CC=aarch64-pc-windows-msvc-clang CXX=aarch64-pc-windows-msvc-clang++ AR=llvm-ar PIONC_JOBS=4 MBUI_WIN_ARCH=arm64
+          export CC=aarch64-pc-windows-msvc-clang CXX=aarch64-pc-windows-msvc-clang++ AR=llvm-ar PIONC_JOBS=4 STILLFAIL_WIN_ARCH=arm64
           "$CC" --version | head -n 2
           test "$("$CC" -dumpmachine | tr -d '\r')" = aarch64-pc-windows-msvc
           # Reserve 28 s only on cold main/dispatch builds (no complete same-pin/same-lock hex src_hash CAS restored,

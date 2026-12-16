@@ -97,7 +97,7 @@ pub struct ViewTab {
 pub fn view_tab_file(tab : String) -> Option[ViewTab] {
   if tab.starts_with("file:") {
     match (match codec::parse_json(utf16::exact_view(tab, start=utf16::len("file:"))) { Ok(x) => Some(x), Err(_) => None }) {
-      j => match j { Some(codec::Json::Array(arr)) => if arr.length() == 3 { let el = arr[0]; let item = arr[1]; let first = arr[2]; match (el, item, first) { (codec::Json::String(session0), codec::Json::String(path0), codec::Json::String(name0)) => if ({ let session = session0; let path = path0; let name = name0; (is_mbui_viz(name) || is_mbui_viz(path)) && path != "" }) { { let session = session0; let path = path0; let name = name0; {
+      j => match j { Some(codec::Json::Array(arr)) => if arr.length() == 3 { let el = arr[0]; let item = arr[1]; let first = arr[2]; match (el, item, first) { (codec::Json::String(session0), codec::Json::String(path0), codec::Json::String(name0)) => if ({ let session = session0; let path = path0; let name = name0; (is_widget_viz(name) || is_widget_viz(path)) && path != "" }) { { let session = session0; let path = path0; let name = name0; {
         let file : Attachment = Attachment::{
           name: if name != "" { name } else { base_name(path) },
           path: path,
@@ -755,7 +755,7 @@ pub fn viewer_tab_node(q : view::View, src : Source, chat : String, tab : String
     })
     let tips_at : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
     let tips = sf::TipLayer::new(fn() { tips_at.v })
-    if tools && !is_mbui_viz(vw.file.name) {
+    if tools && !is_widget_viz(vw.file.name) {
       q.box(fn(row) { tab_tools_node(row, src, vw, full, tips) }, loc="src/sfbase/viewer_tab.pion@stillfail") |> ignore
     }
     q.box(fn(s) {
@@ -777,10 +777,10 @@ pub fn viewer_tab_node(q : view::View, src : Source, chat : String, tab : String
       let picture = fn() { vw.markable() }
       s.show(picture, fn(p) { tab_picture_node(p, src, vw, chat, tab) }, loc="src/sfbase/viewer_tab.pion@stillfail")
       let stage = fn() { vw.outer_stage() }
-      let mbui = fn() { !played && !picture() && stage() == Hosted && viewer_mbui_rendered(vw) }
-      s.show(mbui, fn(m) { viewer_mbui_node(m, src, vw) }, loc="src/sfbase/viewer_tab.pion@stillfail")
+      let widget = fn() { !played && !picture() && stage() == Hosted && viewer_widget_rendered(vw) }
+      s.show(widget, fn(m) { viewer_widget_node(m, src, vw) }, loc="src/sfbase/viewer_tab.pion@stillfail")
       // (what its stage's nodes show of it, its words picked as a page's are: viewer_stage_node)
-      s.show(fn() { !played && !picture() && stage() == Hosted && !viewer_mbui_rendered(vw) }, fn(h) {
+      s.show(fn() { !played && !picture() && stage() == Hosted && !viewer_widget_rendered(vw) }, fn(h) {
         viewer_stage_node(h, src, vw, width, panel=tools)
       }, loc="src/sfbase/viewer_tab.pion@stillfail")
       s.show(fn() { !played && !picture() && stage() != Hosted }, fn(note) {
@@ -1455,31 +1455,31 @@ fn tab_step(src : Source, vw : Viewer, chat : String, tab : String, dir : Int) -
 ///|
 /// A `.mbui` / `.wasm` side-panel tab's resolved `(title, icon)`, kicking off `vw.fetch(src)` if not yet started so
 /// synchronous fixtures resolve on the very first frame and background `.mbui` tabs show their app title and icon.
-pub fn tab_mbui_meta(src : Source, chat : String, tab : String, f : ViewTab, fallback_station : String) -> (String, String) {
+pub fn tab_widget_meta(src : Source, chat : String, tab : String, f : ViewTab, fallback_station : String) -> (String, String) {
   let station = if f.station != "" { f.station } else { fallback_station }
   tab_viewer_revokes.get() |> ignore
-  guard tab_viewer(chat, tab) is Some(vw) else { return viz_mbui_meta_of(station, f.key, f.file.path, f.file.name, None) }
+  guard tab_viewer(chat, tab) is Some(vw) else { return viz_widget_meta_of(station, f.key, f.file.path, f.file.name, None) }
   if vw.bytes.untracked() is None && !vw.fetching.untracked() && vw.error.untracked() is None {
     vw.fetch(src)
   }
-  viz_mbui_meta_of(vw.station, vw.key, vw.file.path, vw.file.name, vw.bytes.get())
+  viz_widget_meta_of(vw.station, vw.key, vw.file.path, vw.file.name, vw.bytes.get())
 }
 
 ///|
 /// Whether viewer `vw` shows a rendered native `.mbui` / `.wasm` widget in the window's tree.
-pub fn viewer_mbui_rendered(vw : Viewer) -> Bool {
+pub fn viewer_widget_rendered(vw : Viewer) -> Bool {
   vw.source_told.get() |> ignore
-  vw.shown_kind() == Some(KMbui) &&
+  vw.shown_kind() == Some(KWidget) &&
   !vw.source &&
   !vw.told_of() &&
   vw.bytes.get() is Some(b) &&
-  viz_mbui_parse_bytes(vw.file.name, b) is Some(_)
+  viz_widget_parse_bytes(vw.file.name, b) is Some(_)
 }
 
 ///|
 /// A rendered `.mbui` / `.wasm` widget in viewer `vw`'s stage (`bars`: true over the whole window under `image_bar`,
 /// false in a side-panel tab under `tab_tools_node`).
-pub fn viewer_mbui_node(parent : view::View, src : Source, vw : Viewer, bars? : Bool) -> Unit {
+pub fn viewer_widget_node(parent : view::View, src : Source, vw : Viewer, bars? : Bool) -> Unit {
   let bars = match bars { Some(v) => v, None => false }
 
   parent.over(.Is(true), loc="src/sfbase/viewer_tab.pion@stillfail") |> ignore
@@ -1519,9 +1519,9 @@ pub fn viewer_mbui_node(parent : view::View, src : Source, vw : Viewer, bars? : 
       sf::style_node(p, fn() { ui::style(w=.Full) }, loc="src/sfbase/viewer_tab.pion@stillfail")
       match vw.bytes.untracked() {
         Some(b) =>
-        match viz_mbui_parse_bytes(vw.file.name, b) {
+        match viz_widget_parse_bytes(vw.file.name, b) {
           Some(widget) =>
-          viz_mbui_node(p, place, widget, fn() { state_sig.get().unwrap_or(codec::Json::Null) }, VizHears::{
+          viz_widget_node(p, place, widget, fn() { state_sig.get().unwrap_or(codec::Json::Null) }, VizHears::{
             keep: if vw.station != "" && vw.key != "" {
               Some(fn(st) { viz_keep(src, vw.station, vw.key, vw.file.path, st) })
             } else {

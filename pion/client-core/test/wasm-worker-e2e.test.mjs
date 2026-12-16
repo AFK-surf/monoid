@@ -17,7 +17,7 @@ const sqlite = import.meta.resolve("@sqlite.org/sqlite-wasm");
 
 const workerBundle = execFileSync(process.env.ESBUILD_BINARY_PATH ?? "esbuild", [
   join(import.meta.dirname, "../../../web/src/core/worker.ts"),
-  "--bundle", "--format=esm", "--define:__BUILD__='\"0.1.0-e2e\"'", "--define:__MBUI_VERSION__='\"e2e\"'", "--define:import.meta.env.DEV=true",
+  "--bundle", "--format=esm", "--define:__BUILD__='\"0.1.0-e2e\"'", "--define:__APP_VERSION__='\"e2e\"'", "--define:import.meta.env.DEV=true",
   "--external:./iroh-pkg/built.js",
   "--external:./iroh-pkg/stillfail_iroh_wasm.js",
   "--alias:@sqlite.org/sqlite-wasm=/sqlite.mjs",

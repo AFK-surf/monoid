@@ -8,7 +8,7 @@ import { PRODUCTS, STILLFAIL } from "../../client/i18n/brand.ts";
 // itself): the file the build brotlied, sent as it is and said to be brotli.
 
 const env = { PUBLIC_ORIGIN: "https://app.example", BETA_ORIGIN: "https://beta.example" };
-const app = "// the app, as mbui-web built it";
+const app = "// the app, as app-web built it";
 const files = (request: Request): Response => {
   const path = new URL(request.url).pathname;
   if (path === "/mbui/app.js") return new Response(app, { headers: { "content-type": "text/javascript" } });

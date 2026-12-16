@@ -859,7 +859,7 @@ test "Comma project, tag and add triggers share a 6pt hover" {
       row.row(.Is(true)).height(.Is(Some(sf::wide_bar_h()))) |> ignore
       chat_bar_project_attrs_node(row, src, chat, fn() { Some(cv) }, tips)
     }) |> ignore
-  }, w=900.0, h=700.0, platform=0, env=[("MBUI_LOOK", "comma")])
+  }, w=900.0, h=700.0, platform=0, env=[("STILLFAIL_LOOK", "comma")])
   t.run_for(ui::move_most_ms)
   for label in ["monoid", "#ios", proj_t("web-main.projects.tags_add")] {
     let r = t.get(.Button, label=label).rect

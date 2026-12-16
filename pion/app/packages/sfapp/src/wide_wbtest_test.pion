@@ -3222,7 +3222,7 @@ test "wide Android & Web system_bars bottom inset: composer clears bottom system
 
 ///|
 test "Comma dock paints the sidebar color under the list band" {
-  let t = wide_tester([], env=[("MBUI_LOOK", "comma")])
+  let t = wide_tester([], env=[("STILLFAIL_LOOK", "comma")])
   t.run_for(ui::move_most_ms)
   let sidebar = sf::theme().p.sidebar
   let found = collections::arr_iter(t.drawn_rects()).any(fn(r) {

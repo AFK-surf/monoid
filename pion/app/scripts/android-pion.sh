@@ -23,7 +23,7 @@
 #
 #   STILLFAIL_CORE  pion alone (the default; anything else refused)
 #   VARIANT  android/apk.json's variant (default debug); MBUI_BUILD its number (default 1)
-#   MBUI_SYMBOLS=<file>: libinvar_android.so's function symbols written there, as the MoonBit app's scripts/android.sh writes
+#   STILLFAIL_SYMBOLS=<file>: libinvar_android.so's function symbols written there, as the MoonBit app's scripts/android.sh writes
 #            libmbui.so's (still.fail's release keeps them: scripts/crash-symbols.ts)
 #   PIONC, PION_RT_SRC, ANDROID_NDK_HOME: as pion/app/scripts/link-stillfail.sh takes them
 #   ANDROID_PION_STAGE_ONLY=1: stage Java, res-invar, proguard-rules.pro, AndroidManifest.xml, apk.json and apk.lock
@@ -172,16 +172,16 @@ READELF="$NDK/toolchains/llvm/prebuilt/$HOST_TAG/bin/llvm-readelf" NM="$NDK/tool
 T1=$(now)
 # (its function symbols, as the MoonBit app's scripts/android.sh writes libmbui.so's: read from the library as linked, before the
 # APK's packing strips it; never the build's failure)
-if [ -n "${MBUI_SYMBOLS:-}" ]; then
-  rm -f "$MBUI_SYMBOLS"
+if [ -n "${STILLFAIL_SYMBOLS:-}" ]; then
+  rm -f "$STILLFAIL_SYMBOLS"
   NM="$NDK/toolchains/llvm/prebuilt/$HOST_TAG/bin/llvm-nm"
-  if mkdir -p "$(dirname "$MBUI_SYMBOLS")" && "$NM" -n --defined-only "$jni/libinvar_android.so" > "$OUT/symbols.nm" \
-    && awk '$2 ~ /^[tTwW]$/ { print $1, $3 }' "$OUT/symbols.nm" | xz -6 > "$MBUI_SYMBOLS.part" \
-    && [ -s "$MBUI_SYMBOLS.part" ] && mv "$MBUI_SYMBOLS.part" "$MBUI_SYMBOLS"; then
-    echo "android-pion.sh: symbols $(size "$MBUI_SYMBOLS") bytes ($(awk '$2 ~ /^[tTwW]$/' "$OUT/symbols.nm" | wc -l | tr -d ' ') functions): $MBUI_SYMBOLS"
+  if mkdir -p "$(dirname "$STILLFAIL_SYMBOLS")" && "$NM" -n --defined-only "$jni/libinvar_android.so" > "$OUT/symbols.nm" \
+    && awk '$2 ~ /^[tTwW]$/ { print $1, $3 }' "$OUT/symbols.nm" | xz -6 > "$STILLFAIL_SYMBOLS.part" \
+    && [ -s "$STILLFAIL_SYMBOLS.part" ] && mv "$STILLFAIL_SYMBOLS.part" "$STILLFAIL_SYMBOLS"; then
+    echo "android-pion.sh: symbols $(size "$STILLFAIL_SYMBOLS") bytes ($(awk '$2 ~ /^[tTwW]$/' "$OUT/symbols.nm" | wc -l | tr -d ' ') functions): $STILLFAIL_SYMBOLS"
   else
-    rm -f "$MBUI_SYMBOLS.part"
-    echo "android-pion.sh: warning: no symbols written to $MBUI_SYMBOLS" >&2
+    rm -f "$STILLFAIL_SYMBOLS.part"
+    echo "android-pion.sh: warning: no symbols written to $STILLFAIL_SYMBOLS" >&2
   fi
 fi
 fi

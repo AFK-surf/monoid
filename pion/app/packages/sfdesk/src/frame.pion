@@ -1057,7 +1057,7 @@ fn land_page(ws : String, ask : (String, collections::OrderedMap[String, codec::
 /// What page `p` of workspace `ws` in the wide frame's pane opens on, asked of `ask` (sfbase's opens_answered): a chat
 /// its view (sfbase's chat_opens: where what opens waits for what it shows, its draft, stations and jobs' summary too),
 /// a new chat its stations as read (sfpages' new_chat_opens); where what opens waits for what it shows (gates_opens,
-/// MBUI_OPEN_WHOLE), every other page what it reads as it is first drawn (sfbase's page_reads, with the settings' list
+/// STILLFAIL_OPEN_WHOLE), every other page what it reads as it is first drawn (sfbase's page_reads, with the settings' list
 /// beside a settings' page; a place with a list of its own, what is picked in it: place_reads), else nothing waited
 /// for. The pane shows a page come on top once it is answered (sfapp's pane_ready), a workspace switched waits for the
 /// page its pane lands on (frame_opens).

@@ -8,15 +8,15 @@
 # Support/<its id>/core: stillfail_host_apple.m), so an installed app's data, sign-in and keys stay put.
 #   scripts/ios.sh [build]
 #   scripts/ios.sh run     the simulator's app (built first when there is none) installed on a simulator of its own
-#                          (MBUI_IOS_DEVICE, default ios-mbui-sf: made when missing, never another's), booted, and
+#                          (STILLFAIL_IOS_DEVICE, default ios-stillfail-sf: made when missing, never another's), booted, and
 #                          launched; ENV="K=V;K2=V2" its environment, its stderr out/ios/app.log; says "<id>: <pid>"
 #   scripts/ios.sh log [N] that log's last N lines (40)    scripts/ios.sh stop   the app ended
-# MBUI_IOS_SDK      iphonesimulator (the default: the simulator's app in out/ios, ad hoc signed) or iphoneos: a device's,
+# STILLFAIL_IOS_SDK      iphonesimulator (the default: the simulator's app in out/ios, ad hoc signed) or iphoneos: a device's,
 #                   in out/ios-device, its Info.plist saying iPhoneOS, left unsigned (its packer signs it: testflight.sh)
-# MBUI_IOS_ID       its bundle id (default fail.still.mbui.debug); MBUI_IOS_BUILD its CFBundleVersion (default the
-#                   checkout's commits), MBUI_IOS_VERSION its marketing version (default 0.1.<build>)
-# MBUI_IOS_PRODUCT  stillfail (the default) or monoid: one monoid identity for TestFlight and the App Store (its names,
-#                   and the cloud and product its Info.plist's MBUIEnvironment says before the core starts)
+# STILLFAIL_IOS_ID       its bundle id (default fail.still.mbui.debug); STILLFAIL_IOS_BUILD its CFBundleVersion (default the
+#                   checkout's commits), STILLFAIL_IOS_VERSION its marketing version (default 0.1.<build>)
+# STILLFAIL_IOS_PRODUCT  stillfail (the default) or monoid: one monoid identity for TestFlight and the App Store (its names,
+#                   and the cloud and product its Info.plist's StillfailEnvironment says before the core starts)
 # STILLFAIL_CORE    pion, the only core (anything else refused)
 set -eE
 trap 'echo "ios.sh: line $LINENO: \`$BASH_COMMAND\` failed ($?)" >&2' ERR
@@ -27,20 +27,20 @@ case ${STILLFAIL_UI:-pion} in pion) ;; *) echo "ios.sh: the UI is pion's alone, 
 export STILLFAIL_CORE=${STILLFAIL_CORE:-pion}
 case $STILLFAIL_CORE in pion) ;; *) echo "ios.sh: the core is pion's alone (STILLFAIL_CORE=pion), not $STILLFAIL_CORE" >&2; exit 1 ;; esac
 cd "$A"
-IOS_SDK=${MBUI_IOS_SDK:-iphonesimulator}
+IOS_SDK=${STILLFAIL_IOS_SDK:-iphonesimulator}
 case $IOS_SDK in
   iphonesimulator)
     OUT=out/ios MIN=-mios-simulator-version-min=17.0 PLAT=ios-sim CORE_TARGET=aarch64-apple-ios-sim ;;
   iphoneos)
     OUT=out/ios-device MIN=-miphoneos-version-min=17.0 PLAT=ios CORE_TARGET=aarch64-apple-ios ;;
-  *) echo "ios.sh: MBUI_IOS_SDK $IOS_SDK: iphonesimulator or iphoneos" >&2; exit 1 ;;
+  *) echo "ios.sh: STILLFAIL_IOS_SDK $IOS_SDK: iphonesimulator or iphoneos" >&2; exit 1 ;;
 esac
 APPDIR=$OUT/MBUI.app
-BID=${MBUI_IOS_ID:-fail.still.mbui.debug}
-if [ -z "${MBUI_IOS_BUILD:-}" ] && n=$(git -C "$A" rev-list --count HEAD 2>/dev/null); then MBUI_IOS_BUILD=$n; fi
+BID=${STILLFAIL_IOS_ID:-fail.still.mbui.debug}
+if [ -z "${STILLFAIL_IOS_BUILD:-}" ] && n=$(git -C "$A" rev-list --count HEAD 2>/dev/null); then STILLFAIL_IOS_BUILD=$n; fi
 if [ "${1:-build}" != build ]; then
-  [ $IOS_SDK = iphonesimulator ] || { echo "ios.sh: $1 is the simulator's (MBUI_IOS_SDK=$IOS_SDK)" >&2; exit 1; }
-  DEV_NAME=${MBUI_IOS_DEVICE:-ios-mbui-sf} LOG=$A/$OUT/app.log
+  [ $IOS_SDK = iphonesimulator ] || { echo "ios.sh: $1 is the simulator's (STILLFAIL_IOS_SDK=$IOS_SDK)" >&2; exit 1; }
+  DEV_NAME=${STILLFAIL_IOS_DEVICE:-ios-stillfail-sf} LOG=$A/$OUT/app.log
   # the simulator's id when it exists, booted or not (nothing made)
   device_id() {
     xcrun simctl list devices -j | python3 -c "
@@ -128,9 +128,9 @@ plutil -replace CFBundleIdentifier -string $BID $APPDIR/Info.plist
 # the host's display link asks for up to 120 frames a second: an iPhone with ProMotion lets an app have more than 60
 # only where its Info.plist says so
 plutil -replace CADisableMinimumFrameDurationOnPhone -bool YES $APPDIR/Info.plist
-if [ -n "${MBUI_IOS_BUILD:-}" ]; then
-  plutil -replace CFBundleVersion -string "$MBUI_IOS_BUILD" $APPDIR/Info.plist
-  plutil -replace CFBundleShortVersionString -string "${MBUI_IOS_VERSION:-0.1.$MBUI_IOS_BUILD}" $APPDIR/Info.plist
+if [ -n "${STILLFAIL_IOS_BUILD:-}" ]; then
+  plutil -replace CFBundleVersion -string "$STILLFAIL_IOS_BUILD" $APPDIR/Info.plist
+  plutil -replace CFBundleShortVersionString -string "${STILLFAIL_IOS_VERSION:-0.1.$STILLFAIL_IOS_BUILD}" $APPDIR/Info.plist
 fi
 xcrun actool --compile $APPDIR --platform $IOS_SDK --minimum-deployment-target 17.0 --target-device iphone --target-device ipad \
   --app-icon AppIcon --output-partial-info-plist $OUT/assets-info.plist --errors --warnings \

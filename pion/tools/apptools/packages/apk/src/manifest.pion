@@ -104,11 +104,11 @@ pub fn overrides_from_json(cfg : json::Json, variant : json::Json) -> ManifestOv
   }
 }
 
-/// The manifest's path: none given or `"@mbui"`, the app's own AndroidManifest.xml (pion/app/android, two up from
+/// The manifest's path: none given or `"@app"`, the app's own AndroidManifest.xml (pion/app/android, two up from
 /// APK_HOME, pion/app/scripts/platform).
 pub fn resolve_manifest_path(cfg : json::Json, base : String, apk_home : String) -> String {
   let raw = text_of(cfg, "manifest")
-  if raw == "" || raw == "@mbui" {
+  if raw == "" || raw == "@app" {
     join(apk_home, "../../android/app/src/main/AndroidManifest.xml")
   } else {
     join(base, raw)

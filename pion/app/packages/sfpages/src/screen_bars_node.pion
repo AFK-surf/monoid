@@ -329,7 +329,7 @@ fn screen_top_bar_node(p : view::View, pg : ScreenPage) -> Unit {
 }
 
 ///|
-/// Split a simulator's title ("ios-mbui-sf · iOS 27.2") into its display name and meta line ("iPhone 11 Pro · iOS 27.2 · 1125×2436"),
+/// Split a simulator's title ("ios-stillfail-sf · iOS 27.2") into its display name and meta line ("iPhone 11 Pro · iOS 27.2 · 1125×2436"),
 /// avoiding repeating `model` when it is already part of the name, and folding extra presence notes without duplicating the mode pill.
 fn sim_title_parts(pg : ScreenPage) -> (String, String) {
   let s = pg.s

@@ -43,7 +43,7 @@ fn dock_ground(b : ui::Laid) -> Bool {
 
 ///|
 /// The tape's settings on a touch screen's medium window `h` high, the device's language `locale` (its host's
-/// MBUI_LOCALE; "": Chinese): 关于's page opened from the sidebar's list scrolled to its end, beside the sidebar still
+/// STILLFAIL_LOCALE; "": Chinese): 关于's page opened from the sidebar's list scrolled to its end, beside the sidebar still
 /// in use, 关于 its last row, lit; then a newer build known where `newer`.
 fn settings_at_end(h : Double, locale? : String, newer? : String) -> ui::Tester {
   let locale = match locale { Some(v) => v, None => "" }
@@ -52,7 +52,7 @@ fn settings_at_end(h : Double, locale? : String, newer? : String) -> ui::Tester 
   new_run()
   let src = sffixture::fixture("chat")
   sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
-  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=690.0, h=h, platform=2, env=[("MBUI_LOCALE", locale)], loc="src/sfapp/side_foot_wbtest.mbt:38:11-38:126@stillfail")
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=690.0, h=h, platform=2, env=[("STILLFAIL_LOCALE", locale)], loc="src/sfapp/side_foot_wbtest.mbt:38:11-38:126@stillfail")
   say_room(t, "medium", "medium")
   t.run_for(ui::move_most_ms)
   tap_said(t, sf::t("web-pages.settings.title"))

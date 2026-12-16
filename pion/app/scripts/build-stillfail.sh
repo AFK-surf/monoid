@@ -154,11 +154,11 @@ case "$PLATFORM" in
     ;;
 
   windows)
-    # MBUI_WIN_ARCH (as scripts/win.sh): x64 (default, pionc's amd64_win) or arm64 (arm64_win)
-    case "${MBUI_WIN_ARCH:-x64}" in
+    # STILLFAIL_WIN_ARCH (as scripts/win.sh): x64 (default, pionc's amd64_win) or arm64 (arm64_win)
+    case "${STILLFAIL_WIN_ARCH:-x64}" in
       x64) WIN_ARCH=x64 PION_TARGET=amd64_win ;;
       arm64) WIN_ARCH=arm64 PION_TARGET=arm64_win ;;
-      *) echo "build-stillfail.sh: MBUI_WIN_ARCH is x64 or arm64, not $MBUI_WIN_ARCH" >&2; exit 2 ;;
+      *) echo "build-stillfail.sh: STILLFAIL_WIN_ARCH is x64 or arm64, not $STILLFAIL_WIN_ARCH" >&2; exit 2 ;;
     esac
     OUT="${OUT_ARG:-$OUT_ROOT/libstillfail${LIB_TAG}_win_$WIN_ARCH.a}"
     mkdir -p "$(dirname "$OUT")"
@@ -196,7 +196,7 @@ case "$PLATFORM" in
     ;;
 
   web)
-    # A directory the browser loads as it is (or still.fail's web serves as /mbui/, web/src/mbui/core.ts loading its
+    # A directory the browser loads as it is (or still.fail's web serves as /mbui/, web/src/app/core.ts loading its
     # host.js and app.js): Invar's browser host and runtime from the pinned invar checkout, this app's bridge and loader
     # (pion/app/web), and packages/stillfail_web built to wasm32.
     OUT="${OUT_ARG:-$OUT_ROOT/web}"

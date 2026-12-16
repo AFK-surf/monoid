@@ -78,9 +78,9 @@ test "plugin view: let go of as the app goes behind, its memory 0; the next pres
   pvt_must(plugin_view_memory(v) > 0L, "memory while live")
   // (shown: kept as the system is short of memory with the app in front; every one as the app goes behind)
   v.mounts = 1
-  viz_mbui_release_idle(false)
+  viz_widget_release_idle(false)
   pvt_must(plugin_view_memory(v) > 0L, "shown, kept")
-  viz_mbui_release_idle(true)
+  viz_widget_release_idle(true)
   pvt_must(plugin_view_memory(v) == 0L && v.released, "let go of: " + plugin_view_memory(v).to_string())
   pvt_must(pvt_count(v) == 2, "the count shown stays")
   plugin_view_press(v, "inc")

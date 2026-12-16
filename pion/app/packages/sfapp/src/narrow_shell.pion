@@ -407,7 +407,7 @@ fn narrow_made(src : sfbase::Source, page : sfbase::Page) -> Option[(String, (vi
 /// covered rest keeps them warm): 账号's 设置 under 关于 was told each station's change of the stations', the accounts',
 /// the connects', the vaults' and the workspace's lists, and Home under a chat each of the chats', each message parsed
 /// on the frame's thread while the page on top scrolled (sfapp_realsize's scroll_scale_test). Through the slide both
-/// pages are drawn whole. Replays of traces from before keep each held (`MBUI_COVERED_PARK`).
+/// pages are drawn whole. Replays of traces from before keep each held (`STILLFAIL_COVERED_PARK`).
 fn covered_parked(made : Option[(String, (view::View, () -> sfbase::Page, Option[sfbase::Page], () -> Int, Int) -> Unit)]) -> Option[(String, (view::View, () -> sfbase::Page, Option[sfbase::Page], () -> Int, Int) -> Unit)] {
   match made {
     Some((kind, f)) if (sfbase::covered_park_enabled.v)() =>

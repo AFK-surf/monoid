@@ -6,7 +6,7 @@
 //   own offer is: link-handoff.ts), or sign in on the web.
 // Its look is still.fail's stand-alone pages' (web/ui/src/standPage.tsx, cloud/src/page.ts: the illustration on the
 // bare paper ground, centred title and lead, compact pill buttons in a row, quiet link under them), its colours from
-// web/ui/src/palette.ts, light or dark and motion as mbui.html's first scripts set the root, the safe area by its vars,
+// web/ui/src/palette.ts, light or dark and motion as app.html's first scripts set the root, the safe area by its vars,
 // its words the catalog's web-boot part (gpu.ts `bootText`).
 import interLatin from "@fontsource-variable/inter/files/inter-latin-wght-normal.woff2?url";
 import { NAME } from "../channel.ts";

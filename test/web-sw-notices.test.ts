@@ -1,5 +1,5 @@
 // The service worker's notices (web/public/sw.js) run as it is, over pages of the origin as the browser has them: a
-// page counts as the app's only by answering (src/mbui/core.ts, once its app runs), never by being there.
+// page counts as the app's only by answering (src/app/core.ts, once its app runs), never by being there.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";

@@ -237,7 +237,7 @@ test "a run from before the connects' rows: one connect and its choice's session
 }
 
 ///|
-test "a replay keeps what its run's app kept: the lists with MBUI_HAVE_SAME, a chat only with MBUI_KEEP_CHAT" {
+test "a replay keeps what its run's app kept: the lists with STILLFAIL_HAVE_SAME, a chat only with STILLFAIL_KEEP_CHAT" {
   let chat : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("topic", codec::Json::String("chat")), ("station", codec::Json::String("ws/a")), ("session", codec::Json::String("s")), ("compact", codec::Json::True)]))
   let list : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("topic", codec::Json::String("stations")), ("scope", codec::Json::String("ws"))]))
   let kept = fn(env : Array[(String, String)]) {
@@ -247,9 +247,9 @@ test "a replay keeps what its run's app kept: the lists with MBUI_HAVE_SAME, a c
   // (every trace kept now: neither)
   if !(kept([]) == (0, 0)) { panic("assert_eq failed at source_wbtest.mbt:200") }
   // (one recorded since #5305 and before this: its lists kept, its chats not, as its run's app asked them)
-  let (lists, chats) = kept([("MBUI_HAVE_SAME", "1")])
+  let (lists, chats) = kept([("STILLFAIL_HAVE_SAME", "1")])
   if !(lists > 0 && chats == 0) { panic("assertion failed at source_wbtest.mbt:203: expected true") }
-  let (lists, chats) = kept([("MBUI_HAVE_SAME", "1"), ("MBUI_KEEP_CHAT", "1")])
+  let (lists, chats) = kept([("STILLFAIL_HAVE_SAME", "1"), ("STILLFAIL_KEEP_CHAT", "1")])
   if !(lists > 0 && chats == 4) { panic("assertion failed at source_wbtest.mbt:205: expected true") }
   let _ = ui::Tester::new(fn(_) { }, loc="src/sfreplay/source_wbtest.mbt:206:11-206:38@stillfail")
 }

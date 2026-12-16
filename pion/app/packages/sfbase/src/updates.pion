@@ -26,7 +26,7 @@ import "view"
 //
 // Where a build comes from is the source's: `cloud_updates(feed)` is still.fail cloud's (the core's `app.update`, at
 // most hourly unless asked now: /releases/<feed>/latest.json, an AppRelease; its `file` under /releases/). No source
-// is given by default: src/stillfail gives the cloud's for MBUI_UPDATE_FEED=<feed> (the local cloud's in e2e). A
+// is given by default: src/stillfail gives the cloud's for STILLFAIL_UPDATE_FEED=<feed> (the local cloud's in e2e). A
 // source of a release elsewhere answers the same AppRelease (versionCode, versionName, file: a path under the source's
 // releases or a whole https URL, sha256, size, news) and may say a delta from this build (`delta`, the core's pick of the
 // feed's): handed to the host beside the build, which makes the build of it and downloads it whole if that fails, and
@@ -117,10 +117,10 @@ pub fn stale_build_now() -> Bool {
 
 ///|
 /// Updates `stale_build` from the core's `prefs` topic.
-/// Never in the App Store's build (MBUI_STORE=appstore, apple_engine.m): the App Store updates it, and it has no
+/// Never in the App Store's build (STILLFAIL_STORE=appstore, apple_engine.m): the App Store updates it, and it has no
 /// TestFlight to send anyone to.
 pub fn stale_build_from_prefs(prefs : Option[codec::Json]) -> Unit {
-  stale_build.set(settings::flag(prefs, "staleBuild") && ui::env("MBUI_STORE") != "appstore")
+  stale_build.set(settings::flag(prefs, "staleBuild") && ui::env("STILLFAIL_STORE") != "appstore")
 }
 
 ///|

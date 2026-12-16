@@ -3,11 +3,11 @@
 # ships), its zip beside it. The app is the pure-Pion UI on the pure-Pion core (pion/app/packages/stillfail_host,
 # STILLFAIL_CORE=pion), linked by link-stillfail.sh macos with the shell's .a (core.sh shell-apple) into
 # out/pion-ui/macos/stillfail, carrying nothing of Hermes (no framework, no core.hbc: every program of it held to that
-# by check-zero-hermes.sh, at its build, `sign` and MBUI_MAC_FROM), with its icon (scripts/mac-icon.swift, its
+# by check-zero-hermes.sh, at its build, `sign` and STILLFAIL_MAC_FROM), with its icon (scripts/mac-icon.swift, its
 # variant's) and an Info.plist of its own. Signed with MAC_SIGN_IDENTITY (CI: still.fail's,
 # imported by .github/mac_signing.py), else ad hoc; checked with codesign's strict verify. Signed with a Developer ID,
 # it is notarized together with its DMG in a single pass (mac-dmg.sh -> mac_signing.py notarize --best-effort-staple,
-# or mac_signing.py notarize --no-staple on the app when MBUI_SKIP_DMG=1): Apple notarizes both the DMG and inner .app
+# or mac_signing.py notarize --no-staple on the app when STILLFAIL_SKIP_DMG=1): Apple notarizes both the DMG and inner .app
 # by CDHash in one round-trip, and stapling the DMG is best-effort (retried then downgraded to a warning on transient
 # CloudKit errors so Gatekeeper falls back to online ticket lookup without breaking releases).
 #   pion/app/scripts/mac-app.sh            build and bundle it, then sign it (below)
@@ -29,13 +29,13 @@ cd "$A"
 now() { python3 -c 'import time;print(time.time())'; }
 secs() { python3 -c "print(f'{$(now)-$1:.1f}')"; }
 N=${MBUI_BUILD:-$(git -C "$SF_SRC" rev-list --count HEAD 2>/dev/null || echo 1)}
-# MBUI_VARIANT, which app it is built as (as Android's apk.json variants are): preview (the default) still.fail preview, an app
+# STILLFAIL_VARIANT, which app it is built as (as Android's apk.json variants are): preview (the default) still.fail preview, an app
 # beside still.fail's desktop app (fail.still.mbui, its feed mac/mbui); stable and beta still.fail's desktop app itself,
 # to take its place: Electron's ids, names and links (apps/desktop/package.json, build.sh), so that app's updater takes
 # it and it keeps that app's data, sign-in and sealed keys where they were (pion/app/packages/stillfail_host
 # stillfail_host_apple.m, core_secure_apple.m, pion/app/native/electron_sealed.h); their feed mac (the beta's core asks mac/beta, as still.fail's beta builds do). The
-# beta's core and still.fail preview's are a beta's (MBUI_BETA): builds of every commit, the test channel's.
-VARIANT=${MBUI_VARIANT:-preview}
+# beta's core and still.fail preview's are a beta's (STILLFAIL_APP_BETA): builds of every commit, the test channel's.
+VARIANT=${STILLFAIL_VARIANT:-preview}
 case ${STILLFAIL_UI:-pion} in pion) ;; *) echo "mac-app.sh: the UI is pion's alone, not $STILLFAIL_UI" >&2; exit 1 ;; esac
 # STILLFAIL_CORE: pion alone. Its files where stillfail_host_apple.m says: the app's id's own (Application
 # Support/<id>/core), still.fail's desktop app's ids at that app's (still.fail, youdid.wtf), so an installed app's data,
@@ -43,10 +43,10 @@ case ${STILLFAIL_UI:-pion} in pion) ;; *) echo "mac-app.sh: the UI is pion's alo
 STILLFAIL_CORE=${STILLFAIL_CORE:-pion}
 [ "$STILLFAIL_CORE" = pion ] || { echo "mac-app.sh: STILLFAIL_CORE is pion alone, not $STILLFAIL_CORE" >&2; exit 1; }
 load_variant() {
-  local meta meta_py MBUI_APP_ID MBUI_APP_NAME MBUI_EXECUTABLE MBUI_VERSION MBUI_BUILD MBUI_VARIANT \
-    MBUI_RUNTIME MBUI_MODULE_DIR MBUI_ENTRY MBUI_SCHEMES MBUI_UPDATE_FEED MBUI_UPDATE_CHANNEL \
-    MBUI_ENV_KV MBUI_MAC_MIN_VERSION MBUI_WIN_INSTALL_DIR MBUI_WIN_COMPANY
-  # (mbui.json read as its packager read it: the variant deep-merged over the top level, the same defaults, env sorted
+  local meta meta_py MBUI_APP_ID MBUI_APP_NAME STILLFAIL_EXECUTABLE STILLFAIL_APP_VERSION MBUI_BUILD STILLFAIL_VARIANT \
+    STILLFAIL_RUNTIME STILLFAIL_MODULE_DIR STILLFAIL_ENTRY MBUI_SCHEMES STILLFAIL_UPDATE_FEED STILLFAIL_UPDATE_CHANNEL \
+    STILLFAIL_ENV_KV STILLFAIL_MAC_MIN_VERSION STILLFAIL_WIN_INSTALL_DIR STILLFAIL_WIN_COMPANY
+  # (variants.json read as its packager read it: the variant deep-merged over the top level, the same defaults, env sorted
   # into k=v;k=v, schemes joined by commas, for the fields read below; the program in a file of its own, as macOS's bash
   # 3.2 cannot parse a heredoc inside $( ): check-shell-syntax.py)
   meta_py=$(mktemp "${TMPDIR:-/tmp}/mac-app-variant.XXXXXX")
@@ -70,18 +70,18 @@ env = m.get("env") or {}
 for k, x in [
     ("MBUI_APP_ID", m.get("appId", "")),
     ("MBUI_APP_NAME", m.get("name", "")),
-    ("MBUI_EXECUTABLE", m.get("executable", "")),
+    ("STILLFAIL_EXECUTABLE", m.get("executable", "")),
     ("MBUI_SCHEMES", ",".join(m.get("urlSchemes") or [])),
-    ("MBUI_UPDATE_FEED", obj("updater").get("feed", "")),
-    ("MBUI_ENV_KV", ";".join(f"{k}={env[k]}" for k in sorted(env))),
-    ("MBUI_MAC_MIN_VERSION", obj("macos").get("minVersion", "13.0")),
-    ("MBUI_WIN_INSTALL_DIR", obj("windows").get("installDir", "")),
+    ("STILLFAIL_UPDATE_FEED", obj("updater").get("feed", "")),
+    ("STILLFAIL_ENV_KV", ";".join(f"{k}={env[k]}" for k in sorted(env))),
+    ("STILLFAIL_MAC_MIN_VERSION", obj("macos").get("minVersion", "13.0")),
+    ("STILLFAIL_WIN_INSTALL_DIR", obj("windows").get("installDir", "")),
 ]:
     print(f"{k}={shlex.quote(x)}")
 PY
-  meta=$(python3 "$meta_py" "$A/mbui.json" "$VARIANT") || {
+  meta=$(python3 "$meta_py" "$A/variants.json" "$VARIANT") || {
     rm -f "$meta_py"
-    echo "mac-app.sh: MBUI_VARIANT is preview, stable, beta, monoid or monoid-beta, not $VARIANT" >&2
+    echo "mac-app.sh: STILLFAIL_VARIANT is preview, stable, beta, monoid or monoid-beta, not $VARIANT" >&2
     exit 1
   }
   rm -f "$meta_py"
@@ -90,11 +90,11 @@ PY
   NAME=$MBUI_APP_NAME
   # its program: built in the Electron app's place, named as that app's is (its name): the Electron app's updater
   # (Squirrel.Mac) names the bundle it puts in place after the new one's program, and would leave the app renamed
-  EXE=$MBUI_EXECUTABLE
-  FEED=$MBUI_UPDATE_FEED
-  ZIP_NAME=$MBUI_WIN_INSTALL_DIR
-  ENV_KV=$MBUI_ENV_KV
-  MAC_MIN_VERSION=$MBUI_MAC_MIN_VERSION
+  EXE=$STILLFAIL_EXECUTABLE
+  FEED=$STILLFAIL_UPDATE_FEED
+  ZIP_NAME=$STILLFAIL_WIN_INSTALL_DIR
+  ENV_KV=$STILLFAIL_ENV_KV
+  MAC_MIN_VERSION=$STILLFAIL_MAC_MIN_VERSION
   OWN=
   case ";$ENV_KV;" in *";MBUI_OWN=1;"*) OWN=1 ;; esac
   SCHEMES=()
@@ -102,12 +102,12 @@ PY
     IFS=, read -r -a SCHEMES <<< "$MBUI_SCHEMES"
   fi
 }
-# (sourced with MBUI_IN_MAC_APP_SH=1, test/app-nomoon-fallbacks.test.ts: load_variant alone, nothing built)
-if [ "${MBUI_IN_MAC_APP_SH:-}" = 1 ]; then return 0 2>/dev/null || exit 0; fi
+# (sourced with STILLFAIL_IN_MAC_APP_SH=1, test/app-nomoon-fallbacks.test.ts: load_variant alone, nothing built)
+if [ "${STILLFAIL_IN_MAC_APP_SH:-}" = 1 ]; then return 0 2>/dev/null || exit 0; fi
 load_variant
-# MBUI_MAC_OUT: another directory in out/mac's place, for a second variant signed beside the first
+# STILLFAIL_MAC_OUT: another directory in out/mac's place, for a second variant signed beside the first
 # on one machine at once (pipeline.yml's desktop: monoid's beside still.fail's), sharing none of their files.
-OUT=${MBUI_MAC_OUT:-$A/out/mac}
+OUT=${STILLFAIL_MAC_OUT:-$A/out/mac}
 OUT=${OUT%/}
 APPDIR="$OUT/$NAME.app"
 ZIP=$OUT/$ZIP_NAME-$N-arm64-mac.zip
@@ -122,9 +122,9 @@ newer_macos() {
   grep -E "built for newer '?macOS'? version" "$OUT/build.log" | grep -v '/libghostty-vt\.a\[' | head -5
 }
 # what was built for another one goes (the core's objects, the shell's .a: their keys do not hold it), and the Rust
-# shell builds in a target of its own for it; only by a build of its own (not `sign`, nor MBUI_MAC_FROM's renaming, which
+# shell builds in a target of its own for it; only by a build of its own (not `sign`, nor STILLFAIL_MAC_FROM's renaming, which
 # read none of it: two of those at once write nothing they share)
-if [ "${1:-build}" != sign ] && [ -z "${MBUI_MAC_FROM:-}" ] && [ "$(cat out/.macos-min 2>/dev/null)" != "$MACOSX_DEPLOYMENT_TARGET" ]; then
+if [ "${1:-build}" != sign ] && [ -z "${STILLFAIL_MAC_FROM:-}" ] && [ "$(cat out/.macos-min 2>/dev/null)" != "$MACOSX_DEPLOYMENT_TARGET" ]; then
   rm -rf out/core/aarch64-apple-darwin out/pion-ui/macos
   mkdir -p out && echo "$MACOSX_DEPLOYMENT_TARGET" > out/.macos-min
 fi
@@ -163,7 +163,7 @@ with open(sys.argv[1], "wb") as f:
   codesign --verify --deep --strict --verbose=2 "$APPDIR" 2>&1 | sed 's/^/codesign: /'
   codesign -dvv "$APPDIR" 2>&1 | grep -E '^(Identifier|Authority|TeamIdentifier|Signature|Format)=' | sed 's/^/codesign: /'
   rm -f "$ZIP" "$DMG"
-  if [ -z "${MBUI_SKIP_DMG:-}" ]; then
+  if [ -z "${STILLFAIL_SKIP_DMG:-}" ]; then
     # Single-pass Apple notarization: mac-dmg.sh builds, signs, and submits the .dmg (containing the signed .app)
     # to notarytool once, which notarizes both the .dmg and inner .app by CDHash in one round-trip, then staples the .dmg.
     SF_SRC="$SF_SRC" bash "$D/mac-dmg.sh" "$APPDIR" "$DMG" "$NAME"
@@ -181,24 +181,24 @@ if [ "${1:-build}" = sign ]; then
 fi
 
 case $VARIANT in beta | monoid-beta) FACE=beta ;; *) FACE=stable ;; esac
-if [ -n "${MBUI_MAC_FROM:-}" ]; then
+if [ -n "${STILLFAIL_MAC_FROM:-}" ]; then
   # Another variant's app of this build, signed or not (its .app, or its zip), made this one: the program, its helpers
   # and the icon are the same bytes whichever app they are in (what a variant is, is its Info.plist,
   # its program's name and its updater's id, below), so monoid's apps are still.fail's, renamed, not built again. Its
   # face (stable or beta) has to be this one's: the icon is not made again.
   t2=$(now)
-  from=$MBUI_MAC_FROM
+  from=$STILLFAIL_MAC_FROM
   if [ -f "$from" ]; then
     rm -rf "$OUT/from" && mkdir -p "$OUT/from" && ditto -x -k "$from" "$OUT/from"
     from=$(find "$OUT/from" -maxdepth 1 -name '*.app' | head -1)
   fi
-  [ -d "$from/Contents" ] || { echo "mac-app.sh: no app in $MBUI_MAC_FROM" >&2; exit 1; }
-  core_of_bundle "$from" || { echo "mac-app.sh: $MBUI_MAC_FROM is not an app on the Pion core" >&2; exit 1; }
+  [ -d "$from/Contents" ] || { echo "mac-app.sh: no app in $STILLFAIL_MAC_FROM" >&2; exit 1; }
+  core_of_bundle "$from" || { echo "mac-app.sh: $STILLFAIL_MAC_FROM is not an app on the Pion core" >&2; exit 1; }
   their_id=$(plutil -extract CFBundleIdentifier raw "$from/Contents/Info.plist")
   their_build=$(plutil -extract CFBundleVersion raw "$from/Contents/Info.plist")
-  [ "$their_build" = "$N" ] || { echo "mac-app.sh: $MBUI_MAC_FROM is build $their_build, not $N" >&2; exit 1; }
+  [ "$their_build" = "$N" ] || { echo "mac-app.sh: $STILLFAIL_MAC_FROM is build $their_build, not $N" >&2; exit 1; }
   case $their_id in *.beta) their_face=beta ;; *) their_face=stable ;; esac
-  [ "$their_face" = "$FACE" ] || { echo "mac-app.sh: $MBUI_MAC_FROM ($their_id) has the $their_face face, not $FACE" >&2; exit 1; }
+  [ "$their_face" = "$FACE" ] || { echo "mac-app.sh: $STILLFAIL_MAC_FROM ($their_id) has the $their_face face, not $FACE" >&2; exit 1; }
   rm -rf "$APPDIR" "$ZIP" "$DMG"
   ditto "$from" "$APPDIR"
   rm -rf "$OUT/from" "$APPDIR/Contents/_CodeSignature"
@@ -209,19 +209,19 @@ if [ -n "${MBUI_MAC_FROM:-}" ]; then
   if [ -n "$OWN" ] && [ -d "$SQUIRREL" ]; then
     plutil -replace CFBundleIdentifier -string "$ID.shipit" "$SQUIRREL/Versions/A/Resources/Info.plist"
   else
-    [ -z "$OWN" ] || { echo "mac-app.sh: $MBUI_MAC_FROM has no updater (Squirrel.framework)" >&2; exit 1; }
+    [ -z "$OWN" ] || { echo "mac-app.sh: $STILLFAIL_MAC_FROM has no updater (Squirrel.framework)" >&2; exit 1; }
     rm -rf "$SQUIRREL"
   fi
-  [ -x "$APPDIR/Contents/Helpers/stillfail-updater" ] || { echo "mac-app.sh: $MBUI_MAC_FROM has no Contents/Helpers/stillfail-updater" >&2; exit 1; }
-  echo "mac-app.sh: $NAME.app from $their_id's ($(basename "$MBUI_MAC_FROM"))"
+  [ -x "$APPDIR/Contents/Helpers/stillfail-updater" ] || { echo "mac-app.sh: $STILLFAIL_MAC_FROM has no Contents/Helpers/stillfail-updater" >&2; exit 1; }
+  echo "mac-app.sh: $NAME.app from $their_id's ($(basename "$STILLFAIL_MAC_FROM"))"
 else
   # the app with the core's one part: its Rust shell (linked in).
   # (Not `core.sh shell` first when the .a was missing: that built the shell with cargo, past its prebuilt part, on
   # every CI run whose Actions cache of out/core missed: 253 s of 427, 2026-10-24, 40069429045.)
   BIN=$A/out/pion-ui/macos/stillfail
-  # (MBUI_BUILT: the app this job's build made just before, taken as it is)
-  if [ "${MBUI_BUILT:-}" = 1 ] && [ -f "$BIN" ]; then
-    echo "mac-app.sh: the app as this job's build made it (MBUI_BUILT), not built again"
+  # (STILLFAIL_BUILT: the app this job's build made just before, taken as it is)
+  if [ "${STILLFAIL_BUILT:-}" = 1 ] && [ -f "$BIN" ]; then
+    echo "mac-app.sh: the app as this job's build made it (STILLFAIL_BUILT), not built again"
   else
     # the shell's .a and what it links of the system, nothing of Hermes
     { bash "$D/core.sh" shell-apple aarch64-apple-darwin &&
@@ -375,16 +375,16 @@ p = {
     "NSMicrophoneUsageDescription": e["NAME"] + " hears what you say into the composer while you hold the microphone, and shares your microphone with a remote screen you control while you turn it on.",
     "NSSpeechRecognitionUsageDescription": e["NAME"] + " turns what you say into text in the composer, on your Mac, while you hold the microphone.",
 }
-# where its newer builds come from (MBUI_UPDATE_FEED; the host installs them: invar host's mac_app.m Updates),
+# where its newer builds come from (STILLFAIL_UPDATE_FEED; the host installs them: invar host's mac_app.m Updates),
 # the feed beta.sh mac publishes; built in still.fail's desktop app's place, still.fail's own (the device named as that
-# app named it: MBUI_OWN), a core on the test channel a beta's (MBUI_BETA); monoid's cloud,
-# product and station label from pion/app/mbui.json (ENV_KV). The system gives these to the app opened from the
+# app named it: MBUI_OWN), a core on the test channel a beta's (STILLFAIL_APP_BETA); monoid's cloud,
+# product and station label from pion/app/variants.json (ENV_KV). The system gives these to the app opened from the
 # Finder, the Dock or `open`.
-env = p["LSEnvironment"] = {"MBUI_UPDATE_FEED": e["FEED"]}
+env = p["LSEnvironment"] = {"STILLFAIL_UPDATE_FEED": e["FEED"]}
 for item in e.get("ENV_KV", "").split(";"):
     if "=" in item:
         k, v = item.split("=", 1)
-        if k != "MBUI_STATION_NAME":
+        if k != "STILLFAIL_STATION_NAME":
             env[k] = v
 # the links that open it (stillfail://o/…, as still.fail's desktop app takes them: mac_app.m, then sfapp's links)
 if sys.argv[2:]:
@@ -398,7 +398,7 @@ core_of_bundle "$APPDIR" || exit 1
 
 # A standalone build can be opened ad hoc. beta.sh immediately runs `sign` on its release bundle: do not first
 # sign the same frameworks and app ad hoc only to replace those signatures there.
-if [ "${MBUI_SIGN_AFTER_BUILD:-}" != 1 ]; then
+if [ "${STILLFAIL_SIGN_AFTER_BUILD:-}" != 1 ]; then
   [ -z "$OWN" ] || codesign --force --sign - --timestamp=none "$SQUIRREL"
   [ ! -x "$APPDIR/Contents/Helpers/stillfail-updater" ] ||
     codesign --force --sign - --timestamp=none "$APPDIR/Contents/Helpers/stillfail-updater"

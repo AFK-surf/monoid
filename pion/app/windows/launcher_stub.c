@@ -26,7 +26,7 @@
 #pragma comment(linker, "/SUBSYSTEM:WINDOWS /ENTRY:wmainCRTStartup")
 
 // Read NAME from this executable's embedded `RCDATA "MBUI_ENV"` resource (UTF-8 NAME=VALUE lines).
-static int read_mbui_env(const wchar_t *name, wchar_t *out, size_t cap) {
+static int read_res_env(const wchar_t *name, wchar_t *out, size_t cap) {
   out[0] = 0;
   HRSRC r = FindResourceW(NULL, L"MBUI_ENV", MAKEINTRESOURCEW(10));
   HGLOBAL g = r ? LoadResource(NULL, r) : NULL;
@@ -158,8 +158,8 @@ int wmain(int argc, wchar_t **argv) {
   *sep = 0;  // `self` is now `<install_dir>`
 
   wchar_t app_id[256] = L"", build_s[64] = L"";
-  read_mbui_env(L"MBUI_APP_ID", app_id, 256);
-  read_mbui_env(L"MBUI_BUILD", build_s, 64);
+  read_res_env(L"MBUI_APP_ID", app_id, 256);
+  read_res_env(L"MBUI_BUILD", build_s, 64);
 
   wchar_t state_dir[MAX_PATH * 2] = L"";
   PWSTR local = NULL;

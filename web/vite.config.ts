@@ -53,13 +53,13 @@ export default defineConfig(({ command, mode }) => {
         },
       },
       // The app's page is the built index.html, what every page of the app's answers with (the Worker's
-      // single-page-application fallback): the app drawn by Invar (mbui.html), as every device runs it. The web's own
+      // single-page-application fallback): the app drawn by Invar (app.html), as every device runs it. The web's own
       // React pages (index.html) become web.html, which src/web.ts serves at the few pages the app has none of yet.
       {
         name: "stillfail-app-page",
         apply: "build",
         transformIndexHtml(_html, ctx) {
-          if (ctx.path !== "/mbui.html" || !app || !Object.keys(app.imports).length) return;
+          if (ctx.path !== "/app.html" || !app || !Object.keys(app.imports).length) return;
           return [{ tag: "script", attrs: { type: "importmap" }, children: JSON.stringify({ imports: app.imports }), injectTo: "head-prepend" }];
         },
         writeBundle(options) {
@@ -67,17 +67,17 @@ export default defineConfig(({ command, mode }) => {
           // (the operator's console runs no app: the app's files public/ carries, public/mbui, stay out of its build)
           if (consoleBuild) return rmSync(join(options.dir, "mbui"), { recursive: true, force: true });
           renameSync(join(options.dir, "index.html"), join(options.dir, "web.html"));
-          renameSync(join(options.dir, "mbui.html"), join(options.dir, "index.html"));
+          renameSync(join(options.dir, "app.html"), join(options.dir, "index.html"));
         },
       },
     ],
     define: {
       // When this build was made: the core's worker of a newer build takes over from an older one (src/core/worker.ts).
       __BUILT_AT__: JSON.stringify(builtAt),
-      __MBUI_VERSION__: JSON.stringify(app?.version ?? String(builtAt)),
-      __MBUI_WASM_HASHES__: JSON.stringify(app?.wasmHashes ?? {}),
-      __MBUI_WASM_SIZES__: JSON.stringify(app?.wasmSizes ?? {}),
-      // Which build it is, as the app a message was sent from (src/mbui/core.ts, src/core/worker.ts).
+      __APP_VERSION__: JSON.stringify(app?.version ?? String(builtAt)),
+      __APP_WASM_HASHES__: JSON.stringify(app?.wasmHashes ?? {}),
+      __APP_WASM_SIZES__: JSON.stringify(app?.wasmSizes ?? {}),
+      // Which build it is, as the app a message was sent from (src/app/core.ts, src/core/worker.ts).
       __BUILD__: JSON.stringify(build),
       // Where a station's web services are shown (cloud/src/preview.ts); the dev rig gives its own.
       __PREVIEW_ORIGIN__: JSON.stringify(process.env.STILLFAIL_PREVIEW_ORIGIN ?? "https://preview.still.fail"),
@@ -98,8 +98,8 @@ export default defineConfig(({ command, mode }) => {
       emptyOutDir: true,
       target: "es2022",
       rollupOptions: {
-        // still.fail's app drawn by Invar (mbui.html: src/mbui/core.ts) beside the web's own pages, on the same core
-        ...(consoleBuild ? {} : { input: { main: here("index.html"), mbui: here("mbui.html") } }),
+        // still.fail's app drawn by Invar (app.html: src/app/core.ts) beside the web's own pages, on the same core
+        ...(consoleBuild ? {} : { input: { main: here("index.html"), app: here("app.html") } }),
         output: {
           // Scripts that come in as files (pdf.js's worker) keep their .mjs, and a module
           // loaded from a file served as application/octet-stream fails (strict MIME). The dev cloud and older hosts

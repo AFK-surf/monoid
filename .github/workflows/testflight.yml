@@ -1,4 +1,4 @@
-name: mbui TestFlight (manual)
+name: TestFlight (manual)
 # Its environment `ios-testflight` is held to main by a deployment rule (no tags; a second person's approval where set).
 # Variables: IOS_TEAM_ID, IOS_APP_GROUP, IOS_RELEASE_REVIEWED (true only once the release is reviewed). monoid uses
 # MONOID_IOS_APP_GROUP, MONOID_IOS_RELEASE_REVIEWED and MONOID_IOS_{APP,SHARE}_PROFILE_B64.
@@ -90,7 +90,7 @@ jobs:
         product: ${{ fromJSON(needs.guard.outputs.products) }}
     # Each app keeps its own upload lock, including when a single-app run overlaps a both-app run.
     concurrency:
-      group: mbui-testflight-${{ matrix.product == 'monoid' && 'monoid' || '6818750243' }}
+      group: testflight-${{ matrix.product == 'monoid' && 'monoid' || '6818750243' }}
       cancel-in-progress: false
     runs-on: xcode-27
     timeout-minutes: 10
@@ -140,7 +140,7 @@ jobs:
       - uses: actions/cache/restore@v6
         with:
           path: pion/app/out/ios-assets-*
-          key: mbui-ios-icon-${{ hashFiles('pion/app/scripts/mac-icon.swift', 'pion/app/scripts/ios.sh') }}
+          key: app-ios-icon-${{ hashFiles('pion/app/scripts/mac-icon.swift', 'pion/app/scripts/ios.sh') }}
       - uses: ./.github/actions/setup
         with: { pnpm: 'false' }
       - run: bash pion/app/scripts/ios-product-test.sh
@@ -179,7 +179,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           bash pion/app/scripts/testflight.sh
-          [ "$(cat "$RUNNER_TEMP/mbui-testflight-uploaded")" = "$RELEASE_SHA" ] || { echo 'Missing upload completion receipt' >&2; exit 1; }
+          [ "$(cat "$RUNNER_TEMP/testflight-uploaded")" = "$RELEASE_SHA" ] || { echo 'Missing upload completion receipt' >&2; exit 1; }
       # (its CAS, main's, for the next release)
       - if: always() && !cancelled()
         uses: ./.github/actions/pion-ui
@@ -189,7 +189,7 @@ jobs:
       # Each successful upload starts its distribution, even if the other app fails or is still building.
       # Apple's processing runs apart from this job, leaving the upload standing if distribution fails.
       - name: Distribute the uploaded app
-        run: gh workflow run mbui-testflight-distribute.yml --repo "$GITHUB_REPOSITORY" --ref main -f product="$RELEASE_PRODUCT" -f version="$RELEASE_VERSION" -f build="$RELEASE_BUILD" -f external="$RELEASE_EXTERNAL" -f round=1
+        run: gh workflow run testflight-distribute.yml --repo "$GITHUB_REPOSITORY" --ref main -f product="$RELEASE_PRODUCT" -f version="$RELEASE_VERSION" -f build="$RELEASE_BUILD" -f external="$RELEASE_EXTERNAL" -f round=1
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_EXTERNAL: ${{ inputs.external }}
@@ -197,7 +197,7 @@ jobs:
         if: always()
         shell: bash
         run: |
-          for dir in "$RUNNER_TEMP"/mbui-testflight.*; do
+          for dir in "$RUNNER_TEMP"/testflight.*; do
             [ -d "$dir" ] || continue
             security delete-keychain "$dir/signing.keychain-db" >/dev/null 2>&1 || true
             rm -rf "$dir"
