@@ -160,26 +160,40 @@ test "parity(launcher-events): field whitelist, hung diagnostics, and level fall
 }
 
 test "parity(launcher-events): engine circuit breaker fields are kept and the rest filtered" {
-  let ev = match launcher_event_of("{\"at\":9,\"kind\":\"engine_circuit_breaker_tripped\",\"level\":\"error\",\"reason\":\"pion crashed 3 times in 600s\",\"pionVersion\":\"0.2.0\",\"fallbackEngine\":\"node\",\"fallbackPionVersion\":\"0.1.9\",\"pionStamp\":\"stamp\",\"crashes\":[{\"atMs\":1,\"how\":\"signal 9\",\"pid\":7}],\"home\":\"/Users/someone\",\"token\":\"secret\"}") {
+  // Falling back to the last known good Pion: its version is said beside the one that tripped.
+  let prev = match launcher_event_of("{\"at\":1795091426000,\"kind\":\"engine_circuit_breaker_tripped\",\"level\":\"warn\",\"trippedAtMs\":1795091426000,\"reason\":\"stillfail-station-pion crashed 3 times within 300s (last: exited with 70)\",\"crashes\":[{\"atMs\":1795091400000,\"how\":\"exited with 70\",\"pid\":41}],\"fallbackEngine\":\"pion-prev\",\"pionVersion\":\"0.1.1\",\"pionStamp\":\"stamp-2\",\"fallbackPionVersion\":\"0.1.0\",\"fallbackPionStamp\":\"stamp-1\",\"home\":\"/Users/someone\",\"token\":\"secret\"}") {
     Some(e) => e
-    None => panic("expected breaker event")
+    None => panic("expected pion-prev breaker event")
   }
-  le_assert(ev.level == "error" && ev.kind == "engine_circuit_breaker_tripped", "level/kind")
-  match ev.fields {
-    Obj(kvs) => le_assert(kvs.length() == 6, "breaker has exact 6 whitelisted fields, got " + kvs.length().to_string())
-    _ => panic("expected breaker object")
+  le_assert(prev.level == "warn" && prev.kind == "engine_circuit_breaker_tripped", "pion-prev level/kind")
+  match prev.fields {
+    Obj(kvs) => le_assert(kvs.length() == 6, "pion-prev breaker has exact 6 whitelisted fields, got " + kvs.length().to_string())
+    _ => panic("expected pion-prev breaker object")
   }
-  le_assert(station_common::json_str_field(ev.fields, "kind") == Some("engine_circuit_breaker_tripped"), "kind")
-  le_assert(station_common::json_int64_field(ev.fields, "at") == Some(9L), "at")
-  le_assert(station_common::json_str_field(ev.fields, "reason") == Some("pion crashed 3 times in 600s"), "reason")
-  le_assert(station_common::json_str_field(ev.fields, "pionVersion") == Some("0.2.0"), "pionVersion")
-  le_assert(station_common::json_str_field(ev.fields, "fallbackEngine") == Some("node"), "fallbackEngine")
-  le_assert(station_common::json_str_field(ev.fields, "fallbackPionVersion") == Some("0.1.9"), "fallbackPionVersion")
-  le_assert(base_codec::json_get(ev.fields, "pionStamp") is None, "pionStamp filtered")
-  le_assert(base_codec::json_get(ev.fields, "crashes") is None, "crashes filtered")
-  le_assert(base_codec::json_get(ev.fields, "home") is None, "home filtered")
-  le_assert(base_codec::json_get(ev.fields, "token") is None, "token filtered")
-  le_assert(base_codec::json_get(ev.fields, "level") is None, "level stripped")
+  le_assert(station_common::json_str_field(prev.fields, "kind") == Some("engine_circuit_breaker_tripped"), "kind")
+  le_assert(station_common::json_int64_field(prev.fields, "at") == Some(1795091426000L), "at")
+  le_assert(station_common::json_str_field(prev.fields, "reason") == Some("stillfail-station-pion crashed 3 times within 300s (last: exited with 70)"), "reason")
+  le_assert(station_common::json_str_field(prev.fields, "pionVersion") == Some("0.1.1"), "pionVersion")
+  le_assert(station_common::json_str_field(prev.fields, "fallbackEngine") == Some("pion-prev"), "fallbackEngine")
+  le_assert(station_common::json_str_field(prev.fields, "fallbackPionVersion") == Some("0.1.0"), "fallbackPionVersion")
+  for name in ["level", "pionStamp", "fallbackPionStamp", "trippedAtMs", "crashes", "home", "token"] {
+    le_assert(base_codec::json_get(prev.fields, name) is None, name + " filtered")
+  }
+
+  // Straight to Node with no level written: a warning, and no fallback Pion version made up.
+  let node = match launcher_event_of("{\"at\":1795091426000,\"kind\":\"engine_circuit_breaker_tripped\",\"trippedAtMs\":1795091426000,\"reason\":\"stillfail-station-pion crashed 3 times within 300s (last: exited with 70)\",\"crashes\":[{\"atMs\":1795091400000,\"how\":\"exited with 70\",\"pid\":41}],\"fallbackEngine\":\"node\",\"pionVersion\":\"0.1.1\",\"pionStamp\":\"stamp-2\"}") {
+    Some(e) => e
+    None => panic("expected node breaker event")
+  }
+  le_assert(node.level == "warn" && node.kind == "engine_circuit_breaker_tripped", "node level defaults to warn")
+  match node.fields {
+    Obj(kvs) => le_assert(kvs.length() == 5, "node breaker has exact 5 whitelisted fields, got " + kvs.length().to_string())
+    _ => panic("expected node breaker object")
+  }
+  le_assert(station_common::json_str_field(node.fields, "pionVersion") == Some("0.1.1"), "node pionVersion")
+  le_assert(station_common::json_str_field(node.fields, "fallbackEngine") == Some("node"), "node fallbackEngine")
+  le_assert(base_codec::json_get(node.fields, "fallbackPionVersion") is None, "no fallbackPionVersion made up")
+  le_assert(base_codec::json_get(node.fields, "pionStamp") is None, "node pionStamp filtered")
 }
 
 test "parity(launcher-events): record_node_crash and report_node_crash once, 4000-char cap, whitelist, and invalid cleanup" {

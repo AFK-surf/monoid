@@ -59,11 +59,20 @@ test("only the launcher's own fields are said", () => {
 });
 
 test("the engine circuit breaker's own fields are said, nothing else of it", () => {
-  const tripped = { at: 9, kind: "engine_circuit_breaker_tripped", level: "error", reason: "pion crashed 3 times in 600s", pionVersion: "0.2.0", fallbackEngine: "node", fallbackPionVersion: "0.1.9", pionStamp: "stamp", crashes: [{ atMs: 1, how: "signal 9", pid: 7 }], home: "/Users/someone", token: "secret" };
-  assert.deepEqual(launcherEventOf(JSON.stringify(tripped)), {
-    level: "error",
+  const crashes = [{ atMs: 1795091400000, how: "exited with 70", pid: 41 }];
+  // Falling back to the last known good Pion: its version is said beside the one that tripped.
+  const toPrev = { at: 1795091426000, kind: "engine_circuit_breaker_tripped", level: "warn", trippedAtMs: 1795091426000, reason: "stillfail-station-pion crashed 3 times within 300s (last: exited with 70)", crashes, fallbackEngine: "pion-prev", pionVersion: "0.1.1", pionStamp: "stamp-2", fallbackPionVersion: "0.1.0", fallbackPionStamp: "stamp-1", home: "/Users/someone", token: "secret" };
+  assert.deepEqual(launcherEventOf(JSON.stringify(toPrev)), {
+    level: "warn",
     kind: "engine_circuit_breaker_tripped",
-    fields: { kind: "engine_circuit_breaker_tripped", at: 9, reason: "pion crashed 3 times in 600s", pionVersion: "0.2.0", fallbackEngine: "node", fallbackPionVersion: "0.1.9" },
+    fields: { kind: "engine_circuit_breaker_tripped", at: 1795091426000, reason: "stillfail-station-pion crashed 3 times within 300s (last: exited with 70)", pionVersion: "0.1.1", fallbackEngine: "pion-prev", fallbackPionVersion: "0.1.0" },
+  });
+  // Straight to Node with no level written: a warning, and no fallback Pion version made up.
+  const toNode = { at: 1795091426000, kind: "engine_circuit_breaker_tripped", trippedAtMs: 1795091426000, reason: "stillfail-station-pion crashed 3 times within 300s (last: exited with 70)", crashes, fallbackEngine: "node", pionVersion: "0.1.1", pionStamp: "stamp-2" };
+  assert.deepEqual(launcherEventOf(JSON.stringify(toNode)), {
+    level: "warn",
+    kind: "engine_circuit_breaker_tripped",
+    fields: { kind: "engine_circuit_breaker_tripped", at: 1795091426000, reason: "stillfail-station-pion crashed 3 times within 300s (last: exited with 70)", pionVersion: "0.1.1", fallbackEngine: "node" },
   });
 });
 
