@@ -12,6 +12,40 @@ struct GroupIndex {
   pending : Map[String, Bool]
 }
 
+// Source bytes are compared separately, only when the record was actually read again.
+fn source_meta(wr : store::ChatWindowRow, st_brief : StationBrief, db_unread : Option[Int], thread_opt : Option[Int], ov : ChatChangeOverlay, marks : ViewerMarks, slack : String, archive_hint : String, st_fails_gone : Array[String]) -> String {
+  let st_emoji_s = match st_brief.emoji { Some(e) => e; None => "" }
+  let st_icon_s = match st_brief.icon { Some(ic) => ic; None => "" }
+  let db_unread_s = match db_unread { Some(u) => u.to_string(); None => "-" }
+  let rfp = db_unread_s + "\u{02}" + overlay_fingerprint(ov) + "\u{02}" +
+  marks_fingerprint(wr.station, wr.id, thread_opt, marks, slack, db_unread) +
+  "\u{02}" + st_brief.name + "\u{02}" + st_emoji_s + "\u{02}" + st_icon_s + "\u{02}" + archive_hint
+  let rfp = if st_fails_gone.length() > 0 { rfp + "\u{02}" + st_fails_gone.join("\u{03}") } else { rfp }
+  rfp
+}
+
+struct MemoEntry {
+  index_fp : String
+  meta_fp : String
+  raw_json : String
+  db_unread : Option[Int]
+  row : base_codec::Json
+  pinned_at : Option[Int64]
+  last_active : Int64
+  archived : Bool
+  client_key : Option[String]
+  /// The handle its record was read of and `chat`'s generation then (-1 where untrusted: `memo_fresh`).
+  db : Option[sql::Sql]
+  chat_gen : Int64
+  /// Of its record (`raw_json`): its session, thread, and the thread its changes are keyed by.
+  session : String
+  thread : Option[Int]
+  ov_thread : Option[Int]
+  /// What its record asks that words answer (`answerable_seq`), and whether it was made answered.
+  asked : Option[Int]
+  answered : Bool
+}
+
 struct ListReads {
   mut body : Option[base_codec::Json]
   mut moves : base_codec::Json
@@ -30,6 +64,7 @@ struct ListReads {
   /// Every session moved away from the list's stations (`station\x01session`), as its last read took them: a told row of
   /// one is read apart however few of them `query.apart_sessions` names (`chat_list_overlays.pion`).
   mut moved : Map[String, Bool]
+  mut group_window : Option[GroupWindow]
   mut window_gen : Int64
   mut count_gen : Int64
   mut tag_gen : Int64
@@ -80,6 +115,7 @@ fn ListReads::new() -> ListReads {
     tags_checked: false,
     db_id: -1,
     refill: None,
+    group_window: None,
     window_gen: -1L,
     count_gen: -1L,
     tag_gen: -1L,
@@ -376,6 +412,7 @@ pub fn RowsMemo::invalidate_openers(self : RowsMemo) -> Unit {
 fn ListReads::drop_window(self : ListReads) -> Unit {
   self.body = None
   self.window = None
+  self.group_window = None
   self.window_gen = -1L
   self.open_read = None
   self.open_hidden = []
