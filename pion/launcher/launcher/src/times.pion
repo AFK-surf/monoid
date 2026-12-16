@@ -1,0 +1,55 @@
+struct Times {
+  ready : Int64
+  exit : Int64
+  stop : Int64
+  backoff : Int64
+  backoff_max : Int64
+  stable : Int64
+  parent : Int64
+  drained : Int64
+  take : Int64
+  rollback : Int64
+  front : Int64
+  heartbeat : Int64
+  front_retry : Int64
+  front_probe : Int64
+  kill_grace : Int64
+  mesh_unready : Int64
+}
+
+fn duration(w : World, key : String, override : String, default_ms : Int64) -> Int64 {
+  let mut value = default_ms
+  for pair in env(w, "LAUNCHER_TIMES", "").split(",") {
+    let kv = pair.split("=")
+    if kv.length() == 2 && kv[0].trim() == key {
+      let n = whole(kv[1].trim())
+      if n >= 0 { value = n.to_int64() }
+    }
+  }
+  if override != "" {
+    let n = whole(env(w, "LAUNCHER_" + override + "_MS", "").trim())
+    if n >= 0 { return n.to_int64() }
+  }
+  value
+}
+
+fn times(w : World) -> Times {
+  Times::{
+    ready : duration(w, "ready", "", 60000L),
+    exit : duration(w, "exit", "", 30000L),
+    stop : duration(w, "stop", "", 30000L),
+    backoff : duration(w, "backoff", "", 1000L),
+    backoff_max : duration(w, "backoff_max", "", 60000L),
+    stable : duration(w, "stable", "", 60000L),
+    parent : duration(w, "parent", "", 2000L),
+    drained : duration(w, "drained", "", 300000L),
+    take : duration(w, "take", "", 90000L),
+    rollback : duration(w, "rollback", "", 10000L),
+    front : duration(w, "front", "", 10000L),
+    heartbeat : duration(w, "heartbeat", "HEARTBEAT", 90000L),
+    front_retry : duration(w, "front_retry", "FRONT_RETRY", 300000L),
+    front_probe : duration(w, "front_probe", "FRONT_PROBE", 30000L),
+    kill_grace : duration(w, "kill_grace", "", 10000L),
+    mesh_unready : duration(w, "mesh_unready", "MESH_UNREADY", 90000L),
+  }
+}

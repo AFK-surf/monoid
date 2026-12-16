@@ -24,9 +24,17 @@ const BUILT: &str = env!("CARGO_BIN_EXE_stillfail-station");
 /// The launcher, run once before any test starts it. macOS looks at each new executable the first time it runs, and
 /// the tests that start it at once all wait for that look.
 fn launcher() -> &'static str {
-    static LOOKED_AT: std::sync::Once = std::sync::Once::new();
-    LOOKED_AT.call_once(|| assert!(output(Command::new(BUILT).arg("handoff-version")).status.success()));
-    BUILT
+    static BIN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    BIN.get_or_init(|| {
+        let bin = std::env::var("STILLFAIL_LAUNCHER_TEST_BIN").unwrap_or_else(|_| BUILT.to_owned());
+        assert!(output(Command::new(&bin).arg("handoff-version")).status.success());
+        bin
+    })
+}
+
+fn renew_launcher() -> &'static str {
+    static BIN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    BIN.get_or_init(|| std::env::var("STILLFAIL_LAUNCHER_TEST_RENEW_BIN").unwrap_or_else(|_| launcher().to_owned()))
 }
 
 /// The Node the station runs on (.node-version), where scripts/node-here.sh puts it, unless STILLFAIL_NODE says another.
@@ -362,7 +370,7 @@ fn release_launcher(station: &Station, script: &str) {
     let dir = station.app.join("mesh/target/release");
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("stillfail-station");
-    write_exec_script(&path, &format!("#!/bin/sh\nBUILT='{BUILT}'\n{script}"));
+    write_exec_script(&path, &format!("#!/bin/sh\nBUILT='{}'\n{script}", renew_launcher().replace('\'', "'\\''")));
 }
 
 #[test]
@@ -424,7 +432,7 @@ fn a_handover_makes_the_launcher_the_release_file_even_with_the_same_bytes() {
     let release = station.app.join("mesh/target/release/stillfail-station");
     // An update brought the very launcher running, as another file.
     std::fs::create_dir_all(release.parent().unwrap()).unwrap();
-    std::fs::copy(BUILT, &release).unwrap();
+    std::fs::copy(launcher(), &release).unwrap();
     station.conf("version=0.2.0\n");
     station.signal(libc::SIGUSR2);
     let after = until("station.json of the new version", || station.station_json().filter(|s| s["version"] == "0.2.0"));
@@ -862,7 +870,7 @@ fn a_changed_launcher_identity_replaces_the_front_but_the_same_identity_keeps_it
 
     // Give a copy a different Mach-O UUID and sign it afresh so macOS will run it.
     let changed = station.dir.join("different-launcher");
-    let mut image = std::fs::read(BUILT).unwrap();
+    let mut image = std::fs::read(launcher()).unwrap();
     assert_eq!(u32::from_ne_bytes(image[0..4].try_into().unwrap()), 0xfeedfacf);
     let end = 32 + u32::from_ne_bytes(image[20..24].try_into().unwrap()) as usize;
     let mut offset = 32;
