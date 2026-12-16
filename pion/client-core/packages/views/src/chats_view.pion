@@ -696,6 +696,7 @@ pub fn project_chats(
   let whole_sig = workspace + "|" + marks.me + "|" + marks.members_key + "|" + multi_station.to_string() + "|" + stations.length().to_string() + "|" + lang + "|" + utc_offset_min.to_string() + "|" + archive_hint + fails_gone_sig(stations, fails_gone_by_station)
   let body_key = list_body_key(whole_sig,stations,filter,mine_only,hidden_mode,watching_only,local_day_index(now_ms,tz_offset_ms)) + arc_apart_sig(arc_apart)
   let list = memo.list_for(body_key)
+  if paging is Some(pg) { pg.reads = Some(list) }
   if list.db_id != db.id {
     list.drop_reads()
     list.db_id = db.id
