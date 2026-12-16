@@ -321,13 +321,6 @@ fn enqueue_awake_waits() -> Unit {
   }
 }
 
-pub fn enqueue_archive_policy() -> Unit {
-  match active_read_index_builder() {
-    Some(b) => b.enqueue_keys([KEY_ARCHIVE_POLICY])
-    None => ()
-  }
-}
-
 fn enqueue_legacy_said() -> Unit {
   match active_read_index_builder() {
     Some(b) => b.enqueue_keys([KEY_LEGACY_SAID])

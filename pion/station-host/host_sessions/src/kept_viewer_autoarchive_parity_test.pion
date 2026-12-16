@@ -51,7 +51,7 @@ test "parity(kept-viewer-bounded): autoarchive uses archive_keep_rows with O(1) 
       if sql.contains("archive_keep_rows") { kept_vm += vm }
       if sql.contains("FROM kept_chats") { touched_raw_kept = true }
     }))
-    autoarchive_pass_with_hooks(db, jobs, owner, 1.0, false, later, fn() -> Unit {})
+    autoarchive_pass_with_hooks(db, jobs, owner, 1.0, later, fn() -> Unit {})
     db.set_query_observer(None)
 
     debug_assert(!touched_raw_kept, "autoarchive must use archive_keep_rows, never scan raw kept_chats")

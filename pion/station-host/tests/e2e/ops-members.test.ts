@@ -280,62 +280,9 @@ esac
   }
 });
 
-test("automatic decisions refresh, settings, policy, review and host_15m workload flush work end-to-end", { skip, timeout: 90000 }, async () => {
+test("the archive review is gone: its routes are unknown, an app from before still saves archiving, and host_15m workload flush works end-to-end", { skip, timeout: 90000 }, async () => {
   const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
-  // Mock OpenAI-compatible decision endpoint serving /v1/models and /v1/chat/completions with real top_logprobs.
-  let chatCalls = 0;
-  const mockLlm = createServer((req, res) => {
-    const chunks: Buffer[] = [];
-    req.on("data", (c) => chunks.push(c));
-    req.on("end", () => {
-      res.setHeader("content-type", "application/json");
-      if (req.url === "/v1/models") {
-        res.end(JSON.stringify({ data: [{ id: "decider-mini" }] }));
-        return;
-      }
-      if (req.url === "/v1/chat/completions") {
-        chatCalls++;
-        const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-        // Discovery uses completionQuestion(): A=agent_work, B=complete, C=human_needed, D=uncertain -> B
-        // Policy review uses custom policy: A=done (archive:true), B=open (archive:false) -> A
-        const sys = String(body?.messages?.[0]?.content ?? "");
-        const tok = sys.includes("\"complete\"") ? "B" : "A";
-        const other = tok === "B" ? "A" : "B";
-        res.end(JSON.stringify({
-          model: body?.model ?? "decider-mini",
-          choices: [{
-            logprobs: {
-              content: [{
-                top_logprobs: [
-                  { token: tok, logprob: -0.02 },
-                  { token: other, logprob: -4.2 },
-                ],
-              }],
-            },
-          }],
-        }));
-        return;
-      }
-      res.statusCode = 404;
-      res.end("{}");
-    });
-  });
-  await new Promise<void>((r) => mockLlm.listen(0, "127.0.0.1", () => r()));
-  const llmPort = (mockLlm.address() as AddressInfo).port;
-
-  const profHome = fresh("codex-home");
-  const a = stationDir({
-    language: "en",
-    profiles: [{
-      id: "p-dec",
-      name: "Decider",
-      runtime: "codex",
-      runtimes: ["codex"],
-      home: profHome,
-      access: { kind: "api-provider", provider: "custom", endpoint: `http://127.0.0.1:${llmPort}/v1`, protocol: "chat", key: "sk-test-dec" },
-      models: ["decider-mini"],
-    }],
-  });
+  const a = stationDir({ language: "en", autoArchiveReviewed: true, automaticDecisions: { completion: { enabled: true, model: "decider-mini" } } });
   const peers = [{ id: a.id, name: "a", ips: [] as string[] }];
   const membership = { workspace: "w1", workspace_name: "Home", name: "a", peers, grant_keys: grantKeys };
   const p = await plane(() => membership);
@@ -353,21 +300,6 @@ test("automatic decisions refresh, settings, policy, review and host_15m workloa
     const port = await given("mesh listening", () => station.meshPort(), station.err);
     await given("online at the plane", () => readJson(join(a.data, "run", "presence.json"))?.online === true, station.err);
 
-    // Seed one finished all_done session into the station's initialized SQLite store so review has real work.
-    const now = Date.now();
-    const db = new DatabaseSync(join(a.data, "stillfail.db"), { timeout: 5000 });
-    try {
-      db.exec("PRAGMA busy_timeout = 5000");
-      db.prepare("INSERT INTO sessions(key,connect,scope,title,runtime,profile,workspace,token,running,created_at,last_active_at,ws) VALUES('s-done','web','web','Finished task','codex','p-dec',?,'tok-dec-1',0,?,?,NULL)").run(profHome, now - 60_000, now - 5_000);
-      db.prepare("INSERT INTO threads(id,surface,channel,thread_ts,title,created_at) VALUES(101,'web','CHAT','101','Finished task',?)").run(now - 60_000);
-      db.prepare("INSERT INTO thread_sessions(thread,session,connect,joined_at,left_at) VALUES(101,'s-done','web',?,NULL)").run(now - 60_000);
-      db.prepare("INSERT INTO turns(id,session_key,kind,started_at,ended_at,declared) VALUES('t-1','s-done','message',?,?,'all_done')").run(now - 50_000, now - 5_000);
-      db.prepare("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(101,1,'message','1','person','lin@example.com','All good?',?)").run(now - 50_000);
-      db.prepare("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(101,2,'message','2','agent','s-done','Done and verified.',?)").run(now - 5_000);
-    } finally {
-      db.close();
-    }
-
     const at = `127.0.0.1:${port}`;
     const owner = await openAdminConn(eps[0]!, a.id, at, signMemberJwt("w1", eps[0]!.id()));
     const member = await openAdminConn(eps[1]!, a.id, at, signMemberJwt("w1", eps[1]!.id(), "member", { sub: "user-kai", email: "kai@example.com" }));
@@ -380,62 +312,34 @@ test("automatic decisions refresh, settings, policy, review and host_15m workloa
       return { status: r.status, text, json };
     };
 
-    // Non-manager refused on all 4 automatic-decisions routes.
-    assert.equal((await ask(member, "POST", "/automatic-decisions/refresh")).status, 403);
-    assert.equal((await ask(member, "PUT", "/automatic-decisions", { completion: { enabled: false, model: null } })).status, 403);
-    assert.equal((await ask(member, "PUT", "/automatic-decisions/policy", { policy: "x", options: [] })).status, 403);
-    assert.equal((await ask(member, "POST", "/automatic-decisions/review")).status, 403);
+    // 1. The archive review's routes are gone for everyone, managers too.
+    for (const c of [member, owner]) {
+      assert.equal((await ask(c, "POST", "/automatic-decisions/refresh")).status, 404);
+      assert.equal((await ask(c, "PUT", "/automatic-decisions", { completion: { enabled: false, model: null } })).status, 404);
+      assert.equal((await ask(c, "PUT", "/automatic-decisions/policy", { policy: "x", options: [] })).status, 404);
+      assert.equal((await ask(c, "POST", "/automatic-decisions/review")).status, 404);
+    }
 
-    // 1. Refresh discovers and verifies `decider-mini` against our loopback mock LLM.
-    const refreshed = await ask(owner, "POST", "/automatic-decisions/refresh");
-    assert.equal(refreshed.status, 200, refreshed.text);
-    const models = refreshed.json?.automaticDecisions?.models ?? [];
-    assert.ok(models.some((m: any) => m.id === "decider-mini" && m.profiles.includes("p-dec")), JSON.stringify(models));
+    // 2. A config.json from before (automaticDecisions, autoArchiveReviewed) starts as any other; the overview says no
+    // automaticDecisions and archiving's reviewed as false, which apps from before require.
+    const ov = await ask(owner, "GET", "/overview");
+    assert.equal(ov.status, 200, ov.text);
+    assert.equal(ov.json?.automaticDecisions, undefined);
+    assert.equal(ov.json?.archiving?.reviewed, false);
 
-    // 2. PUT /automatic-decisions refuses unverified model, accepts verified model and auto-sweeps finished chats.
-    assert.equal((await ask(owner, "PUT", "/automatic-decisions", { completion: { enabled: true, model: "not-verified" } })).status, 400);
-    const enabled = await ask(owner, "PUT", "/automatic-decisions", { completion: { enabled: true, model: "decider-mini" } });
-    assert.equal(enabled.status, 200, enabled.text);
-    assert.deepEqual(enabled.json?.automaticDecisions?.settings?.completion, { enabled: true, model: "decider-mini" });
-    await given("auto sweep recorded initial decision", async () => {
-      const ov = await ask(owner, "GET", "/overview");
-      const rec = ov.json?.automaticDecisions?.recent ?? [];
-      return rec.some((r: any) => r.session === "s-done") ? ov.json : null;
-    }, station.err);
+    // 3. PUT /archiving as an app from before sends it (`reviewed` with it) saves the days and lets the old mark go.
+    const saved = await ask(owner, "PUT", "/archiving", { days: 2, slackDays: 5, reviewed: true });
+    assert.equal(saved.status, 200, saved.text);
+    const raw = readJson(join(a.data, "config.json"));
+    assert.deepEqual([raw.autoArchiveDays, raw.slackArchiveDays, "autoArchiveReviewed" in raw], [2, 5, false]);
 
-    // 3. PUT /automatic-decisions/policy validates and saves custom archive policy (bumps policyAt so s-done is re-reviewable).
-    const pol = await ask(owner, "PUT", "/automatic-decisions/policy", {
-      policy: "Archive completed chats.",
-      options: [
-        { id: "done", name: "Done", rubric: "Everything finished", archive: true },
-        { id: "open", name: "Open", rubric: "Still pending", archive: false },
-      ],
-    });
-    assert.equal(pol.status, 200, pol.text);
-    assert.equal(pol.json?.automaticDecisions?.policy?.text, "Archive completed chats.");
-    assert.equal(pol.json?.automaticDecisions?.policy?.edited, true);
-
-    // 4. POST /automatic-decisions/review queues the finished session under the new policy and writes decision_checks + archive_verdicts + archive_suggestions.
-    const rev = await ask(owner, "POST", "/automatic-decisions/review");
-    assert.equal(rev.status, 200, rev.text);
-    assert.equal(rev.json?.queued, 1);
-    const recorded = await given("decision recorded under custom policy", async () => {
-      const ov = await ask(owner, "GET", "/overview");
-      const rec = ov.json?.automaticDecisions?.recent ?? [];
-      return rec.some((r: any) => r.session === "s-done" && r.accepted === true && r.label === "Done") ? ov.json : null;
-    }, station.err);
-    assert.ok(chatCalls >= 2, `expected discovery + review calls, got ${chatCalls}`);
-    assert.equal(recorded.automaticDecisions.policy.checked, 1);
-
-    // 5. GET /usage/workload flushes host_15m and returns real host workload buckets.
+    // 4. GET /usage/workload flushes host_15m and returns real host workload buckets.
     const q = 900_000;
     const from = Math.floor(Date.now() / q) * q - q;
     const wl = await ask(owner, "GET", `/usage/workload?from=${from}&to=${from + 2 * q}&stepMs=${q}`);
     assert.equal(wl.status, 200, wl.text);
     assert.ok(Array.isArray(wl.json?.buckets), wl.text);
   } finally {
-    mockLlm.close();
-    mockLlm.closeAllConnections();
     await station.stop();
   }
 });

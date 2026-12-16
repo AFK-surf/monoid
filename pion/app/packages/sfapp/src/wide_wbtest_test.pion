@@ -1366,7 +1366,7 @@ test "wide: settings' pages as the web's: 通知 (提醒方式, each kind), 权�
   let t = wide_tester(calls)
   t.key(ui::key_of_char(','), mods=ui::mod_cmd)
   // the sidebar has them all
-  for label in ["通知", "归档", "自动决策", "本机缓存", "关于"] {
+  for label in ["通知", "归档", "本机缓存", "关于"] {
     if !(t.find(label) is Some(_)) { panic("assertion failed at wide_wbtest.mbt:1375: " + label) }
   }
   sfbase::app.nav.push(sfbase::Page::Setting(settings::Route::Notifications))

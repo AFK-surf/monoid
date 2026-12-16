@@ -7,7 +7,7 @@ import "sql_db"
 
 // The one-step tidy's model asked (station/src/sessions/organize.ts `planOrganize`), off the sessions actor: the body
 // checked on the actor (`member_organize`), the model asked on a wait-pool thread with a connection of its own. The
-// workspace's decision model's chat completions first (decisions_member.pion, as a new chat's tier is asked), then the
+// workspace's decision model's chat completions first (decision_models.pion, as a new chat's tier is asked), then the
 // helpers a chat's Poke asks (member_infer.pion `pick_candidates`, completions before a subscription's text-only CLI
 // process); each answer kept only as far as `sanitize_plan` takes it.
 

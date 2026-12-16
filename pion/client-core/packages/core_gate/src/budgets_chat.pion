@@ -285,7 +285,7 @@ fn ba_settings(d : BudgetDb,group : Array[String]) -> Result[Int,String] {
     let k = group[i]
     let topic = match k {
       "mine" => jobj([("topic", js("connects")), ("mine", jb(true)), ("scope", js("ws"))])
-      "archiving" | "automaticDecisions" => jobj([("topic", js("stationPart")), ("station", js(BA_ST)), ("scope", js("ws")), ("part", js(k))])
+      "archiving" => jobj([("topic", js("stationPart")), ("station", js(BA_ST)), ("scope", js("ws")), ("part", js(k))])
       "workspace" | "vaults" => jobj([("topic", js(k)), ("workspace", js("ws"))])
       "connect" => jobj([("topic", js("connect")), ("id", js("c")), ("station", js(BA_ST)), ("scope", js("ws"))])
       "usage" => jobj([("topic", js("usage")), ("scope", js("ws")), ("days", ji(7))])
@@ -305,7 +305,7 @@ fn budget_settings_reads(g : Budgets, world : World) -> Result[Unit, String] {
   let overview = jobj([("id", js("maple")), ("name", js("Maple")), ("online", jb(true)), ("ballast", js(large)), ("software", ba_software()), ("profiles", jarr([jobj([("id", js("p")), ("name", js("Profile")), ("runtime", js("claude"))])])), ("connects", jarr([jobj([("id", js("c")), ("kind", js("slack"))])])), ("automaticDecisions", jobj([("settings", jobj([]))])), ("archiving", jobj([]))])
   d.exec("INSERT INTO workspace(id,json) VALUES ('ws','{\"id\":\"ws\",\"name\":\"Example\",\"role\":\"owner\",\"stations\":[{\"id\":\"maple\",\"name\":\"Maple\"}]}')")?
   ba_overview(d,BA_ST,overview)?
-  let groups = [["workspace","stations","connects","vaults","profiles"],["stations","connects"],["mine"],["connect"],["stations"],["profiles"],["vaults"],["settings","automaticDecisions"],["settings","archiving"],["archive"],["stationUpdates"],["usage"]]
+  let groups = [["workspace","stations","connects","vaults","profiles"],["stations","connects"],["mine"],["connect"],["stations"],["profiles"],["vaults"],["settings","archiving"],["archive"],["stationUpdates"],["usage"]]
   let _ = ba_settings(d,groups[0])?
   let one : Array[Int] = []
   for span in [(0,12),(12,60)] {

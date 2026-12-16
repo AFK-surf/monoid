@@ -258,29 +258,10 @@ fn present_overview_inner(value : base_codec::Json, c : PresentClock, station : 
     Some(x) => cj_with(v, "copies", x)
     None => cj_without(v, "copies")
   }
-  let decided = cj_at(v, "automaticDecisions")
-  if cj_is_obj(decided) {
-    let mut shown = decided
-    match cj_get(decided, "recent") {
-      Some(base_codec::Json::Arr(rs)) => {
-        let out : Array[base_codec::Json] = []
-        for i in 0..<rs.length() {
-          match cj_num(rs[i], "at") {
-            Some(at) => out.push(cj_with(rs[i], "stamp", if fit_only { present_stamp_unsaid(at, c) } else { present_stamp(at, c) }))
-            None => out.push(rs[i])
-          }
-        }
-        shown = cj_with(shown, "recent", base_codec::json_arr(out))
-      }
-      _ => ()
-    }
-    if cj_is_obj(cj_at(decided, "policy")) {
-      shown = cj_with(shown, "policy", po_archive_policy(cj_at(decided, "policy"), c))
-    }
-    v = cj_with(v, "automaticDecisions", shown)
-  }
+  // (a station from before still says its archive review: gone with it)
+  v = cj_without(v, "automaticDecisions")
   if cj_is_obj(cj_at(v, "archiving")) {
-    v = cj_with(v, "archiving", present_archiving(cj_at(v, "archiving"), cj_at(v, "automaticDecisions"), c.lang))
+    v = cj_with(v, "archiving", present_archiving(cj_at(v, "archiving"), c.lang))
   }
   match cj_get(v, "processes") {
     Some(base_codec::Json::Arr(ps)) => {

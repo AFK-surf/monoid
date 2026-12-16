@@ -116,7 +116,6 @@ fn param_fits(v : base_codec::Json, kind : ParamKind) -> Bool {
 
 fn is_valid_station_part(part : String) -> Bool {
   part == "archiving" ||
-  part == "automaticDecisions" ||
   part == "profiles" ||
   part == "machineLogins" ||
   part == "logins" ||
@@ -526,8 +525,6 @@ fn topic_spec_fields(name : String) -> Option[Array[(String, ParamKind, ParamHow
   }
   if name == "slackTokens" ||
   name == "connectFlow" ||
-  name == "decisionForm" ||
-  name == "policyForm" ||
   name == "agentEnvForm" ||
   name == "profileFlow" {
     return Some([("station", req_s.0, req_s.1), ("form", req_s.0, req_s.1)])

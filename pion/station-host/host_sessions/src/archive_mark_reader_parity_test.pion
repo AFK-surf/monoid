@@ -150,7 +150,7 @@ test "parity(archive-mark-reader): abandoned check does not start preparing mark
   let owner = wt_test_owner(base)
   let jobs = station_jobs::JobManager::new(base, station_jobs::sys_fs(), station_jobs::real_proc_backend(), "http://127.0.0.1:0/jobs/notify", fn(_ : String, _ : String) -> Unit {}, fn(_ : station_jobs::JobRecord) -> Unit {})
   let mut prep_requested = false
-  autoarchive_pass_with_hooks(db, jobs, owner, 1.0, false, 10L * 86400000L, fn() -> Unit { prep_requested = true })
+  autoarchive_pass_with_hooks(db, jobs, owner, 1.0, 10L * 86400000L, fn() -> Unit { prep_requested = true })
   debug_assert(prep_requested, "handover-gated autoarchive_pass_core requests prep instead of writing synchronously")
   let pin_count2 = match db.first("SELECT COUNT(*) AS n FROM archive_pin_rows", []) {
     Ok(Some(r)) => match sql_db::row_val(r, "n") { Num(v, _) => v.to_int64(); _ => -1L }

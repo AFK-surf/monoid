@@ -10,7 +10,7 @@ fn fs_said(core : ClientCore, uncached : Bool) -> Array[String] {
   let st = ch_st("st1")
   let topics = ["{\"topic\":\"station\",\"scope\":\"" + CH_WS + "\",\"station\":\"" + st + "\"}"]
   // (every part a `stationPart` may name: `protocol`'s `is_valid_station_part`)
-  for p in ["logins", "updates", "copies", "profiles", "machineLogins", "archiving", "automaticDecisions"] {
+  for p in ["logins", "updates", "copies", "profiles", "machineLogins", "archiving"] {
     topics.push("{\"topic\":\"stationPart\",\"scope\":\"" + CH_WS + "\",\"station\":\"" + st + "\",\"part\":\"" + p + "\"}")
   }
   topics.push("{\"topic\":\"overview\",\"station\":\"" + st + "\"}")

@@ -252,7 +252,7 @@ test "parity(background-work-read): restart recovery and idle autoarchive avoid 
       if steps > max_del_steps { max_del_steps = steps }
     }
   }))
-  autoarchive_pass_with_hooks(db, jobs, owner, 1.0, false, later, fn() -> Unit {})
+  autoarchive_pass_with_hooks(db, jobs, owner, 1.0, later, fn() -> Unit {})
   db.set_query_observer(None)
   let arch1 = match db.first("SELECT archived_at FROM sessions WHERE key='idle'", []) { Ok(Some(r)) => sql_db::row_val(r, "archived_at"); _ => panic("select idle") }
   debug_assert(arch1 is Null, "orphaned message delivery must prevent archiving")
@@ -265,7 +265,7 @@ test "parity(background-work-read): restart recovery and idle autoarchive avoid 
   db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], rows : Int, _steps : Int) -> Unit {
     if sql.contains("FROM letter_deliveries") { del_rows += rows }
   }))
-  autoarchive_pass_with_hooks(db, jobs, owner, 1.0, false, later, fn() -> Unit {})
+  autoarchive_pass_with_hooks(db, jobs, owner, 1.0, later, fn() -> Unit {})
   db.set_query_observer(None)
   let arch2 = match db.first("SELECT archived_at FROM sessions WHERE key='idle'", []) { Ok(Some(r)) => sql_db::row_val(r, "archived_at"); _ => panic("select idle 2") }
   debug_assert(arch2 is Null, "orphaned letter delivery must prevent archiving")
@@ -273,7 +273,7 @@ test "parity(background-work-read): restart recovery and idle autoarchive avoid 
 
   // Clear letter_deliveries -> idle session is archived.
   debug_assert(db.run("DELETE FROM letter_deliveries WHERE session='idle'", []).is_ok(), "delete letter_deliveries")
-  autoarchive_pass_with_hooks(db, jobs, owner, 1.0, false, later, fn() -> Unit {})
+  autoarchive_pass_with_hooks(db, jobs, owner, 1.0, later, fn() -> Unit {})
   let arch3 = match db.first("SELECT archived_at FROM sessions WHERE key='idle'", []) { Ok(Some(r)) => sql_db::row_val(r, "archived_at"); _ => panic("select idle 3") }
   debug_assert(!(arch3 is Null), "idle session must archive once pending deliveries and letters are gone")
   db.close()

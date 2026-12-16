@@ -1,6 +1,6 @@
 // The agents' tools (src/tools/chat.ts, slack.ts, adb.ts, feedback.ts) on the hub: their definitions, and
 // what they do (ported from the Rust station's hub tests): posts, cards, states and what they are about, history, other
-// chats, session_send, slack_api, files, titles, the archive suggestion after all_done.
+// chats, session_send, slack_api, files, titles.
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { constants } from "node:sqlite";
@@ -9,12 +9,10 @@ import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { test } from "node:test";
 import { cardArg, optionsArg } from "../src/sessions/args.ts";
-import { fingerprint } from "../src/sessions/decision.ts";
 import type { CardPage } from "../src/logins/index.ts";
 import { sessionKey } from "../src/sessions/hub.ts";
 import { fromPeer, sender } from "../src/sessions/messages.ts";
 import { handedOf } from "../src/store/rows.ts";
-import { DecisionSessionsUnavailable } from "../src/store/legacy-decision-session.ts";
 import { CREATE, CREATE_PRESET, CREATE_SPEED, CREATE_PRESET_SPEED, NOTICE, createForPeer, noticeForPeer } from "../src/sessions/opened.ts";
 import { presetCopyOf } from "../src/sessions/presets.ts";
 import { stationLang, tr } from "../src/ops/i18n.ts";
@@ -31,15 +29,12 @@ import { roomOf } from "./footprint-reference.ts";
 import { claudeProject } from "../src/read/transcript.ts";
 import { Refused } from "../src/jobs/remote.ts";
 import { archive, newSession, say as sayIn } from "../src/sessions/lifecycle.ts";
-import { review, reviewUndecided, startReview } from "../src/sessions/review.ts";
 import { cleanTitle, nameChat } from "../src/sessions/titles.ts";
 import { adbTools } from "../src/adb/tool.ts";
-import { archiveTools } from "../src/tools/archive.ts";
 import { chatTools } from "../src/tools/chat.ts";
 import { feedbackTools } from "../src/tools/feedback.ts";
 import { remoteTools } from "../src/tools/remote.ts";
 import type { Remote } from "../src/jobs/remote.ts";
-import { defaultPolicy } from "../src/sessions/archive-policy.ts";
 import { hubConfig } from "../src/sessions/config.ts";
 import { Rig, matches, message, reply, say, settle } from "./hub-fakes.ts";
 
@@ -49,7 +44,7 @@ type Json = any;
 
 test("every tool has a name, a description and an object's input schema; the chat tools in their order", () => {
   const r = new Rig();
-  const ours = [...chatTools(r.hub), ...archiveTools(r.hub), ...remoteTools({} as Remote), ...adbTools(() => []), ...feedbackTools(r.store, () => null, () => null)];
+  const ours = [...chatTools(r.hub), ...remoteTools({} as Remote), ...adbTools(() => []), ...feedbackTools(r.store, () => null, () => null)];
   assert.deepEqual(
     chatTools(r.hub).map((t) => t.name),
     ["chat_post", "slack_api", "chat_state", "chat_leave", "chat_history", "chat_list", "chat_read", "session_send", "chat_create", "chat_archive", "chat_configure", "session_history", "session_usage"],
@@ -882,7 +877,7 @@ test("inline preview travels with the web post in the thread event and the entri
     };
     for (const [name, data] of Object.entries(files)) writeFileSync(join(workspace, name), data);
     const live: Json[] = [];
-    const api = { store: makeReadStore(r.store.db, r.dir), connects: [], reviews: false, person: () => null };
+    const api = { store: makeReadStore(r.store.db, r.dir), connects: [], person: () => null };
     const stop = r.store.subscribe((c) => {
       if (c.type === "thread" && c.id === thread.id) live.push(...entryViews(api, thread.id, c.entries));
     });
@@ -2018,229 +2013,6 @@ test("a chat opened on another station without a model runs what its starter use
   await near.close();
   await far.close();
 });
-
-// ── the archive suggestion after all_done ──
-
-/// A local decision provider (Jev's shape): tests routing and what is recorded, not a model's judgement.
-async function provider(complete: boolean) {
-  const server = createServer((req, res) => {
-    req.resume();
-    req.on("end", () => {
-      // The default policy's options: answered (archive) or awaiting_review (not), the rest hardly.
-      const [done, human] = complete ? [0.96, 0.01] : [0.01, 0.96];
-      const probabilities = { ...Object.fromEntries(defaultPolicy().options.map((o) => [o.id, 0.005])), answered: done, awaiting_review: human };
-      const body = JSON.stringify({ model: "test-jev", answers: { decision: { type: "choice", probabilities } } });
-      res.writeHead(200, { "content-type": "application/json" }).end(body);
-    });
-  });
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  return { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1/systemone`, server };
-}
-
-function installDecisionProfile(r: Rig, endpoint: string) {
-  r.edit((raw) => {
-    raw.automaticDecisions = { completion: { enabled: true, model: "test-jev" } };
-    raw.profiles[0].env = { TYPESAFE_API_KEY: "profile-test-key", TYPESAFE_BASE_URL: endpoint.replace(/\/systemone$/, "") };
-  });
-  const profile = r.config.profiles[0]!;
-  const capability = { state: "ready", detail: "test", model: "test-jev", provider: "jev", fingerprint: fingerprint(profile), models: ["test-jev"] };
-  r.hub.accounts.setHealth((id) => (id === profile.id ? { check: { decision: capability, state: "ok", detail: "", models: null, checkedAt: 0 } } : {}));
-}
-
-test("a chat the decision finds finished is recommended for the archive, until anyone speaks", async () => {
-  const r = new Rig();
-  const m = say("<@UBOT> what does this setting do?");
-  await r.accept(m);
-  await settle();
-  const key = `cl:C1:${m.threadTs}`;
-  const { url, server } = await provider(true);
-  installDecisionProfile(r, url);
-  const before = r.chat.texts().length;
-  // The agent's word is taken at once: it posts, its turn ends all_done, and nothing waited for the model.
-  await r.call(key, "chat_post", { to: `C1/${m.threadTs}`, text: "It controls retention.", kind: "all_done", done: "Explained the setting and its effect" });
-  assert.equal(r.chat.texts().length, before + 1);
-  await review(r.hub, key);
-  assert.ok(r.store.archiveSuggested(r.thread("C1", m.threadTs).id), "the decision found nothing left to do");
-  // Anyone saying anything since makes the recommendation stale: it goes by itself.
-  await r.accept(reply(m, "9999.0001", "and the default?"));
-  await settle();
-  assert.ok(!r.store.archiveSuggested(r.thread("C1", m.threadTs).id));
-  server.close();
-  await r.close();
-});
-
-test("an all_done is never held back, and a chat with something left is not recommended", async () => {
-  const r = new Rig();
-  const m = say("<@UBOT> ship the requested fix");
-  await r.accept(m);
-  await settle();
-  const key = `cl:C1:${m.threadTs}`;
-  const to = `C1/${m.threadTs}`;
-  // The model says a person is needed: all_done and final both post and record all the same.
-  const { url, server } = await provider(false);
-  installDecisionProfile(r, url);
-  for (const [tool, kind] of [["chat_post", "all_done"], ["chat_post", "final"], ["chat_state", "all_done"]] as const) {
-    const before = r.chat.texts().length;
-    await r.call(key, tool, { to, text: "Ready, approve merging?", kind, done: "Branch is ready and tests passed" });
-    assert.equal(r.chat.texts().length, before + (tool === "chat_post" ? 1 : 0));
-  }
-  await review(r.hub, key);
-  assert.ok(!r.store.archiveSuggested(r.thread("C1", m.threadTs).id));
-  server.close();
-  // An outage of the model does not stop an agent either, and recommends nothing.
-  installDecisionProfile(r, "http://127.0.0.1:1/systemone");
-  await r.call(key, "chat_post", { to, text: "done", kind: "all_done", done: "The release has been confirmed" });
-  await review(r.hub, key);
-  assert.ok(!r.store.archiveSuggested(r.thread("C1", m.threadTs).id));
-  await r.close();
-});
-
-test("nothing is recommended while the rule is off or its model is not verified", async () => {
-  const r = new Rig();
-  const m = say("<@UBOT> explain retention");
-  await r.accept(m);
-  await settle();
-  const key = `cl:C1:${m.threadTs}`;
-  const { url, server } = await provider(true);
-  installDecisionProfile(r, url);
-  const args = { to: `C1/${m.threadTs}`, text: "Here is the answer", kind: "all_done", done: "The factual question was answered" };
-  r.edit((raw) => (raw.automaticDecisions.completion.model = "not-the-verified-model"));
-  await r.call(key, "chat_post", args);
-  await review(r.hub, key);
-  assert.ok(!r.store.archiveSuggested(r.thread("C1", m.threadTs).id));
-  r.edit((raw) => (raw.automaticDecisions.completion = { model: "test-jev", enabled: false }));
-  await r.call(key, "chat_post", args);
-  await review(r.hub, key);
-  assert.ok(!r.store.archiveSuggested(r.thread("C1", m.threadTs).id));
-  server.close();
-  await r.close();
-});
-
-test("turning the rule on reviews the done chats no decision has answered, once each", async (t) => {
-  const r = new Rig();
-  const m = say("<@UBOT> explain retention");
-  await r.accept(m);
-  await settle();
-  const key = `cl:C1:${m.threadTs}`;
-  const thread = () => r.thread("C1", m.threadTs).id;
-  const { url, server } = await provider(true);
-  t.after(() => server.close());
-  installDecisionProfile(r, url);
-  // Done while the rule was off: nothing looked at it.
-  r.edit((raw) => (raw.automaticDecisions.completion.enabled = false));
-  await r.call(key, "chat_post", { to: `C1/${m.threadTs}`, text: "It controls retention.", kind: "all_done", done: "Explained the setting" });
-  r.claude.last().complete();
-  await settle();
-  await review(r.hub, key);
-  assert.ok(!r.store.archiveSuggested(thread()));
-  assert.equal(r.store.recentDecisions().length, 0);
-  // Turned on: it is reviewed then, without the agent ending another turn.
-  r.edit((raw) => (raw.automaticDecisions.completion.enabled = true));
-  await reviewUndecided(r.hub);
-  assert.ok(r.store.archiveSuggested(thread()));
-  assert.equal(r.store.recentDecisions().length, 1);
-  // A chat already answered as it stands is not asked about again.
-  await reviewUndecided(r.hub);
-  assert.equal(r.store.recentDecisions().length, 1);
-  await r.close();
-});
-
-test("a review waiting for old checks rechecks the rule and model before scanning chats again", async () => {
-  const r = new Rig();
-  const m = say("<@UBOT> explain retention");
-  await r.accept(m);
-  await settle();
-  const key = `cl:C1:${m.threadTs}`;
-  await r.call(key, "chat_post", { to: `C1/${m.threadTs}`, text: "Done", kind: "all_done", done: "Explained retention" });
-  r.claude.last().complete();
-  await settle();
-  installDecisionProfile(r, "http://127.0.0.1:1/systemone");
-  const ready = Promise.withResolvers<void>(), entered = Promise.withResolvers<void>();
-  const readyAgain = Promise.withResolvers<void>(), enteredAgain = Promise.withResolvers<void>();
-  let scans = 0;
-  const liveSessions = r.store.liveSessions.bind(r.store);
-  r.store.liveSessions = () => { scans++; return liveSessions(); };
-  r.store.lastDecision = () => { throw new DecisionSessionsUnavailable(); };
-  r.store.prepareDecisionSessions = async () => { entered.resolve(); await ready.promise; };
-  try {
-    const sweep = reviewUndecided(r.hub);
-    await entered.promise;
-    assert.equal(scans, 1);
-    r.edit((raw) => { raw.automaticDecisions.completion.enabled = false; });
-    ready.resolve();
-    await sweep;
-    assert.equal(scans, 1);
-
-    r.edit((raw) => { raw.automaticDecisions.completion.enabled = true; });
-    r.store.prepareDecisionSessions = async () => { enteredAgain.resolve(); await readyAgain.promise; };
-    const requested = startReview(r.hub);
-    await enteredAgain.promise;
-    r.edit((raw) => { raw.profiles[0].enabled = false; });
-    readyAgain.resolve();
-    assert.equal(await requested, null);
-    assert.equal(scans, 2);
-  } finally { ready.resolve(); readyAgain.resolve(); await r.close(); }
-});
-
-test("a review can use a decision in the bounded tail while the old lookup is preparing", async (t) => {
-  const r = new Rig();
-  const m = say("<@UBOT> explain retention");
-  await r.accept(m);
-  await settle();
-  const key = `cl:C1:${m.threadTs}`;
-  await r.call(key, "chat_post", { to: `C1/${m.threadTs}`, text: "Done", kind: "all_done", done: "Explained retention" });
-  r.claude.last().complete();
-  await settle();
-  const { url, server } = await provider(true);
-  t.after(() => server.close());
-  installDecisionProfile(r, url);
-  r.store.recordDecision(key, { purpose: "archive", policyAt: 0, result: null, error: "an earlier failure" });
-  r.store.decisionSessionsReady = () => false;
-  r.store.prepareDecisionSessions = async () => { throw new Error("the bounded tail should answer"); };
-  try {
-    await reviewUndecided(r.hub);
-    assert.ok(r.store.archiveSuggested(r.thread("C1", m.threadTs).id));
-    assert.equal(r.store.recentDecisions().length, 2);
-  } finally { await r.close(); }
-});
-
-test("the archive policy decides by the option picked; an agent changing it is kept by its session and asks again", async (t) => {
-  const r = new Rig();
-  const m = say("<@UBOT> make the button blue, show me first");
-  await r.accept(m);
-  await settle();
-  const key = `cl:C1:${m.threadTs}`;
-  const thread = () => r.thread("C1", m.threadTs).id;
-  const { url, server } = await provider(false);
-  t.after(() => server.close());
-  installDecisionProfile(r, url);
-  await r.call(key, "chat_post", { to: `C1/${m.threadTs}`, text: "Branch blue-button is up for you to look at.", kind: "all_done", done: "The branch is pushed" });
-  r.claude.last().complete();
-  await settle();
-  await review(r.hub, key);
-  // Picked: awaiting review, which the default policy does not count as archive.
-  assert.ok(!r.store.archiveSuggested(thread()));
-  const decided = r.store.lastDecision(key);
-  assert.deepEqual(decided.option, { id: "awaiting_review", name: "等人看结果", archive: false });
-  assert.equal(decided.policyAt, 0);
-  const [tool] = archiveTools(r.hub);
-  const read = JSON.parse(await tool!.run(key, {}));
-  assert.deepEqual(read, defaultPolicy());
-  await assert.rejects(tool!.run(key, { options: [{ name: "只有一个", rubric: "", archive: true }] }), /2 到 20/);
-  const options = read.options.map((o: Json) => (o.id === "awaiting_review" ? { ...o, archive: true } : o));
-  const said = await tool!.run(key, { options });
-  assert.match(said, /「等人看结果」改成推荐归档/);
-  assert.equal(await tool!.run(key, { options }), "Nothing changed: the policy is already so.");
-  const saved = r.store.archivePolicy()!;
-  assert.deepEqual(saved.change.by, { kind: "agent", session: key });
-  // Under the new policy the chat is asked about again, and now recommended.
-  await reviewUndecided(r.hub);
-  assert.ok(r.store.archiveSuggested(thread()));
-  assert.equal(r.store.lastDecision(key).policyAt, saved.change.id);
-  await r.close();
-});
-
-// ── the tools beside the hub's ──
 
 test("station_* reach the transport, pretty-printed; adb_devices and feedback_send as the Rust says them", async () => {
   const calls: [string, string, Json][] = [];

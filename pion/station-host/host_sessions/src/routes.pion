@@ -24,7 +24,6 @@ pub enum Command {
   JobLog(String, Int)
   ListChats
   PutArchiving(String)
-  PutDecisionPolicy(Option[String], String)
   GetOverview(Option[String])
   PutConnect(String, String)
   DeleteConnect(String)
@@ -249,8 +248,6 @@ pub enum Request {
   Titled(TitleDone)
   // A machine-login callback relayed on the wait pool succeeded (P2-3: mark_relayed + broadcast on actor).
   LoginRelayed(String, Option[station_devices::LoginPerson])
-  // Automatic-decision refresh or review completed off-thread (decisions_member.pion).
-  Decisions(DecisionsDone)
   // A profile created on the wait pool (POST /profiles or /profiles/machine): answer with scrubbed viewer overview & publish (P0).
   ProfileCreated(String, host_mesh::MemberAsk, Bool, String)
   // A handoff's chat to open (member_handoff.pion `handoff_open`), its answer as JSON.
@@ -492,10 +489,6 @@ pub fn register(routes : host_http::Routes, box : host_runtime::Mailbox[Request]
     }))
     routes.add("PUT","/admin-api/archiving",host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
       host_http::Handler::LaterText(fn(text : String, done : host_http::Pending) -> Unit { dispatch_later(box, Command::PutArchiving(text), done) })
-    }))
-    routes.add("PUT","/admin-api/automatic-decisions/policy",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
-      let ws = req.params.get("ws")
-      host_http::Handler::LaterText(fn(text : String, done : host_http::Pending) -> Unit { dispatch_later(box, Command::PutDecisionPolicy(ws, text), done) })
     }))
     match share {
       // Shared with the workspace's other stations, or no longer (accounts.ts `profiles/:id/share`): the share actor's.

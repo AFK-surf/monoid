@@ -333,8 +333,8 @@ test "parity(model-servers): hub waits/ready/moved/evict/byPerson and non-hardco
   let p_json = match prop(cfg, "profiles") { Arr(xs) => xs[0]; _ => panic("profile") }
   let w_person = profile_check_work_from_body("p1", p_json, base_codec::json_obj([("byPerson", base_codec::json_bool(true))]), 7L)
   let w_auto = profile_check_work_from_body("p1", p_json, base_codec::json_obj([]), 8L)
-  debug_assert(w_person is ProfileWork::CheckAnyByPerson(_, _, _, _, _, _), "byPerson:true builds CheckAnyByPerson")
-  debug_assert(w_auto is ProfileWork::CheckAny(_, _, _, _, _, _), "byPerson omitted builds CheckAny")
+  debug_assert(w_person is ProfileWork::CheckAnyByPerson(_, _, _, _, _, _, _), "byPerson:true builds CheckAnyByPerson")
+  debug_assert(w_auto is ProfileWork::CheckAny(_, _, _, _, _, _, _), "byPerson omitted builds CheckAny")
   let used_sids : Array[String] = []
   let check_calls = [0]
   let _ = check_profile_with_quota_person_with(

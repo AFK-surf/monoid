@@ -194,10 +194,10 @@ test "parity(accounts-config): /parts/ask/config.put validates via validate_conf
   debug_assert(bad_svc.status == 400 && bad_svc.body.contains("unknown service"), "unknown service rejected 400: " + bad_svc.body)
   debug_assert(writes[0] == 1, "unknown service does not write")
 
-  // 4. Unknown field in automaticDecisions.completion -> 400, writer NOT called.
-  let bad_dec = handle_config_put_request("{\"automaticDecisions\":{\"completion\":{\"enabled\":true,\"extra\":1}}}", writer, noop)
-  debug_assert(bad_dec.status == 400 && bad_dec.body.contains("unknown field"), "bad automaticDecisions rejected 400: " + bad_dec.body)
-  debug_assert(writes[0] == 1, "bad automaticDecisions does not write")
+  // Old config fields are opaque even when the station no longer understands their contents.
+  let old = handle_config_put_request("{\"automaticDecisions\":{\"completion\":{\"enabled\":true,\"extra\":1}},\"autoArchiveReviewed\":true}", writer, noop)
+  debug_assert(old.status == 200, "accept old archive settings: " + old.body)
+  debug_assert(writes[0] == 2, "old archive settings pass through to the writer")
 }
 
 test "parity(load): /admin-api/host reads plane.host_load().cpuBusy.share" {

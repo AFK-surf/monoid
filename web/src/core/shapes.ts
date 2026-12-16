@@ -671,9 +671,9 @@ export interface PrefsView {
 	/** Device trace preference: `off`, or absent for on. */
 	reports?: string;
 	/**
-	 * When a done chat is offered to archive (drawn faded): `off`, never;
-	 * `reviewed`, only once its station's archive review recommended it; (none) `done`, whenever nothing is left in it
-	 * (where its station's review is on, once it recommended it). Archiving with one tap is there whatever this says.
+	 * When a done chat is offered to archive (drawn faded): `off`, never; (none) `done`, whenever nothing is
+	 * left in it (`reviewed`, which a device from before kept, is read as `done`). Archiving with one tap is there whatever
+	 * this says.
 	 */
 	archiveHint?: string;
 	/**

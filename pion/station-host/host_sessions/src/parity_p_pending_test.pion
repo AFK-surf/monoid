@@ -739,22 +739,3 @@ test "parity(projects-bounded): production rename_project_batch_sql plan and 105
   debug_assert(p_count_int(db, "SELECT COUNT(*) AS c FROM threads WHERE id >= 100 AND id < 700 AND project = 'still.fail'", []) == 600, "ws-other 600 rows untouched")
   db.close()
 }
-
-test "parity(policy-decisions-scope & policy-checks-bounded): LATEST_DECISIONS_SCOPED_SQL uses decision_checks_lately and isolates workspace" {
-  let db = si_open_store()
-  let _ = db.exec("CREATE INDEX IF NOT EXISTS decision_checks_lately ON decision_checks (created_at, id)")
-  let _ = db.exec("CREATE INDEX IF NOT EXISTS decision_checks_session ON decision_checks (session, id)")
-  let _ = db.exec("CREATE INDEX IF NOT EXISTS sessions_by_connect ON sessions (connect, ws, key)")
-  let plan = p_plan_text(db, readops_core::LATEST_DECISIONS_SCOPED_SQL, [base_codec::json_int(50), base_codec::json_str("mine"), base_codec::json_int(0)])
-  debug_assert(plan.contains("decision_checks_lately"), "plan must use decision_checks_lately: " + plan)
-  debug_assert(plan.contains("SEARCH d USING INTEGER PRIMARY KEY"), "detail lookup by PK: " + plan)
-
-  debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('m0','ember','s','claude','cc','/w','t0',1,1,'mine'),('o0','ember','s','claude','cc','/w','t1',1,1,'elsewhere')", []).is_ok(), "insert policy sessions")
-  let _ = db.run("INSERT INTO decision_checks(session,created_at,result) VALUES('m0',100,'{\"result\":{\"selected\":\"complete\"}}'),('m0',90,'{\"result\":{\"selected\":\"dropped\"}}'),('o0',100,'{\"result\":{\"selected\":\"complete\"}}')", [])
-  let sight = Some(OverviewScope::{ ws: "mine", home: false })
-  let (_, by_opt, checked, failed) = dec_query_recent_and_summary(db, sight, 50L)
-  debug_assert(checked == 1 && failed == 0, "only mine session counted")
-  debug_assert(by_opt.get("dropped").unwrap_or([]).length() == 1, "latest row id wins")
-  debug_assert(by_opt.get("complete").unwrap_or([]).length() == 0, "older row superseded")
-  db.close()
-}

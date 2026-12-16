@@ -145,10 +145,7 @@ pub enum Route {
   VaultItem(String, String)
   /// 当前授权: the grants the workspace's stations hold now, by secret (sfpages' vault_grants.pion).
   VaultGrants
-  AutoDecisions
   Progress
-  AutoCompletion
-  AutoPolicy(String)
   BarSettings
   KeptFiles
   KeptChat(String, Int)
@@ -558,11 +555,6 @@ pub fn left(route : Route) -> Unit {
     // Each VaultItem page instance owns and disposes its own plaintext/visibility/pending state via View::on_rest and
     // View::owns so leaving one instance never clears another concurrent instance of the same item.
     .VaultItem(_, _) => ()
-    .AutoCompletion | .AutoPolicy(_) =>
-    match left_core.v {
-      Some(core) => decisions_left(core, route)
-      Option::None => ()
-    }
     .KeptFiles => {
       kept.chats.set(Option::None)
       kept_sums_last.v = Option::None
@@ -653,9 +645,6 @@ pub fn reset() -> Unit {
   recovery_words.clear()
   recovery_words_turned.set(0)
   vault_serial.v = 0
-  // the drafts each page opened of the core (a form a station, a new connect's, a profile's, a Slack app's): a run
-  // opens its own
-  policy_forms.clear()
   // what this device keeps, asked of a run's own core
   kept.chats.set(Option::None)
   kept_sums_last.v = Option::None
@@ -676,7 +665,7 @@ pub fn reset() -> Unit {
 /// Whether every frame makes `r`'s page once as nodes of the window's tree (narrow_made, pane_made, tape_made), as a page
 /// of the stack and as a place: its old view gone.
 pub fn made_once(r : Route) -> Bool {
-  (match r { .About | .Changelog | .Memories | .McpServers | .Jobs | .Presets | .Memory(_) | .MemoryDoc(_, _, _) | .Archive | .Archiving | .StationArchiving(_) | .Backup | .StationBackup(_) | .StationMove(_) | .AutoDecisions | .Progress | .Usage | .UsagePrices(_) | .Shortcuts | .General | Route::Network | .Notifications | .AutoCompletion | .Permissions | .AutoPolicy(_) | .Appearance | .Experimental | .Projects | .Project(_) | .LocalStation | .Security | .SecurityOpen | .Workspace | .Vault | .VaultItems | .VaultItem(_, _) | .VaultGrants | .AdbShare(_) | .Plugins | .Plugin(_) | .WorkspacePluginView(_, _) | .KeptFiles | .KeptChat(_, _) | .Connects(_) | .Connect(_, _) | .Profile(_, _) | .NewProfile(_) | .Station(_) | .Me | .Fonts | .BarSettings | .Home | .Stations | .StationsOverview | .Hub | .Scheduling | .Profiles(_) | .ProfilesOverview | .ProfilesManage(_) | .ProfileAccount(_) => true, _ => false })
+  (match r { .About | .Changelog | .Memories | .McpServers | .Jobs | .Presets | .Memory(_) | .MemoryDoc(_, _, _) | .Archive | .Archiving | .StationArchiving(_) | .Backup | .StationBackup(_) | .StationMove(_) | .Progress | .Usage | .UsagePrices(_) | .Shortcuts | .General | Route::Network | .Notifications | .Permissions | .Appearance | .Experimental | .Projects | .Project(_) | .LocalStation | .Security | .SecurityOpen | .Workspace | .Vault | .VaultItems | .VaultItem(_, _) | .VaultGrants | .AdbShare(_) | .Plugins | .Plugin(_) | .WorkspacePluginView(_, _) | .KeptFiles | .KeptChat(_, _) | .Connects(_) | .Connect(_, _) | .Profile(_, _) | .NewProfile(_) | .Station(_) | .Me | .Fonts | .BarSettings | .Home | .Stations | .StationsOverview | .Hub | .Scheduling | .Profiles(_) | .ProfilesOverview | .ProfilesManage(_) | .ProfileAccount(_) => true, _ => false })
 }
 
 ///|
@@ -713,9 +702,10 @@ pub fn route_of(name : String) -> Option[Route] {
     "presets" => Some(.Presets)
     "usage" => Some(.Usage)
     "archive" => Some(.Archive)
-    "decisions-settings" => Some(.AutoDecisions)
+    // (the archive review's pages of before, gone with it: their links keep working, at archiving's)
+    "decisions-settings" => Some(.Archiving)
     "progress" => Some(.Progress)
-    "completion" => Some(.AutoCompletion)
+    "completion" => Some(.Archiving)
     "bars" => Some(.BarSettings)
     "kept" => Some(.KeptFiles)
     "changelog" => Some(.Changelog)
@@ -759,7 +749,7 @@ pub fn route_of(name : String) -> Option[Route] {
           "personal-lock" => Some(.AdbShare(""))
           "new-profile" => Some(.NewProfile(arg))
           "vault-item" => Some(.VaultItem(address, id))
-          "policy" => Some(.AutoPolicy(arg))
+          "policy" => Some(.StationArchiving(arg))
           "archiving" => Some(.StationArchiving(arg))
           "backup" => Some(.StationBackup(arg))
           "move" => Some(.StationMove(arg))

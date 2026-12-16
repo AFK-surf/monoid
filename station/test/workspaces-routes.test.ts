@@ -1,6 +1,6 @@
 // One station in two workspaces, as the pages see it: a member of one workspace sees, reads and
 // changes only its chats; another workspace's sessions, chats and jobs are none for them (404), its changes are not told
-// on their event streams, and each workspace keeps its own archive policy. Chats from before (no workspace) are the
+// on their event streams. Chats from before (no workspace) are the
 // home workspace's. A real store and readers in a temporary data directory, a hub with runtimes scripted in-process.
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -14,14 +14,11 @@ import type { Request } from "../src/api/request.ts";
 import { jobSeen, sessionSeen, threadSeen } from "../src/api/seen.ts";
 import { Jobs } from "../src/jobs/jobs.ts";
 import { Readers } from "../src/read/pool.ts";
-import { currentPolicy, defaultPolicy } from "../src/sessions/archive-policy.ts";
 import { hubConfig } from "../src/sessions/config.ts";
 import { Hub } from "../src/sessions/hub.ts";
 import { InternalChat } from "../src/sessions/internal.ts";
 import { addToThread, newSession } from "../src/sessions/lifecycle.ts";
-import { policyOf } from "../src/sessions/review.ts";
 import { Store } from "../src/store/store.ts";
-import { archiveTools } from "../src/tools/archive.ts";
 import { FakeDriver, settle } from "./hub-fakes.ts";
 
 /// A member of the station's home workspace, and an admin of the workspace it joined.
@@ -157,31 +154,6 @@ test("a chat takes no session of another workspace", async () => {
     // The home workspace's own and those from before go together.
     addToThread(r.hub, c.w.thread, c.old.key);
     assert.deepEqual(r.store.threadSessions(c.w.thread).map((m) => m.session), [c.w.key, c.old.key]);
-  } finally {
-    await r.close();
-  }
-});
-
-test("each workspace keeps its own archive policy: its admins and its agents change it, its chats are reviewed under it", async () => {
-  const r = rig();
-  try {
-    const c = await chats(r);
-    const options = defaultPolicy().options.filter((o) => o.id !== "uncertain");
-    // A member who is no admin changes none.
-    assert.equal((await r.ask({ ...joined, role: "member" }, "PUT", "/automatic-decisions/policy", { policy: "x", options }))[0], 403);
-    assert.equal((await r.ask(joined, "PUT", "/automatic-decisions/policy", { policy: "只看 B 的人要的", options }))[0], 200);
-    assert.equal(currentPolicy(r.store, "B").policy, "只看 B 的人要的");
-    assert.equal(r.store.archivePolicy(), null, "the home workspace's is as it was");
-    assert.equal(policyOf(r.hub, c.b.key).policy, "只看 B 的人要的");
-    assert.deepEqual(policyOf(r.hub, c.w.key), defaultPolicy());
-    assert.deepEqual(policyOf(r.hub, c.old.key), defaultPolicy());
-    // An agent reads and changes its own chat's workspace's.
-    const [tool] = archiveTools(r.hub);
-    assert.equal(JSON.parse(await tool!.run(c.b.key, {})).policy, "只看 B 的人要的");
-    await tool!.run(c.w.key, { policy: "主 workspace 的" });
-    assert.equal(currentPolicy(r.store).policy, "主 workspace 的");
-    assert.equal(currentPolicy(r.store, "B").policy, "只看 B 的人要的");
-    assert.equal(policyOf(r.hub, c.old.key).policy, "主 workspace 的");
   } finally {
     await r.close();
   }

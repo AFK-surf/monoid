@@ -58,7 +58,7 @@ let pace_splits_known : collections::OrderedMap[String, Array[Int]] = collection
   // second the frame that builds the list comes before the one that takes notify's values. The traces before them
   // (#10247, #11061) kept no frames (frames_unrecorded_known): their strict pass drew on a grid of its own, as even as a
   // pace pass, so never split here)
-  "settings-device-pages", [7]), ("settings-decisions", [7]), (// 1: - | strict call drive.remove {"path":"照片-082940.jpg",...,"permanent":true}
+  "settings-device-pages", [7]), (// 1: - | strict call drive.remove {"path":"照片-082940.jpg",...,"permanent":true}
   // (Menu -> Confirm now slides horizontally inside the same 390pt sheet over move_ms(390)=350ms; the old trace taps
   // `=删除` 176.9ms after `icon:trash` mid-slide, so at 7fps two frames = 285.7ms moves the right-aligned button ~45pt
   // left of strict's mid-slide kept_point; 60fps strict and 120fps pace both pass)

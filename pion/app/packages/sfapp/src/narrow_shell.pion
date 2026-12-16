@@ -674,15 +674,6 @@ fn narrow_made_as(src : sfbase::Source, page : sfbase::Page, place : Bool) -> Op
     made("station-move/" + st, fn(p, core, here, frame, _stint, _acts) {
       sfpages::station_move_node(p, core, here, st, on_back=core.pop, frame=frame)
     })
-    .Setting(.AutoDecisions) =>
-    made("auto-decisions", fn(p, core, here, frame, _stint, _acts) {
-      sfpages::decisions_node(p, core, here, on_back=core.pop, frame=frame)
-    })
-    .Setting(.AutoCompletion) =>
-    // (what it does in its place's top bar as a place; at its head as a page of the stack)
-    made("auto-completion", fn(p, core, here, frame, _stint, acts) {
-      sfpages::completion_node(p, core, here, on_back=core.pop, frame=frame, bar_actions?=if place { Some(acts) } else { Option::None })
-    })
     .Setting(.Usage) =>
     // (what it does in its place's top bar as a place; at its head as a page of the stack)
     made("usage", fn(p, core, here, frame, _stint, acts) {
@@ -705,8 +696,6 @@ fn narrow_made_as(src : sfbase::Source, page : sfbase::Page, place : Bool) -> Op
     made("memory-doc/" + address + "/" + skill + "/" + at.to_string(), fn(p, core, here, frame, _stint, _acts) {
       sfpages::memory_doc_node(p, core, here, address, skill, at, on_back=core.pop, frame=frame)
     })
-    .Setting(.AutoPolicy(st)) =>
-    made("auto-policy/" + st, fn(p, core, here, frame, _stint, _acts) { sfpages::policy_node(p, core, here, st, on_back=core.pop, frame=frame) })
     .Setting(.Appearance) =>
     made("appearance", fn(p, core, _here, frame, _stint, _acts) { sfpages::appearance_node(p, core, on_back=core.pop, frame=frame) })
     .Setting(.Experimental) =>

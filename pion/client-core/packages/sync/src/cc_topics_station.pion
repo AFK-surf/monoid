@@ -290,7 +290,7 @@ fn ClientCore::evaluate_station_part_topic(self : ClientCore, id : Int64, topic 
       self.overview_cache.station_part_runs += 1
       self.with_overview_read_scope(fn() -> Option[protocol::CoreEvent] {
         let part = topic_text(topic, "part")
-        let is_settings = part == "archiving" || part == "automaticDecisions"
+        let is_settings = part == "archiving"
         let is_profiled = part == "profiles" || part == "machineLogins"
         if is_profiled {
           match self.overview_readable(s.address) {

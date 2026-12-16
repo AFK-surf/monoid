@@ -21,7 +21,7 @@ import "station_sys"
 let PING_MS : Int64 = 25000L
 
 // What of config.json the shared chat list is made with (`station/src/read/views.ts` `rowsMadeWith`):
-// connects' `{id, name}` (botName or id, never tokens) and `automaticDecisions.completion.enabled`.
+// connects' `{id, name}` (botName or id, never tokens).
 // A change of anything else in config.json (profiles, tokens, shares) leaves this fingerprint identical.
 fn rows_made_with(raw : base_codec::Json) -> String {
   let connects : Array[base_codec::Json] = []
@@ -40,11 +40,7 @@ fn rows_made_with(raw : base_codec::Json) -> String {
     }
     _ => ()
   }
-  let reviews = prop(prop(prop(raw, "automaticDecisions"), "completion"), "enabled") is Bool(true)
-  base_codec::json_stringify(base_codec::json_obj([
-    ("connects", base_codec::json_arr(connects)),
-    ("reviews", base_codec::json_bool(reviews)),
-  ]))
+  base_codec::json_stringify(base_codec::json_obj([("connects", base_codec::json_arr(connects))]))
 }
 
 struct EventClient {
@@ -101,7 +97,7 @@ struct MemberEvents {
   mut status_sink : Option[host_runtime::Mailbox[host_http::Publication]]
   // Shared process & waiting-tracker change bridge for the LocalStatus door.
   mut status_procs : Option[StatusProcesses]
-  // Last `rows_made_with(config)` fingerprint: only changes to connects or review settings invalidate shared chat rows.
+  // Last `rows_made_with(config)` fingerprint: only changes to connects invalidate shared chat rows.
   mut last_rows_made_with : Option[String]
   // Who else hears what the store says changed, as it is told (the Comma index keeper's `nudge_rows`).
   mut on_rows : Option[(Array[base_codec::Json]) -> Unit]
@@ -543,7 +539,7 @@ fn MemberEvents::tell_member_overviews(self : MemberEvents, of : (host_mesh::Vie
   }
 }
 
-// Invalidates shared chat rows on config edits only when `rows_made_with(raw)` changes (connects or review toggle),
+// Invalidates shared chat rows on config edits only when `rows_made_with(raw)` changes (connects),
 // leaving profile/token/share edits silent (`station/src/read/views.ts` `rowsMadeWith`).
 fn MemberEvents::config_changed(self : MemberEvents, raw : base_codec::Json) -> Bool {
   let next = rows_made_with(raw)

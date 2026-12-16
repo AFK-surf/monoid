@@ -77,20 +77,9 @@ test "runner-lines parity: Pieces::lines splits across arbitrary chunk sizes, em
   }
 }
 
-test "station-i18n-cards parity: English archive policy, approval cards, list separator, and monoid branding contain no Han or unresolved placeholders" {
+test "station-i18n-cards parity: English approval cards, list separator, and monoid branding contain no Han or unresolved placeholders" {
   let _ = station_ops::set_station_lang(Some("en"))
   let _ = station_ops::set_station_cloud(Some("https://app.monoid.build"))
-
-  let pol = station_sessions::default_archive_policy()
-  debug_assert(!rrs_has_han(pol.policy), "English default policy has Han: " + pol.policy)
-  debug_assert(pol.options.length() == 8, "default policy has 8 options")
-  for o in pol.options {
-    debug_assert(!rrs_has_han(o.name) && !rrs_has_han(o.rubric), "English option has Han: " + o.id)
-  }
-  match station_sessions::checked_policy("", [], lang=station_ops::Lang::En) {
-    Ok(_) => panic("empty policy must fail")
-    Err(msg) => debug_assert(!rrs_has_han(msg), "English validation error has Han: " + msg)
-  }
 
   // Quote fallback author follows station language (reader_serve::quotes_of).
   let q_in = match js_json::parse("[{\"text\":\"earlier\"}]") {

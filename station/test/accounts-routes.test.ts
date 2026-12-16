@@ -22,7 +22,6 @@ import { Accounts as Pool, CREDIT_COOLDOWN_MS, SPENT_FOR_MS } from "../src/sessi
 import { fingerprint } from "../src/sessions/decision.ts";
 import type { ProfileHealth } from "../src/sessions/pool.ts";
 import { allowedIn } from "../src/sessions/config.ts";
-import { defaultPolicy } from "../src/sessions/archive-policy.ts";
 import { Store } from "../src/store/store.ts";
 import { SessionChatPreparation, sessionChatReady } from "./reference/backfill/session-chat-index.ts";
 import { approval, exe, fakeBrowser, fakeLogin, machine as fakeMachine, provider, script, temp, until, upon } from "./accounts-fakes.ts";
@@ -35,7 +34,7 @@ const member = viewer("dev@example.com", "member");
 
 type Rig = Awaited<ReturnType<typeof rig>>;
 
-async function rig(o: { approval?: string; data?: string; store?: Store; quota?: { n: number }; readQuota?: AccountsDeps["quota"]; resetQuota?: AccountsDeps["resetQuota"]; codex?: AccountsDeps["codex"]; hub?: AccountsDeps["hub"]; hermes?: AccountsDeps["hermes"]; machine?: MachineLogins; check?: AccountsDeps["check"]; checkOnStart?: boolean; discover?: AccountsDeps["discover"]; review?: AccountsDeps["reviewUndecided"]; clock?: Clock.Clock; workspaces?: string[]; shared?: AccountsDeps["shared"]; urls?: AccountsDeps["urls"]; claudeVersion?: string; ownReset?: boolean; acp?: AccountsDeps["acp"]; loginBack?: AccountsDeps["loginBack"] } = {}) {
+async function rig(o: { approval?: string; data?: string; store?: Store; quota?: { n: number }; readQuota?: AccountsDeps["quota"]; resetQuota?: AccountsDeps["resetQuota"]; codex?: AccountsDeps["codex"]; hub?: AccountsDeps["hub"]; hermes?: AccountsDeps["hermes"]; machine?: MachineLogins; check?: AccountsDeps["check"]; checkOnStart?: boolean; discover?: AccountsDeps["discover"]; clock?: Clock.Clock; workspaces?: string[]; shared?: AccountsDeps["shared"]; urls?: AccountsDeps["urls"]; claudeVersion?: string; ownReset?: boolean; acp?: AccountsDeps["acp"]; loginBack?: AccountsDeps["loginBack"] } = {}) {
   const data = o.data ?? temp("routes");
   const path = join(data, "config.json");
   if (!existsSync(path)) {
@@ -77,7 +76,6 @@ async function rig(o: { approval?: string; data?: string; store?: Store; quota?:
     codex: o.codex,
     acp: o.acp,
     hub: o.hub,
-    reviewUndecided: o.review,
     hermes: o.hermes,
     discover: o.discover ?? (async (profile) => ({ state: "unsupported", detail: "", model: null, provider: null, models: [], fingerprint: fingerprint(profile) })),
     clock: o.clock,
@@ -90,10 +88,10 @@ async function rig(o: { approval?: string; data?: string; store?: Store; quota?:
   accounts.start();
   const table = routes({
     accounts,
-    overview: (r) => ({ profiles: accounts.profilesView(), logins: accounts.loginsView(), apiProviders: accounts.apiProviders(), automaticDecisions: accounts.automaticDecisionsView(r.viewer) }),
+    overview: (r) => ({ profiles: accounts.profilesView(), logins: accounts.loginsView(), apiProviders: accounts.apiProviders() }),
   });
-  const call = async (method: string, path: string, body?: unknown, as = owner, headers: Record<string, string> = {}): Promise<[number, any]> => {
-    const r: Request = { method, path, query: [], headers, body: Buffer.from(body === undefined ? "" : JSON.stringify(body)), viewer: as, lang: "zh" };
+  const call = async (method: string, path: string, body?: unknown, as = owner, headers: Record<string, string> = {}, lang: "zh" | "en" = "zh"): Promise<[number, any]> => {
+    const r: Request = { method, path, query: [], headers, body: Buffer.from(body === undefined ? "" : JSON.stringify(body)), viewer: as, lang };
     for (const route of table) {
       const found = route.method === method ? route.pattern.exec(path) : null;
       if (found) {
@@ -1614,60 +1612,40 @@ describe("the accounts routes", { concurrency: true }, () => {
     await t.close();
   });
 
-  test("the automatic decisions use a model a profile verified, set by a workspace manager", async () => {
+  test("the decision models are the ones a profile verified", async () => {
     const t = await rig({
       discover: async (profile) =>
         (profile.access as any)?.provider === "groq"
           ? { state: "ready", detail: "", model: "qwen3.8-flash", provider: "chat_logprobs", models: ["qwen3.8-flash"], fingerprint: fingerprint(profile) }
           : { state: "unsupported", detail: "", model: null, provider: null, models: [], fingerprint: fingerprint(profile) },
     });
-    assert.deepEqual(await t.call("PUT", "/automatic-decisions", { completion: { enabled: true, model: "qwen3.8-flash" } }, member), [403, { error: "只有 workspace 管理员能配置自动决策" }]);
-    assert.deepEqual(await t.call("POST", "/automatic-decisions/refresh", undefined, member), [403, { error: "只有 workspace 管理员能刷新决策模型" }]);
-    assert.deepEqual(await t.call("PUT", "/automatic-decisions", { completion: { enabled: true, model: "qwen3.8-flash" } }), [400, { error: "请选择现有 Profile 中已验证可用的决策模型" }]);
-    assert.deepEqual(await t.call("PUT", "/automatic-decisions", { completion: { enabled: "yes" } }), [400, { error: "自动决策配置格式不正确" }]);
     assert.equal((await t.call("POST", "/profiles", { access: { kind: "api-provider", provider: "groq", key: "gsk-123456" } }))[0], 200);
     // What the decisions can use is found after the profile is made.
     await until(() => t.accounts.decisionModels().length > 0, "the decision model found");
     assert.deepEqual(t.accounts.decisionModels(), [{ id: "qwen3.8-flash", name: "Qwen3.8 Flash", profiles: ["Groq"] }]);
-    const [status, overview] = await t.call("PUT", "/automatic-decisions", { completion: { enabled: true, model: "qwen3.8-flash" } });
-    assert.equal(status, 200);
-    assert.deepEqual(overview.automaticDecisions.settings, { completion: { enabled: true, model: "qwen3.8-flash" } });
-    assert.deepEqual(t.config.raw().automaticDecisions, { completion: { enabled: true, model: "qwen3.8-flash" } });
-    assert.deepEqual(t.accounts.automaticDecisionsView(member), { canEdit: false, settings: {}, models: [], recent: [] });
     // The view hides what the capability was found for; an edited profile waits for its next check.
     assert.equal(t.view("groq")!.check.decision.fingerprint, undefined);
     await t.call("PUT", "/profiles/groq", { models: ["other"] });
     const decision = t.view("groq")!.check.decision;
     assert.ok(decision.state === "pending" || decision.state === "ready", JSON.stringify(decision));
-    assert.equal((await t.call("POST", "/automatic-decisions/refresh"))[0], 200);
     assert.equal((await t.call("PUT", "/profiles/groq", { enabled: false }))[0], 200);
     assert.deepEqual(t.accounts.decisionModels(), [], "a disabled key is not offered for automatic decisions");
-    assert.equal((await t.call("POST", "/automatic-decisions/refresh"))[0], 200, "refresh skips it");
     assert.equal((await t.call("PUT", "/profiles/groq", { enabled: true }))[0], 200);
     await until(() => t.accounts.decisionModels().length > 0, "the re-enabled key can decide again");
     await t.close();
-  });
-
-  test("a review request reports when its rule was turned off while old checks were being prepared", async () => {
-    const entered = Promise.withResolvers<void>(), ready = Promise.withResolvers<number | null>();
-    const t = await rig({ review: () => { entered.resolve(); return ready.promise; } });
-    try {
-      t.config.update((raw) => { raw.automaticDecisions = { completion: { enabled: true, model: null } }; });
-      const response = t.call("POST", "/automatic-decisions/review");
-      await entered.promise;
-      t.config.update((raw) => { raw.automaticDecisions.completion.enabled = false; });
-      ready.resolve(null);
-      assert.deepEqual(await response, [409, { error: tr("zh", "station.decisions.enableFirst") }]);
-    } finally { ready.resolve(null); await t.close(); }
   });
 
   test("automatic archiving is for a workspace manager to change", async () => {
     const t = await rig();
     assert.deepEqual(await t.call("PUT", "/archiving", { days: 2, slackDays: 3, reviewed: true }, member), [403, { error: "只有 workspace 管理员能修改自动归档" }]);
     assert.deepEqual(await t.call("PUT", "/archiving", { days: -1, slackDays: 3, reviewed: true }), [400, { error: "自动归档的设置不正确：天数要在 0 到 365 之间" }]);
-    assert.deepEqual(await t.call("PUT", "/archiving", { days: 2, slackDays: 3 }), [400, { error: "自动归档的设置不正确：天数要在 0 到 365 之间" }]);
+    assert.deepEqual(await t.call("PUT", "/archiving", { days: 2 }), [400, { error: "自动归档的设置不正确：天数要在 0 到 365 之间" }]);
+    // An app from before still says `reviewed`: let be, and what an older station kept of it dropped.
+    t.config.update((raw) => { raw.autoArchiveReviewed = true; });
     assert.equal((await t.call("PUT", "/archiving", { days: 2, slackDays: 5, reviewed: true }))[0], 200);
-    assert.deepEqual([t.config.raw().autoArchiveDays, t.config.raw().slackArchiveDays, t.config.raw().autoArchiveReviewed], [2, 5, true]);
+    assert.deepEqual([t.config.raw().autoArchiveDays, t.config.raw().slackArchiveDays, "autoArchiveReviewed" in t.config.raw()], [2, 5, false]);
+    assert.equal((await t.call("PUT", "/archiving", { days: 3, slackDays: 4 }))[0], 200);
+    assert.deepEqual([t.config.raw().autoArchiveDays, t.config.raw().slackArchiveDays], [3, 4]);
     await t.close();
   });
 
@@ -1712,49 +1690,6 @@ describe("the accounts routes", { concurrency: true }, () => {
     await t.close();
   });
 
-  test("the archive policy page: its options with the chats last put there, who changed it, and edits by managers", async () => {
-    const store = Store.open(":memory:", null);
-    store.insertSession({ key: "titled", connect: "ds", runtime: "claude", profile: "cc", workspace: "/w/a", token: "t", createdAt: 1, lastActiveAt: 1 });
-    store.insertSession({ key: "loose", connect: "ds", runtime: "claude", profile: "cc", workspace: "/w/b", token: "t2", createdAt: 1, lastActiveAt: 1 });
-    store.insertSession({ key: "old", connect: "ds", runtime: "claude", profile: "cc", workspace: "/w/c", token: "t3", createdAt: 1, lastActiveAt: 1 });
-    const thread = store.openThread("slack:T1", "C1", "1.1", null, null);
-    store.joinThread(thread.id, "titled", "ds");
-    store.setThreadTitle(thread.id, "修登录页");
-    const result = (selected: string) => ({ selected, probabilities: { [selected]: 1 }, model: "m", source: "native", retainedMass: 1 });
-    const base = { purpose: "archive", version: 3, model: "m", threshold: 0.9, elapsedMs: 1 };
-    store.recordDecision("titled", { ...base, accepted: false, option: { id: "awaiting_review", name: "等人看结果", archive: false }, result: result("awaiting_review") });
-    store.recordDecision("titled", { ...base, accepted: true, option: { id: "landed", name: "已落地", archive: true }, result: result("landed") });
-    store.recordDecision("loose", { ...base, accepted: false, result: null, error: "timeout" });
-    store.recordDecision("old", { ...base, version: 2, accepted: true, result: result("complete") });
-    const t = await rig({ store });
-    const view = t.accounts.automaticDecisionsView(owner);
-    // Pages from before the policy list the checks one by one.
-    assert.deepEqual(view.recent.map((r: any) => [r.title, r.label]), [["old", "已做完 · 推荐归档"], ["loose", "检查失败"], ["修登录页", "已落地 · 推荐归档"], ["修登录页", "等人看结果 · 不推荐"]]);
-    const policy = view.policy;
-    assert.equal(policy.text, defaultPolicy().policy);
-    assert.match(policy.text, /^agent 说做完了以后，看这个 chat 里用户要的东西现在怎么样了。/);
-    assert.deepEqual(policy.options.map((o: any) => o.name), ["已回答", "已落地", "不要了", "agent 还有活", "等人看结果", "等人回答", "等人去做", "看不出来"]);
-    assert.equal(policy.edited, false);
-    assert.equal(policy.change, null);
-    assert.deepEqual([policy.checked, policy.failed], [3, 1]);
-    // Each chat counted once, by its latest check.
-    const landed = policy.options.find((o: any) => o.id === "landed");
-    assert.equal(landed.count, 1);
-    assert.deepEqual(landed.chats.map((c: any) => [c.title, c.recommended]), [["修登录页", true]]);
-    assert.equal(policy.options.find((o: any) => o.id === "awaiting_review").count, 0);
-    // Changed by a manager: kept by who, with what changed; a member is refused, and so is a policy that cannot be.
-    const options = defaultPolicy().options.filter((o) => o.id !== "uncertain");
-    assert.deepEqual(await t.call("PUT", "/automatic-decisions/policy", { policy: "x", options }, member), [403, { error: "只有 workspace 管理员能改归档策略" }]);
-    assert.deepEqual(await t.call("PUT", "/automatic-decisions/policy", { policy: "x", options: options.map((o) => ({ ...o, archive: true })) }), [400, { error: "至少要有一个不推荐的选项" }]);
-    const [status, overview] = await t.call("PUT", "/automatic-decisions/policy", { policy: "只看用户最初要的东西", options });
-    assert.equal(status, 200);
-    const after = overview.automaticDecisions.policy;
-    assert.equal(after.text, "只看用户最初要的东西");
-    assert.equal(after.options.length, defaultPolicy().options.length - 1);
-    assert.deepEqual(after.change.by, { kind: "person", email: "owner@example.com", name: null });
-    assert.equal(after.change.summary, "改了策略，删了「看不出来」");
-    await t.close();
-  });
 });
 
 // These await a local provider. Start them after the concurrent route rigs have finished opening their stores,
@@ -1829,86 +1764,6 @@ test("missing reset details are retried on a later quota round, not in a loop", 
   assert.deepEqual(t.view("bx")!.quota.resetExpiries, [Date.parse("2030-03-17T00:00:00Z")]);
   await chatgpt.close();
   await t.close();
-});
-
-test("an overview names only the visible chats once when it makes the archive policy", async () => {
-  const t = await rig();
-  try {
-    for (const [key, ws] of [["b1", "B"], ["b2", "B"], ["w", "W"]] as const) {
-      t.store.insertSession({ key, ws, connect: "ds", runtime: "claude", profile: "cc", workspace: `/w/${key}`, token: key, createdAt: 1, lastActiveAt: 1 });
-      const older = t.store.openThread("slack", "C", `${key}-older`, null, null);
-      t.store.joinThread(older.id, key, "ds");
-      const thread = t.store.openThread(`chat:${key}`, key, key, null, null);
-      t.store.joinThread(thread.id, key, "ds");
-      t.store.setThreadTitle(thread.id, `title-${key}`);
-    }
-    const decision = { purpose: "archive", accepted: true, result: { selected: "landed" } };
-    t.store.recordDecision("b1", decision);
-    for (let i = 0; i < 30; i++) t.store.recordDecision("w", decision);
-    t.store.recordDecision("b2", decision);
-    t.store.setArchivePolicy(defaultPolicy(), { kind: "agent", session: "b2" }, "edit", "B");
-
-    const named: string[] = [];
-    let policies = 0;
-    let policyReads = 0;
-    const sessionChat = t.store.sessionChat.bind(t.store);
-    const latest = t.store.latestDecisionsSince.bind(t.store);
-    const archivePolicy = t.store.archivePolicy.bind(t.store);
-    t.store.sessionChat = (session) => {
-      assert.equal(sessionChatReady(t.store.db, session), true, "the name is read only after preparation");
-      named.push(session);
-      return sessionChat(session);
-    };
-    t.store.latestDecisionsSince = (since) => { policies++; return latest(since); };
-    t.store.archivePolicy = (ws) => { policyReads++; return archivePolicy(ws); };
-    const prepared: string[][] = [];
-    const hub: any = { processes: () => new Map(), config: () => ({ dataDir: t.data }),
-      prepareSessionChatNames: async (sessions: string[]) => {
-        prepared.push([...sessions]);
-        const work = new SessionChatPreparation();
-        for (const session of sessions) while (!work.step(t.store.db, session).done) {}
-      } };
-    const cloud: any = { state: null };
-    const of = async (as: typeof joined) => {
-      const result = await overview({ store: t.store, hub, cloud, config: () => t.config.raw(), accounts: t.accounts }, as, "en") as Record<string, any>;
-      for (const flag of ["shareAllowAuto", "profileDisabledModels", "profileWithheld", "profileModelDelta"]) {
-        assert.equal(result[flag], true, flag);
-      }
-      return result.automaticDecisions;
-    };
-    const joined = { ...owner, workspace: "B", home: false };
-    const view = await of(joined);
-    assert.deepEqual(view.recent.map((r: any) => [r.session, r.title]), [["b2", "title-b2"]], "the global latest 30 checks are filtered to this workspace");
-    assert.deepEqual([view.policy.checked, view.policy.failed, view.canEditPolicy], [2, 0, true]);
-    assert.deepEqual(view.policy.options.find((o: any) => o.id === "landed").chats.map((c: any) => c.title).sort(), ["title-b1", "title-b2"]);
-    assert.equal(view.policy.change.by.title, "title-b2");
-    assert.equal(policies, 1, "only the policy being returned is read");
-    assert.equal(policyReads, 1, "the policy and its change come from one read");
-    assert.deepEqual(named.sort(), ["b1", "b2"], "invisible chats are not named, and each visible chat is named once");
-    assert.deepEqual(prepared.map((sessions) => sessions.sort()), [["b1", "b2"]]);
-    named.length = 0;
-    policies = 0;
-    policyReads = 0;
-    const again = await of(joined);
-    assert.deepEqual(again, view);
-    assert.deepEqual([policies, named], [0, []], "a repeated overview reuses its view");
-    assert.equal(policyReads, 0);
-    const homeView = await of({ ...joined, workspace: "W", home: true });
-    assert.equal(homeView.recent.length, 29);
-    assert.ok(homeView.recent.every((r: any) => r.session === "w" && r.title === "title-w"));
-    assert.deepEqual([homeView.policy.checked, homeView.policy.failed], [1, 0]);
-    assert.deepEqual([policies, named], [1, ["w"]], "the home workspace's checks use their own policy and names");
-    assert.deepEqual(prepared.map((sessions) => sessions.sort()), [["b1", "b2"], ["w"]]);
-    assert.equal(policyReads, 1);
-    named.length = 0;
-    policies = 0;
-    const memberView = await of({ ...joined, role: "member" });
-    assert.deepEqual(memberView, { canEdit: false, settings: {}, models: [], recent: [] });
-    assert.deepEqual([policies, named], [0, []]);
-  } finally {
-    await t.close();
-    t.store.close();
-  }
 });
 
 test("a Hermes profile offers discovered models and keeps a manual selection when discovery fails", async () => {
@@ -2747,6 +2602,124 @@ test("sharedAdded checks newly borrowed keyed and subscription profiles without 
   }
 });
 
+test("POST /profiles/:id/check retries an unavailable decision model only on a manager's manual check", async () => {
+  let probes = 0;
+  let online = false;
+  const t = await rig({
+    discover: async (profile) => {
+      probes++;
+      const fp = fingerprint(profile);
+      return online
+        ? { state: "ready", detail: "", reason: "found", model: "deepseek-v4-flash", provider: "chat_logprobs", models: ["deepseek-v4-flash"], fingerprint: fp }
+        : { state: "unavailable", detail: "", reason: "none_verified", model: null, provider: null, models: [], fingerprint: fp };
+    },
+  });
+  try {
+    const check = async (body: { byPerson?: boolean; recheck?: boolean }, as = owner) => {
+      const [status, result] = await t.call("POST", "/profiles/cc/check", body, as);
+      assert.equal(status, 200, JSON.stringify(result));
+      return [t.view("cc")!.check.decision.state, probes];
+    };
+    assert.deepEqual(await check({}), ["unavailable", 1]);
+    online = true;
+    assert.deepEqual(await check({}), ["unavailable", 1]);
+    assert.deepEqual(await check({ byPerson: true }, member), ["unavailable", 1]);
+    assert.deepEqual(await check({ recheck: true }, member), ["unavailable", 1]);
+    assert.deepEqual(await check({ byPerson: true, recheck: true }, member), ["unavailable", 1]);
+    assert.deepEqual(await check({ byPerson: true }), ["ready", 2]);
+    assert.deepEqual(await check({ byPerson: true }), ["ready", 2]);
+  } finally {
+    await t.close();
+  }
+});
+
+test("POST /profiles/:id/check keeps a manager's pending decision retry across device checks", async () => {
+  for (const order of ["manager first", "member finishes first", "manager finishes first", "profile edited", "login changed", "old login answers first"]) {
+    let checks = 0;
+    let probes = 0;
+    const memberFirst = order.includes("finishes");
+    const memberStarted = Promise.withResolvers<void>();
+    const memberRelease = Promise.withResolvers<void>();
+    const retryStarted = Promise.withResolvers<void>();
+    const retryRelease = Promise.withResolvers<void>();
+    const t = await rig({
+      check: async () => {
+        checks++;
+        if ((checks === 2 && memberFirst) || (checks === 3 && order === "old login answers first")) {
+          memberStarted.resolve();
+          await memberRelease.promise;
+        }
+        return { state: "ok", detail: "fake", models: [], checkedAt: Date.now() };
+      },
+      discover: async (profile) => {
+        const fp = fingerprint(profile);
+        if (++probes !== 2) return { state: "unavailable", detail: "", reason: "none_verified", model: null, provider: null, models: [], fingerprint: fp };
+        retryStarted.resolve();
+        await retryRelease.promise;
+        return { state: "ready", detail: "", reason: "found", model: "deepseek-v4-flash", provider: "chat_logprobs", models: ["deepseek-v4-flash"], fingerprint: fp };
+      },
+    });
+    try {
+      const ask = (as = owner, byPerson = true) => t.call("POST", "/profiles/cc/check", { byPerson }, as);
+      const persisted = () => (t.store.profileStatus().get("cc")!.check as any).decision.state;
+      await ask(owner, false);
+      assert.equal(persisted(), "unavailable");
+      const earlier = memberFirst ? ask(member) : undefined;
+      if (earlier) await memberStarted.promise;
+      const manager = ask();
+      await retryStarted.promise;
+      if (order === "old login answers first") {
+        t.accounts["loginGeneration"].set("cc", 1);
+        const next = ask(member, false);
+        await memberStarted.promise;
+        retryRelease.resolve();
+        assert.equal((await manager)[0], 200);
+        assert.equal(persisted(), "unavailable", "old login cannot write while the new one is checking");
+        memberRelease.resolve();
+        assert.equal((await next)[1].decision.state, "unavailable");
+        assert.equal(persisted(), "unavailable");
+        continue;
+      }
+      if (order === "profile edited" || order === "login changed") {
+        if (order === "profile edited") {
+          assert.equal((await t.call("PUT", "/profiles/cc", { models: ["other"] }))[0], 200);
+        } else {
+          t.accounts["loginGeneration"].set("cc", 1);
+        }
+        const next = ask(member, false);
+        await until(() => checks > 2, "the new login or profile starts a separate check");
+        assert.equal((await next)[0], 200);
+        retryRelease.resolve();
+        assert.equal((await manager)[0], order === "profile edited" ? 409 : 200);
+        assert.equal(persisted(), "unavailable", order);
+        continue;
+      }
+      const followers = memberFirst ? [] : [
+        ask(member), ask(member, false),
+        t.call("POST", "/profiles/cc/check", { byPerson: true }, { ...owner, role: "admin" }, {}, "en"),
+      ];
+      if (order === "member finishes first") {
+        memberRelease.resolve();
+        await earlier;
+      }
+      retryRelease.resolve();
+      for (const [status, result] of await Promise.all([manager, ...followers])) {
+        assert.equal(status, 200);
+        assert.equal(result.decision.state, "ready", order);
+      }
+      memberRelease.resolve();
+      await earlier;
+      assert.equal(checks, memberFirst ? 3 : 2, order);
+      assert.equal(probes, 2, order);
+      assert.equal(persisted(), "ready", order);
+    } finally {
+      memberRelease.resolve();
+      retryRelease.resolve();
+      await t.close();
+    }
+  }
+});
+
 test("what a profile can decide with is probed once for its key, not on every check or start", async () => {
   let probes = 0;
   let checked: { state: string; models: string[] | null } = { state: "ok", models: ["deepseek-v4-flash", "deepseek-v4-pro"] };
@@ -2781,8 +2754,9 @@ test("what a profile can decide with is probed once for its key, not on every ch
     checked = { state: "ok", models: ["deepseek-v4-pro"] };
     await t.accounts.check("cc");
     assert.equal(probes, 4);
-    assert.equal((await t.call("POST", "/automatic-decisions/refresh"))[0], 200);
-    assert.equal(probes, 6, "a manager asking probes every profile again");
+    await t.accounts.check("cc", undefined, false, false, true);
+    await t.accounts.check("cx", undefined, false, false, true);
+    assert.equal(probes, 6, "asked to find them anew, each profile is probed again");
     checked = { state: "failed", models: null };
     await t.accounts.check("cc");
     assert.equal(probes, 7);

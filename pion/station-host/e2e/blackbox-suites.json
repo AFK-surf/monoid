@@ -9,7 +9,7 @@
         "blackbox HTTP: POST /profiles/:id/check probes custom provider /v1/models, filters :batch, handles 401/404 & jev",
         "blackbox HTTP: POST /profiles/:id/check asks each key where its provider says whether it works, in its words",
         "blackbox HTTP: POST /profiles/:id/check reads a subscription by its runtime's status command in its home, its login renewed and its plan read live",
-        "blackbox HTTP: POST /automatic-decisions/refresh probes each profile's decision models with its own credentials, small ones first, real logprobs alone"
+        "blackbox HTTP: a profile's check probes its decision models with its own credentials, small ones first, real logprobs alone"
       ],
       "node_cases": {
         "blackbox HTTP: POST /profiles/:id/check probes custom provider /v1/models, filters :batch, handles 401/404 & jev": [
@@ -33,7 +33,7 @@
           "Claude auth status receives privacy env defaults without overwriting explicit values",
           "ensureClaudeGroveDisabled disables true/null via PATCH 202, skips false, and fails open on errors"
         ],
-        "blackbox HTTP: POST /automatic-decisions/refresh probes each profile's decision models with its own credentials, small ones first, real logprobs alone": [
+        "blackbox HTTP: a profile's check probes its decision models with its own credentials, small ones first, real logprobs alone": [
           "decision discovery uses the profile's credentials and requires real logprobs",
           "a provider profile is probed at its chat endpoint with its own key, small models first",
           "small models that do not think come first"
@@ -174,6 +174,7 @@
       "suite_file": "pion/station-host/tests/e2e/blackbox-http-accounts-routes.test.ts",
       "status": "partial",
       "test_names": [
+        "blackbox HTTP: only a manager's manual profile check retries an unavailable decision model",
         "blackbox HTTP: PUT /profiles/:id (enabled, withheld), PUT /auto-chats & PUT /runtimes enforce RBAC and config persistence",
         "blackbox HTTP: profile switches, deletes, host-disabled copies, enabled across workspaces, archiving, auto-chats and runtimes as accounts-routes says",
         "blackbox HTTP: API keys against a stand-in Anthropic: one PUT makes turned off and on, profile env, a check devices share, model lists kept, disabledModels, the Antigravity switches",
@@ -958,75 +959,6 @@
       ]
     },
     {
-      "ts_file": "station/test/legacy-decision-session-dropped.test.ts",
-      "suite_file": "pion/station-host/tests/e2e/blackbox-http-legacy-decision-session-dropped.test.ts",
-      "status": "ported_new",
-      "test_names": [
-        "blackbox HTTP: GET /overview automaticDecisions recovers cleanly after dropping decision session index and restart",
-        "blackbox HTTP: overviews resume after the decisions' session lookup is removed while the station runs, with what another connection wrote meanwhile",
-        "blackbox HTTP: a Node-made store whose decisions' session lookup (its own, a shared time one, or a separate one) was removed, with or without its time lookup, opens and its overview counts what another connection decides"
-      ],
-      "node_internal": [
-        {
-          "assertion": "rows a lookup visits bounded (a wrapped prepare counting visits of unrelated decisions), a repair index cleaned in 7-row batches rolled back and resumed, and a reader's WAL snapshot kept while the repair index is rebuilt or a replacement another opener finished is published",
-          "why": "visit counts, batch rollbacks and snapshots inside the store",
-          "node_tests": [
-            "a missing ${mode} session lookup does not scan unrelated decisions",
-            "a repair index can be cleaned in bounded batches, rolled back and resumed after reopening",
-            "a reader keeps its old snapshot while a removed repair index is rebuilt",
-            "a reader sees a replacement finished by another opener after its snapshot ends"
-          ],
-          "pion_refs": [
-            "pion/station-host/host_sessions/src/legacy_edits_and_decision_parity_test.pion::parity(legacy-decision-time-startup): reuse existing time index over >64 checks, bounded 40/400 install, and writer-lock recheck",
-            "pion/station-host/host_sessions/src/legacy_notice_close_parity_test.pion::parity(legacy-decision-session-dropped): repair index cleans in bounded 7-row batches, rolls back on trigger abort, and resumes after reopen",
-            "pion/station-host/host_sessions/src/legacy_entries_decisions_store_parity_test.pion::parity(legacy-decision-session-dropped): reopen after dropped separate index and WAL snapshot isolation during repair"
-          ]
-        },
-        {
-          "assertion": "with neither a time nor a session lookup the store refuses an unbounded read (DecisionSessionsUnavailable) rather than scan every other session's decisions",
-          "why": "which statement the store refuses is in-process; the binary's overview with both lookups gone is asserted by the black-box case",
-          "node_tests": [
-            "a missing time lookup does not hide a missing session lookup"
-          ],
-          "pion_refs": [
-            "pion/station-host/host_sessions/src/legacy_store_coordinators_parity_test.pion::parity(legacy-decision-time-store): handover/restart resume and missing auxiliary time index fallback"
-          ]
-        },
-        {
-          "assertion": "a repair asked after the previous process's handover failed is answered (false) at once, and a waiting reader's next wait probe on the TestClock repairs a lookup removed while it waits",
-          "why": "the previous process's handover promise rejected and the wait probe's clock are the test's in-process objects",
-          "node_tests": [
-            "a failed handover settles a later repair request",
-            "a waiting reader recovers if its session index is removed during handover"
-          ],
-          "pion_refs": [
-            "pion/station-host/host_sessions/src/legacy_notice_close_parity_test.pion::parity(legacy-decision-session-store): stopped builder preserves cursor and late native index leaves legacy cursor untouched",
-            "pion/station-host/host_sessions/src/read_index_legacy_handover_parity_test.pion::rihc parity(legacy-decision-session-dropped, legacy-decision-session-store & legacy-decision-time-store): startup pre-enqueue completes pending decision backfills after handover"
-          ]
-        }
-      ],
-      "node_cases": {
-        "blackbox HTTP: GET /overview automaticDecisions recovers cleanly after dropping decision session index and restart": [
-          "an old store reopens when its separate session lookup was removed",
-          "an overview resumes after its session index is removed"
-        ],
-        "blackbox HTTP: overviews resume after the decisions' session lookup is removed while the station runs, with what another connection wrote meanwhile": [
-          "an overview resumes after its session index is removed",
-          "a removed ${mode} session lookup can be rebuilt after handover",
-          "a waiting reader recovers if its session index is removed during handover"
-        ],
-        "blackbox HTTP: a Node-made store whose decisions' session lookup (its own, a shared time one, or a separate one) was removed, with or without its time lookup, opens and its overview counts what another connection decides": [
-          "a missing ${mode} session lookup does not scan unrelated decisions",
-          "a removed ${mode} session lookup can be rebuilt after handover",
-          "an old store reopens when its separate session lookup was removed",
-          "a missing time lookup does not hide a missing session lookup",
-          "an overview resumes after its session index is removed",
-          "a session lookup can be repaired after its repair index is removed",
-          "a waiting reader recovers if its session index is removed during handover"
-        ]
-      }
-    },
-    {
       "ts_file": "station/test/load.test.ts",
       "suite_file": "pion/station-host/tests/e2e/blackbox-http-load.test.ts",
       "status": "partial",
@@ -1339,55 +1271,6 @@
       }
     },
     {
-      "ts_file": "station/test/overview-decisions-dedup.test.ts",
-      "suite_file": "pion/station-host/tests/e2e/blackbox-http-overview-decisions-dedup.test.ts",
-      "status": "ported_new",
-      "test_names": [
-        "blackbox HTTP: concurrent GET /overview isolates roles & workspaces and invalidates on decision/settings change"
-      ],
-      "node_cases": {
-        "blackbox HTTP: concurrent GET /overview isolates roles & workspaces and invalidates on decision/settings change": [
-          "a workspace's managers asking at once share one reading of the policy's checks, each given a copy of its own",
-          "members are kept apart from managers, workspaces from each other and the home workspace from a joined one",
-          "an overview after the decisions changed does not take the making started before"
-        ]
-      },
-      "node_internal": [
-        {
-          "assertion": "managers asking at once share one in-flight reading of the policy's checks (counted on a mocked hub.policyChecks), each given its own copy of the object (overview-decisions-dedup.test.ts:60-83)",
-          "why": "how many readings an in-process overview starts, and object identity, are Node's implementation: the binary's answers are bytes",
-          "pion_refs": [
-            "pion/station-host/host_sessions/src/overview_decisions_dedup_parity_test.pion::parity(overview-decisions-dedup): concurrent managers coalesce in-flight policy checks, isolate scopes/members, propagate errors, and invalidate on stamp change"
-          ],
-          "node_tests": [
-            "a workspace's managers asking at once share one reading of the policy's checks, each given a copy of its own"
-          ]
-        },
-        {
-          "assertion": "a reading that fails (a rejected mocked promise) fails those waiting on it and the next overview reads again (:115-130)",
-          "why": "the failure is injected into Node's in-process hub; no request to the binary can make its policy reading fail",
-          "pion_refs": [
-            "pion/station-host/host_sessions/src/overview_decisions_dedup_parity_test.pion::parity(overview-decisions-dedup): concurrent managers coalesce in-flight policy checks, isolate scopes/members, propagate errors, and invalidate on stamp change"
-          ],
-          "node_tests": [
-            "a reading that fails fails those waiting on it, and the next overview reads again"
-          ]
-        },
-        {
-          "assertion": "a making that must start again does not wait on itself (:151-203) and overviews at once measure processes' memory once (:205-234), counted on mocks",
-          "why": "coalescing of in-process work counted through mocked readers and platform.memory",
-          "pion_refs": [
-            "pion/station-host/host_sessions/src/overview_decisions_dedup_parity_test.pion::parity(overview-decisions-dedup): concurrent managers coalesce in-flight policy checks, isolate scopes/members, propagate errors, and invalidate on stamp change",
-            "pion/station-host/host_sessions/src/overview_decisions_dedup_parity_test.pion::parity(overview-decisions-dedup): 5s process groupMemory dedup coalesces concurrent measurements and refreshes after 5000ms"
-          ],
-          "node_tests": [
-            "a making that must start again (old data prepared, the decisions changed meanwhile) does so without waiting on itself",
-            "overviews asked at once once the processes' memory is old measure it once"
-          ]
-        }
-      ]
-    },
-    {
       "ts_file": "station/test/parts.test.ts",
       "suite_file": "pion/station-host/tests/e2e/blackbox-http-parts.test.ts",
       "status": "ported_new",
@@ -1444,31 +1327,6 @@
       ],
       "missing_assertions": [
         "macOS still.fail Helper: every Node case drives a FakeHelper (status/watch/permissions.show dedup, folder-access probes, HelperFiles TTL, removable/network disks); the binary on Linux has no Helper (only the refusals are checked)"
-      ]
-    },
-    {
-      "ts_file": "station/test/policy-decisions-scope.test.ts",
-      "suite_file": "pion/station-host/tests/e2e/blackbox-http-policy-decisions-scope.test.ts",
-      "status": "ported_new",
-      "test_names": [
-        "blackbox HTTP: /automatic-decisions/policy isolates w1 vs w2 policies, enforces manager RBAC & validates options"
-      ],
-      "node_cases": {
-        "blackbox HTTP: /automatic-decisions/policy isolates w1 vs w2 policies, enforces manager RBAC & validates options": [
-          "a workspace's policy reads only its own latest decision details"
-        ]
-      },
-      "node_internal": [
-        {
-          "assertion": "the policy read visits only the workspace's sessions' latest decision details (a SQL function counting result reads: 2 for the joined workspace, 4 for the home one, 0 for an absent one) and LATEST_DECISIONS_SCOPED's EXPLAIN QUERY PLAN (covering decision_checks_lately, then sessions by index, then decision_checks by primary key)",
-          "why": "read counts through a SQL function installed on Node's in-process connection and a query plan; what the overview says of each workspace's policy is checked on the binary",
-          "node_tests": [
-            "a workspace's policy reads only its own latest decision details"
-          ],
-          "pion_refs": [
-            "pion/station-host/host_sessions/src/policy_process_projects_parity_test.pion::parity(policy-decisions-scope): 253-session workspace isolation and query observer exact row-count bounds"
-          ]
-        }
       ]
     },
     {
@@ -1805,89 +1663,6 @@
           "the request's own deadline still ends Poke with a timeout"
         ]
       }
-    },
-    {
-      "ts_file": "station/test/session-chat-index.test.ts",
-      "suite_file": "pion/station-host/tests/e2e/blackbox-http-session-chat-index.test.ts",
-      "status": "ported_new",
-      "test_names": [
-        "blackbox HTTP: a session is named by the chat said in last across its chats, following each word; with none said by the newest made; one chat alone at once"
-      ],
-      "node_cases": {
-        "blackbox HTTP: a session is named by the chat said in last across its chats, following each word; with none said by the newest made; one chat alone at once": [
-          "a prepared session chooses its latest chat across surfaces and follows changes",
-          "a prepared name follows remaining entries when their old state row is absent",
-          "old missing state is handled during preparation on either chat surface",
-          "old membership ids outside JavaScript's safe range do not prevent naming another chat",
-          "a single-chat answer keeps its snapshot while a second chat joins",
-          "the chat order keeps SQLite's tie breaking and old non-integer times",
-          "empty chats sort by creation and thread id across both surfaces",
-          "replacing and rolling back source rows keeps the chosen chat (recursive triggers ${recursive})",
-          "a synchronous title keeps its immediate answer while requesting preparation"
-        ]
-      },
-      "node_internal": [
-        {
-          "assertion": "each preparation slice bounded by its limit, a member joining behind the cursor still taken in; copy-destination tracking alone making no name scope or rows; a dropped name scope rebuilt from the copy rows that survived it (session-chat-index.test.ts:68-88,132-144,177-192)",
-          "why": "slices, cursors, scopes and copy rows are the store's own tables and steps; a request sees only the name they give, asserted in the black-box case",
-          "node_tests": [
-            "old sessions are prepared in bounded batches, including members added behind the cursor",
-            "copy destination tracking alone does not prepare chat names",
-            "a recreated name scope rebuilds its order from surviving copy rows"
-          ],
-          "pion_refs": [
-            "pion/station-host/host_sessions/src/session_chat_index_test.pion::session-chat-index: old sessions prepared in bounded slices, a member added behind the cursor; copy tracking alone prepares no names; a recreated scope rebuilt from surviving copy rows"
-          ]
-        },
-        {
-          "assertion": "installing the name ordering over an older station's store keeps its copy rows byte for byte and its copy tracking ready (:146-165)",
-          "why": "the schema an older station left and the rows kept through the install are seen only inside the store",
-          "node_tests": [
-            "installing name ordering keeps copy rows from an older station"
-          ],
-          "pion_refs": [
-            "pion/station-host/host_sessions/src/session_chat_index_test.pion::session-chat-index: installing name ordering keeps an older station's copy rows"
-          ]
-        },
-        {
-          "assertion": "the indexed read, the small-session read and the many check seek their indexes (EXPLAIN QUERY PLAN, LIMIT 2 / LIMIT 1 OFFSET 1) (:167-175,210-219)",
-          "why": "a query plan is SQLite's inside the process",
-          "node_tests": [
-            "the chat candidate seeks its ordered index",
-            "the small-session check reads at most two memberships through their index"
-          ],
-          "pion_refs": [
-            "pion/station-host/host_sessions/src/session_parity_chat_home_test.pion::parity(session-chat-bounded & session-chat-index): zero-prep fast path, EXPLAIN plans, multi-surface ordering, 64-bit ids, fuzz, and version check"
-          ]
-        },
-        {
-          "assertion": "another connection's write between a read's readiness and its chosen chat, or between readiness and a preparation's transaction, makes it unready rather than answered stale and is taken in by the next preparation; a single chat's answer asks for no preparation and a second chat joined by another writer is answered next with preparation asked; a session removed before name or copy tracking gets neither; a rolled back deletion keeps the scope, a deletion releases it and the key made again is prepared anew; an index of another version is neither read nor prepared (:221-262,364-525)",
-          "why": "snapshots, the store's preparation requests, its scopes and its version row are seen only from inside the store (Node injects the other writer through a Proxy on its own connection)",
-          "node_tests": [
-            "a single-chat answer keeps its snapshot while a second chat joins",
-            "a synchronous title keeps its immediate answer while requesting preparation",
-            "readiness and the chosen chat share a snapshot with another writer",
-            "a writer between readiness and a preparation transaction is not missed",
-            "an incompatible session chat index is neither read nor prepared",
-            "a session removed before ${tracked ? \"name\" : \"copy\"} tracking is not recreated",
-            "deleting a session releases its prepared chat-name scope"
-          ],
-          "pion_refs": [
-            "pion/station-host/host_sessions/src/session_chat_index_test.pion::session-chat-index: another connection's writes between reads and preparation are never missed",
-            "pion/station-host/host_sessions/src/session_parity_chat_home_test.pion::parity(session-chat-bounded & session-chat-index): zero-prep fast path, EXPLAIN plans, multi-surface ordering, 64-bit ids, fuzz, and version check"
-          ]
-        },
-        {
-          "assertion": "120 interleaved old entry and membership changes, with recursive triggers off and on, keep the prepared name equal to the original order at every step (:337-362)",
-          "why": "a seeded fuzz of the triggers against the reference query, step by step inside the store; the black-box case asserts the replace and rollback of a source row through a request",
-          "node_tests": [
-            "interleaved old entry and membership changes keep the original name order (recursive triggers ${recursive})"
-          ],
-          "pion_refs": [
-            "pion/station-host/host_sessions/src/session_parity_chat_home_test.pion::parity(session-chat-bounded & session-chat-index): zero-prep fast path, EXPLAIN plans, multi-surface ordering, 64-bit ids, fuzz, and version check"
-          ]
-        }
-      ]
     },
     {
       "ts_file": "station/test/signed.test.ts",

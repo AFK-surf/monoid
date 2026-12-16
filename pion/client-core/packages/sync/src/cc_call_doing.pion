@@ -61,8 +61,7 @@ fn call_doing_written(name : String) -> Option[CallDoingPolicy] {
     "account.claimReferral" | "account.removePicture" | "account.setPicture" | "adb.grant" | "adb.pair" |
     "agentEnv.form.save" |
     "agentEnv.set" | "auth.begin" | "auth.cancel" | "auth.complete" | "auth.deleteAccount" |
-    "auth.password" | "automaticDecisions.form.save" | "automaticDecisions.policy" | "automaticDecisions.policy.save" | "automaticDecisions.refresh" |
-    "automaticDecisions.review" | "board.drafts" | "chat.archive" | "chat.classify" | "chat.create" |
+    "auth.password" | "board.drafts" | "chat.archive" | "chat.classify" | "chat.create" |
     "chat.discard" | "chat.forSession" | "chat.hide" | "chat.keep" | "chat.mute" |
     "chat.outsideShare" | "chat.pin" | "chat.regenerateTitle" | "chat.relay" | "chat.rename" |
     "chat.report" | "chat.retry" | "chat.xshare" | "chat.xshareAdd" |
@@ -118,7 +117,7 @@ fn call_doing_written(name : String) -> Option[CallDoingPolicy] {
     "workspace.enroll" | "workspace.feedbackReply" | "workspace.finishL4es" | "workspace.invite" | "workspace.removeAdded" |
     "workspace.removeMember" | "workspace.removeStation" | "workspace.renameStation" | "workspace.revokeInvitation" | "workspace.revokeProvisionKey" | "workspace.setRelays" |
     "workspace.setRole" | "workspace.setWay" | "workspaceSettings.set" => Some(CallDoingPolicy::TrackInFlight)
-    "archiving.save" | "autoChats.save" | "automaticDecisions.save" | "connect.put" | "context.setAfresh" |
+    "archiving.save" | "autoChats.save" | "connect.put" | "context.setAfresh" |
     "diagnostics.setLogs" | "drive.setRoots" | "network.setCongestion" | "profile.addModel" | "profile.delete" | "profile.put" |
     "profile.share" | "runtime.setEnabled" | "search.setPersonal" | "skill.share" | "slack.identity" |
     "software.auto" | "software.channel" | "workspace.rename" | "project.delete" | "project.merge" | "project.rename" | "project.updateInfo" => Some(CallDoingPolicy::OptimisticFailOnly)

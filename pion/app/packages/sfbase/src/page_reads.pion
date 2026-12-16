@@ -312,11 +312,8 @@ pub fn route_reads(src : Source, ws : String, r : settings::Route) -> OpenReads 
     .VaultGrants => reads_of(with_lock_live([("vaultGrants", ({ let pairs : Array[(String, codec::Json)] = [("workspace", of)]; collections::ordered_map_from_array(pairs) }))], of))
     .VaultItem(vault, item) =>
     reads_of(with_lock_live([("vaults", ({ let pairs : Array[(String, codec::Json)] = [("workspace", of)]; collections::ordered_map_from_array(pairs) })), ("vaultItems", ({ let pairs : Array[(String, codec::Json)] = [("workspace", of), ("vault", codec::Json::String(vault))]; collections::ordered_map_from_array(pairs) })), ("vaultUses", ({ let pairs : Array[(String, codec::Json)] = [("workspace", of), ("vault", codec::Json::String(vault)), ("item", codec::Json::String(item))]; collections::ordered_map_from_array(pairs) }))], of))
-    .AutoDecisions | .Progress => reads_of([("settings", scope_)])
-    // (the station whose rule it shows, the page's own choice among them)
-    // (the station whose rule it shows, the page's own choice among them)
-    .AutoCompletion => reads_of([stations])
-    .AutoPolicy(address) | .StationArchiving(address) | .StationBackup(address) => reads_of([station_ask(ws, address)])
+    .Progress => reads_of([("settings", scope_)])
+    .StationArchiving(address) | .StationBackup(address) => reads_of([station_ask(ws, address)])
     // (each station's archiving is its row's, as it comes)
     // (each station's archiving is its row's, as it comes)
     .Archiving => reads_of([("settings", scope_), stations])

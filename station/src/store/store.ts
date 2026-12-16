@@ -37,10 +37,6 @@ import { OWNED_WS_SQL, activeConversationMembers, birthExternalThreadOf, birthTh
 import { installUsageCompactions, usageCompactionsReady } from "./usage-compactions.ts";
 import { recordSessionCompaction } from "./usage-compact.ts";
 import { installPeopleSinceIndex } from "./legacy-people-since.ts";
-import { ARCHIVE_POLICY, LEGACY_ARCHIVE_POLICY, hasLegacyArchivePolicy, installArchivePolicyIndex } from "./archive-policy-index.ts";
-import { hasLegacyDecisionTime, installDecisionTimeIndex } from "./legacy-decision-time.ts";
-import { hasDecisionSessionRepair, hasLegacyDecisionSession, hasSharedDecisionSession, installDecisionSessionIndex,
-  DecisionSessionsUnavailable, LEGACY_LAST_DECISION_SHARED, LEGACY_LAST_DECISION_SEPARATE, LEGACY_LAST_DECISION_REPAIR } from "./legacy-decision-session.ts";
 import { findRuntimeSource, type RuntimeSource } from "./runtime-source.ts";
 import * as usage from "./usage.ts";
 import { timed } from "./timed.ts";
@@ -605,153 +601,10 @@ export const DELETE_DISMISSED_OF_THREAD = DISMISSED_MARKS.indexed;
 export const DELETE_KEPT_CHAT = KEPT_MARKS.indexed;
 export const DELETE_PINS_OF_SESSION = PIN_MARKS.indexed;
 
-// Each session's latest check of the last days (the archive policy's view) and a login's end (closeLoginCards), each by
-// an index of its own (and rows.ts CARD_BEFORE and OPTIONS_BEFORE: each list of chats', the readers' too).
-// The checks are grouped by `+session`: by `session`, the station's SQLite went over every check in order of session.
-// The login cards are read by their own index, named: with no statistics to go by, SQLite took the index of every
-// agent's message by time (schema.ts entries_agent_at) for them once there was one.
+// A login's end (closeLoginCards) by an index of its own (and rows.ts CARD_BEFORE and OPTIONS_BEFORE: each list of
+// chats', the readers' too). The login cards are read by their own index, named: with no statistics to go by, SQLite
+// took the index of every agent's message by time (schema.ts entries_agent_at) for them once there was one.
 export { CARD_BEFORE, OPTIONS_BEFORE };
-export const LATEST_DECISIONS =
-  "SELECT id, session, created_at, result FROM decision_checks WHERE id IN (SELECT MAX(id) FROM decision_checks WHERE created_at >= ? GROUP BY +session) ORDER BY created_at, id";
-export const LATEST_DECISIONS_SCOPED_FALLBACK = `WITH latest AS MATERIALIZED (
-  SELECT MAX(id) AS id, session FROM decision_checks WHERE created_at >= ?1 GROUP BY +session
-)
-SELECT d.id, d.session, d.created_at, d.result FROM latest l
-LEFT JOIN sessions s ON s.key = l.session
-CROSS JOIN decision_checks d ON d.id = l.id
-WHERE s.ws = ?2 OR (?3 AND s.ws IS NULL)
-ORDER BY d.created_at, d.id`;
-// Both arms are guarded outside their index loops. The old source stays exact during preparation; after publication
-// only the covering lookup is grouped. The readiness check and both reads share the same SQLite snapshot.
-const LEGACY_DECISION_LATEST = `index_state AS MATERIALIZED (SELECT complete FROM legacy_decision_time_meta WHERE id=1),
-latest AS MATERIALIZED (
-  SELECT MAX(d.id) AS id, d.session FROM index_state i CROSS JOIN decision_checks d
-    WHERE i.complete=0 AND d.created_at>=?1 GROUP BY +d.session
-  UNION ALL
-  SELECT MAX(d.id) AS id, d.session FROM index_state i CROSS JOIN legacy_decision_time d INDEXED BY legacy_decision_time_at
-    WHERE i.complete=1 AND d.created_at>=?1 GROUP BY +d.session
-)`;
-export const LEGACY_LATEST_DECISIONS = `WITH ${LEGACY_DECISION_LATEST}
-SELECT d.id,d.session,d.created_at,d.result FROM latest l CROSS JOIN decision_checks d ON d.id=l.id
-ORDER BY d.created_at,d.id`;
-export const LEGACY_LATEST_DECISIONS_SCOPED_FALLBACK = `WITH ${LEGACY_DECISION_LATEST}
-SELECT d.id,d.session,d.created_at,d.result FROM latest l
-LEFT JOIN sessions s ON s.key=l.session CROSS JOIN decision_checks d ON d.id=l.id
-WHERE s.ws=?2 OR (?3 AND s.ws IS NULL) ORDER BY d.created_at,d.id`;
-// With a small non-home workspace, seek its sessions by connect and inspect only the last few checks of each. If a
-// check has an out-of-order time beyond that bound, or the workspace is large, retain the exact recent-index grouping.
-// Home also uses the grouping because it includes checks for sessions no longer in the sessions table.
-// The fallback's CROSS JOIN puts mode outside the index loop, so a disabled fallback does not traverse recent checks.
-// While preparing without the older time index, treat the recent window as large without scanning it: try the bounded
-// session lookups first, and group the source only if those lookups cannot answer exactly.
-const DECISION_SCOPE_BATCH = 64;
-/// Before the old session index is complete, the last 64 checks can prove a session's most recent check, or that the
-/// whole table has no check for it. A missing session in a full tail stays unknown until preparation finishes.
-export const RECENT_LAST_DECISION = `WITH
-recent AS MATERIALIZED (SELECT id,session FROM decision_checks NOT INDEXED ORDER BY id DESC LIMIT ${DECISION_SCOPE_BATCH}),
-chosen AS MATERIALIZED (SELECT id FROM recent WHERE session=?1 ORDER BY id DESC LIMIT 1)
-SELECT (SELECT COUNT(*) FROM recent) AS n, EXISTS(SELECT 1 FROM chosen) AS found,
-  (SELECT d.result FROM chosen c CROSS JOIN decision_checks d ON d.id=c.id) AS result`;
-// If an old store's session lookup is not ready, a small recent time range can still answer exactly. Select at most
-// 65 keys, then group only when that proves the complete range has at most 64; the count and answers share a snapshot.
-const smallDecisionScope = (table: "decision_checks" | "legacy_decision_time", index: string) => `WITH
-recent AS MATERIALIZED (SELECT id,session FROM ${table} INDEXED BY ${index} WHERE created_at>=?1 LIMIT ${DECISION_SCOPE_BATCH + 1}),
-size AS MATERIALIZED (SELECT COUNT(*) AS n FROM recent),
-latest AS MATERIALIZED (SELECT MAX(id) AS id,session FROM recent WHERE (SELECT n FROM size)<=${DECISION_SCOPE_BATCH} GROUP BY +session),
-selected AS MATERIALIZED (
-  SELECT d.id,d.session,d.created_at,d.result FROM latest l
-  CROSS JOIN sessions s ON s.key=l.session AND s.ws=?2
-  CROSS JOIN decision_checks d ON d.id=l.id
-)
-SELECT size.n,selected.id,selected.session,selected.created_at,selected.result FROM size
-LEFT JOIN selected ON 1 ORDER BY selected.created_at,selected.id`;
-export const SMALL_DECISION_SCOPE = {
-  native: smallDecisionScope("decision_checks", "decision_checks_lately"),
-  old: smallDecisionScope("decision_checks", "decision_checks_at"),
-  prepared: smallDecisionScope("legacy_decision_time", "legacy_decision_time_at"),
-};
-const decisionScoped = (legacy: boolean, withoutTime = false, sessionIndex: "shared" | "separate" | "repair" | null = null) => {
-const sessionTable = sessionIndex === "shared" ? "legacy_decision_time"
-  : sessionIndex === "repair" ? "legacy_decision_session_repair" : "legacy_decision_session";
-const sessionMeta = `${sessionTable}_meta`;
-const sessionKey = `${sessionTable}_by_session`;
-const source = sessionIndex ? `SELECT d.id,d.created_at FROM session_state i CROSS JOIN ${sessionTable} p INDEXED BY ${sessionKey}
-  CROSS JOIN decision_checks d ON d.id=p.id WHERE i.complete=1 AND p.session=c.key ORDER BY p.id DESC`
-  : "SELECT id, created_at FROM decision_checks INDEXED BY decision_checks_session WHERE session = c.key ORDER BY id DESC";
-const remaining = sessionIndex ? `SELECT 1 FROM session_state i CROSS JOIN ${sessionTable} p INDEXED BY ${sessionKey}
-  WHERE i.complete=1 AND p.session=l.key ORDER BY p.id DESC LIMIT 1 OFFSET ${DECISION_SCOPE_BATCH}`
-  : `SELECT 1 FROM decision_checks INDEXED BY decision_checks_session WHERE session = l.key ORDER BY id DESC LIMIT 1 OFFSET ${DECISION_SCOPE_BATCH}`;
-return `WITH RECURSIVE
-${sessionIndex ? `session_state AS MATERIALIZED (SELECT complete FROM ${sessionMeta} WHERE id=1),` : ""}
-${legacy ? `index_state AS MATERIALIZED (
-  SELECT complete, EXISTS (SELECT 1 FROM sqlite_master WHERE type='index' AND name='decision_checks_at') AS has_old
-  FROM legacy_decision_time_meta WHERE id=1
-),` : ""}
-recent AS MATERIALIZED (
-  ${withoutTime ? "SELECT NULL AS id WHERE 0" : legacy ? `SELECT id FROM (SELECT d.id FROM index_state i CROSS JOIN decision_checks d
-    WHERE i.complete=0 AND i.has_old AND ?3=0 AND d.created_at>=?1 LIMIT ${DECISION_SCOPE_BATCH + 1})
-  UNION ALL SELECT id FROM (SELECT d.id FROM index_state i CROSS JOIN legacy_decision_time d INDEXED BY legacy_decision_time_at
-    WHERE i.complete=1 AND ?3=0 AND d.created_at>=?1 LIMIT ${DECISION_SCOPE_BATCH + 1})`
-    : `SELECT id FROM decision_checks INDEXED BY decision_checks_lately WHERE ?3 = 0 AND created_at >= ?1 LIMIT ${DECISION_SCOPE_BATCH + 1}`}
-),
-${legacy ? `recent_count AS MATERIALIZED (
-  SELECT CASE WHEN i.complete=0 AND NOT i.has_old AND ?3=0 THEN ${DECISION_SCOPE_BATCH + 1}
-    ELSE (SELECT COUNT(*) FROM recent) END AS n FROM index_state i
-),` : ""}
-connects(connect, n) AS (
-  SELECT (SELECT connect FROM sessions INDEXED BY sessions_by_connect ORDER BY connect LIMIT 1), 1
-  WHERE ${withoutTime ? DECISION_SCOPE_BATCH + 1 : legacy ? "(SELECT n FROM recent_count)" : "(SELECT COUNT(*) FROM recent)"} = ${DECISION_SCOPE_BATCH + 1}
-  UNION ALL
-  SELECT (SELECT connect FROM sessions INDEXED BY sessions_by_connect WHERE connect > c.connect ORDER BY connect LIMIT 1), n + 1
-  FROM connects c WHERE c.connect IS NOT NULL AND n < ${DECISION_SCOPE_BATCH + 1}
-),
-chosen AS MATERIALIZED (
-  SELECT s.key FROM connects c CROSS JOIN sessions s INDEXED BY sessions_by_connect
-  WHERE c.connect IS NOT NULL AND s.connect = c.connect AND s.ws = ?2 LIMIT ${DECISION_SCOPE_BATCH + 1}
-),
-lookups AS MATERIALIZED (
-  SELECT c.key, (SELECT id FROM (
-    ${source} LIMIT ${DECISION_SCOPE_BATCH + 1}
-  ) WHERE created_at >= ?1 ORDER BY id DESC LIMIT 1) AS id
-  FROM chosen c WHERE (SELECT COUNT(connect) FROM connects) <= ${DECISION_SCOPE_BATCH} AND (SELECT COUNT(*) FROM chosen) <= ${DECISION_SCOPE_BATCH}
-),
-mode AS MATERIALIZED (
-  SELECT ${sessionIndex ? "(SELECT complete FROM session_state)=0 OR " : ""}${withoutTime ? DECISION_SCOPE_BATCH + 1 : legacy ? "(SELECT n FROM recent_count)" : "(SELECT COUNT(*) FROM recent)"} < ${DECISION_SCOPE_BATCH + 1} OR (SELECT COUNT(connect) FROM connects) > ${DECISION_SCOPE_BATCH}
-    OR (SELECT COUNT(*) FROM chosen) > ${DECISION_SCOPE_BATCH} OR EXISTS (
-      SELECT 1 FROM lookups l WHERE l.id IS NULL AND EXISTS (
-        ${remaining}
-      )
-    ) AS use_global
-),
-latest AS MATERIALIZED (
-  ${legacy ? `SELECT MAX(d.id) AS id,d.session FROM mode CROSS JOIN index_state i CROSS JOIN decision_checks d
-    WHERE use_global AND i.complete=0 AND d.created_at>=?1 GROUP BY +d.session
-  UNION ALL SELECT MAX(d.id) AS id,d.session FROM mode CROSS JOIN index_state i
-    CROSS JOIN legacy_decision_time d INDEXED BY legacy_decision_time_at
-    WHERE use_global AND i.complete=1 AND d.created_at>=?1 GROUP BY +d.session`
-    : "SELECT MAX(id) AS id, session FROM mode CROSS JOIN decision_checks WHERE use_global AND created_at >= ?1 GROUP BY +session"}
-  UNION ALL
-  SELECT id, key AS session FROM lookups WHERE id IS NOT NULL AND NOT (SELECT use_global FROM mode)
-)
-SELECT d.id, d.session, d.created_at, d.result FROM latest l
-LEFT JOIN sessions s ON s.key = l.session
-CROSS JOIN decision_checks d ON d.id = l.id
-WHERE s.ws = ?2 OR (?3 AND s.ws IS NULL)
-ORDER BY d.created_at, d.id`;
-};
-export const LATEST_DECISIONS_SCOPED = decisionScoped(false);
-export const LEGACY_LATEST_DECISIONS_SCOPED = decisionScoped(true);
-export const LATEST_DECISIONS_SCOPED_NO_TIME = decisionScoped(false, true);
-const sessionDecisionQueries = {
-  shared: { native: decisionScoped(false, false, "shared"), legacy: decisionScoped(true, false, "shared"),
-    noTime: decisionScoped(false, true, "shared") },
-  separate: { native: decisionScoped(false, false, "separate"), legacy: decisionScoped(true, false, "separate"),
-    noTime: decisionScoped(false, true, "separate") },
-  repair: { native: decisionScoped(false, false, "repair"), legacy: decisionScoped(true, false, "repair"),
-    noTime: decisionScoped(false, true, "repair") },
-};
-export const decisionScopedWithSession = (legacy: boolean, withoutTime: boolean, session: "shared" | "separate" | "repair") =>
-  sessionDecisionQueries[session][withoutTime ? "noTime" : legacy ? "legacy" : "native"];
 /// Whether a session has read something from a thread (`heardThreads`): by its deliveries there, named (SQLite took the
 /// index of all it was given by when, from the first).
 export const HEARD_IN = "SELECT 1 FROM deliveries INDEXED BY deliveries_session WHERE session = ? AND thread = ? AND delivered_at IS NOT NULL LIMIT 1";
@@ -947,10 +800,6 @@ export class Store {
   readonly #legacySaid: boolean;
   readonly #legacyAgent: boolean;
   readonly #legacyLoginCards: boolean;
-  readonly #legacyArchivePolicy: boolean;
-  readonly #legacyDecisionTime: boolean;
-  #legacyDecisionSession: "shared" | "separate" | "repair" | null;
-  #decisionSessionIndexWasMissing = false;
   // Whether job_ends holds every job (job-ends.ts): once it does, it always will.
   #jobEndsReady: boolean;
   /// Where archived threads (and sessions' transcript copies) are written.
@@ -965,10 +814,6 @@ export class Store {
   requestSessionChat: ((session: string) => void) | null = null;
   /// Request bounded preparation while a synchronous caller keeps its immediate answer for an old session.
   requestLatestThread: ((session: string) => void) | null = null;
-  /// Wait for a missing older decision-session lookup without scanning the source on the calling thread.
-  waitForDecisionSessions: (() => Promise<boolean>) | null = null;
-  /// How many times the decision checks or the archive policy were written in this process (decisionsVersion).
-  #decisions = 0;
   /// Hand-written title changes in this process, for requests that must not overwrite a later rename.
   #titleRevisions = new Map<number, number>();
   /// The running turns that said they wait (`declareTurn`): one leaving its wait is told as its session's change too.
@@ -986,12 +831,7 @@ export class Store {
     this.#legacySaid = hasLegacySaid(db);
     this.#legacyAgent = hasLegacyAgent(db);
     this.#legacyLoginCards = hasLegacyLoginCards(db);
-    this.#legacyArchivePolicy = hasLegacyArchivePolicy(db);
     this.#jobEndsReady = jobEndsReady(db);
-    this.#legacyDecisionTime = hasLegacyDecisionTime(db);
-    this.#legacyDecisionSession = db.prepare("SELECT 1 FROM sqlite_master WHERE type='index' AND name='decision_checks_session'").get()
-      ? null : hasSharedDecisionSession(db) ? "shared" : hasLegacyDecisionSession(db) ? "separate"
-        : hasDecisionSessionRepair(db) ? "repair" : null;
     this.backfillPriority = backfillPriority;
     this.clock = clock;
     this.#archiveDir = archiveDir;
@@ -1035,8 +875,6 @@ export class Store {
         }
       }
       db.exec(SCHEMA);
-      installDecisionTimeIndex(db, true);
-      installDecisionSessionIndex(db);
       installPeopleSinceIndex(db);
       installClosedCardsIndex(db);
       addEditIndex(db);
@@ -1066,7 +904,6 @@ export class Store {
       addWaitWatchColumn(db);
       addWorkspaceColumns(db);
       addConvColumn(db);
-      installArchivePolicyIndex(db);
       addOpenerTitle(db);
       addLedColumn(db);
       addLeftColumn(db);
@@ -4744,252 +4581,6 @@ export class Store {
       );
       this.#run("DELETE FROM downloaded_files WHERE at < ?", cutoff);
     });
-  }
-
-  /// Changes each time a decision check or the archive policy is written here: what is made of them (the overview's
-  /// automatic decisions) is made again only then.
-  decisionsVersion(): number {
-    return this.#decisions;
-  }
-
-  recentDecisions(): Json[] {
-    return this.#all("SELECT id, session, created_at, result FROM decision_checks ORDER BY id DESC LIMIT 30").map((r) => ({
-      id: r.id, session: r.session, at: r.created_at, detail: parsed(r.result) ?? null,
-    }));
-  }
-
-  /// Audit metadata only: no conversation text or API credentials.
-  recordDecision(session: string, result: Json): void {
-    this.#with((changes) => {
-      this.#run("INSERT INTO decision_checks(session, created_at, result) VALUES (?, ?, ?)", session, this.now(), JSON.stringify(result));
-      changes.push({ type: "decisionChecks" });
-      this.#decisions++;
-    });
-  }
-
-  /// Select the lookup visible in this connection's snapshot. Another opener may have built the native index while
-  /// our old lookup was still being prepared; use it without publishing or completing the partial lookup.
-  #useDecisionSession(lookup: "native" | "shared" | "separate" | "repair"): void {
-    this.#legacyDecisionSession = lookup === "native" ? null : lookup;
-    this.#decisionSessionIndexWasMissing = false;
-  }
-
-  #decisionSessionLookup(verifyNative = false): "native" | "shared" | "separate" | "repair" | "pending" {
-    // Normal new stores use a named index in the actual query. An unexpected removal makes that query fail and
-    // switches this connection to the checked path; readiness checks must also notice a removal before any read.
-    if (!this.#decisionSessionIndexWasMissing && !verifyNative) {
-      const legacy = this.#legacyDecisionSession;
-      if (legacy === null) return "native";
-      const table = legacy === "shared" ? "legacy_decision_time_meta"
-        : legacy === "repair" ? "legacy_decision_session_repair_meta" : "legacy_decision_session_meta";
-      try {
-        const state = this.#one(`SELECT complete, CASE WHEN complete=0 THEN EXISTS (
-          SELECT 1 FROM sqlite_master WHERE type='index' AND name='decision_checks_session') ELSE 0 END AS native
-          FROM ${table} WHERE id=1`);
-        if (state?.complete === 1) return legacy;
-        if (state?.native === 1) { this.#useDecisionSession("native"); return "native"; }
-        // The first lookup may have lost its index while it was still preparing. Another opener can finish a
-        // replacement without changing that old metadata, so only the pending path needs the full recheck.
-        const current = this.#decisionSessionLookup(true);
-        if (current !== "pending") this.#useDecisionSession(current);
-        return current;
-      } catch (error) {
-        if (!(error instanceof Error) || !error.message.includes(`no such table: ${table}`)) throw error;
-        this.#decisionSessionIndexWasMissing = true;
-      }
-    }
-    const indexes = this.#one(`SELECT
-      EXISTS(SELECT 1 FROM sqlite_master WHERE type='index' AND name='decision_checks_session') AS native,
-      EXISTS(SELECT 1 FROM sqlite_master WHERE type='index' AND name='legacy_decision_time_by_session') AS shared,
-      EXISTS(SELECT 1 FROM sqlite_master WHERE type='index' AND name='legacy_decision_session_by_session') AS separate,
-      EXISTS(SELECT 1 FROM sqlite_master WHERE type='index' AND name='legacy_decision_session_repair_by_session') AS repair`);
-    if (indexes?.native === 1) return "native";
-    for (const [kind, table] of [["shared", "legacy_decision_time_meta"], ["separate", "legacy_decision_session_meta"],
-      ["repair", "legacy_decision_session_repair_meta"]] as const) {
-      if (indexes?.[kind] !== 1) continue;
-      try { if (this.#one(`SELECT complete FROM ${table} WHERE id=1`)?.complete === 1) return kind; }
-      catch (error) {
-        if (!(error instanceof Error) || !error.message.includes(`no such table: ${table}`)) throw error;
-      }
-    }
-    return "pending";
-  }
-
-  /// Whether a session lookup can answer without reading the old source table.
-  decisionSessionsReady(): boolean {
-    const current = this.#decisionSessionLookup(true);
-    if (current !== "pending") this.#useDecisionSession(current);
-    return current !== "pending";
-  }
-
-  async prepareDecisionSessions(): Promise<void> {
-    if (this.decisionSessionsReady()) return;
-    if (this.waitForDecisionSessions === null) throw new DecisionSessionsUnavailable();
-    await this.waitForDecisionSessions();
-    if (!this.decisionSessionsReady()) throw new DecisionSessionsUnavailable();
-  }
-
-  /// A complete small recent range can be read through a time index without the still-preparing session index.
-  #smallRecentDecisionScope(since: number, workspace: string | null): Json[] | null {
-    const timeIndex = this.#one(`SELECT name FROM sqlite_master WHERE type='index'
-      AND name IN ('decision_checks_lately','decision_checks_at') ORDER BY name='decision_checks_lately' DESC LIMIT 1`)?.name;
-    const source = timeIndex === "decision_checks_lately" ? "native" : timeIndex === "decision_checks_at" ? "old"
-      : this.#legacyDecisionTime && this.#one("SELECT complete FROM legacy_decision_time_meta WHERE id=1")?.complete === 1 ? "prepared" : null;
-    if (source === null) return null;
-    let rows: Json[];
-    try { rows = this.#all(SMALL_DECISION_SCOPE[source], since, workspace); }
-    catch (error) {
-      const message = error instanceof Error ? error.message : "";
-      if (!/no such (?:index|table): (?:main\.)?(?:decision_checks_lately|decision_checks_at|legacy_decision_time(?:_at)?)$/.test(message)) throw error;
-      return null;
-    }
-    if (rows[0]?.n > DECISION_SCOPE_BATCH) return null;
-    return rows.filter((row) => row.id !== null).map((row) => ({
-      id: row.id, session: row.session, at: row.created_at, detail: parsed(row.result) ?? null,
-    }));
-  }
-
-  /// The session's latest decision record, if any.
-  lastDecision(session: string): Json | null {
-    const lookup = this.#decisionSessionLookup();
-    if (lookup === "pending") {
-      const recent = this.#one(RECENT_LAST_DECISION, session);
-      if (recent?.found === 1) return parsed(recent.result) ?? null;
-      if (recent && recent.n < DECISION_SCOPE_BATCH) return null;
-      throw new DecisionSessionsUnavailable();
-    }
-    const source = () => this.#one("SELECT result FROM decision_checks INDEXED BY decision_checks_session WHERE session = ? ORDER BY id DESC LIMIT 1", session);
-    let row: Json | undefined;
-    try { row = lookup === "native" ? source() : this.#one(
-      lookup === "shared" ? LEGACY_LAST_DECISION_SHARED
-        : lookup === "repair" ? LEGACY_LAST_DECISION_REPAIR : LEGACY_LAST_DECISION_SEPARATE, session); }
-    catch (error) {
-      const message = error instanceof Error ? error.message : "";
-      if (!/no such (?:index|table): (?:main\.)?(?:decision_checks_session|legacy_decision_(?:time|session)(?:_repair)?(?:_meta|_by_session)?)$/.test(message)) throw error;
-      if (!this.#decisionSessionIndexWasMissing) {
-        this.#decisionSessionIndexWasMissing = true;
-        return this.lastDecision(session);
-      }
-      const recent = this.#one(RECENT_LAST_DECISION, session);
-      if (recent?.found === 1) return parsed(recent.result) ?? null;
-      if (recent && recent.n < DECISION_SCOPE_BATCH) return null;
-      throw new DecisionSessionsUnavailable();
-    }
-    if (this.#decisionSessionIndexWasMissing) this.#useDecisionSession(lookup);
-    return row ? (parsed(row.result) ?? null) : null;
-  }
-
-  /// Each session's latest check of those recorded since `since` (ms), the oldest first: what the archive policy's view
-  /// counts (accounts/index.ts, sessions/archive-policy.ts).
-  latestDecisionsSince(since: number, viewer?: InWorkspace): Json[] {
-    const lookup = viewer?.home === false ? this.#decisionSessionLookup() : "native";
-    const missingSession = () => {
-      this.#decisionSessionIndexWasMissing = true;
-      const current = this.#decisionSessionLookup(true);
-      if (current !== "pending" && current !== lookup) return this.latestDecisionsSince(since, viewer);
-      const small = this.#smallRecentDecisionScope(since, viewer!.workspace);
-      if (small !== null) return small;
-      throw new DecisionSessionsUnavailable();
-    };
-    const isMissingSession = (message: string) => /no such (?:index|table): (?:main\.)?(?:decision_checks_session|legacy_decision_time_by_session|legacy_decision_session(?:_repair)?(?:_meta|_by_session)?)$/.test(message);
-    if (viewer?.home === false && lookup === "pending") {
-      const small = this.#smallRecentDecisionScope(since, viewer.workspace);
-      if (small !== null) return small;
-      throw new DecisionSessionsUnavailable();
-    }
-    let rows: Json[];
-    try {
-      if (viewer === undefined) rows = this.#all(this.#legacyDecisionTime ? LEGACY_LATEST_DECISIONS : LATEST_DECISIONS, since);
-      else if (viewer.home !== false) rows = this.#all(this.#legacyDecisionTime ? LEGACY_LATEST_DECISIONS_SCOPED_FALLBACK : LATEST_DECISIONS_SCOPED_FALLBACK, since, viewer.workspace, 1);
-      else rows = this.#all(lookup === "shared" || lookup === "separate" || lookup === "repair"
-        ? decisionScopedWithSession(this.#legacyDecisionTime, false, lookup)
-        : this.#legacyDecisionTime ? LEGACY_LATEST_DECISIONS_SCOPED : LATEST_DECISIONS_SCOPED, since, viewer.workspace, 0);
-    } catch (error) {
-      const message = error instanceof Error ? error.message : "";
-      if (!/no such index: (sessions_by_connect|decision_checks_session|decision_checks_lately|legacy_decision_time_at|legacy_decision_time_by_session|legacy_decision_session_by_session|legacy_decision_session_repair_by_session)$/.test(message)
-        && !/no such table: (?:main\.)?legacy_decision_(?:time|session(?:_repair)?)(?:_meta)?$/.test(message)) throw error;
-      if (viewer?.home === false && isMissingSession(message)) return missingSession();
-      const fallback = () => viewer === undefined ? this.#all(LATEST_DECISIONS, since)
-        : this.#all(LATEST_DECISIONS_SCOPED_FALLBACK, since, viewer.workspace, flag(viewer.home !== false));
-      if (viewer?.home === false && (/no such index: (decision_checks_lately|legacy_decision_time_at)$/.test(message)
-        || /no such table: (?:main\.)?legacy_decision_time(?:_meta)?$/.test(message))) {
-        // A time index can disappear after this store opened. Keep the bounded session path if its indexes remain.
-        try { rows = this.#all(lookup === "shared" || lookup === "separate" || lookup === "repair"
-          ? decisionScopedWithSession(false, true, lookup)
-          : LATEST_DECISIONS_SCOPED_NO_TIME, since, viewer.workspace, 0); }
-        catch (retryError) {
-          const retryMessage = retryError instanceof Error ? retryError.message : "";
-          if (isMissingSession(retryMessage)) return missingSession();
-          if (!/no such (?:index|table): (?:main\.)?(?:sessions_by_connect|legacy_decision_time(?:_meta)?)$/.test(retryMessage)) throw retryError;
-          rows = fallback();
-        }
-      } else rows = fallback();
-    }
-    if (viewer?.home === false && lookup !== "pending" && this.#decisionSessionIndexWasMissing) this.#useDecisionSession(lookup);
-    return rows.map((r) => ({
-      id: r.id, session: r.session, at: r.created_at, detail: parsed(r.result) ?? null,
-    }));
-  }
-
-  /// A workspace's archive policy as last saved, and who saved it (`ws` null, or absent: the station's home workspace's);
-  /// null until anyone has (the default then).
-  archivePolicy(ws: string | null = null): { policy: Json; change: Json } | null {
-    const r = this.#one(this.#legacyArchivePolicy ? LEGACY_ARCHIVE_POLICY : ARCHIVE_POLICY, ws);
-    if (!r) return null;
-    const policy = parsed(r.policy);
-    if (!policy) return null;
-    return { policy, change: { id: r.id, at: r.at, by: parsed(r.author) ?? null, summary: r.summary } };
-  }
-
-  /// A new archive policy of a workspace (null, or absent: the home one's), by whom, and what it changed.
-  setArchivePolicy(policy: Json, author: Json, summary: string, ws: string | null = null): void {
-    this.#with((changes) => {
-      this.#run("INSERT INTO archive_policy(at, policy, author, summary, ws) VALUES (?, ?, ?, ?, ?)", this.now(), JSON.stringify(policy), JSON.stringify(author), summary, ws);
-      changes.push({ type: "decisionChecks" });
-      this.#decisions++;
-    });
-  }
-
-  /// What the latest review found for a thread as it stood at `version`: the option picked, or why there is none.
-  setArchiveVerdict(session: string, thread: number, version: number, verdict: Json): void {
-    this.#with((changes) => {
-      this.#run(
-        "INSERT INTO archive_verdicts(thread, version, at, verdict) VALUES (?, ?, ?, ?) ON CONFLICT(thread) DO UPDATE SET version = excluded.version, at = excluded.at, verdict = excluded.verdict",
-        thread, version, this.now(), JSON.stringify(verdict),
-      );
-      changes.push({ type: "session", key: session }, { type: "chatMark", thread, session, archive: { verdict } });
-    });
-  }
-
-  /// The decision found nothing left to do in this thread as it stood at `version` (its last entry then).
-  suggestArchive(session: string, thread: number, version: number): void {
-    this.#with((changes) => {
-      this.#run(
-        "INSERT INTO archive_suggestions(thread, version, at) VALUES (?, ?, ?) ON CONFLICT(thread) DO UPDATE SET version = excluded.version, at = excluded.at",
-        thread, version, this.now(),
-      );
-      changes.push({ type: "session", key: session }, { type: "chatMark", thread, session, archive: { suggested: version } });
-    });
-  }
-
-  /// The decision no longer says so (it found something left, or could not tell).
-  clearArchiveSuggestion(session: string, thread: number): void {
-    this.#with((changes) => {
-      if (this.#run("DELETE FROM archive_suggestions WHERE thread = ?", thread) > 0) {
-        changes.push({ type: "session", key: session }, { type: "chatMark", thread, session, archive: { suggested: null } });
-      }
-    });
-  }
-
-  /// Whether the archive is recommended for the thread: the decision looked at it as it stands now.
-  archiveSuggested(thread: number): boolean {
-    let version: number | null = null;
-    try {
-      version = this.#one("SELECT version FROM archive_suggestions WHERE thread = ?", thread)?.version ?? null;
-    } catch {
-      // `.ok()`: a failing read is no suggestion.
-    }
-    return version !== null && version === this.lastEntry(thread);
   }
 
   /// The thread's last entry number, 0 before anything is said.
