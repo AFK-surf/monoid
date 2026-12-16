@@ -236,7 +236,7 @@ pub fn ClientCore::jobs_stream_opened(self : ClientCore, st : String, resumed : 
     self.jobs_kept.resumed_jobs_read.remove(st)
     if !resumed {
       match self.station_events(st) {
-        Some(ev) => ev.invalidate_authoritative_jobs()
+        Some(ev) => ev.invalidate_authoritative_jobs(bump_gen=!self.membership.has_pending_auth_confirm(ev.workspace))
         None => ()
       }
       if !self.db.is_read_only() && self.jobs_listed_in_db(st) {

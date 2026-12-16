@@ -396,14 +396,20 @@ pub fn StationEvents::cached_job_json(self : StationEvents, id : String) -> Opti
 
 /// Mark the in-memory open-jobs snapshot stale after a non-resumed SSE stream reconnect so the
 /// next shown job surface re-fetches `GET /jobs?chats=0`. Keeps cached rows visible until then,
-/// and advances `jobs_reset_gen` / clears any in-flight cut state so a pre-reconnect snapshot
-/// reply cannot commit stale data.
-pub fn StationEvents::invalidate_authoritative_jobs(self : StationEvents) -> Unit {
+/// and when `bump_gen` is true advances `jobs_reset_gen` / clears any in-flight cut state so a
+/// pre-reconnect snapshot reply cannot commit stale data (skipped during `PendingAuthConfirm`
+/// where `refresh_station_after_downgrade` already launched a post-admission confirmation fetch).
+pub fn StationEvents::invalidate_authoritative_jobs(
+  self : StationEvents,
+  bump_gen : Bool = true,
+) -> Unit {
   self.authoritative_jobs_loaded = false
-  self.jobs_reset_gen += 1L
-  self.jobs_snapshot_inflight = 0
-  self.jobs_sse_journal_overflow = false
-  self.jobs_sse_journal.clear()
+  if bump_gen {
+    self.jobs_reset_gen += 1L
+    self.jobs_snapshot_inflight = 0
+    self.jobs_sse_journal_overflow = false
+    self.jobs_sse_journal.clear()
+  }
 }
 
 /// Hydrate in-memory authoritative open jobs from the persisted SQLite `job` table
