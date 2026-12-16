@@ -1,0 +1,101 @@
+import "sql_db"
+
+// The workspace's live projects and tags (`owned_live_project_and_tag_counts`), kept for the process: every turn given
+// (`projects_header.pion`), every peer's `projects` and every `project_manage` list asks them, and between two asks
+// nothing they are made of has mostly changed. What one is kept by is the store's file, the home and the workspace;
+// it stands while `sql_db::projects_live_write_gen` stays (a commit of this process to the live sessions' membership,
+// or to the columns of `sessions` and `threads` it reads, moves it at once) and, past `PROJECTS_LIVE_RECHECK_MS`,
+// while the connection it was read on says the same `PRAGMA data_version` (another process's commit). Nothing is kept
+// or read from here within a transaction (what it wrote itself), nor of a store with no file of its own.
+
+let PROJECTS_LIVE_MOST : Int = 32
+
+// Another process's commit (a handover's other station, a tool) is told by data_version alone: looked at once so long.
+let PROJECTS_LIVE_RECHECK_MS : Int64 = 15000L
+
+struct ProjectsLiveKept {
+  gen : Int
+  /// The connection `dv` was read on (`sql_db::Db::handle_id`): another's data_version counts on its own.
+  conn : Int64
+  dv : Int64
+  checked_at_ms : Int64
+  /// When it was kept, against the others (the oldest let go first once `PROJECTS_LIVE_MOST` are).
+  seq : Int
+  projects : Array[(String,Int)]
+  tags : Array[(String,Int)]
+}
+
+let PROJECTS_LIVE_KEPT : Mutex[Map[String,ProjectsLiveKept]] = Mutex::new(Map::new())
+let PROJECTS_LIVE_SEQ : AtomicInt = AtomicInt::new(0)
+
+fn projects_live_given(k : ProjectsLiveKept) -> (Array[(String,Int)],Array[(String,Int)]) {
+  (k.projects.copy(),k.tags.copy())
+}
+
+fn owned_live_project_and_tag_counts_at(db : sql_db::Db, home : String, ws : String, now_ms : Int64) -> Result[(Array[(String,Int)],Array[(String,Int)]),sql_db::SqlError] {
+  let path = db.path()
+  if path == "" || path == ":memory:" || db.is_closed() || !db.autocommit() {
+    return owned_live_project_and_tag_counts_uncached(db,home,ws)
+  }
+  let key = path + "\u{0000}" + home + "\u{0000}" + ws
+  let gen0 = sql_db::projects_live_write_gen()
+  let conn = db.handle_id()
+  let mut hit : Option[ProjectsLiveKept] = None
+  PROJECTS_LIVE_KEPT.with_lock(fn(m : Map[String,ProjectsLiveKept]) -> Unit {
+    match m.get(key) {
+      Some(k) if k.gen == gen0 => hit = Some(k)
+      _ => ()
+    }
+  })
+  match hit {
+    Some(k) if now_ms >= k.checked_at_ms && now_ms - k.checked_at_ms < PROJECTS_LIVE_RECHECK_MS => return Ok(projects_live_given(k))
+    _ => ()
+  }
+  let dv0 = match db.data_version() { Ok(v) => Some(v); Err(_) => None }
+  match (hit,dv0) {
+    (Some(k),Some(v)) if k.conn == conn && k.dv == v && sql_db::projects_live_write_gen() == gen0 => {
+      PROJECTS_LIVE_KEPT.with_lock(fn(m : Map[String,ProjectsLiveKept]) -> Unit {
+        match m.get(key) {
+          Some(now) if now.seq == k.seq => m.set(key,ProjectsLiveKept::{ ..k, checked_at_ms: now_ms })
+          _ => ()
+        }
+      })
+      return Ok(projects_live_given(k))
+    }
+    _ => ()
+  }
+  let (projects,tags) = owned_live_project_and_tag_counts_uncached(db,home,ws)?
+  // (kept only as read with nothing written meanwhile: the version from before the read, so a commit of another
+  // process during it is looked at again once the window is past)
+  match dv0 {
+    Some(v) if !db.is_closed() && db.autocommit() && sql_db::projects_live_write_gen() == gen0 => {
+      let kept = ProjectsLiveKept::{
+        gen: gen0, conn: conn, dv: v, checked_at_ms: now_ms, seq: PROJECTS_LIVE_SEQ.fetch_add(1),
+        projects: projects.copy(), tags: tags.copy(),
+      }
+      PROJECTS_LIVE_KEPT.with_lock(fn(m : Map[String,ProjectsLiveKept]) -> Unit {
+        if !m.contains(key) && m.length() >= PROJECTS_LIVE_MOST {
+          let mut oldest : Option[(String,Int)] = None
+          for name in m.keys() {
+            let seq = m[name].seq
+            match oldest {
+              Some((_,s)) if s <= seq => ()
+              _ => oldest = Some((name,seq))
+            }
+          }
+          match oldest { Some((name,_)) => { let _ = m.remove(name) }; None => () }
+        }
+        m.set(key,kept)
+      })
+    }
+    _ => ()
+  }
+  Ok((projects,tags))
+}
+
+/// How many workspaces' live projects are kept (tests).
+fn projects_live_kept_count() -> Int {
+  let mut n = 0
+  PROJECTS_LIVE_KEPT.with_lock(fn(m : Map[String,ProjectsLiveKept]) -> Unit { n = m.length() })
+  n
+}

@@ -4,6 +4,7 @@ import "sql_db"
 import "station_sessions"
 import "station_store"
 import "station_sys"
+import "host_shim"
 
 let OWNED_PROJECT_THREAD : String = "t.hidden_at IS NULL AND t.archived_at IS NULL AND EXISTS (SELECT 1 FROM thread_sessions m JOIN sessions s ON s.key=m.session WHERE m.thread=t.id AND m.left_at IS NULL AND s.archived_at IS NULL AND COALESCE(s.ws,?1)=?2 AND NOT EXISTS (SELECT 1 FROM handed_over WHERE session=s.key))"
 
@@ -65,16 +66,26 @@ fn workspace_project_names_db(db : sql_db::Db, home : String, ws : String, known
 
 /// The threads `OWNED_PROJECT_THREAD` names that carry a project or tags, read once from the live sessions
 /// (`sessions_live`, `thread_sessions_session`, the threads' and `handed_over`'s keys): never a scan of `threads`,
-/// whose archived rows outgrow the live ones by thousands.
-let OWNED_LIVE_PROJECT_THREADS_SQL : String = "SELECT DISTINCT t.id AS id, t.project AS project, t.tags AS tags FROM sessions s INDEXED BY sessions_live JOIN thread_sessions m INDEXED BY thread_sessions_session ON m.session = s.key AND m.left_at IS NULL JOIN threads t ON t.id = m.thread WHERE s.archived_at IS NULL AND COALESCE(s.ws, ?1) = ?2 AND NOT EXISTS (SELECT 1 FROM handed_over WHERE session = s.key) AND t.hidden_at IS NULL AND t.archived_at IS NULL AND ((t.project IS NOT NULL AND t.project <> '') OR t.tags IS NOT NULL)"
+/// whose archived rows outgrow the live ones by thousands. A thread with several live members comes once a member,
+/// told apart by its id as it is read, never by a `DISTINCT` SQLite would sort in a temporary B-tree.
+let OWNED_LIVE_PROJECT_THREADS_SQL : String = "SELECT t.id AS id, t.project AS project, t.tags AS tags FROM sessions s INDEXED BY sessions_live JOIN thread_sessions m INDEXED BY thread_sessions_session ON m.session = s.key AND m.left_at IS NULL JOIN threads t ON t.id = m.thread WHERE s.archived_at IS NULL AND COALESCE(s.ws, ?1) = ?2 AND NOT EXISTS (SELECT 1 FROM handed_over WHERE session = s.key) AND t.hidden_at IS NULL AND t.archived_at IS NULL AND ((t.project IS NOT NULL AND t.project <> '') OR t.tags IS NOT NULL)"
 
 /// The workspace's projects and tags with how many of its live threads carry each, both by name in SQLite's
 /// `BINARY` order: what `GROUP BY ... ORDER BY name` over `OWNED_PROJECT_THREAD` gave, a tag counted once a thread as
 /// `COUNT(DISTINCT t.id)` over `json_each` did, text values alone, of tags `json_valid` keeps (`base_codec::json_parse`).
+/// Asked as every turn is given (`projects_header.pion`) and by every peer and tool, and kept (`projects_live_kept`).
 fn owned_live_project_and_tag_counts(db : sql_db::Db, home : String, ws : String) -> Result[(Array[(String,Int)],Array[(String,Int)]),sql_db::SqlError] {
+  owned_live_project_and_tag_counts_at(db,home,ws,host_shim::now_ms())
+}
+
+fn owned_live_project_and_tag_counts_uncached(db : sql_db::Db, home : String, ws : String) -> Result[(Array[(String,Int)],Array[(String,Int)]),sql_db::SqlError] {
   let proj_map : Map[String,Int] = Map::new()
   let tag_map : Map[String,Int] = Map::new()
+  let seen_threads : Map[Int64,Bool] = Map::new()
   db.each_row(OWNED_LIVE_PROJECT_THREADS_SQL,[base_codec::json_str(home),base_codec::json_str(ws)],fn(cur : sql_db::RowCursor) -> Unit {
+    let id = cur.raw_i64(0)
+    if seen_threads.contains(id) { return }
+    seen_threads.set(id,true)
     match cur.opt_str(1) {
       Some(p) if p != "" => proj_map.set(p,proj_map.get(p).unwrap_or(0) + 1)
       _ => ()
