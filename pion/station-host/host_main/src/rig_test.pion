@@ -1,3 +1,4 @@
+import "station_sys"
 // Unit tests for Track N3-C2: `is_rig_raw_cloud_json`, CLI subcommand routing,
 // hooks/tui command classification, and clean git env filtering.
 
@@ -103,7 +104,8 @@ test "parse_remote_job_owner preserves colons inside session key" {
   debug_assert(host_sessions::parse_remote_job_owner("remote:ws1:peer1:") is None, "empty session ignored")
 }
 
-test "check_rig_peer_gate fails closed when cloud.json is missing, corrupt, or workspace not listed" {
+test "check_rig_peer_gate fails closed when cloud.json is missing, corrupt, or workspace not listed" (w : World) {
+  station_sys::set_world(w)
   let req = base_codec::json_obj([("method", base_codec::json_str("task.prepare")), ("session", base_codec::json_str("chat:1"))])
   // 1. Missing cloud.json -> Err (fail-closed)
   debug_assert(host_sessions::check_rig_peer_gate("/nonexistent/rig-gate-missing", None, "ws1", "peer1", req).is_err(), "missing cloud.json must fail closed")

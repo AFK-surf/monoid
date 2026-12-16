@@ -73,7 +73,8 @@ fn spbh_join_ints(xs : Array[Int]) -> String {
   parts.join(",")
 }
 
-test "parity(search-bounded): Pages excerpt retention, ActiveQuery mid-stream cancel, SEARCH_NEXT_MESSAGES EXPLAIN, and cross-workspace merged body skip" {
+test "parity(search-bounded): Pages excerpt retention, ActiveQuery mid-stream cancel, SEARCH_NEXT_MESSAGES EXPLAIN, and cross-workspace merged body skip" (w : World) {
+  station_sys::set_world(w)
   let dir = spbh_tmp("bounded")
   debug_assert(host_native::acquire_shell(dir), "acquire_shell")
   let asker = builders_search::Asker::{ workspace: "W2", home: false, scopes: ["write"] }
@@ -208,7 +209,8 @@ test "parity(search-bounded): Pages excerpt retention, ActiveQuery mid-stream ca
   spbh_cleanup(dir)
 }
 
-test "parity(search-handed): run_local_search_with and HistorySessionSnapshot exclude handed_over sessions before and after scope/session-list prep, and hand-off clears came_from while keeping began_on" {
+test "parity(search-handed): run_local_search_with and HistorySessionSnapshot exclude handed_over sessions before and after scope/session-list prep, and hand-off clears came_from while keeping began_on" (w : World) {
+  station_sys::set_world(w)
   let dir = spbh_tmp("handed")
   let db = spd_open_mem()
   let items : Array[(Int, String, Option[String])] = [
@@ -287,7 +289,8 @@ test "parity(search-handed): run_local_search_with and HistorySessionSnapshot ex
   spbh_cleanup(dir)
 }
 
-test "parity(search-workspace-scope): prepared search_scope_threads visits only visible chats out of 400 away chats" {
+test "parity(search-workspace-scope): prepared search_scope_threads visits only visible chats out of 400 away chats" (w : World) {
+  station_sys::set_world(w)
   let dir = spbh_tmp("ws-scope")
   debug_assert(host_native::acquire_shell(dir), "acquire_shell")
   let db = spd_open_mem()
@@ -340,7 +343,8 @@ test "parity(search-workspace-scope): prepared search_scope_threads visits only 
   spbh_cleanup(dir)
 }
 
-test "parity(search-scope-lifecycle): 600-thread merge tie-order parity, two-connection snapshot visibility recheck, and old-writer replacements" {
+test "parity(search-scope-lifecycle): 600-thread merge tie-order parity, two-connection snapshot visibility recheck, and old-writer replacements" (w : World) {
+  station_sys::set_world(w)
   let dir = spbh_tmp("scope-life")
   debug_assert(host_native::acquire_shell(dir), "acquire_shell")
 
@@ -455,6 +459,7 @@ test "parity(search-scope-lifecycle): 600-thread merge tie-order parity, two-con
 }
 
 test "parity(search): message runtime preservation after switch, edited/archived threadDocs, archive-only search, and local file walk" (w : World) {
+  station_sys::set_world(w)
   host_shim::set_world(w)
   let dir = spbh_tmp("core")
   debug_assert(host_native::acquire_shell(dir), "acquire_shell")

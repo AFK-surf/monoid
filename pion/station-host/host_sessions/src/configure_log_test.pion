@@ -1,3 +1,4 @@
+import "station_sys"
 import "base_codec"
 import "sql_db"
 import "station_jobs"
@@ -9,7 +10,8 @@ fn cfglog_field(fields : Array[(String, base_codec::Json)], name : String) -> Op
   None
 }
 
-test "cfglog: configure_settings_db records operator email and pinned state on the single session changed log" {
+test "cfglog: configure_settings_db records operator email and pinned state on the single session changed log" (w : World) {
+  station_sys::set_world(w)
   let dir = fo_temp("cfglog-settings")
   let key = "chat:cfglog-1"
   let (db, owner) = cfgreg_setup(dir, key, "completed", "", "NULL")
@@ -69,7 +71,8 @@ test "cfglog: configure_settings_db records operator email and pinned state on t
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "cfglog: local and peer chat_configure attribute changes to the calling agent session" {
+test "cfglog: local and peer chat_configure attribute changes to the calling agent session" (w : World) {
+  station_sys::set_world(w)
   let dir = fo_temp("cfglog-agent")
   let key = "chat:cfglog-2"
   let (db, owner) = cfgreg_setup(dir, key, "completed", "", "NULL")

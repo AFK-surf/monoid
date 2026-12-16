@@ -50,7 +50,8 @@ fn lw_mk_room(dir : String, name : String) -> String {
   ws
 }
 
-test "parity(lifecycle-waits): continueMachineSession and local delete offload copy and Claude+Codex exclusive cleanup to WaitPool" {
+test "parity(lifecycle-waits): continueMachineSession and local delete offload copy and Claude+Codex exclusive cleanup to WaitPool" (w : World) {
+  station_sys::set_world(w)
   let dir = lw_temp_dir("claude-codex")
   let root = dir + "/machine"
   let project = root + "/app"
@@ -193,7 +194,8 @@ test "parity(lifecycle-waits): continueMachineSession and local delete offload c
   lw_rm(dir)
 }
 
-test "parity(lifecycle-waits): member delete, lease-held deferred delete, full-pool 503, and shared/TOCTOU transcript preservation" {
+test "parity(lifecycle-waits): member delete, lease-held deferred delete, full-pool 503, and shared/TOCTOU transcript preservation" (w : World) {
+  station_sys::set_world(w)
   let dir = lw_temp_dir("delete-entries")
   let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic("create db: " + e.message) }
   debug_assert(station_store::init_schema(db).is_ok(), "init_schema")

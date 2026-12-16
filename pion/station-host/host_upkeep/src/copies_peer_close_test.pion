@@ -1,3 +1,4 @@
+import "station_sys"
 import "base_codec"
 import "builders_core"
 import "builders_replica"
@@ -10,28 +11,33 @@ import "host_runtime"
 import "host_shim"
 
 test "Peer deletion shutdown publishes the same generation with survivors or after the last deletion" (w : World) {
+  station_sys::set_world(w)
   host_shim::set_world(w)
   peer_close_case("survivor")
   peer_close_case("last")
 }
 
 test "Peer deletion shutdown leaves offline, refused, old and non-LAN keepers and absent targets alone" (w : World) {
+  station_sys::set_world(w)
   host_shim::set_world(w)
   for scenario in ["offline", "refused", "old", "non-lan", "no-target"] { peer_close_case(scenario) }
 }
 
 test "Peer deletion shutdown does not replace an ahead head or retry an unanswered request" (w : World) {
+  station_sys::set_world(w)
   host_shim::set_world(w)
   peer_close_case("ahead")
   peer_close_case("silent")
 }
 
 test "Peer deletion shutdown skips an expired budget, ordinary exports and an already delivered deletion" (w : World) {
+  station_sys::set_world(w)
   host_shim::set_world(w)
   for scenario in ["expired", "no-delete", "delivered"] { peer_close_case(scenario) }
 }
 
 test "Peer deletion shutdown offers S3 first and still brings an online keeper level" (w : World) {
+  station_sys::set_world(w)
   host_shim::set_world(w)
   peer_close_case("s3")
 }

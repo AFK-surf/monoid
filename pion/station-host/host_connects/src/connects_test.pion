@@ -317,7 +317,8 @@ test "group signs Node-compatible events with monotonic dseq and comma enforces 
 
 // ── 4. Browser / sign_in refuses unconfigured sink & invokes real callbacks when injected ──
 
-test "sign_in fails explicitly without sink and invokes real post/withdraw callbacks when configured" {
+test "sign_in fails explicitly without sink and invokes real post/withdraw callbacks when configured" (w : World) {
+  station_sys::set_world(w)
   let tmp = make_temp_dir("browser")
   let unconfigured = BrowserManager::new(tmp, "", None)
   debug_assert(unconfigured.handle_sign_in(signin_proto::SignInRequest::{

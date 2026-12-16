@@ -58,6 +58,7 @@ fn mb_p2_install_legacy_edits(db : sql_db::Db) -> Unit {
 }
 
 test "mb-reader-shared-rows-perf: D68 edge cases, Unicode White_Space/BOM, >64 said burst, legacy-edits EQP, and 500+100 scale" (w : World) {
+  station_sys::set_world(w)
   host_shim::set_world(w)
   let dir = mb_c_tmp_dir("mb2-d68-perf")
   mb_c_write(
@@ -288,6 +289,7 @@ test "mb-reader-shared-rows-perf: D68 edge cases, Unicode White_Space/BOM, >64 s
 }
 
 test "mb-reader-session-place full: git worktrees, bare/stale origin/main repos, external transcript/job repos, and 403 outside isolation" (w : World) {
+  station_sys::set_world(w)
   host_shim::set_world(w)
   let data = mb_c_tmp_dir("mb2-splace-data")
   let away = mb_c_tmp_dir("mb2-splace-away")

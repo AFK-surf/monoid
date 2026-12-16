@@ -1,3 +1,4 @@
+import "station_sys"
 import "base_codec"
 import "host_mesh"
 import "host_native"
@@ -23,7 +24,8 @@ test "parity(preview): member duplex classifies and authorizes preview WebSocket
   }
 }
 
-test "parity(preview): open_preview_ws rejects invalid ports and returns 502 with zh message on unreachable port" {
+test "parity(preview): open_preview_ws rejects invalid ports and returns 502 with zh message on unreachable port" (w : World) {
+  station_sys::set_world(w)
   match open_preview_ws([], 0, "/", host_upkeep::words_for("zh"), -1) {
     Err((400, _)) => ()
     Ok(c) => { host_native::sock_close(c.conn); panic("port 0 must be rejected") }
@@ -39,7 +41,8 @@ test "parity(preview): open_preview_ws rejects invalid ports and returns 502 wit
   }
 }
 
-test "parity(preview): a preview's words come in the request's language (stillfail-lang, else Accept-Language's first tag), else the station's" {
+test "parity(preview): a preview's words come in the request's language (stillfail-lang, else Accept-Language's first tag), else the station's" (w : World) {
+  station_sys::set_world(w)
   debug_assert(preview_request_lang("", "ja,en-US;q=0.9") == "ja", "ja first tag")
   debug_assert(preview_request_lang("", "ko,en;q=0.8") == "ko", "ko first tag")
   debug_assert(preview_request_lang("", "zh-TW,zh;q=0.9") == "zh-TW", "zh-TW first tag")

@@ -62,7 +62,8 @@ fn during_vault_lock[T](path : String, write : () -> Result[T, String]) -> Resul
   Err("SQLite writer did not exit")
 }
 
-test "foreground vault browse and use cards each wait for a concurrent SQLite writer" {
+test "foreground vault browse and use cards each wait for a concurrent SQLite writer" (w : World) {
+  station_sys::set_world(w)
   let (dir, path) = bpb_tmp_db("vault-cards")
   let db = bpb_open(path)
   lrm_exec(db, "PRAGMA journal_mode=WAL")

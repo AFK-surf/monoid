@@ -1,3 +1,4 @@
+import "station_sys"
 // Parity tests for Track Test-Matrix-F job naming & origin resolution:
 // `job-chat-latest-origin`, `job-chat-latest-prepared-bounded`, `job-chat-origin-later`,
 // `job-chat-origin-prepared-bounded`, `job-chat-scope`, `job-chat-title`,
@@ -463,7 +464,8 @@ test "openjobs put_away 4-cell truth table: (hidden_at, archived_at) preserves t
   db.close()
 }
 
-test "v13 read_indexes installs 4 job indexes, backfills job_ends & ReadSignals workspace_up_jobs, and rejects non-integer meta versions" {
+test "v13 read_indexes installs 4 job indexes, backfills job_ends & ReadSignals workspace_up_jobs, and rejects non-integer meta versions" (w : World) {
+  station_sys::set_world(w)
   // 1. Existing v13 DB with 65 running jobs + 2 raw-byte/fractional-ended_at jobs (67 > 64) missing the 4 job-index groups
   let dir = scratch("v13-job-idx")
   let path = dir + "/stillfail.db"

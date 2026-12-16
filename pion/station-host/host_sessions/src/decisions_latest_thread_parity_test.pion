@@ -51,7 +51,8 @@ fn dlt_close_tmp_db(path : String, db : sql_db::Db) -> Unit {
   let _ = station_sys::unlink(path + "-shm")
 }
 
-test "parity(latest-thread-bounded): latest_thread follows delivery order, pending deliveries, orphan exclusion, legacy DBs, and single-chat fast path" {
+test "parity(latest-thread-bounded): latest_thread follows delivery order, pending deliveries, orphan exclusion, legacy DBs, and single-chat fast path" (w : World) {
+  station_sys::set_world(w)
   let (path, db) = dlt_open_tmp_db("latest-order")
 
   dlt_must_run(db, "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at) VALUES('s','ember','chat','claude','cc','/w/s','s',1,1)", [], "insert s")
@@ -144,7 +145,8 @@ test "parity(latest-thread-bounded): latest_thread follows delivery order, pendi
   dlt_close_tmp_db(path, db)
 }
 
-test "parity(latest-thread-bounded): latest_thread with builders_requested::cc_latest_step is bounded across 40 vs 400 rows" {
+test "parity(latest-thread-bounded): latest_thread with builders_requested::cc_latest_step is bounded across 40 vs 400 rows" (w : World) {
+  station_sys::set_world(w)
   let (path, db) = dlt_open_tmp_db("latest-bounded")
 
   dlt_must_run(db, "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at) VALUES('s','ember','chat','claude','cc','/w/s','s',1,1)", [], "insert s")

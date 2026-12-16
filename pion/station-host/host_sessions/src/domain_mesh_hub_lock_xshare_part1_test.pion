@@ -248,7 +248,8 @@ fn d5_noop_proc_backend() -> station_jobs::ProcBackend {
   station_jobs::real_proc_backend()
 }
 
-test "parity(remote-gone-sweep): real-OS close_session_room, budget eviction, and idle sweep clean 0o555/0o444 rooms without chmod-ing regular files" {
+test "parity(remote-gone-sweep): real-OS close_session_room, budget eviction, and idle sweep clean 0o555/0o444 rooms without chmod-ing regular files" (w : World) {
+  station_sys::set_world(w)
   let base = d5_sweep_tmp("ro-clean")
   let live_fs = station_jobs::sys_fs("/")
   let file_chmods : Array[String] = []
@@ -333,7 +334,8 @@ test "parity(remote-gone-sweep): real-OS close_session_room, budget eviction, an
   let _ = (live_fs.remove_dir_all)(base)
 }
 
-test "parity(remote-gone-sweep): <64hex>.gone-<8hex> tombstone is never double-suffixed, live room stays intact, and cross-engine tombstones drain" {
+test "parity(remote-gone-sweep): <64hex>.gone-<8hex> tombstone is never double-suffixed, live room stays intact, and cross-engine tombstones drain" (w : World) {
+  station_sys::set_world(w)
   let base = d5_sweep_tmp("tomb-iso")
   let live_fs = station_jobs::sys_fs("/")
   let backend = d5_noop_proc_backend()

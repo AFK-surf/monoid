@@ -781,7 +781,8 @@ fn test_http_status_and_post_write_non_replay() -> Unit {
   }
 }
 
-test "parity(cloud-transport): Plane origin switch, reload, stop, hub token cancel, and invalid cloudEntry recovery" {
+test "parity(cloud-transport): Plane origin switch, reload, stop, hub token cancel, and invalid cloudEntry recovery" (w : World) {
+  station_sys::set_world(w)
   test_plane_switch_origin_cancels_ws()
   test_plane_reload_cancels_ws()
   test_plane_stop_cancels_ws_and_hub_token()

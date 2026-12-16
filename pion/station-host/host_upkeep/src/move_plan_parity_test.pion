@@ -62,7 +62,8 @@ fn mpp_dump_snapshot(snap : MoveSnapshot, a_id : String, b_id : String) -> Array
   lines
 }
 
-test "move-plan-bounded parity: exact 29-line Node WANT golden equality through production build_snapshot" {
+test "move-plan-bounded parity: exact 29-line Node WANT golden equality through production build_snapshot" (w : World) {
+  station_sys::set_world(w)
   // 1:1 with `station/test/move-plan-bounded.test.ts:21-141` (`cases()` and `WANT`, zero modifications to `WANT`).
   let a_id = mpp_repeat("a", 64)
   let b_id = mpp_repeat("b", 64)
@@ -226,7 +227,8 @@ test "move-plan-bounded parity: exact 29-line Node WANT golden equality through 
   mpp_cleanup(dir)
 }
 
-test "move-plan parity: pastLeft drops past machine login from needs and emits leaves while active machine login stays a need" {
+test "move-plan parity: pastLeft drops past machine login from needs and emits leaves while active machine login stays a need" (w : World) {
+  station_sys::set_world(w)
   let dir = mpp_tmp_dir("past-left")
   let db = mpb_create_base_db()
   let profiles : Array[base_codec::Json] = [
@@ -301,7 +303,8 @@ test "move-plan parity: pastLeft drops past machine login from needs and emits l
   mpp_cleanup(dir)
 }
 
-test "move-plan parity: group member non-account needs merge, handed smallest key isolation, and linkedRooms symlink support" {
+test "move-plan parity: group member non-account needs merge, handed smallest key isolation, and linkedRooms symlink support" (w : World) {
+  station_sys::set_world(w)
   let dir = mpp_tmp_dir("grp-link")
   let data = dir + "/real-data"
   let link_data = dir + "/link-data"
@@ -395,7 +398,8 @@ test "move-plan parity: group member non-account needs merge, handed smallest ke
   mpp_cleanup(dir)
 }
 
-test "move-plan parity: peer move.accounts unanswered fails closed with cannot+again, accounts-known fallback, strict linkedRooms 4-seg, and handed repo_worktree_map" {
+test "move-plan parity: peer move.accounts unanswered fails closed with cannot+again, accounts-known fallback, strict linkedRooms 4-seg, and handed repo_worktree_map" (w : World) {
+  station_sys::set_world(w)
   let dir = mpp_tmp_dir("r1-fixes")
   let data = dir + "/real-data"
   let link_data = dir + "/link-data"

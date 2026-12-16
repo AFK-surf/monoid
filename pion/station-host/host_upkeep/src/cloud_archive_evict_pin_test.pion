@@ -13,7 +13,8 @@ fn ca_pin_prepared(rig : CaRig) -> (CloudArchive, PreparedEvict) {
   }
 }
 
-test "cloud archive: a checked conversation goes while its catalog pin holds" {
+test "cloud archive: a checked conversation goes while its catalog pin holds" (w : World) {
+  station_sys::set_world(w)
   let (rig, transcripts) = ca_round_sealed(1)
   let (cloud, prep) = ca_pin_prepared(rig)
   ca_round_must((prep.check_read)().is_ok(), "the pin as it was read")
@@ -28,7 +29,8 @@ test "cloud archive: a checked conversation goes while its catalog pin holds" {
   ca_cleanup(rig.root)
 }
 
-test "cloud archive: a checked conversation stays once the catalog pin moved before it went" {
+test "cloud archive: a checked conversation stays once the catalog pin moved before it went" (w : World) {
+  station_sys::set_world(w)
   let (rig, transcripts) = ca_round_sealed(1)
   let (cloud, prep) = ca_pin_prepared(rig)
   // A writer commits the catalog and moves the local pin between the check and the commit.

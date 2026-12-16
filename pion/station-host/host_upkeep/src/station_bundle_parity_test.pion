@@ -44,7 +44,8 @@ fn sb_rm_tree(dir : String) -> Unit {
   let _ = wqu_run_sync("/bin/rm", ["-rf", dir], "/tmp", Some(["PATH=/usr/bin:/bin"]))
 }
 
-test "parity(station-bundle): 5-platform release bundle verifies workers, pion-rules, pion-reader, station-pion, rescue, and companion binaries" {
+test "parity(station-bundle): 5-platform release bundle verifies workers, pion-rules, pion-reader, station-pion, rescue, and companion binaries" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "windows" { return }
   let repo = sb_find_repo_root()
   let script_bytes = match station_sys::read_file_strict(repo + "/scripts/station-bundle.sh") {
@@ -114,7 +115,8 @@ test "parity(station-bundle): 5-platform release bundle verifies workers, pion-r
   sb_rm_tree(root)
 }
 
-test "parity(station-bundle): STILLFAIL_STATION_BUILT=1 reuses station/dist without rebuilding" {
+test "parity(station-bundle): STILLFAIL_STATION_BUILT=1 reuses station/dist without rebuilding" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "windows" { return }
   let repo = sb_find_repo_root()
   let script_bytes = match station_sys::read_file_strict(repo + "/scripts/station-bundle.sh") {

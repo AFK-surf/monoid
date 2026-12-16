@@ -116,7 +116,8 @@ test "Windows ChromeProcess owns_profile_with checks --user-data-dir on win32 an
   debug_assert(!stale.owns_profile_with("win32", fn(_p : Int, _w : String) -> Bool { true }), "mismatched start time is rejected")
 }
 
-test "BrowserManager stop_all_for preserves live user tabs on win32 handover and sleeps them on normal stop" {
+test "BrowserManager stop_all_for preserves live user tabs on win32 handover and sleeps them on normal stop" (w : World) {
+  station_sys::set_world(w)
   let suffix = station_sys::random_hex(6).unwrap_or("test")
   let base = station_sys::tmpdir() + "/stillfail-win-handover-" + suffix
   let users = UserBrowserScreens::load(base, false)

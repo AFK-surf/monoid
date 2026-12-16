@@ -65,7 +65,8 @@ test "memory trend: both byte limits leave 15% for growth with full-width number
   debug_assert(TREND_KEEP_BYTES >= TREND_KEEP_LINES.to_int64() * bytes * 115L / 100L, "12 h limit too small, bytes per line: " + bytes.to_string())
 }
 
-test "memory trend: a line says each field, appends across processes, and is cut to its newest 1440 past 2880" {
+test "memory trend: a line says each field, appends across processes, and is cut to its newest 1440 past 2880" (w : World) {
+  station_sys::set_world(w)
   let dir = mt_dir("rotate")
   let line = trend_line(mt_sample(42, 1000L, 61000L, "0.1.5", 2097152L, 1048576L, phys=3145728L))
   match base_codec::json_parse(line) {
@@ -218,7 +219,8 @@ test "memory trend: slab resident is held at none where more is advised than map
   debug_assert(mt_get(few, ["samePid", "slabResidentMiBPerHour"]) is Null, "one point: null")
 }
 
-test "memory trend: stillfail heap carries memoryTrend beside every field it had" {
+test "memory trend: stillfail heap carries memoryTrend beside every field it had" (w : World) {
+  station_sys::set_world(w)
   let dir = mt_dir("heap")
   for f in ["heap.request", "heap.answer"] { let _ = station_sys::unlink(dir + "/" + f) }
   let log = MemoryTrendLog::new(dir)

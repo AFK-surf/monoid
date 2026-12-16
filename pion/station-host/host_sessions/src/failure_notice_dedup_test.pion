@@ -1,10 +1,12 @@
+import "station_sys"
 import "base_codec"
 import "host_connects"
 import "sql_db"
 import "station_jobs"
 import "station_store"
 
-test "failure_notice_dedup: shared thread retries reuse the first failure notice" {
+test "failure_notice_dedup: shared thread retries reuse the first failure notice" (w : World) {
+  station_sys::set_world(w)
   let (dir, db, _, engine) = nr_setup("failure-dedup")
   let key = "cl:C1:100.1"
   let inbound = fn(ts : String, words : String, addressed : Bool, bot : Bool) -> Bool {

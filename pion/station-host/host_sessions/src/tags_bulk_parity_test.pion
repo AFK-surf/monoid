@@ -1,3 +1,4 @@
+import "station_sys"
 import "base_codec"
 import "host_mesh"
 import "sql_db"
@@ -39,7 +40,8 @@ fn thread_locked_val(db : sql_db::Db, tid : Int64) -> Int {
   }
 }
 
-test "parity(tags-bulk): POST /tags/rename and /tags/delete update >500 threads, archived & locked threads, deduplicate, and isolate workspaces" {
+test "parity(tags-bulk): POST /tags/rename and /tags/delete update >500 threads, archived & locked threads, deduplicate, and isolate workspaces" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("tags-bulk-parity")
   let db = match sql_db::Db::create(dir + "/s.db") { Ok(d) => d; Err(e) => panic(e.message) }
   debug_assert(station_store::init_schema(db,1).is_ok(),"schema")
@@ -132,7 +134,8 @@ test "parity(tags-bulk): POST /tags/rename and /tags/delete update >500 threads,
   db.close()
 }
 
-test "parity(tags-bulk): POST /tags/rename and /tags/delete reject invalid tags with 400" {
+test "parity(tags-bulk): POST /tags/rename and /tags/delete reject invalid tags with 400" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("tags-bulk-invalid")
   let db = match sql_db::Db::create(dir + "/s.db") { Ok(d) => d; Err(e) => panic(e.message) }
   debug_assert(station_store::init_schema(db,1).is_ok(),"schema")
@@ -166,7 +169,8 @@ test "parity(tags-bulk): POST /tags/rename and /tags/delete reject invalid tags 
   db.close()
 }
 
-test "parity(tags-bulk): home_ws=None isolates joined workspace (viewer.home=false) and updates explicit s.ws on home (viewer.home=true)" {
+test "parity(tags-bulk): home_ws=None isolates joined workspace (viewer.home=false) and updates explicit s.ws on home (viewer.home=true)" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("tags-bulk-home-none")
   let db = match sql_db::Db::create(dir + "/s.db") { Ok(d) => d; Err(e) => panic(e.message) }
   debug_assert(station_store::init_schema(db,1).is_ok(),"schema")

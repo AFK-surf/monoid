@@ -390,7 +390,8 @@ test "parity(latest-thread-index): no-op/ignore staging, nested updating plan, r
   }
 }
 
-test "parity(latest-thread-index): 1-candidate plan, shared readiness/selection snapshot, unprepared-member isolation, and no-op join/delivery staging" {
+test "parity(latest-thread-index): 1-candidate plan, shared readiness/selection snapshot, unprepared-member isolation, and no-op join/delivery staging" (w : World) {
+  station_sys::set_world(w)
   // 1) 1-candidate EXPLAIN QUERY PLAN: SEARCH r USING PRIMARY KEY (session=?) with zero TEMP B-TREE / SCAN.
   let db = lti_open()
   let t1 = lti_open_thread(db, "t1")

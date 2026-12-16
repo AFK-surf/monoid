@@ -41,7 +41,8 @@ fn db2_find_repo_asset(rel : String) -> Option[String] {
   None
 }
 
-test "parity(dsh-bridge): real station/assets/agents/dsh-bridge.mjs gates open/resume on tools fiber, rejects early prompts, reports lacks=tools, and accepts legacy patch" {
+test "parity(dsh-bridge): real station/assets/agents/dsh-bridge.mjs gates open/resume on tools fiber, rejects early prompts, reports lacks=tools, and accepts legacy patch" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "win32" { return }
   let bridge_rel = match db2_find_repo_asset("station/assets/agents/dsh-bridge.mjs") {
     Some(p) => p
@@ -150,7 +151,8 @@ test "parity(dsh-bridge): real station/assets/agents/dsh-bridge.mjs gates open/r
   rl_rm_tree(dir)
 }
 
-test "parity(dsh): live dsh_exchange inbox steer delivery, cancel/abort, and followed reattach turn" {
+test "parity(dsh): live dsh_exchange inbox steer delivery, cancel/abort, and followed reattach turn" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "win32" { return }
   let dir = rl_temp_dir("dsh-b2-live")
   let log_path = dir + "/dsh-steer.log"
@@ -219,7 +221,8 @@ test "parity(dsh): live dsh_exchange inbox steer delivery, cancel/abort, and fol
   rl_rm_tree(dir)
 }
 
-test "parity(cursor): live cursor_bridge_exchange steer, abort, toolsLost, and session-id guard" {
+test "parity(cursor): live cursor_bridge_exchange steer, abort, toolsLost, and session-id guard" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "win32" { return }
   let dir = rl_temp_dir("cursor-b2-live")
   let log_path = dir + "/cursor-steer.log"
@@ -289,7 +292,8 @@ test "parity(cursor): live cursor_bridge_exchange steer, abort, toolsLost, and s
   rl_rm_tree(dir)
 }
 
-test "parity(pi): build_pi_launch argv/env, live pi_exchange per-delta events, steer, abort, and resume RuntimeId" {
+test "parity(pi): build_pi_launch argv/env, live pi_exchange per-delta events, steer, abort, and resume RuntimeId" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "win32" { return }
   let dir = rl_temp_dir("pi-b2-live")
   let home = dir + "/home"
@@ -382,7 +386,8 @@ test "parity(pi): build_pi_launch argv/env, live pi_exchange per-delta events, s
   rl_rm_tree(dir)
 }
 
-test "parity(copilot): credential isolation, tool restrictions, and live cursor_bridge_exchange steer/cancel/resume" {
+test "parity(copilot): credential isolation, tool restrictions, and live cursor_bridge_exchange steer/cancel/resume" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "win32" { return }
   let dir = rl_temp_dir("copilot-b2-live")
   let home = dir + "/home"

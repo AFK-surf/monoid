@@ -36,7 +36,8 @@ test "parity(device-builds): parse_build_number and header_build_of extract trai
   debug_assert(match header_build_of(head) { Some(9008) => true; _ => false }, "case-insensitive header")
 }
 
-test "parity(device-builds): saw deduplicates same-day, keeps highest build, writes on rise or new day, and persists across restart" {
+test "parity(device-builds): saw deduplicates same-day, keeps highest build, writes on rise or new day, and persists across restart" (w : World) {
+  station_sys::set_world(w)
   let dir = mb_tmp_dir("persist")
   mb_init_db(dir)
   let store = station_cloud::CloudStore::open(dir, disk_fs())
@@ -181,7 +182,8 @@ test "parity(device-builds): moved workspace floor 426 enforcement and GET /lock
   debug_assert(base_codec::json_get(lp_devs, "dev-stranger") is None, "stranger device excluded from /lock/person builds")
 }
 
-test "device-builds retries DB sync when stillfail.db is initially unavailable and preserves original since across restart" {
+test "device-builds retries DB sync when stillfail.db is initially unavailable and preserves original since across restart" (w : World) {
+  station_sys::set_world(w)
   let dir = mb_tmp_dir("retry-since")
   let db_path = dir + "/stillfail.db"
   let _ = station_sys::unlink(db_path)
@@ -224,7 +226,8 @@ test "device-builds retries DB sync when stillfail.db is initially unavailable a
   let _ = station_sys::unlink(db_path)
 }
 
-test "device-builds stays non-blocking under SQLite write lock contention and flushes via tick once unlocked" {
+test "device-builds stays non-blocking under SQLite write lock contention and flushes via tick once unlocked" (w : World) {
+  station_sys::set_world(w)
   let dir = mb_tmp_dir("busy-tick")
   let db_path = dir + "/stillfail.db"
   mb_init_db(dir)

@@ -3,7 +3,8 @@ import "host_runtime"
 import "station_replica"
 import "station_sys"
 
-test "Live publishes the first chat in two steps and removes all logs after the last deletion" {
+test "Live publishes the first chat in two steps and removes all logs after the last deletion" (w : World) {
+  station_sys::set_world(w)
   let f = kt_fixture()
   let bucket = CaBucket::new()
   let t = test_s3_target()
@@ -64,7 +65,8 @@ test "Live publishes the first chat in two steps and removes all logs after the 
   kt_clean(f)
 }
 
-test "Live refuses an unknown legacy head and fences a paused owner after takeover" {
+test "Live refuses an unknown legacy head and fences a paused owner after takeover" (w : World) {
+  station_sys::set_world(w)
   let bucket = CaBucket::new()
   let t = test_s3_target()
   let objects = bucket.objects_in(t.bucket)

@@ -34,7 +34,8 @@ fn assert_dir_ok(got : Result[String, PlaceRefused], want : String, msg : String
   }
 }
 
-test "parity(places): protected_place classification, link-by-link walk/follow, and Helper directory check" {
+test "parity(places): protected_place classification, link-by-link walk/follow, and Helper directory check" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "win32" { return }
   let h = places_test_dir("places-walk")
   // 1) Protected folder names & deepest mount classification.
@@ -112,7 +113,8 @@ test "parity(places): protected_place classification, link-by-link walk/follow, 
   helper_rm_tree(h)
 }
 
-test "parity(places): ~/.stillfail own-data symlink exemption, child probe timeout/kill, iCloud, and self_read" {
+test "parity(places): ~/.stillfail own-data symlink exemption, child probe timeout/kill, iCloud, and self_read" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "win32" { return }
   let h = places_test_dir("places-own-probe")
 
@@ -183,7 +185,8 @@ test "parity(places): ~/.stillfail own-data symlink exemption, child probe timeo
   helper_rm_tree(h)
 }
 
-test "parity(places): grant refusal wording/window dedup and file staging via Helper and child probe" {
+test "parity(places): grant refusal wording/window dedup and file staging via Helper and child probe" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "win32" { return }
   let h = places_test_dir("places-grant-file")
   let top = h + "/Desktop"

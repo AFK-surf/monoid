@@ -51,19 +51,23 @@ fn settle_shared_case(label : String, reports : Bool, moved : Bool = false) -> U
   db.close()
 }
 
-test "settle shared Codex: take a blocked worker's last write before waiting for its report" {
+test "settle shared Codex: take a blocked worker's last write before waiting for its report" (w : World) {
+  station_sys::set_world(w)
   settle_shared_case("write", true)
 }
 
-test "settle shared Codex: an expired deadline leaves written turns to the next station" {
+test "settle shared Codex: an expired deadline leaves written turns to the next station" (w : World) {
+  station_sys::set_world(w)
   settle_shared_case("timeout", false)
 }
 
-test "settle shared Codex: an adopted turn keeps its host after the session changes runtime" {
+test "settle shared Codex: an adopted turn keeps its host after the session changes runtime" (w : World) {
+  station_sys::set_world(w)
   settle_shared_case("moved", false, true)
 }
 
-test "settle shared Codex: a refilled mailbox cannot extend the deadline" {
+test "settle shared Codex: a refilled mailbox cannot extend the deadline" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("settle-refill")
   let owner = wt_test_owner(dir)
   let made : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(2)
@@ -133,19 +137,23 @@ fn settle_changed_runtime(mode : String) -> Unit {
   let _ = station_sys::unlink(runners + "/" + id + ".json")
 }
 
-test "Codex handover: a newly written turn outlives its next runtime choice at the deadline" {
+test "Codex handover: a newly written turn outlives its next runtime choice at the deadline" (w : World) {
+  station_sys::set_world(w)
   settle_changed_runtime("fresh")
 }
 
-test "Codex handover: the worker's report wins over the new session runtime" {
+test "Codex handover: the worker's report wins over the new session runtime" (w : World) {
+  station_sys::set_world(w)
   settle_changed_runtime("report")
 }
 
-test "Codex handover: a second handover follows the original app-server" {
+test "Codex handover: a second handover follows the original app-server" (w : World) {
+  station_sys::set_world(w)
   settle_changed_runtime("second")
 }
 
-test "Codex handover: keep the named thread when the new runtime cleared it, but discard a conflicting turn id" {
+test "Codex handover: keep the named thread when the new runtime cleared it, but discard a conflicting turn id" (w : World) {
+  station_sys::set_world(w)
   let db = hr_open_db(scratch("settle-cleared-thread"))
   afb_seed_session(db, "a", "claude", "next", None)
   debug_assert(db.exec("UPDATE sessions SET running=1 WHERE key='a'").is_ok(), "running")
@@ -168,7 +176,8 @@ test "Codex handover: keep the named thread when the new runtime cleared it, but
   db.close()
 }
 
-test "settle shared Codex: late worker keeps stopping turn as CODEX_LEFT_PENDING while skipping switching and clearing" {
+test "settle shared Codex: late worker keeps stopping turn as CODEX_LEFT_PENDING while skipping switching and clearing" (w : World) {
+  station_sys::set_world(w)
   let owner = wt_test_owner(scratch("settle-late-stopping"))
   let id = station_drivers::runner_id(station_drivers::RuntimeKind::Codex, "cc") + ".9"
   let assigned : Array[(String, String, String)] = [
@@ -198,7 +207,8 @@ test "settle shared Codex: late worker keeps stopping turn as CODEX_LEFT_PENDING
   debug_assert(!left.contains("s-clear") && !told.contains("s-clear"), "clearing turn still skipped")
 }
 
-test "Codex handover: top-level agent.profile fallback selects matching profile when host.profile is absent" {
+test "Codex handover: top-level agent.profile fallback selects matching profile when host.profile is absent" (w : World) {
+  station_sys::set_world(w)
   let db = hr_open_db(scratch("codex-top-profile"))
   afb_seed_session(db, "a", "claude", "next", None)
   debug_assert(db.exec("UPDATE sessions SET running=1 WHERE key='a'").is_ok(), "running")

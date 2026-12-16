@@ -15,7 +15,8 @@ fn activity_test_jobs(dir : String) -> station_jobs::JobManager {
   station_jobs::JobManager::new(dir, station_jobs::sys_fs(), backend, "", fn(_ : String, _ : String) -> Unit {}, fn(_ : station_jobs::JobRecord) -> Unit {})
 }
 
-test "job activity: rig checks one owner per pass, newest first, across synchronous stops and replacement" {
+test "job activity: rig checks one owner per pass, newest first, across synchronous stops and replacement" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("job-rig-index")
   let jobs = activity_test_jobs(dir)
   let add = fn(id : String, session : String, state : station_jobs::JobState) -> Unit {
@@ -58,7 +59,8 @@ test "job activity: rig checks one owner per pass, newest first, across synchron
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "job activity: rig_ grants distinguish sessions of one peer and the next pass sees a changed role" {
+test "job activity: rig_ grants distinguish sessions of one peer and the next pass sees a changed role" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("job-rig-role")
   let jobs = activity_test_jobs(dir)
   let path = dir + "/mesh/cloud.json"
@@ -95,7 +97,8 @@ test "job activity: rig_ grants distinguish sessions of one peer and the next pa
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "job activity: jobByToken and jobEnded use registered records across duplicate tokens and forget" {
+test "job activity: jobByToken and jobEnded use registered records across duplicate tokens and forget" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("job-token")
   let jobs = activity_test_jobs(dir)
   let db = su_open_db(":memory:")
@@ -125,7 +128,8 @@ test "job activity: jobByToken and jobEnded use registered records across duplic
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "job catalog RPC keeps strict running thresholds and port replies across jobEnded" {
+test "job catalog RPC keeps strict running thresholds and port replies across jobEnded" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("job-catalog")
   let jobs = activity_test_jobs(dir)
   let db = su_open_db(":memory:")
@@ -160,7 +164,8 @@ test "job catalog RPC keeps strict running thresholds and port replies across jo
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "organization grants work without personal approval and stop remote jobs on withdrawal" {
+test "organization grants work without personal approval and stop remote jobs on withdrawal" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("org-grant")
   let jobs = activity_test_jobs(dir)
   let path = dir + "/mesh/cloud.json"

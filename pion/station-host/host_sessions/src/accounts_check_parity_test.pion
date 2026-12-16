@@ -237,7 +237,8 @@ test "parity(accounts-check): claude_subscription_check_core 401 refresh retry, 
   debug_assert(ps2 == "" && pt2 == "" && !profile_uas[1].starts_with("claude-cli/"), "claude_profile_plan_with 403 fallback + no UA")
 }
 
-test "parity(accounts-check): discover_decision_capability_core, resolved_decision_model_fs, and priority ordering" {
+test "parity(accounts-check): discover_decision_capability_core, resolved_decision_model_fs, and priority ordering" (w : World) {
+  station_sys::set_world(w)
   let dir = station_sys::tmpdir() + "/sf-ac-dec-" + station_sys::random_hex(6).unwrap_or("0")
 
   // 1. Small non-thinking models sorted first (TS lines 346-349).

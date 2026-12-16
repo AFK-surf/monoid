@@ -1,3 +1,4 @@
+import "station_sys"
 // Regression tests for production `apply_slack_stop_in_db` (`host_sessions/src/slack_stop_live.pion`)
 // on real SQLite (`slack_stops` table): bot isolation, failed-interrupt unacked retry, and cross-turn dedup.
 
@@ -175,7 +176,8 @@ test "parity(slack-stop): cross-station forward defers ACK to peer RPC and recei
   db.close()
 }
 
-test "parity(slack-stop): startup queued stop interrupts starting turn immediately and clock-ahead stop uses Slack clock" {
+test "parity(slack-stop): startup queued stop interrupts starting turn immediately and clock-ahead stop uses Slack clock" (w : World) {
+  station_sys::set_world(w)
   let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
   debug_assert(station_store::init_schema(db).is_ok(), "init_schema")
   debug_assert(db.exec(

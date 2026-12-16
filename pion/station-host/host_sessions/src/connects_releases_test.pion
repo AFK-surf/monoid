@@ -126,7 +126,8 @@ test "sign-in transitions save the request and queue the matching card in one tr
   db.close()
 }
 
-test "R3 P1-4: connects in different workspaces isolate threads and history for identical external (surface, channel, thread_ts)" {
+test "R3 P1-4: connects in different workspaces isolate threads and history for identical external (surface, channel, thread_ts)" (w : World) {
+  station_sys::set_world(w)
   let db = match sql_db::Db::create("") { Ok(d) => d; Err(e) => panic(e.message) }
   debug_assert(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { t.exec(station_store::core_schema_ddl()) }).is_ok(), "install station_store schema")
   let data_dir = scratch("connects-ws-iso")
@@ -241,7 +242,8 @@ test "encode_uri_component encodes quotes and PlaneSaidLatch coalesces non-block
   debug_assert(!empty.release && empty.models.is_none(), "second take is empty")
 }
 
-test "P1-4: prepare_session_chat_scope uses canonical cc_index (21-thread legacy DB: thread 1 stays copy-dest #1, deleting 21 switches indexedSessionChat to 20)" {
+test "P1-4: prepare_session_chat_scope uses canonical cc_index (21-thread legacy DB: thread 1 stays copy-dest #1, deleting 21 switches indexedSessionChat to 20)" (w : World) {
+  station_sys::set_world(w)
   let data_dir = station_sys::tmpdir() + "/sf-sess-chat-" + host_shim::wall_ms().to_string()
   let _ = station_sys::mkdir_p(data_dir)
   let db = match sql_db::Db::create(data_dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
@@ -312,7 +314,8 @@ test "P1-4: prepare_session_chat_scope uses canonical cc_index (21-thread legacy
 
 extern "C" fn chmod(path : Ptr, mode : Int) -> Int
 
-test "P1-1/P1-2/P1-3: rig downgrade kills real warm/left runner without leave, reaps live jobs, rejects unreadable grants, preserves concurrent revocations via CloudStore, and retries after WriteFailed" {
+test "P1-1/P1-2/P1-3: rig downgrade kills real warm/left runner without leave, reaps live jobs, rejects unreadable grants, preserves concurrent revocations via CloudStore, and retries after WriteFailed" (w : World) {
+  station_sys::set_world(w)
   let person = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
   let d1 = station_sys::tmpdir() + "/sf-rig-mixed-" + host_shim::wall_ms().to_string()
   let _ = station_sys::mkdir_p(d1 + "/mesh")
@@ -702,7 +705,8 @@ test "P1-1/P1-2/P1-3: rig downgrade kills real warm/left runner without leave, r
   debug_assert(!y5 && !c5 && !y6 && !c6 && has_due_calls == calls_before_idle, "P2-3: idle watcher performs 0 CloudStore::open checks")
 }
 
-test "P1-5/P1-6/P1-7: move_vault uses forgetVault (4 tables=0), redacts deleted plain & preserves owner, keeps v2 on post-commit retry, and rejects corrupt JSON untouched" {
+test "P1-5/P1-6/P1-7: move_vault uses forgetVault (4 tables=0), redacts deleted plain & preserves owner, keeps v2 on post-commit retry, and rejects corrupt JSON untouched" (w : World) {
+  station_sys::set_world(w)
   let dir = station_sys::tmpdir() + "/sf-move-vault-" + host_shim::wall_ms().to_string()
   let _ = station_sys::mkdir_p(dir)
   let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }

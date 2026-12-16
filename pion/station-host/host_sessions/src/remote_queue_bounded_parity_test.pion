@@ -367,7 +367,8 @@ test "remote-queue-bounded parity: 400-step randomized fuzz with savepoint rollb
   }
 }
 
-test "remote-queue-bounded parity: previous connection prepared writes maintain remote queue index" {
+test "remote-queue-bounded parity: previous connection prepared writes maintain remote queue index" (w : World) {
+  station_sys::set_world(w)
   let dir = station_sys::tmpdir() + "/pion-rqb-old-writer-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
   rqb_must(station_sys::mkdir_p(dir), "mkdir_p temp dir")
   let path = dir + "/store.db"

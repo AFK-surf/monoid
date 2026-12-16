@@ -99,7 +99,8 @@ fn lsc_people_ready(db : sql_db::Db, thread : Int64) -> Bool {
   lsc_count(db, "SELECT COUNT(*) AS n FROM legacy_people_time_scopes WHERE thread=?1 AND complete=1", [sql_db::int64_to_json(thread)]) == 1
 }
 
-test "parity(legacy-closed-index-store): deleted chat guard, handover/cancel/restart resume, and mid-read DROP INDEX snapshot" {
+test "parity(legacy-closed-index-store): deleted chat guard, handover/cancel/restart resume, and mid-read DROP INDEX snapshot" (w : World) {
+  station_sys::set_world(w)
   // 1. Queued closed-card request does not recreate state after chat is deleted
   let dir1 = lsc_temp_dir("lsc-closed-del")
   let path1 = dir1 + "/stillfail.db"
@@ -216,7 +217,8 @@ test "parity(legacy-closed-index-store): deleted chat guard, handover/cancel/res
   lsc_rm_db(dir3, path3)
 }
 
-test "parity(legacy-people-since-store): handover/cancel/restart resume and mid-read DROP INDEX snapshot" {
+test "parity(legacy-people-since-store): handover/cancel/restart resume and mid-read DROP INDEX snapshot" (w : World) {
+  station_sys::set_world(w)
   // 1. Handover, cancellation, and restarted builder preserve requested progress
   let dir1 = lsc_temp_dir("lsc-people-worker")
   let path1 = dir1 + "/stillfail.db"
@@ -306,7 +308,8 @@ test "parity(legacy-people-since-store): handover/cancel/restart resume and mid-
   lsc_rm_db(dir2, path2)
 }
 
-test "parity(legacy-edits-store): Store::restate_queued_card during edits_step/drain and 4-lookup shared ReadIndexBuilder" {
+test "parity(legacy-edits-store): Store::restate_queued_card during edits_step/drain and 4-lookup shared ReadIndexBuilder" (w : World) {
+  station_sys::set_world(w)
   // 1. Card restatement sees latest eligible edit throughout preparation and drain
   let dir1 = lsc_temp_dir("lsc-edits-restate")
   let path1 = dir1 + "/stillfail.db"
@@ -432,7 +435,8 @@ test "parity(legacy-edits-store): Store::restate_queued_card during edits_step/d
   lsc_rm_db(dir2, path2)
 }
 
-test "parity(legacy-login-store): active-branch vm_steps 80 vs 800, v12 pre-card 100-entry upgrade, and completed non-recheck" {
+test "parity(legacy-login-store): active-branch vm_steps 80 vs 800, v12 pre-card 100-entry upgrade, and completed non-recheck" (w : World) {
+  station_sys::set_world(w)
   // 1. Active-branch vm_steps across 80 vs 800 entries: prepared lookup hits PK with constant vm_steps
   let vms_after : Array[Int] = []
   for count in [80, 800] {
@@ -510,7 +514,8 @@ test "parity(legacy-login-store): active-branch vm_steps 80 vs 800, v12 pre-card
   lsc_rm_db(dir, path)
 }
 
-test "parity(legacy-said-store): 180-step randomized recursive_triggers OFF/ON fuzz and ReadIndexBuilder handover/restart/drain" {
+test "parity(legacy-said-store): 180-step randomized recursive_triggers OFF/ON fuzz and ReadIndexBuilder handover/restart/drain" (w : World) {
+  station_sys::set_world(w)
   // 1. 180-step randomized fuzz across recursive_triggers OFF/ON comparing native vs legacy_said + said_state
   for recursive in [false, true] {
     let s0 = match station_store::Store::open("") { Ok(s) => s; Err(e) => panic(e.message) }

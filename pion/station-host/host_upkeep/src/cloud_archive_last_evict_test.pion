@@ -1,3 +1,4 @@
+import "station_sys"
 // A station started again keeps the time between rounds letting conversations go (station_store
 // `cloud_last_evict_at`, `cloud_evict` `cooldown_at`, `CloudArchive::upkeep` `last_evict_loaded`): one row the round
 // alone writes, in the transaction of each eviction, so a new process seals as before and lets none go until
@@ -12,7 +13,8 @@ fn ca_le_exec(rig : CaRig, sql : String) -> Unit {
   match rig.db.exec(sql) { Ok(_) => (); Err(e) => panic(e.message) }
 }
 
-test "cloud archive: when a round last let conversations go is one row, read and written by its key" {
+test "cloud archive: when a round last let conversations go is one row, read and written by its key" (w : World) {
+  station_sys::set_world(w)
   let rig = CaRig::new()
   ca_ev_must(ca_le_last(rig).is_none(), "none yet")
   match station_store::set_cloud_last_evict_at(rig.db, 5000L) { Ok(_) => (); Err(e) => panic(e.message) }
@@ -50,7 +52,8 @@ fn ca_le_first(rig : CaRig) -> Int64 {
   t
 }
 
-test "cloud archive: a station started again seals as before and lets none go until the time between rounds passed" {
+test "cloud archive: a station started again seals as before and lets none go until the time between rounds passed" (w : World) {
+  station_sys::set_world(w)
   let rig = CaRig::new()
   let t = ca_le_first(rig)
   let next = rig.cloud(seal_most=1, evict_most=1)
@@ -64,7 +67,8 @@ test "cloud archive: a station started again seals as before and lets none go un
   ca_cleanup(rig.root)
 }
 
-test "cloud archive: a station started again with its clock set back, or no time between rounds, holds back nothing" {
+test "cloud archive: a station started again with its clock set back, or no time between rounds, holds back nothing" (w : World) {
+  station_sys::set_world(w)
   let rig = CaRig::new()
   let t = ca_le_first(rig)
   let back = ca_ev_upkeep(rig.cloud(seal_most=1, evict_most=1), rig, t - 1000L)
@@ -82,7 +86,8 @@ test "cloud archive: a station started again with its clock set back, or no time
   ca_cleanup(rig2.root)
 }
 
-test "cloud archive: a station started again keeps the time between rounds though the one let go came back whole since" {
+test "cloud archive: a station started again keeps the time between rounds though the one let go came back whole since" (w : World) {
+  station_sys::set_world(w)
   let rig = CaRig::new()
   let _ = rig.add_archived("s1", 1L, 1000L, "rt-1")
   let _ = rig.add_archived("s2", 2L, 1000L, "rt-2")
@@ -107,7 +112,8 @@ test "cloud archive: a station started again keeps the time between rounds thoug
   ca_cleanup(rig.root)
 }
 
-test "cloud archive: evict_now keeps no time between rounds, a station started again lets the rest go at once" {
+test "cloud archive: evict_now keeps no time between rounds, a station started again lets the rest go at once" (w : World) {
+  station_sys::set_world(w)
   let rig = CaRig::new()
   let _ = rig.add_archived("s1", 1L, 1000L, "rt-1")
   let _ = rig.add_archived("s2", 2L, 1000L, "rt-2")
@@ -126,7 +132,8 @@ test "cloud archive: evict_now keeps no time between rounds, a station started a
   ca_cleanup(rig.root)
 }
 
-test "cloud archive: a station started again whose first read of the time between rounds fails reads it again in the next round" {
+test "cloud archive: a station started again whose first read of the time between rounds fails reads it again in the next round" (w : World) {
+  station_sys::set_world(w)
   let rig = CaRig::new()
   let t = ca_le_first(rig)
   ca_le_exec(rig, "DROP TABLE cloud_evict_cooldown; CREATE TABLE cloud_evict_cooldown (id INTEGER PRIMARY KEY)")
@@ -142,7 +149,8 @@ test "cloud archive: a station started again whose first read of the time betwee
   ca_cleanup(rig.root)
 }
 
-test "cloud archive: a round's time is kept with its eviction in one transaction, refused the conversation stays, evict_now keeps none" {
+test "cloud archive: a round's time is kept with its eviction in one transaction, refused the conversation stays, evict_now keeps none" (w : World) {
+  station_sys::set_world(w)
   let rig = CaRig::new()
   let _ = rig.add_archived("s1", 1L, 1000L, "rt-1")
   let _ = rig.add_archived("s2", 2L, 1000L, "rt-2")

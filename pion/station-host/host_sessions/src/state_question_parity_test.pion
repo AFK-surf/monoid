@@ -154,7 +154,8 @@ test "parity(state-question-reader): visibility, blank-edit, person-reply, super
   db.close()
 }
 
-test "parity(card-posts-builder): multi-thread card_posts_step and single-snapshot isolation" {
+test "parity(card-posts-builder): multi-thread card_posts_step and single-snapshot isolation" (w : World) {
+  station_sys::set_world(w)
   let dir = station_sys::tmpdir() + "/sq-cpb-" + host_shim::wall_ms().to_string() + "-" + host_shim::pid().to_string()
   debug_assert(station_sys::mkdir_mode(dir, 448) is Ok, "mkdir")
   let path = dir + "/stillfail.db"
@@ -264,6 +265,7 @@ test "parity(card-posts-builder): multi-thread card_posts_step and single-snapsh
 }
 
 test "parity(kept-viewer-bounded): conv_read chats uses covering index on kept_chats with bounded vm_steps across 500 vs 5000 rows" (w : World) {
+  station_sys::set_world(w)
   host_shim::set_world(w)
   let vm_mine : Array[Int] = []
   let vm_absent : Array[Int] = []
@@ -365,7 +367,8 @@ fn sq_res_err(r : base_codec::Json) -> Bool {
   prop(r, "isError") is Bool(true)
 }
 
-test "parity(state-question-reader): top-level post_state_at enforces answered, superseded, withdrawn, omit-about, ended-turn, cross-conn reply, and dropped-edit-index guard" {
+test "parity(state-question-reader): top-level post_state_at enforces answered, superseded, withdrawn, omit-about, ended-turn, cross-conn reply, and dropped-edit-index guard" (w : World) {
+  station_sys::set_world(w)
   let dir = station_sys::tmpdir() + "/sq-post-state-" + host_shim::wall_ms().to_string() + "-" + host_shim::pid().to_string()
   debug_assert(station_sys::mkdir_mode(dir, 448) is Ok, "mkdir")
   let path = dir + "/stillfail.db"
@@ -460,7 +463,8 @@ test "parity(state-question-reader): top-level post_state_at enforces answered, 
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "parity(state-question-reader): opening fold edit with explicit about enforces answered-during-edit and preserves edit without hanging turn" {
+test "parity(state-question-reader): opening fold edit with explicit about enforces answered-during-edit and preserves edit without hanging turn" (w : World) {
+  station_sys::set_world(w)
   let dir = station_sys::tmpdir() + "/sq-fold-edit-" + host_shim::wall_ms().to_string() + "-" + host_shim::pid().to_string()
   debug_assert(station_sys::mkdir_mode(dir, 448) is Ok, "mkdir")
   let path = dir + "/stillfail.db"
@@ -601,7 +605,8 @@ test "parity(state-question-reader): PostProgress turn_id guard preserves newer 
   debug_assert(cleared, "matching turn-2 PostProgress updates progress_post")
 }
 
-test "parity(state-question-reader): deferred opening-fold claim survives invalid post and destination re-check blocks left/archived threads" {
+test "parity(state-question-reader): deferred opening-fold claim survives invalid post and destination re-check blocks left/archived threads" (w : World) {
+  station_sys::set_world(w)
   let dir = station_sys::tmpdir() + "/sq-dest-fold-" + host_shim::wall_ms().to_string() + "-" + host_shim::pid().to_string()
   debug_assert(station_sys::mkdir_mode(dir, 448) is Ok, "mkdir")
   let path = dir + "/stillfail.db"
@@ -665,7 +670,8 @@ test "parity(state-question-reader): deferred opening-fold claim survives invali
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "parity(state-question-reader): expired waiting timer does not clobber committed all_done and late waiting callback does not re-arm" {
+test "parity(state-question-reader): expired waiting timer does not clobber committed all_done and late waiting callback does not re-arm" (w : World) {
+  station_sys::set_world(w)
   let dir = station_sys::tmpdir() + "/sq-timer-race-" + clock_monotonic_us().to_string()
   let _ = (station_jobs::sys_fs().mkdir_p)(dir)
   let db_path = dir + "/stillfail.db"
@@ -805,7 +811,8 @@ test "parity(state-question-reader): expired waiting timer does not clobber comm
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "parity(v13-turn-seq): legacy v13 turns without state_seq/progress_seq auto-migrate across post, retry, connect, and waiting restore" {
+test "parity(v13-turn-seq): legacy v13 turns without state_seq/progress_seq auto-migrate across post, retry, connect, and waiting restore" (w : World) {
+  station_sys::set_world(w)
   let dir = station_sys::tmpdir() + "/sq-legacy-v13-tseq-" + clock_monotonic_us().to_string()
   let _ = (station_jobs::sys_fs().mkdir_p)(dir)
   let db_path = dir + "/stillfail.db"

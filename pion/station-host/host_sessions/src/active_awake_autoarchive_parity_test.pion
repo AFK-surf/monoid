@@ -55,7 +55,8 @@ fn aaa_assert_active_sets_equal(db : sql_db::Db, label : String) -> Unit {
   debug_assert(active_total == jobs_total, label + ": active multiset count mismatch: " + active_total.to_string() + " != " + jobs_total.to_string())
 }
 
-test "active-jobs parity: triggers under recursive_triggers OFF/ON, REPLACE/IGNORE/UPSERT, exact EXCEPT set equality, and EXPLAIN QUERY PLAN" {
+test "active-jobs parity: triggers under recursive_triggers OFF/ON, REPLACE/IGNORE/UPSERT, exact EXCEPT set equality, and EXPLAIN QUERY PLAN" (w : World) {
+  station_sys::set_world(w)
   for recursive in [false, true] {
     let data = scratch("aaa-active-" + (if recursive { "on" } else { "off" }))
     let db = wt_setup_db(data)
@@ -149,7 +150,8 @@ test "active-jobs parity: triggers under recursive_triggers OFF/ON, REPLACE/IGNO
   }
 }
 
-test "active-jobs-upgrade parity: >64 running jobs and NULL id defer install; prepared remote queue uses active_remote_job_rows with SEARCH plan" {
+test "active-jobs-upgrade parity: >64 running jobs and NULL id defer install; prepared remote queue uses active_remote_job_rows with SEARCH plan" (w : World) {
+  station_sys::set_world(w)
   // 1. >64 running jobs defers immediate install_active_watches / install_other_active_jobs
   let d1 = scratch("aaa-defer-64")
   let db1 = wt_setup_db(d1)
@@ -277,7 +279,8 @@ test "active-jobs-upgrade parity: >64 running jobs and NULL id defer install; pr
   db3.close()
 }
 
-test "awake parity: AwakeState linger/release/unheld/close and AwakeHolder::needs_hold counts watched port services" {
+test "awake parity: AwakeState linger/release/unheld/close and AwakeHolder::needs_hold counts watched port services" (w : World) {
+  station_sys::set_world(w)
   // 1. station_ops::AwakeState state machine parity with awake.test.ts
   let holds : Array[String] = []
   let mut released = 0
@@ -366,7 +369,8 @@ test "awake parity: AwakeState linger/release/unheld/close and AwakeHolder::need
   debug_assert(spawns == 1 && releases == 1, "released once")
 }
 
-test "autoarchive parity: autoarchive_pass skips pinned sessions via archive_pin_rows and pins, skips up jobs, and archives idle sessions" {
+test "autoarchive parity: autoarchive_pass skips pinned sessions via archive_pin_rows and pins, skips up jobs, and archives idle sessions" (w : World) {
+  station_sys::set_world(w)
   let data = scratch("aaa-autoarchive")
   let db = wt_setup_db(data)
   let owner = wt_test_owner(data)
@@ -522,7 +526,8 @@ extern "C" fn r3capture_next() -> Int
 extern "C" fn r3arm(path : Ptr) -> Int
 extern "C" fn r3finish() -> Int
 
-test "R3 lock pin published before archive writes" {
+test "R3 lock pin published before archive writes" (w : World) {
+  station_sys::set_world(w)
   let data = scratch("r3-race")
   let owner = wt_test_owner(data)
   let jobs = station_jobs::JobManager::new(data, station_jobs::sys_fs(), station_jobs::real_proc_backend(), "http://127.0.0.1:0/jobs/notify", fn(_ : String, _ : String) -> Unit {}, fn(_ : station_jobs::JobRecord) -> Unit {})
@@ -539,7 +544,8 @@ test "R3 lock pin published before archive writes" {
   db.close()
 }
 
-test "R7 parity: archive_pin_change/archive_keep_change retain row on UPDATE SET rowid and AwakeHolder throttles on monotonic clock" {
+test "R7 parity: archive_pin_change/archive_keep_change retain row on UPDATE SET rowid and AwakeHolder throttles on monotonic clock" (w : World) {
+  station_sys::set_world(w)
   // 1. P1-2: UPDATE pins/kept_chats SET rowid=2000 under both recursive_triggers=OFF and ON retains reverse-index row
   for rec in [0, 1] {
     let data = scratch("r7-rowid-rec-" + rec.to_string())

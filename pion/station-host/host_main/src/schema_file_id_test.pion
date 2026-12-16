@@ -18,7 +18,8 @@ fn sfi_dir(name : String) -> String {
   dir
 }
 
-test "sqlite_ffi::file_id tells files apart by device and inode, and nothing else" {
+test "sqlite_ffi::file_id tells files apart by device and inode, and nothing else" (w : World) {
+  station_sys::set_world(w)
   let dir = sfi_dir("ids")
   let a = dir + "/a.db"
   let b = dir + "/b.db"
@@ -43,7 +44,8 @@ test "sqlite_ffi::file_id tells files apart by device and inode, and nothing els
   let _ = station_sys::rmdir(dir)
 }
 
-test "with sqlite_ffi::file_id registered a second connection on a store scans no sqlite_master" {
+test "with sqlite_ffi::file_id registered a second connection on a store scans no sqlite_master" (w : World) {
+  station_sys::set_world(w)
   sql_db::set_schema_file_id_mode(sql_db::SchemaFileIdMode::Stat)
   let dir = sfi_dir("shared")
   let path = dir + "/s.db"

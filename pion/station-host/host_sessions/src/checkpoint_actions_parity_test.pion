@@ -32,7 +32,8 @@ fn ck_json_int64(j : base_codec::Json, key : String) -> Int64 {
   }
 }
 
-test "parity(checkpoint): main connection leaves 1500 WAL pages uncheckpointed and Reader::checkpoint flushes all pages into main DB" {
+test "parity(checkpoint): main connection leaves 1500 WAL pages uncheckpointed and Reader::checkpoint flushes all pages into main DB" (w : World) {
+  station_sys::set_world(w)
   let data = scratch("checkpoint-parity")
   let path = data + "/stillfail.db"
   let db = match sql_db::Db::create(path) {

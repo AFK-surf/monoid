@@ -99,7 +99,8 @@ fn dpp_plans_pending(db : sql_db::Db, what : String, asked : Array[(String, Arra
   }
 }
 
-test "undelivered input per session reads through the pending indexes, analyzed or not, and finds what waits" {
+test "undelivered input per session reads through the pending indexes, analyzed or not, and finds what waits" (w : World) {
+  station_sys::set_world(w)
   let (dir, db) = dpp_open()
   let now = 10000000L
   dpp_seed(db, now)

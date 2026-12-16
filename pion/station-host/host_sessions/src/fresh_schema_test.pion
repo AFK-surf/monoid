@@ -173,7 +173,8 @@ test "fresh schema: core tables have cloud eviction columns and usage defaults b
   db.close()
 }
 
-test "fresh schema: a store given what the steps made is the store the steps make, for each now_ms" {
+test "fresh schema: a store given what the steps made is the store the steps make, for each now_ms" (w : World) {
+  station_sys::set_world(w)
   // (now_ms no other test opens a store with)
   let first_ms = 1796955000001L
   let second_ms = 1796955000002L
@@ -218,7 +219,8 @@ test "fresh schema: a store given what the steps made is the store the steps mak
   fsp_close(d, d_path)
 }
 
-test "fresh schema: the comparison sees each kind of difference a store given could have" {
+test "fresh schema: the comparison sees each kind of difference a store given could have" (w : World) {
+  station_sys::set_world(w)
   let now_ms = 1796955000003L
   let (a, a_path) = fsp_open("steps")
   let _ = fsp_init(a, now_ms)
@@ -243,7 +245,8 @@ test "fresh schema: the comparison sees each kind of difference a store given co
   fsp_close(a, a_path)
 }
 
-test "fresh schema: a store that is not empty, stamped 1..12, application_id != 0, or query_only is never given one" {
+test "fresh schema: a store that is not empty, stamped 1..12, application_id != 0, or query_only is never given one" (w : World) {
+  station_sys::set_world(w)
   let now_ms = 1796955000004L
   let (a, a_path) = fsp_open("warm")
   let _ = fsp_init(a, now_ms)
@@ -332,7 +335,8 @@ test "fresh schema: a store that is not empty, stamped 1..12, application_id != 
   fsp_close(d, d_path)
 }
 
-test "fresh schema: backup_from clears cached prepared statements and refuses stepping cursors" {
+test "fresh schema: backup_from clears cached prepared statements and refuses stepping cursors" (w : World) {
+  station_sys::set_world(w)
   let (dst, dst_path) = fsp_open("stmt-dst")
   let (src, src_path) = fsp_open("stmt-src")
   fsp_assert(dst.exec("CREATE TABLE t (a INT); INSERT INTO t VALUES (1);").is_ok(), "setup dst")
@@ -375,7 +379,8 @@ test "fresh schema: backup_from clears cached prepared statements and refuses st
   fsp_close(src, src_path)
 }
 
-test "fresh schema: two-connection WAL and DELETE exclusive lock preserves pre-committed objects and releases cleanly" {
+test "fresh schema: two-connection WAL and DELETE exclusive lock preserves pre-committed objects and releases cleanly" (w : World) {
+  station_sys::set_world(w)
   let now_ms = 1796955000010L
   // 0. Direct bundled-SQLite WAL exclusive lock probe: after EXCLUSIVE + BEGIN IMMEDIATE + COMMIT on p0a, a second
   //    connection is blocked both while WAL EXCLUSIVE is held and after DELETE -> NORMAL (no intervening SELECT 1);
@@ -490,7 +495,8 @@ test "fresh schema: two-connection WAL and DELETE exclusive lock preserves pre-c
   fsp_close(d1, dp)
 }
 
-test "fresh schema: template pool is bounded at 16 entries and closes evicted handles" {
+test "fresh schema: template pool is bounded at 16 entries and closes evicted handles" (w : World) {
+  station_sys::set_world(w)
   let base_ms = 1796955100000L
   for i in 0..<20 {
     let (db, path) = fsp_open("cap-" + i.to_string())
@@ -548,7 +554,8 @@ fn fsp_naming(root : String, dir : String, word : String, out : Array[String]) -
   }
 }
 
-test "fresh schema: nothing but tests turn the kept schemas on" {
+test "fresh schema: nothing but tests turn the kept schemas on" (w : World) {
+  station_sys::set_world(w)
   let root = match txg_repo_root() {
     Some(r) => r
     None => panic("the repository's root")

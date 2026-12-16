@@ -32,7 +32,8 @@ fn v13_cleanup_db(path : String) -> Unit {
   let _ = station_sys::unlink(path + "-shm")
 }
 
-test "parity(v13-ran-at): open_schema_db under write lock then update_job_state and insert_job both auto-migrate ran_at" {
+test "parity(v13-ran-at): open_schema_db under write lock then update_job_state and insert_job both auto-migrate ran_at" (w : World) {
+  station_sys::set_world(w)
   let ts = host_shim::wall_ms().to_string()
 
   // Case 1: open_schema_db while lock1 holds BEGIN IMMEDIATE -> unlock -> update_job_state succeeds.
@@ -95,7 +96,8 @@ test "parity(v13-ran-at): open_schema_db under write lock then update_job_state 
   v13_cleanup_db(path2)
 }
 
-test "parity(search): open_schema_db removes legacy search.db on startup" {
+test "parity(search): open_schema_db removes legacy search.db on startup" (w : World) {
+  station_sys::set_world(w)
   let root = station_sys::tmpdir()
   let dir = root + "/sf-search-db-rm-" + station_sys::proc_ppid().to_string() + "-" + host_shim::wall_ms().to_string()
   debug_assert(station_sys::mkdir_p(dir), "mkdir dir")
@@ -109,7 +111,8 @@ test "parity(search): open_schema_db removes legacy search.db on startup" {
   let _ = station_sys::rmdir(dir)
 }
 
-test "parity(startup-db-lock): open_schema_db waits out transient WAL exclusive lock (>250ms)" {
+test "parity(startup-db-lock): open_schema_db waits out transient WAL exclusive lock (>250ms)" (w : World) {
+  station_sys::set_world(w)
   let root = station_sys::tmpdir() + "/sf-schema-excl-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string()
   debug_assert(station_sys::mkdir_p(root), "mkdir root")
   let db_path = root + "/stillfail.db"
@@ -195,7 +198,8 @@ fn v13_has_turn_col(db : sql_db::Db, col : String) -> Bool {
   }
 }
 
-test "parity(v13-turn-seq): open_schema_db migrates legacy v13 turns and stays non-blocking under write lock" {
+test "parity(v13-turn-seq): open_schema_db migrates legacy v13 turns and stays non-blocking under write lock" (w : World) {
+  station_sys::set_world(w)
   let ts = host_shim::wall_ms().to_string() + "-" + clock_monotonic_us().to_string()
 
   // Case 1: Unlocked Node/older-Pion v13 DB without state_seq/progress_seq -> open_schema_db adds both columns.
@@ -377,7 +381,8 @@ fn v13_find_schema_drift(legacy_db : sql_db::Db, fresh_db : sql_db::Db, tables :
   drift
 }
 
-test "parity(v13-fast-path): open_schema_db on frozen full v13 baseline matches fresh DB across all non-derived tables and catches drift" {
+test "parity(v13-fast-path): open_schema_db on frozen full v13 baseline matches fresh DB across all non-derived tables and catches drift" (w : World) {
+  station_sys::set_world(w)
   let ts = host_shim::wall_ms().to_string() + "-" + clock_monotonic_us().to_string()
   let legacy_path = "/tmp/sf-v13-parity-legacy-" + ts + ".sqlite"
   let fresh_path = "/tmp/sf-v13-parity-fresh-" + ts + ".sqlite"
@@ -590,7 +595,8 @@ test "parity(v13-fast-path): open_schema_db on frozen full v13 baseline matches 
 // The archive review's tables (archive_suggestions, archive_policy, archive_verdicts, decision_checks) and their old
 // lookups are no longer made, but a station from before keeps them: it opens at once, nothing is dropped (a drop would
 // write a whole table at startup and leave nothing for a rollback), and their triggers still take writes.
-test "parity(v13-archive-review-tables): open_schema_db keeps a v13 store's archive review tables, rows and lookups" {
+test "parity(v13-archive-review-tables): open_schema_db keeps a v13 store's archive review tables, rows and lookups" (w : World) {
+  station_sys::set_world(w)
   let ts = host_shim::wall_ms().to_string() + "-" + clock_monotonic_us().to_string()
   let path = "/tmp/sf-v13-archive-review-" + ts + ".sqlite"
   v13_cleanup_db(path)

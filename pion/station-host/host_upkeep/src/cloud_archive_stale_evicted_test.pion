@@ -36,7 +36,8 @@ fn d265_partly_back(rig : CaRig, cloud : CloudArchive) -> (String, String, Strin
   (tr, up, ws, back)
 }
 
-test "d265: partly back with a transcript its archive does not hold: marked stale, then brought back whole, sealed anew and let go once" {
+test "d265: partly back with a transcript its archive does not hold: marked stale, then brought back whole, sealed anew and let go once" (w : World) {
+  station_sys::set_world(w)
   let rig = CaRig::new()
   let cloud = rig.cloud()
   let (tr, _, _, back) = d265_partly_back(rig, cloud)
@@ -62,7 +63,8 @@ test "d265: partly back with a transcript its archive does not hold: marked stal
   ca_cleanup(rig.root)
 }
 
-test "d265: partly back with a file sent in its chat its archive does not hold: marked stale, then sealed anew and let go once" {
+test "d265: partly back with a file sent in its chat its archive does not hold: marked stale, then sealed anew and let go once" (w : World) {
+  station_sys::set_world(w)
   let rig = CaRig::new()
   let cloud = rig.cloud()
   let (_, _, ws, back) = d265_partly_back(rig, cloud)
@@ -90,7 +92,8 @@ test "d265: partly back with a file sent in its chat its archive does not hold: 
   ca_cleanup(rig.root)
 }
 
-test "d265: a piece of a let go conversation's archive gone from the bucket: its evicted receipt still counts; one not evicted is sealed again" {
+test "d265: a piece of a let go conversation's archive gone from the bucket: its evicted receipt still counts; one not evicted is sealed again" (w : World) {
+  station_sys::set_world(w)
   let rig = CaRig::new()
   let cloud = rig.cloud()
   let (_, _, _, back) = d265_partly_back(rig, cloud)

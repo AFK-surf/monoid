@@ -20,7 +20,8 @@ fn ree_wait_file(path : String, deadline_ms : Int64) -> Bool {
   false
 }
 
-test "parity(runner): real stillfail-runner receives attach then TERM cleanly without grace timeout, and escalates KILL on SIGTERM-ignoring child" {
+test "parity(runner): real stillfail-runner receives attach then TERM cleanly without grace timeout, and escalates KILL on SIGTERM-ignoring child" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "win32" { return }
   let bin = match rl_runner_bin() { Some(b) => b; None => return }
 
@@ -241,7 +242,8 @@ fn ree_run_case(name : String, exit_on_term : Bool) -> Array[String] {
   ops
 }
 
-test "parity(runner): end_left_runner_hard escalates TERM to KILL even with dead pgid, skips KILL after clean TERM exit, and skips second kill_wait when exited with live pgid" {
+test "parity(runner): end_left_runner_hard escalates TERM to KILL even with dead pgid, skips KILL after clean TERM exit, and skips second kill_wait when exited with live pgid" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "win32" { return }
   let esc_kill = ree_run_case("esc-kill", false)
   debug_assert(

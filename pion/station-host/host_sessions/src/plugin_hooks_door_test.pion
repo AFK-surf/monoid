@@ -53,7 +53,8 @@ fn hk_take(feed : HookFeed, keys : Array[String]) -> Array[host_plugins::HookEve
   out
 }
 
-test "plugin hooks: turns started and ended through SessionEngine::store are put in memory, the actor's statements unchanged" {
+test "plugin hooks: turns started and ended through SessionEngine::store are put in memory, the actor's statements unchanged" (w : World) {
+  station_sys::set_world(w)
   let dir = hk_dir("turns")
   let store = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
   hk_seed_session(store.db, "CHAT/hk")
@@ -127,7 +128,8 @@ test "plugin hooks: turns started and ended through SessionEngine::store are put
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "plugin hooks: a card closed by close_card_in_tx_db_matched, the station's or a member's, is put once" {
+test "plugin hooks: a card closed by close_card_in_tx_db_matched, the station's or a member's, is put once" (w : World) {
+  station_sys::set_world(w)
   let dir = hk_dir("cards")
   let store = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
   let db = store.db
@@ -153,7 +155,8 @@ test "plugin hooks: a card closed by close_card_in_tx_db_matched, the station's 
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "plugin hooks: a job's end is told once from where every local job's end is kept, and from the store alone" {
+test "plugin hooks: a job's end is told once from where every local job's end is kept, and from the store alone" (w : World) {
+  station_sys::set_world(w)
   let dir = hk_dir("jobs")
   let store = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
   hk_seed_session(store.db, "CHAT/hk")
@@ -231,7 +234,8 @@ test "plugin hooks: a job's end is told once from where every local job's end is
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "plugin hooks: a chat of no workspace of its own is the home's only while the home is the one the station started with" {
+test "plugin hooks: a chat of no workspace of its own is the home's only while the home is the one the station started with" (w : World) {
+  station_sys::set_world(w)
   let dir = hk_dir("home")
   let store = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
   hk_seed_session(store.db, "CHAT/old", ws=base_codec::json_null())
@@ -264,7 +268,8 @@ test "plugin hooks: a chat of no workspace of its own is the home's only while t
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "plugin hooks: the hooks' own pool is bounded and its stop drops what waits, each counted, the writes untouched" {
+test "plugin hooks: the hooks' own pool is bounded and its stop drops what waits, each counted, the writes untouched" (w : World) {
+  station_sys::set_world(w)
   let dir = hk_dir("pool")
   let tools = host_plugins::PluginTools::new(dir, host_plugins::SyncBox::new())
   let pool = WaitPool::new(host_plugins::HOOK_THREADS, host_plugins::HOOK_QUEUE_MOST)

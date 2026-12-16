@@ -1,3 +1,4 @@
+import "station_sys"
 import "base_codec"
 import "crypto"
 import "station_replica"
@@ -23,7 +24,8 @@ fn removal_settings(rig : CaRig, targets : Array[station_replica::NormalizedS3Ta
   }
 }
 
-test "receipt pass protects the last of two cold targets across separate updates" {
+test "receipt pass protects the last of two cold targets across separate updates" (w : World) {
+  station_sys::set_world(w)
   let rig = CaRig::new()
   let a = rig.cloud().targets(false)[0]
   let b = station_replica::NormalizedS3Target::{..a,id:"second",bucket:"second"}
@@ -50,7 +52,8 @@ test "receipt pass protects the last of two cold targets across separate updates
   ca_cleanup(rig.root)
 }
 
-test "receipt pass holds a mixed bundle until compaction or explicit removal" {
+test "receipt pass holds a mixed bundle until compaction or explicit removal" (w : World) {
+  station_sys::set_world(w)
   let rig = CaRig::new()
   let t = rig.cloud().targets(false)[0]
   let alias = station_replica::NormalizedS3Target::{..t,id:"alias"}
@@ -88,7 +91,8 @@ fn missing_receipt(rig : CaRig,name : String) -> Unit {
   cb_run(rig.db,"INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,archived_at,cloud_evicted_at) VALUES ('"+name+"','cl','thread','claude','cc','/nowhere','tok-"+name+"',7,7,8,10)")
 }
 
-test "receipt pass resumes across catalog and legacy pages before writing receipts" {
+test "receipt pass resumes across catalog and legacy pages before writing receipts" (w : World) {
+  station_sys::set_world(w)
   let rig = CaRig::new()
   let cat = old_catalog(rig)
   for i in 0..<9 {
@@ -112,7 +116,8 @@ test "receipt pass resumes across catalog and legacy pages before writing receip
   ca_cleanup(rig.root)
 }
 
-test "receipt pass allows private deletion while shared keys wait" {
+test "receipt pass allows private deletion while shared keys wait" (w : World) {
+  station_sys::set_world(w)
   let rig = CaRig::new()
   missing_receipt(rig,"missing")
   let cat = old_catalog(rig)
@@ -132,7 +137,8 @@ test "receipt pass allows private deletion while shared keys wait" {
   ca_cleanup(rig.root)
 }
 
-test "receipt pass migrates an older store and retains work after forced removal" {
+test "receipt pass migrates an older store and retains work after forced removal" (w : World) {
+  station_sys::set_world(w)
   let rig = CaRig::new()
   let t = rig.cloud().targets(false)[0]
   let alias = station_replica::NormalizedS3Target::{..t,id:"other"}
@@ -159,7 +165,8 @@ test "receipt pass migrates an older store and retains work after forced removal
   ca_cleanup(rig.root)
 }
 
-test "receipt pass restarts if an archive page changes and finishes exactly at the limit" {
+test "receipt pass restarts if an archive page changes and finishes exactly at the limit" (w : World) {
+  station_sys::set_world(w)
   let rig = CaRig::new()
   let cat = old_catalog(rig)
   let keys : Array[String] = []
@@ -185,7 +192,8 @@ test "receipt pass restarts if an archive page changes and finishes exactly at t
   ca_cleanup(rig.root)
 }
 
-test "receipt pass checks retired legacy paths again even if archive pages did not change" {
+test "receipt pass checks retired legacy paths again even if archive pages did not change" (w : World) {
+  station_sys::set_world(w)
   let rig = CaRig::new()
   let cat = old_catalog(rig)
   let keys : Array[String] = []
@@ -212,7 +220,8 @@ test "receipt pass checks retired legacy paths again even if archive pages did n
   ca_cleanup(rig.root)
 }
 
-test "receipt pass gives aliases one budget and denies deletion after a read error" {
+test "receipt pass gives aliases one budget and denies deletion after a read error" (w : World) {
+  station_sys::set_world(w)
   let rig = CaRig::new()
   missing_receipt(rig,"missing")
   let cat = old_catalog(rig)
@@ -237,7 +246,8 @@ test "receipt pass gives aliases one budget and denies deletion after a read err
   ca_cleanup(rig.root)
 }
 
-test "receipt pass keeps invalid names pending after its last receipt and allows private deletion" {
+test "receipt pass keeps invalid names pending after its last receipt and allows private deletion" (w : World) {
+  station_sys::set_world(w)
   let rig = CaRig::new()
   let (meter,count) = old_meter(rig)
   let cloud = CloudArchive::new(meter.cfg,recover_most=1)
@@ -265,7 +275,8 @@ test "receipt pass keeps invalid names pending after its last receipt and allows
   ca_cleanup(rig.root)
 }
 
-test "receipt pass keeps an unreadable manifest blocked even after the last receipt" {
+test "receipt pass keeps an unreadable manifest blocked even after the last receipt" (w : World) {
+  station_sys::set_world(w)
   let rig = CaRig::new()
   let cloud = rig.cloud()
   let cat = old_catalog(rig)
@@ -285,7 +296,8 @@ test "receipt pass keeps an unreadable manifest blocked even after the last rece
   ca_cleanup(rig.root)
 }
 
-test "receipt pass rejects a duplicate, reversed or foreign listing without partial receipts" {
+test "receipt pass rejects a duplicate, reversed or foreign listing without partial receipts" (w : World) {
+  station_sys::set_world(w)
   let rig = CaRig::new()
   let cat = old_catalog(rig)
   missing_receipt(rig,"cold")
@@ -306,7 +318,8 @@ test "receipt pass rejects a duplicate, reversed or foreign listing without part
   ca_cleanup(rig.root)
 }
 
-test "receipt pass binds confirmation to both the old and removed targets" {
+test "receipt pass binds confirmation to both the old and removed targets" (w : World) {
+  station_sys::set_world(w)
   let sample = [("a","bucket-a")]
   let digest = removal_token(sample,sample)
   debug_assert(digest=="1ac1151041799c0ba00d2a0f35f22192e2b1d2cf1d26c9d3e890dbaea2c904a0",digest)
@@ -368,7 +381,8 @@ test "receipt pass binds confirmation to both the old and removed targets" {
   ca_cleanup(rig.root)
 }
 
-test "receipt pass refuses a stale confirmation even after cleanup finishes" {
+test "receipt pass refuses a stale confirmation even after cleanup finishes" (w : World) {
+  station_sys::set_world(w)
   let rig = CaRig::new()
   let cfg = (rig.cloud().cfg.backup)()
   let a = cfg.s3[0]
@@ -399,7 +413,8 @@ test "receipt pass refuses a stale confirmation even after cleanup finishes" {
   ca_cleanup(rig.root)
 }
 
-test "receipt pass checks the expected S3 version before applying the update" {
+test "receipt pass checks the expected S3 version before applying the update" (w : World) {
+  station_sys::set_world(w)
   let rig = CaRig::new()
   let cfg = (rig.cloud().cfg.backup)()
   let fields = [("backup",backup_raw(cfg))]
@@ -429,7 +444,8 @@ fn versioned_targets(targets : Array[station_replica::NormalizedS3Target], versi
   base_codec::json_obj(request)
 }
 
-test "receipt pass keeps a concurrent target across stale edits, additions and removals" {
+test "receipt pass keeps a concurrent target across stale edits, additions and removals" (w : World) {
+  station_sys::set_world(w)
   let rig = CaRig::new()
   let cfg = (rig.cloud().cfg.backup)()
   let a = cfg.s3[0]
@@ -469,7 +485,8 @@ test "receipt pass keeps a concurrent target across stale edits, additions and r
   ca_cleanup(rig.root)
 }
 
-test "receipt pass rejects a stale key and a force retry even when the removal token still matches" {
+test "receipt pass rejects a stale key and a force retry even when the removal token still matches" (w : World) {
+  station_sys::set_world(w)
   let rig = CaRig::new()
   let cfg = (rig.cloud().cfg.backup)()
   let a = cfg.s3[0]

@@ -3,7 +3,8 @@ import "host_upkeep"
 import "sql_db"
 import "station_sys"
 
-test "archive fairness: permanent first failure does not consume a second room's turn" {
+test "archive fairness: permanent first failure does not consume a second room's turn" (w : World) {
+  station_sys::set_world(w)
   let base = cs_scratch("ordered-failure")
   let data = station_sys::realpath(base).unwrap_or(base)
   let db = wt_setup_db(data)

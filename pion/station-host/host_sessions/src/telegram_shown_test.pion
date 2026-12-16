@@ -4,7 +4,8 @@ import "sql_db"
 import "station_store"
 import "station_sys"
 
-test "telegram(working): group_notify_live gives a Telegram thread's status to the live callback" {
+test "telegram(working): group_notify_live gives a Telegram thread's status to the live callback" (w : World) {
+  station_sys::set_world(w)
   let base = station_sys::tmpdir() + "/stillfail-test-telegram-live-" + clock_monotonic_us().to_string()
   debug_assert(station_sys::mkdir_p(base), "mkdir base")
   let st = match station_store::Store::open(base + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
@@ -22,7 +23,8 @@ test "telegram(working): group_notify_live gives a Telegram thread's status to t
   st.close()
 }
 
-test "telegram(card-ends): a question that stopped waiting is changed once, unless a button pressed it" {
+test "telegram(card-ends): a question that stopped waiting is changed once, unless a button pressed it" (w : World) {
+  station_sys::set_world(w)
   let (dir, path, store) = d4_open_temp_store("ce-telegram")
   let db = store.db
   let _ = d4_setup_session(store, "a")
@@ -61,7 +63,8 @@ test "telegram(card-ends): a question that stopped waiting is changed once, unle
   d4_cleanup_dir(dir, path)
 }
 
-test "telegram cards looked at move past entries of other platforms" {
+test "telegram cards looked at move past entries of other platforms" (w : World) {
+  station_sys::set_world(w)
   let (dir, path, store) = d4_open_temp_store("ce-telegram-cursor")
   let db = store.db
   let _ = d4_setup_session(store, "a")
@@ -106,7 +109,8 @@ test "telegram cards looked at move past entries of other platforms" {
   d4_cleanup_dir(dir, path)
 }
 
-test "telegram-shown-fastpath: 100 idle calls within 200ms run 0 SQL and trailing check clears delay to -1L" {
+test "telegram-shown-fastpath: 100 idle calls within 200ms run 0 SQL and trailing check clears delay to -1L" (w : World) {
+  station_sys::set_world(w)
   let (dir, path, store) = d4_open_temp_store("tg-fp-idle")
   let db = store.db
   let _ = d4_setup_session(store, "a")
@@ -137,7 +141,8 @@ test "telegram-shown-fastpath: 100 idle calls within 200ms run 0 SQL and trailin
   d4_cleanup_dir(dir, path)
 }
 
-test "telegram-shown-fastpath: cross-connection write without transport_seq detected via PRAGMA data_version after 200ms debounce" {
+test "telegram-shown-fastpath: cross-connection write without transport_seq detected via PRAGMA data_version after 200ms debounce" (w : World) {
+  station_sys::set_world(w)
   let (dir, path, store) = d4_open_temp_store("tg-fp-xconn")
   let db1 = store.db
   let _ = d4_setup_session(store, "a")
@@ -182,7 +187,8 @@ test "telegram-shown-fastpath: cross-connection write without transport_seq dete
   d4_cleanup_dir(dir, path)
 }
 
-test "telegram-shown-fastpath: transport_seq triggers 0ms scan and has_more drains batches with delay 0L" {
+test "telegram-shown-fastpath: transport_seq triggers 0ms scan and has_more drains batches with delay 0L" (w : World) {
+  station_sys::set_world(w)
   let (dir, path, store) = d4_open_temp_store("tg-fp-batch")
   let db1 = store.db
   let _ = d4_setup_session(store, "a")
@@ -220,7 +226,8 @@ test "telegram-shown-fastpath: transport_seq triggers 0ms scan and has_more drai
   d4_cleanup_dir(dir, path)
 }
 
-test "telegram-shown-fastpath: SQLITE_BUSY and pending_cards lookup errors retry cleanly without dropping cards" {
+test "telegram-shown-fastpath: SQLITE_BUSY and pending_cards lookup errors retry cleanly without dropping cards" (w : World) {
+  station_sys::set_world(w)
   let (dir, path, store) = d4_open_temp_store("tg-fp-busy")
   let db1 = store.db
   let _ = d4_setup_session(store, "a")
@@ -275,7 +282,8 @@ test "telegram-shown-fastpath: SQLITE_BUSY and pending_cards lookup errors retry
   d4_cleanup_dir(dir, path)
 }
 
-test "telegram cards skip the page after unrelated writes but still detect a pending card deletion" {
+test "telegram cards skip the page after unrelated writes but still detect a pending card deletion" (w : World) {
+  station_sys::set_world(w)
   let (dir, path, store) = d4_open_temp_store("tg-tip")
   let db = store.db
   let _ = d4_setup_session(store, "a")
@@ -311,7 +319,8 @@ test "telegram cards skip the page after unrelated writes but still detect a pen
   d4_cleanup_dir(dir, path)
 }
 
-test "telegram cards return no rows for a full page of ordinary messages" {
+test "telegram cards return no rows for a full page of ordinary messages" (w : World) {
+  station_sys::set_world(w)
   let (dir, path, store) = d4_open_temp_store("tg-page")
   let db = store.db
   let _ = d4_setup_session(store, "a")
@@ -339,7 +348,8 @@ test "telegram cards return no rows for a full page of ordinary messages" {
   d4_cleanup_dir(dir, path)
 }
 
-test "telegram cards cross a large gap in one look and keep the page bounded" {
+test "telegram cards cross a large gap in one look and keep the page bounded" (w : World) {
+  station_sys::set_world(w)
   let (dir, path, store) = d4_open_temp_store("tg-gap")
   let db = store.db
   let _ = d4_setup_session(store, "a")

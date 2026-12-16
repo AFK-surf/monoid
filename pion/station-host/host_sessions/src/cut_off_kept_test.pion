@@ -18,7 +18,8 @@ fn ck_ok(r : Result[Int, sql_db::SqlError], what : String) -> Unit {
   match r { Ok(_) => (); Err(e) => panic(what + ": " + e.message) }
 }
 
-test "cut_off_kept: offered after a second restart until let be, again for a later cut off, with what it was doing" {
+test "cut_off_kept: offered after a second restart until let be, again for a later cut off, with what it was doing" (w : World) {
+  station_sys::set_world(w)
   let db = ck_db(scratch("cut-off-kept"))
   let day = 86400000L
   let now = 30L * day
@@ -60,7 +61,8 @@ fn ck_first(a : Array[String], n : Int) -> Array[String] {
   out
 }
 
-test "interrupted_all: fifty cut off, the overview's first 20, all fifty in one order, the 50th let be alone" {
+test "interrupted_all: fifty cut off, the overview's first 20, all fifty in one order, the 50th let be alone" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("cut-off-fifty")
   let db = ck_db(dir)
   let owner = wt_test_owner(dir)
@@ -105,7 +107,8 @@ fn ck_turn(db : sql_db::Db, id : String, key : String, started : Int64, cut : Bo
   ck_ok(db.run("INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome,detail) VALUES(?1,?2,'message',?3,?4,?5,?6)", [base_codec::json_str(id), base_codec::json_str(key), sql_db::int64_to_json(started), sql_db::int64_to_json(started + 1L), base_codec::json_str(if cut { "aborted" } else { "completed" }), if cut { base_codec::json_str("other: cut off by restart") } else { base_codec::Json::Null }]), "turn " + id)
 }
 
-test "cut_off_kept: read by the open sessions and their latest turns, never turns_ended" {
+test "cut_off_kept: read by the open sessions and their latest turns, never turns_ended" (w : World) {
+  station_sys::set_world(w)
   let db = ck_db(scratch("cut-off-kept-plan"))
   let plan = ck_plan(db)
   debug_assert(plan.contains("SCAN s USING INDEX sessions_live") || plan.contains("SEARCH s USING COVERING INDEX sessions_live"), "sessions_live: " + plan)
@@ -117,7 +120,8 @@ test "cut_off_kept: read by the open sessions and their latest turns, never turn
 // What the statement read before (by turns_ended): it went through every turn ended since ?1, archived chats' too.
 let CK_BY_TURNS_ENDED : String = "SELECT t.session_key FROM turns t WHERE t.ended_at >= ?1 AND t.detail = 'other: cut off by restart' AND NOT EXISTS (SELECT 1 FROM turns u WHERE u.session_key = t.session_key AND u.started_at > t.started_at) AND NOT EXISTS (SELECT 1 FROM cut_off_let_be l WHERE l.session = t.session_key AND l.turn = t.id) ORDER BY t.ended_at DESC LIMIT ?2"
 
-test "cut_off_kept: a hundred archived chats cut off with a long past cost nothing and are not offered, the open one is" {
+test "cut_off_kept: a hundred archived chats cut off with a long past cost nothing and are not offered, the open one is" (w : World) {
+  station_sys::set_world(w)
   let db = ck_db(scratch("cut-off-kept-archived"))
   let day = 86400000L
   let now = 30L * day
@@ -146,7 +150,8 @@ test "cut_off_kept: a hundred archived chats cut off with a long past cost nothi
   }
 }
 
-test "cut_off_kept: the latest of turns started at once by rowid, let be until cut off again, a chat left running too" {
+test "cut_off_kept: the latest of turns started at once by rowid, let be until cut off again, a chat left running too" (w : World) {
+  station_sys::set_world(w)
   let db = ck_db(scratch("cut-off-kept-tie"))
   let day = 86400000L
   let now = 30L * day

@@ -81,7 +81,8 @@ fn mcpg_catalog_text(dir : String) -> String {
   }
 }
 
-test "managed-mcp(config-guard): unreadable, broken, or non-object config.json preserves static slots, tools, snapshots, and blocks dynamic hijack while allowing non-colliding dynamics" {
+test "managed-mcp(config-guard): unreadable, broken, or non-object config.json preserves static slots, tools, snapshots, and blocks dynamic hijack while allowing non-colliding dynamics" (w : World) {
+  station_sys::set_world(w)
   let tmp = mcpg_tmp("preserve")
   let m = snap_manager(tmp)
 
@@ -169,7 +170,8 @@ test "managed-mcp(config-guard): unreadable, broken, or non-object config.json p
   mcpg_cleanup(tmp)
 }
 
-test "managed-mcp(config-guard): cold start with empty slots and loaded catalog preserves local_snapshots on unreadable config.json" {
+test "managed-mcp(config-guard): cold start with empty slots and loaded catalog preserves local_snapshots on unreadable config.json" (w : World) {
+  station_sys::set_world(w)
   let tmp = mcpg_tmp("cold")
   let tools = "[{\"name\":\"ping\",\"description\":\"Ping\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}]"
   let m1 = snap_manager(tmp)
@@ -194,7 +196,8 @@ test "managed-mcp(config-guard): cold start with empty slots and loaded catalog 
   mcpg_cleanup(tmp)
 }
 
-test "managed-mcp(config-guard): view and reload preserve held static servers when config.json is unreadable" {
+test "managed-mcp(config-guard): view and reload preserve held static servers when config.json is unreadable" (w : World) {
+  station_sys::set_world(w)
   let tmp = mcpg_tmp("view-reload")
   let m = snap_manager(tmp)
   let alpha_cfg = station_tools::ManagedServerConfig::{
@@ -258,7 +261,8 @@ test "managed-mcp(config-guard): view and reload preserve held static servers wh
   mcpg_cleanup(tmp)
 }
 
-test "managed-mcp(config-guard): missing config.json or valid empty {} tears down removed static slots and clears snapshots" {
+test "managed-mcp(config-guard): missing config.json or valid empty {} tears down removed static slots and clears snapshots" (w : World) {
+  station_sys::set_world(w)
   let tmp = mcpg_tmp("remove")
   let m = snap_manager(tmp)
   let tools = "[{\"name\":\"ping\",\"description\":\"Ping\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}]"
@@ -308,7 +312,8 @@ test "managed-mcp(config-guard): missing config.json or valid empty {} tears dow
   mcpg_cleanup(tmp)
 }
 
-test "managed-mcp(config-guard): recovery applies updated config.json and Slot::cfg round-trips config_key identically across Stdio, Http, and Sse" {
+test "managed-mcp(config-guard): recovery applies updated config.json and Slot::cfg round-trips config_key identically across Stdio, Http, and Sse" (w : World) {
+  station_sys::set_world(w)
   let tmp = mcpg_tmp("recover")
   let m = snap_manager(tmp)
   let tools = "[{\"name\":\"ping\",\"description\":\"Ping\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}]"

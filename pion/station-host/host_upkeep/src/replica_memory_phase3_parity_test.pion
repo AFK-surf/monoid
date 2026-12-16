@@ -111,7 +111,8 @@ test "phase3 replica-pace: exact Pace burst wait count, LEDBAT backoff/recovery,
   debug_assert(s3_request_timeout_ms("PUT", 16000) == 31000, "PUT adds 1ms per 16 bytes")
 }
 
-test "phase3 replica-handoff: ChatReads LRU 4-entry eviction, cache hit, incomplete gen skip, and busy cap" {
+test "phase3 replica-handoff: ChatReads LRU 4-entry eviction, cache hit, incomplete gen skip, and busy cap" (w : World) {
+  station_sys::set_world(w)
   let (parent, root) = cp3_tmp_dir("handoff-extra")
   let gen1 = "mx6n7cah-11111111"
   let gen2 = "mx6n7cai-22222222"
@@ -162,7 +163,8 @@ test "phase3 replica-handoff: ChatReads LRU 4-entry eviction, cache hit, incompl
   let _ = remove_tree_under_root(parent, root)
 }
 
-test "phase3 replica-low-disk: disk_low_now recovery clears pause and notifies peers via CopiesHandle" {
+test "phase3 replica-low-disk: disk_low_now recovery clears pause and notifies peers via CopiesHandle" (w : World) {
+  station_sys::set_world(w)
   let (parent, base) = cp3_tmp_dir("lowdisk-recover")
   let h = rmp3_handle(base)
   let missing = base + "/no-such-dir"
@@ -250,7 +252,8 @@ test "phase3 memory-watch: fresh ask within 3*LOOK_MS reuses baseline; past 3*LO
   debug_assert(looks.load() == 7 && told(c3) == 200, "stale ask answered 200 after rebuilt pair")
 }
 
-test "phase3 memory-sync-history: production Memory::save writes 0600 state file and reloads ancestry intact" {
+test "phase3 memory-sync-history: production Memory::save writes 0600 state file and reloads ancestry intact" (w : World) {
+  station_sys::set_world(w)
   let (parent, data) = cp3_tmp_dir("mem-save")
   let st_a = mp_hex("a", 64)
   let st_b = mp_hex("b", 64)

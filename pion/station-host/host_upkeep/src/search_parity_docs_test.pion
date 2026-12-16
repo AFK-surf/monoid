@@ -120,7 +120,8 @@ fn spd_audit_session_list(db : sql_db::Db) -> Unit {
   debug_assert(done, "session_list_audit did not finish")
 }
 
-test "parity(search-chat-only): EXPLAIN QUERY PLAN, zero message/body reads, timestamp-only parity across queries/archived/offset, and 128-chat first-yield bound" {
+test "parity(search-chat-only): EXPLAIN QUERY PLAN, zero message/body reads, timestamp-only parity across queries/archived/offset, and 128-chat first-yield bound" (w : World) {
+  station_sys::set_world(w)
   let dir = spd_tmp("chat-only")
   debug_assert(host_native::acquire_shell(dir), "acquire_shell")
   let db = spd_open_mem()
@@ -262,7 +263,8 @@ test "parity(search-chat-only): EXPLAIN QUERY PLAN, zero message/body reads, tim
   host_native::release_shell()
 }
 
-test "parity(search-message-edits-bounded): real SQLite VM-step edit non-traversal, dual-index short/long bound, and full-column merged equivalence" {
+test "parity(search-message-edits-bounded): real SQLite VM-step edit non-traversal, dual-index short/long bound, and full-column merged equivalence" (w : World) {
+  station_sys::set_world(w)
   let dir = spd_tmp("msg-edits")
   debug_assert(host_native::acquire_shell(dir), "acquire_shell")
   let db = spd_open_mem()

@@ -10,7 +10,8 @@ import "station_store"
 import "station_sys"
 import "host_shim"
 
-test "parity(native-extras): local links are read as pulldown-cmark reads them (raw HTML and indented code ignored, unreadable refused)" {
+test "parity(native-extras): local links are read as pulldown-cmark reads them (raw HTML and indented code ignored, unreadable refused)" (w : World) {
+  station_sys::set_world(w)
   let sep = peer_path_sep()
   // Missing paths and :line:col suffixes need a known local root even when TMPDIR is on /dev/shm.
   let tmp = station_sys::tmpdir()
@@ -105,7 +106,8 @@ test "parity(native-extras): local links are read as pulldown-cmark reads them (
   let _ = station_sys::rmdir(dir)
 }
 
-test "parity(native-extras): chat_post enforces 10-file cap after link expansion, cleans up on rollback, and guards uploads ownership" {
+test "parity(native-extras): chat_post enforces 10-file cap after link expansion, cleans up on rollback, and guards uploads ownership" (w : World) {
+  station_sys::set_world(w)
   let sep = peer_path_sep()
   let root = nodepath::join(sep, [station_sys::tmpdir(), "links-post-r2-" + clock_monotonic_us().to_string()])
   let dir = nodepath::join(sep, [root, "sessions", "s1", "workspace"])
@@ -179,7 +181,8 @@ test "parity(native-extras): chat_post enforces 10-file cap after link expansion
   let _ = db.close()
 }
 
-test "parity(native-extras): chat_post rewrites local links and copies attachments into session uploads" {
+test "parity(native-extras): chat_post rewrites local links and copies attachments into session uploads" (w : World) {
+  station_sys::set_world(w)
   let sep = peer_path_sep()
   let base = nodepath::join(sep, [station_sys::tmpdir(), "links-post-" + clock_monotonic_us().to_string()])
   let data_dir = nodepath::join(sep, [base, "data"])
@@ -237,6 +240,7 @@ test "parity(native-extras): chat_post rewrites local links and copies attachmen
 }
 
 test "inline preview in staged and direct chat posts reaches thread events and pages only" (w : World) {
+  station_sys::set_world(w)
   host_shim::set_world(w)
   let root = scratch("inline-preview")
   let sep = peer_path_sep()

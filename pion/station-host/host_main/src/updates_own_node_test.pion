@@ -11,7 +11,8 @@ fn require_own_node(opt : Option[OwnNode], label : String) -> OwnNode {
   }
 }
 
-test "own_node: platform nodeBuild and ownNode paths match unix and windows contracts" {
+test "own_node: platform nodeBuild and ownNode paths match unix and windows contracts" (w : World) {
+  station_sys::set_world(w)
   let lin = require_own_node(own_node_for("/data", "24.22.1", "linux", "x64", ""), "linux")
   debug_assert(lin.version == "24.22.1", "linux version")
   debug_assert(lin.build.dist == "node-v24.22.1-linux-x64", "linux dist")
@@ -58,7 +59,8 @@ test "own_node: platform nodeBuild and ownNode paths match unix and windows cont
   let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), root)
 }
 
-test "own_node: system npm takes precedence, missing npm falls back to OwnNode, and explicit --prefix is preserved" {
+test "own_node: system npm takes precedence, missing npm falls back to OwnNode, and explicit --prefix is preserved" (w : World) {
+  station_sys::set_world(w)
   let root = station_sys::tmpdir() + "/stillfail-ownnode-plan-" + station_sys::random_hex(4).unwrap_or("0000")
   let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), root)
   let sys_bin = root + "/sys-bin"
@@ -142,7 +144,8 @@ test "own_node: system npm takes precedence, missing npm falls back to OwnNode, 
   let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), root)
 }
 
-test "own_node: PATH ordering, deduplication, legacy symlink cleanup, and SHASUMS256 parsing" {
+test "own_node: PATH ordering, deduplication, legacy symlink cleanup, and SHASUMS256 parsing" (w : World) {
+  station_sys::set_world(w)
   let root = station_sys::tmpdir() + "/stillfail-ownnode-path-" + station_sys::random_hex(4).unwrap_or("0000")
   let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), root)
   let data = root + "/data"
@@ -192,7 +195,8 @@ test "own_node: PATH ordering, deduplication, legacy symlink cleanup, and SHASUM
   let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), root)
 }
 
-test "own_node: install_own_node_with verifies SHA-256, propagates errors, cleans up staging, publishes atomically, and caches" {
+test "own_node: install_own_node_with verifies SHA-256, propagates errors, cleans up staging, publishes atomically, and caches" (w : World) {
+  station_sys::set_world(w)
   let root = station_sys::tmpdir() + "/stillfail-ownnode-install-" + station_sys::random_hex(4).unwrap_or("0000")
   let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), root)
   let data = root + "/data"

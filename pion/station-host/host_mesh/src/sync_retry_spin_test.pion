@@ -1,3 +1,4 @@
+import "station_sys"
 // A peer's backoff in the records' and the marks' sync wakes a step only while it is due and the peer not asked
 // already, and is let go of once the peer is no longer looked at: one asked (its answer 10–30 s away), gone from the
 // roster, its workspace now the hub's, or level once kept waking every plane tick, each reading the workspace's rev
@@ -98,7 +99,8 @@ fn srs_row(p : Plane) -> Unit {
 
 // ── the records ──
 
-test "records: a peer asked again after its backoff wakes no step while its answer is awaited" {
+test "records: a peer asked again after its backoff wakes no step while its answer is awaited" (w : World) {
+  station_sys::set_world(w)
   let r = srs_rig(71, 72, "rec-inflight")
   let p = r.plane
   srs_row(p)
@@ -121,7 +123,8 @@ test "records: a peer asked again after its backoff wakes no step while its answ
   p.hub.records.store.close()
 }
 
-test "records: a backoff of a peer gone from the roster, of a workspace now the hub's, or of one level is let go of" {
+test "records: a backoff of a peer gone from the roster, of a workspace now the hub's, or of one level is let go of" (w : World) {
+  station_sys::set_world(w)
   // (a) gone from the roster
   let r = srs_rig(73, 74, "rec-gone")
   let p = r.plane
@@ -182,7 +185,8 @@ test "records: a backoff of a peer gone from the roster, of a workspace now the 
   s.hub.records.store.close()
 }
 
-test "records: a peer that keeps failing is asked again after 5 s, 10 s, 20 s, and no step wakes between" {
+test "records: a peer that keeps failing is asked again after 5 s, 10 s, 20 s, and no step wakes between" (w : World) {
+  station_sys::set_world(w)
   let r = srs_rig(79, 80, "rec-backoff")
   let p = r.plane
   srs_row(p)
@@ -210,7 +214,8 @@ test "records: a peer that keeps failing is asked again after 5 s, 10 s, 20 s, a
 
 // ── the marks ──
 
-test "marks: a peer asked again after its backoff wakes no step while its answer is awaited" {
+test "marks: a peer asked again after its backoff wakes no step while its answer is awaited" (w : World) {
+  station_sys::set_world(w)
   let r = srs_rig(81, 82, "marks-inflight")
   let p = r.plane
   let k = marks_sync_key(WSR_WS, r.peer)
@@ -227,7 +232,8 @@ test "marks: a peer asked again after its backoff wakes no step while its answer
   srs_must(p.hub.marks_sync.retries.get(k) == Some((10000L, 17000L)) && !p.hub.marks_sync.inflight.contains(k), "backoff doubled after the answer")
 }
 
-test "marks: a backoff of a peer gone from the roster, of a workspace now the hub's, or of one level is let go of" {
+test "marks: a backoff of a peer gone from the roster, of a workspace now the hub's, or of one level is let go of" (w : World) {
+  station_sys::set_world(w)
   // (a) gone from the roster
   let r = srs_rig(83, 84, "marks-gone")
   let p = r.plane
@@ -275,7 +281,8 @@ test "marks: a backoff of a peer gone from the roster, of a workspace now the hu
   srs_must(srs_marks_steps(s, 6001L, 50, 1000L, lasks) == 0, "level: no step woke")
 }
 
-test "marks: a peer that keeps failing is asked again after 5 s, 10 s, 20 s, and no step wakes between" {
+test "marks: a peer that keeps failing is asked again after 5 s, 10 s, 20 s, and no step wakes between" (w : World) {
+  station_sys::set_world(w)
   let r = srs_rig(89, 90, "marks-backoff")
   let p = r.plane
   let k = marks_sync_key(WSR_WS, r.peer)

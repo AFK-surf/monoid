@@ -5,7 +5,8 @@ import "sql_db"
 import "station_store"
 import "station_sys"
 
-test "evicted attachments survive until the last member deletes the thread or the chat returns" {
+test "evicted attachments survive until the last member deletes the thread or the chat returns" (w : World) {
+  station_sys::set_world(w)
   for restore in [false, true] {
     let st = dm_open_store()
     let db = st.db
@@ -59,7 +60,8 @@ test "evicted attachments survive until the last member deletes the thread or th
   }
 }
 
-test "evicted external uploads need a recorded path and readable sibling references" {
+test "evicted external uploads need a recorded path and readable sibling references" (w : World) {
+  station_sys::set_world(w)
   let repo = lw_temp_dir("evicted-repo")
   let env = ["PATH=" + station_sys::env_get("PATH").unwrap_or("/usr/bin:/bin"), "HOME=" + repo, "GIT_CONFIG_NOSYSTEM=1"]
   let (status, out) = gi_run_git(91030L, ["init", "-q"], repo, env)
@@ -146,7 +148,8 @@ test "evicted external uploads need a recorded path and readable sibling referen
   lw_rm(repo)
 }
 
-test "evicted external uploads respect enclosing and nested Git indexes" {
+test "evicted external uploads respect enclosing and nested Git indexes" (w : World) {
+  station_sys::set_world(w)
   let root = lw_temp_dir("evicted-git-ancestry")
   let parent = root + "/parent"
   let workspace = parent + "/workspace"

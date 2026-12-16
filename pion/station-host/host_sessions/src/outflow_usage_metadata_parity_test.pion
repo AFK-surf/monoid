@@ -1,3 +1,4 @@
+import "station_sys"
 // Parity tests for `outflow-usage-metadata.test.ts`, `outflow-index-reader.test.ts`,
 // and `many-threads-bounded.test.ts` against production `readops_usage::{outflow_usage,usage_page_json_str,outflow_chats}`,
 // `builders_index::{outflow_install,outflow_step}`, and `host_sessions::{threads_told_of,told_addresses}`.
@@ -31,6 +32,7 @@ fn oum_open_db(path : String) -> sql_db::Db {
 // ── outflow-usage-metadata.test.ts ──────────────────────────────────────────
 
 test "parity(outflow-usage-metadata): outflow_usage skips SELECT * FROM threads across 4 and 40 chats while matching usage_page" (w : World) {
+  station_sys::set_world(w)
   host_shim::set_world(w)
   let dir = lrm_tmp_dir("outflow-usage-metadata")
   debug_assert(host_native::acquire_shell(dir), "acquire_shell")
@@ -175,6 +177,7 @@ test "parity(outflow-usage-metadata): outflow_usage skips SELECT * FROM threads 
 // ── outflow-index-reader.test.ts ────────────────────────────────────────────
 
 test "parity(outflow-index-reader): on-demand outflow_install + outflow_step settles new messages and pins snapshot across connections" (w : World) {
+  station_sys::set_world(w)
   host_shim::set_world(w)
   let dir = lrm_tmp_dir("outflow-index-reader")
   debug_assert(host_native::acquire_shell(dir), "acquire_shell")
@@ -574,7 +577,8 @@ fn mtb_scenario(n_extra : Int) -> Map[String, MtbMeasure] {
   out
 }
 
-test "parity(many-threads-bounded): 10x thread count invariance across release, turn, state, need, refused, cleared, resumeLost, longChat, facts, and autoArchive" {
+test "parity(many-threads-bounded): 10x thread count invariance across release, turn, state, need, refused, cleared, resumeLost, longChat, facts, and autoArchive" (w : World) {
+  station_sys::set_world(w)
   let few = mtb_scenario(RECENT_THREADS * 3)
   let many = mtb_scenario(RECENT_THREADS * 30)
   for step in ["release", "turn", "state", "stateHome", "needHome", "need", "refused", "cleared", "resumeLost", "longChat", "facts", "autoArchive"] {

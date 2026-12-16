@@ -1,7 +1,9 @@
+import "station_sys"
 // Domain 4 parity tests (Part 3): old-first-delivery-startup, restate-card-concurrent-write,
 // restate-card-live-repair, card-answers-window.
 
-test "domain(old-first-delivery-startup): 10000-row add_list_state migration, SESSION_FIRST_INITIAL EQP, and REPLACE triggers" {
+test "domain(old-first-delivery-startup): 10000-row add_list_state migration, SESSION_FIRST_INITIAL EQP, and REPLACE triggers" (w : World) {
+  station_sys::set_world(w)
   let dir = station_sys::tmpdir() + "/sf-d4-ofds-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
   debug_assert(station_sys::mkdir_p(dir), "mkdir ofds")
   let path = dir + "/legacy.db"
@@ -93,7 +95,8 @@ test "domain(old-first-delivery-startup): 10000-row add_list_state migration, SE
   d4_cleanup_dir(dir, path)
 }
 
-test "domain(restate-card-concurrent-write): unrelated concurrent writes, dual-connection guard install, and dropped guard recovery" {
+test "domain(restate-card-concurrent-write): unrelated concurrent writes, dual-connection guard install, and dropped guard recovery" (w : World) {
+  station_sys::set_world(w)
   let (dir, path, db1) = d4_open_temp_db("rcw")
   let db2 = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
   debug_assert(db1.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'chat','CHAT','c',1),(2,'chat','CHAT','other',1)", []).is_ok(), "threads")
@@ -131,7 +134,8 @@ test "domain(restate-card-concurrent-write): unrelated concurrent writes, dual-c
   d4_cleanup_dir(dir, path)
 }
 
-test "domain(restate-card-live-repair): native edit index removed/re-added live and absent card non-transform" {
+test "domain(restate-card-live-repair): native edit index removed/re-added live and absent card non-transform" (w : World) {
+  station_sys::set_world(w)
   let (dir, path, db1) = d4_open_temp_db("rclr")
   let db2 = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
   debug_assert(db1.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'chat','CHAT','c',1)", []).is_ok(), "thread")
@@ -176,7 +180,8 @@ test "domain(restate-card-live-repair): native edit index removed/re-added live 
   d4_cleanup_dir(dir, path)
 }
 
-test "domain(card-answers-window): 5000-row bounded answers_since and 12-seed randomized card/edit parity" {
+test "domain(card-answers-window): 5000-row bounded answers_since and 12-seed randomized card/edit parity" (w : World) {
+  station_sys::set_world(w)
   // 5000-row window test: 5000 old answered cards + 1 recent answered card -> answers_since returns only the recent one.
   let (dir, path, db) = d4_open_temp_db("caw-5k")
   let card = "{\"type\":\"options\",\"options\":[{\"label\":\"yes\"}]}"

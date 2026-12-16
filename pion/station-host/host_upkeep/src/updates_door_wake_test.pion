@@ -1,3 +1,4 @@
+import "station_sys"
 // `UpdatesDoor::recv`: a wake is said once as `Woken`, an ask before it, neither lost when they come together, and a
 // stopped door answers `Ok(None)` at once whatever its bell still holds.
 
@@ -9,7 +10,8 @@ test "updates door: one wake is one Woken, the second recv times out" {
   door.stop()
 }
 
-test "updates door: an ask and a hold's or config's wake together give both, the ask first" {
+test "updates door: an ask and a hold's or config's wake together give both, the ask first" (w : World) {
+  station_sys::set_world(w)
   let door = UpdatesDoor::new()
   let hold = host_runtime::UpdateHold::acquire()
   door.hup()

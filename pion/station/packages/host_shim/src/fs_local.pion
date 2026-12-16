@@ -311,11 +311,11 @@ fn sync_local(op : String, json : String) -> String {
 }
 
 fn echo(id : Int64, run : Int) -> Unit {
-  let empty = Bytes::new(0)
   let op = LOCAL_ECHO + run.to_string()
-  sth_shell_call(id, op.as_cstr(), bytes_data_ptr(empty), 0L, bytes_data_ptr(empty), 0L, 0)
+  // Rust requires a non-null JSON pointer even for a zero-length slice.
+  let ptr = op.as_cstr()
+  sth_shell_call(id, ptr, ptr, 0L, ptr, 0L, 0)
   let _ = op.length()
-  let _ = empty.length()
 }
 
 fn key_of(run : Int, id : Int64) -> String {

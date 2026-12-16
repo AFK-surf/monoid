@@ -42,7 +42,8 @@ fn jnob_old_edits(db : sql_db::Db, thread : Int64) -> Unit {
   }
 }
 
-test "parity(job-chat-origin-later): 0 later-member origin reads/probes across 4/400, 1 probe per shared member, WAL snapshot" {
+test "parity(job-chat-origin-later): 0 later-member origin reads/probes across 4/400, 1 probe per shared member, WAL snapshot" (w : World) {
+  station_sys::set_world(w)
   let viewer = jp_viewer("A", true)
   for later in [4, 400] {
     let st = jno_open_mem()
@@ -206,7 +207,8 @@ test "parity(job-chat-origin-later): 0 later-member origin reads/probes across 4
   jno_rm_dir(dir)
 }
 
-test "parity(job-chat-scope): 0 unrelated origin reads, constant scope vm_steps across 40/400, sidebar tie-break, WAL snapshot" {
+test "parity(job-chat-scope): 0 unrelated origin reads, constant scope vm_steps across 40/400, sidebar tie-break, WAL snapshot" (w : World) {
+  station_sys::set_world(w)
   let viewer = jp_viewer("A", true)
   for owner in ["a", "b"] {
     let st = jno_open_mem()
@@ -360,6 +362,7 @@ test "parity(job-chat-scope): 0 unrelated origin reads, constant scope vm_steps 
 }
 
 test "parity(job-chat-title): legacy-edit 503 bypass & recovery, named/archived/workspace titles, and WAL snapshot" (w : World) {
+  station_sys::set_world(w)
   host_shim::set_world(w)
   let viewer = jp_viewer("A", true)
 

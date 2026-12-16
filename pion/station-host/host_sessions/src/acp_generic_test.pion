@@ -37,7 +37,8 @@ fn generic_fixture_turn(data : String, profile : String, raw : String, mode : St
   (p.generic_id,rpc,acp_fixture_json(p.snapshot("fixture-runner")))
 }
 
-test "generic ACP runs two local fixtures with the same raw session and resumes only the selected profile" {
+test "generic ACP runs two local fixtures with the same raw session and resumes only the selected profile" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "win32" { return }
   let dir = rl_temp_dir("generic-acp-live")
   let (a,a_rpc,a_snap) = generic_fixture_turn(dir,"acp-a","1","http","",990941L)
@@ -136,7 +137,8 @@ test "generic ACP uses the same UTF-8 argument and home workspace bounds as Node
   debug_assert(!station_drivers::allowed_in(station_drivers::Profile::{..p,withheld:["home"]},None,Some("home")),"home may still be withheld")
 }
 
-test "generic ACP connect binds exactly one profile" {
+test "generic ACP connect binds exactly one profile" (w : World) {
+  station_sys::set_world(w)
   let cfg = acp_fixture_json("{\"profiles\":[{\"id\":\"acp-a\",\"runtime\":\"acp\",\"access\":{\"kind\":\"env\"}}]}")
   let words = host_upkeep::Words::{lang:station_ops::Lang::En,product:station_ops::stillfail_product()}
   for bind in ["{\"runtime\":\"acp\"}","{\"runtime\":\"acp\",\"profiles\":[\"acp-a\",\"acp-b\"]}","{\"runtime\":\"acp\",\"profile\":\"acp-a\",\"profiles\":[\"acp-b\"]}"] {
@@ -162,7 +164,8 @@ test "generic ACP connect binds exactly one profile" {
   rl_rm_tree(dir)
 }
 
-test "generic ACP transcript header distinguishes missing file from symlink and env change forces afresh" {
+test "generic ACP transcript header distinguishes missing file from symlink and env change forces afresh" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "win32" { return }
   let dir = rl_temp_dir("generic-acp-errno")
   let home = dir + "/acp-a"
@@ -187,7 +190,8 @@ test "generic ACP transcript header distinguishes missing file from symlink and 
   rl_rm_tree(dir)
 }
 
-test "generic ACP unavailable auto tier deletes unstarted session and forces fresh admission on next message" {
+test "generic ACP unavailable auto tier deletes unstarted session and forces fresh admission on next message" (w : World) {
+  station_sys::set_world(w)
   let db = si_open_store()
   let dir = sched_scratch("acp-tier-fail")
   let owner = wt_test_owner(dir)

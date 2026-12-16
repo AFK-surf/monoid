@@ -36,7 +36,8 @@ fn lock_free(room : String) -> Bool {
   match station_sys::flock_try_nofollow(room + "/archive.lock", true) { Acquired(fh) => { let _ = fh.unlock(); true }; _ => false }
 }
 
-test "a stopping actor takes the completion of a tar.file under way: its caller told once, its .reading-* file gone, its lock let go" {
+test "a stopping actor takes the completion of a tar.file under way: its caller told once, its .reading-* file gone, its lock let go" (w : World) {
+  station_sys::set_world(w)
   let room = station_sys::tmpdir() + "/sf-tar-settle-" + host_shim::wall_ms().to_string()
   let _ = station_sys::mkdir_p(room)
   let _ = station_sys::write_file_atomic(room + "/archive.lock", "".to_bytes())
@@ -60,7 +61,8 @@ test "a stopping actor takes the completion of a tar.file under way: its caller 
   debug_assert(lock_free(room), "archive.lock let go")
 }
 
-test "a tar.file whose completion never comes by the deadline is ended all the same: no .reading-* left, lock let go" {
+test "a tar.file whose completion never comes by the deadline is ended all the same: no .reading-* left, lock let go" (w : World) {
+  station_sys::set_world(w)
   let room = station_sys::tmpdir() + "/sf-tar-settle-late-" + host_shim::wall_ms().to_string()
   let _ = station_sys::mkdir_p(room)
   let _ = station_sys::write_file_atomic(room + "/archive.lock", "".to_bytes())

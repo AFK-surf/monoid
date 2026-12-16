@@ -5,7 +5,8 @@ import "station_jobs"
 import "station_store"
 import "station_sys"
 
-test "FB-160: configuring a move-stopped chat to an available login clears stopped.log, releases hold, and delivers queued messages once" {
+test "FB-160: configuring a move-stopped chat to an available login clears stopped.log, releases hold, and delivers queued messages once" (w : World) {
+  station_sys::set_world(w)
   let tmp = station_sys::tmpdir()
   let dir = tmp + "/host-sessions-fb160-cfg-" + station_sys::random_hex(6).unwrap_or(clock_monotonic_us().to_string())
   debug_assert(station_sys::mkdir_p(dir), "mkdir dir")

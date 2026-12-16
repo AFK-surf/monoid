@@ -132,6 +132,7 @@ fn sph_run_hist(db : sql_db::Db, dir : String, words : Array[String], asker : bu
 }
 
 test "parity(search-history-candidates): 128-row bounded paging, overlapping temp snapshots, full-order query_only fallback, retryable close, and >2^53 last_active_at" (w : World) {
+  station_sys::set_world(w)
   host_shim::set_world(w)
   let dir = sph_tmp("candidates")
   let prof = dir + "/profile"
@@ -288,6 +289,7 @@ test "parity(search-history-candidates): 128-row bounded paging, overlapping tem
 }
 
 test "parity(search-history-scope): sessions_by_connect EXPLAIN, real VM-step 2-of-5002 bound, and activity/insertion ordering" (w : World) {
+  station_sys::set_world(w)
   host_shim::set_world(w)
   let dir = sph_tmp("scope")
   let prof = dir + "/profile"
@@ -368,6 +370,7 @@ test "parity(search-history-scope): sessions_by_connect EXPLAIN, real VM-step 2-
 }
 
 test "parity(search-history-sources-bounded): 129-probe + 128-paged history_runtime_snapshot cleanup, P10 cancel & visibility abort, and step numbering" (w : World) {
+  station_sys::set_world(w)
   host_shim::set_world(w)
   let dir = sph_tmp("sources-bounded")
   let prof = dir + "/profile"
@@ -621,6 +624,7 @@ test "parity(search-history-sources-bounded): 129-probe + 128-paged history_runt
 }
 
 test "parity(search-history-visibility): abort on concurrent workspace move, session delete, timed-out move, and post-hit move (completed & timed-out)" (w : World) {
+  station_sys::set_world(w)
   host_shim::set_world(w)
   let dir = sph_tmp("visibility")
   let prof = dir + "/profile"

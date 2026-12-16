@@ -1,3 +1,4 @@
+import "station_sys"
 import "base_codec"
 import "builders_core"
 import "host_shim"
@@ -637,7 +638,8 @@ test "mb-reader-background: sessionsAtWork and recentConnectPeople work with and
   db.close()
 }
 
-test "mb-read-indexes-readonly: read_indexes stays read-only under BEGIN IMMEDIATE once its indexes are made" {
+test "mb-read-indexes-readonly: read_indexes stays read-only under BEGIN IMMEDIATE once its indexes are made" (w : World) {
+  station_sys::set_world(w)
   let path = scratch("mb-read-indexes-legacy-readonly") + "/stillfail.db"
   let db = match sql_db::Db::create(path, wait_ms=0) { Ok(x) => x; Err(e) => panic(e.message) }
   match station_store::init_schema(db, 0) { Ok(_) => (); Err(e) => panic(e.message) }

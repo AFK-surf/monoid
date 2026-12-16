@@ -35,7 +35,8 @@ fn pt_scan(dir : String, root : String, sources : Array[(String, String)]) -> Un
   }
 }
 
-test "each periodic step has one caller in the station, so none runs twice" {
+test "each periodic step has one caller in the station, so none runs twice" (w : World) {
+  station_sys::set_world(w)
   let root = sm_find_repo_root()
   let sources : Array[(String, String)] = []
   pt_scan(root + "/pion/station-host", root, sources)

@@ -88,6 +88,7 @@ fn rdb_pack_seekable_zst(client : builders_core::ShellClient, raw_path : String,
 }
 
 test "reader-data deep: full 55-op matrix with args.viewer and separator framing" (w : World) {
+  station_sys::set_world(w)
   host_shim::set_world(w)
   let db = mb_views_db()
   let tmp = station_sys::tmpdir() + "/sf-rd56-" + station_sys::random_hex(6).unwrap_or("1")
@@ -246,6 +247,7 @@ test "reader-data deep: full 55-op matrix with args.viewer and separator framing
 }
 
 test "builders-usage deep: segmented .jsonl.zst resume, >1 MiB cross-chunk UTF-8 split, and wire id variants" (w : World) {
+  station_sys::set_world(w)
   host_shim::set_world(w)
   // 1. >1 MiB cross-chunk UTF-8 split in builders_usage::Lines
   let lines = builders_usage::Lines::new(0L)

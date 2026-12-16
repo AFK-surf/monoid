@@ -1,3 +1,4 @@
+import "station_sys"
 // A member's speech-to-text session on the real example modules (`testdata/provider_stt_stream_demo.wasm`,
 // `provider_stt_batch_demo.wasm`, the builds their committed manifests name), its sockets on the simulated network the
 // connect's tests hold (`FakeWire`, every byte through the RFC 6455 codec the station's sockets use), its requests on
@@ -92,13 +93,15 @@ fn stt_pcm(n : Int, salt : Int) -> String {
   sb.to_string()
 }
 
-test "stt: the committed modules are the builds their manifests name" {
+test "stt: the committed modules are the builds their manifests name" (w : World) {
+  station_sys::set_world(w)
   for name in ["provider_stt_stream_demo", "provider_stt_batch_demo"] {
     ck(stt_manifest(name).wasm.sha256 == crypto::sha256_hex(stt_wasm(name)), "testdata/" + name + ".wasm is stale: copy the example's build")
   }
 }
 
-test "stt: a stream dials with the key the host adds, sends live audio as binary messages, says partials then finals" {
+test "stt: a stream dials with the key the host adds, sends live audio as binary messages, says partials then finals" (w : World) {
+  station_sys::set_world(w)
   let f = FakeWire::new()
   let c = TestClock::{ now: 1000L }
   let told : Array[SttEvent] = []
@@ -131,7 +134,8 @@ test "stt: a stream dials with the key the host adds, sends live audio as binary
   ck(stt_sock(f, 1L).got_bin.length() == 2, "no audio after the end")
 }
 
-test "stt: cancel closes at once; idle, longest-recording and flush deadlines are the host's, on its clock" {
+test "stt: cancel closes at once; idle, longest-recording and flush deadlines are the host's, on its clock" (w : World) {
+  station_sys::set_world(w)
   let f = FakeWire::new()
   let c = TestClock::{ now: 0L }
   let told : Array[SttEvent] = []
@@ -177,7 +181,8 @@ test "stt: cancel closes at once; idle, longest-recording and flush deadlines ar
   ck(stt_sock(f4, 1L).got == ["{\"type\":\"finalize\"}"], "committed at 300 s")
 }
 
-test "stt: a refused format, a service that cannot be reached, a loopback answer and a reflected key" {
+test "stt: a refused format, a service that cannot be reached, a loopback answer and a reflected key" (w : World) {
+  station_sys::set_world(w)
   let c = TestClock::{ now: 0L }
   let told : Array[SttEvent] = []
   let f = FakeWire::new()
@@ -217,7 +222,8 @@ test "stt: a refused format, a service that cannot be reached, a loopback answer
   ck(stt_ended(told5) == "error:stt_unavailable", "dropped: " + stt_ended(told5))
 }
 
-test "stt: a plugin that traps fails its session alone, said as an error" {
+test "stt: a plugin that traps fails its session alone, said as an error" (w : World) {
+  station_sys::set_world(w)
   let c = TestClock::{ now: 0L }
   let told : Array[SttEvent] = []
   let m = stt_manifest("provider_stt_stream_demo")
@@ -229,7 +235,8 @@ test "stt: a plugin that traps fails its session alone, said as an error" {
   }
 }
 
-test "stt: a batch is one multipart upload at commit near the bound, the key injected, its text one final" {
+test "stt: a batch is one multipart upload at commit near the bound, the key injected, its text one final" (w : World) {
+  station_sys::set_world(w)
   let c = TestClock::{ now: 0L }
   let told : Array[SttEvent] = []
   let net = FakeNet::new()
@@ -259,7 +266,8 @@ test "stt: a batch is one multipart upload at commit near the bound, the key inj
   ck(stt_said(told) == "0F:全部转写完成。|", "one final: " + stt_said(told))
 }
 
-test "stt: a batch past the bound is cancelled, never cut; an empty one sends nothing" {
+test "stt: a batch past the bound is cancelled, never cut; an empty one sends nothing" (w : World) {
+  station_sys::set_world(w)
   let c = TestClock::{ now: 0L }
   let told : Array[SttEvent] = []
   let net = FakeNet::new()
@@ -278,7 +286,8 @@ test "stt: a batch past the bound is cancelled, never cut; an empty one sends no
   ck(stt_ended(told2) == "error:empty_recording" && net.sent.length() == 0, "empty: " + stt_ended(told2))
 }
 
-test "stt: the hub keeps sessions apart by member and bounded" {
+test "stt: the hub keeps sessions apart by member and bounded" (w : World) {
+  station_sys::set_world(w)
   let hub = SttHub::new()
   let tools_reply = an_ask("")
   let a = stt_ask("pcm_s16le")
@@ -316,7 +325,8 @@ test "stt: the hub keeps sessions apart by member and bounded" {
   ck(is_stt_session(new_stt_session()) && !is_stt_session("stt-../../x"), "ids spelled one way")
 }
 
-test "stt: a service reflecting the key in a binary message is never handed to the plugin" {
+test "stt: a service reflecting the key in a binary message is never handed to the plugin" (w : World) {
+  station_sys::set_world(w)
   let c = TestClock::{ now: 0L }
   let told : Array[SttEvent] = []
   let f = FakeWire::new()
@@ -331,7 +341,8 @@ test "stt: a service reflecting the key in a binary message is never handed to t
   ck(stt_ended(told) == "", "a binary frame the demo passes over")
 }
 
-test "stt: audio comes in its order from 0: one given again passed over, a gap ends the session" {
+test "stt: audio comes in its order from 0: one given again passed over, a gap ends the session" (w : World) {
+  station_sys::set_world(w)
   let c = TestClock::{ now: 0L }
   let told : Array[SttEvent] = []
   let f = FakeWire::new()
@@ -345,7 +356,8 @@ test "stt: audio comes in its order from 0: one given again passed over, a gap e
   ck(stt_ended(told) == "error:audio_gap" && !stt_sock(f, 1L).open, "a gap: " + stt_ended(told))
 }
 
-test "stt: a batch committed at its longest recording is uploaded as its encoding's type" {
+test "stt: a batch committed at its longest recording is uploaded as its encoding's type" (w : World) {
+  station_sys::set_world(w)
   let c = TestClock::{ now: 0L }
   let told : Array[SttEvent] = []
   let net = FakeNet::new()

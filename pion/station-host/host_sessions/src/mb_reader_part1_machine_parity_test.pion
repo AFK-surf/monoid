@@ -35,6 +35,7 @@ fn mb_m_mkdir(path : String) -> Unit {
 }
 
 test "mb-reader-machine: real-disk memory skills/symlinks and Claude/Codex machineSessions/machineSession discovery" (w : World) {
+  station_sys::set_world(w)
   host_shim::set_world(w)
   let db = mb_views_db()
   let data = scratch("mb-reader-machine")

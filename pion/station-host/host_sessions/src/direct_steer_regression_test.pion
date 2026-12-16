@@ -1,3 +1,4 @@
+import "station_sys"
 import "base_codec"
 import "host_runtime"
 import "sql_db"
@@ -216,12 +217,24 @@ fn dreg_handover_reopen(entry : String, letter : Bool) -> Unit {
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "dreg handover reopen: progress + message" { dreg_handover_reopen("progress", false) }
-test "dreg handover reopen: progress + letter" { dreg_handover_reopen("progress", true) }
-test "dreg handover reopen: mid-turn wait + message" { dreg_handover_reopen("wait", false) }
-test "dreg handover reopen: mid-turn wait + letter" { dreg_handover_reopen("wait", true) }
-test "dreg handover reopen: compacted + message" { dreg_handover_reopen("compacted", false) }
-test "dreg handover reopen: compacted + letter" { dreg_handover_reopen("compacted", true) }
+test "dreg handover reopen: progress + message" (w : World) {
+  station_sys::set_world(w)
+  dreg_handover_reopen("progress", false) }
+test "dreg handover reopen: progress + letter" (w : World) {
+  station_sys::set_world(w)
+  dreg_handover_reopen("progress", true) }
+test "dreg handover reopen: mid-turn wait + message" (w : World) {
+  station_sys::set_world(w)
+  dreg_handover_reopen("wait", false) }
+test "dreg handover reopen: mid-turn wait + letter" (w : World) {
+  station_sys::set_world(w)
+  dreg_handover_reopen("wait", true) }
+test "dreg handover reopen: compacted + message" (w : World) {
+  station_sys::set_world(w)
+  dreg_handover_reopen("compacted", false) }
+test "dreg handover reopen: compacted + letter" (w : World) {
+  station_sys::set_world(w)
+  dreg_handover_reopen("compacted", true) }
 
 // 2. Normal continuation: both ack orders (Written->Read and Read->Written), stale/duplicate receipts,
 //    direct Read must NOT clear newly re-armed waiting, A stamps on own Written and clears wait on own Read, B once.
@@ -321,16 +334,25 @@ fn dreg_continue_orders(read_first : Bool, letter : Bool) -> Unit {
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "dreg continue: Written->Read message" { dreg_continue_orders(false, false) }
-test "dreg continue: Read->Written message" { dreg_continue_orders(true, false) }
-test "dreg continue: Written->Read letter" { dreg_continue_orders(false, true) }
-test "dreg continue: Read->Written letter" { dreg_continue_orders(true, true) }
+test "dreg continue: Written->Read message" (w : World) {
+  station_sys::set_world(w)
+  dreg_continue_orders(false, false) }
+test "dreg continue: Read->Written message" (w : World) {
+  station_sys::set_world(w)
+  dreg_continue_orders(true, false) }
+test "dreg continue: Written->Read letter" (w : World) {
+  station_sys::set_world(w)
+  dreg_continue_orders(false, true) }
+test "dreg continue: Read->Written letter" (w : World) {
+  station_sys::set_world(w)
+  dreg_continue_orders(true, true) }
 
 // 3. Busy-path guarantees for all three direct entries:
 //    - silent_progress when busy: no steer, no progress_reminded
 //    - handle_compacted when busy: no steer, falls back to owner.long_chat_pending
 //    - poll_mid_turn_waits when busy: preserves DB declared='waiting' + timer, bounded backoff, no drop/spin/dup
-test "dreg busy paths: progress, compacted, and mid-turn wait backoff" {
+test "dreg busy paths: progress, compacted, and mid-turn wait backoff" (w : World) {
+  station_sys::set_world(w)
   let dir = fo_temp("dreg-busy")
   let db = hr_open_db(dir)
   let owner = wt_test_owner(dir)

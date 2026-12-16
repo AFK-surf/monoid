@@ -300,7 +300,8 @@ fn il_make_door(dir : String, pool : WaitPool, box : host_runtime::Mailbox[Reque
   }
 }
 
-test "interactive login (console): in-process HTTP device flow, off-actor finish/settle, existing re-login, denied, expired, timeout gate, and cancel" {
+test "interactive login (console): in-process HTTP device flow, off-actor finish/settle, existing re-login, denied, expired, timeout gate, and cancel" (w : World) {
+  station_sys::set_world(w)
   let stub = IlStub::new()
   let base = "http://127.0.0.1:1"
   let dir = il_temp_dir("console")
@@ -395,7 +396,8 @@ test "interactive login (console): in-process HTTP device flow, off-actor finish
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "interactive login (kimi) + renewal concurrency CAS guard + off-actor scan + safe logs + win32 os_name" {
+test "interactive login (kimi) + renewal concurrency CAS guard + off-actor scan + safe logs + win32 os_name" (w : World) {
+  station_sys::set_world(w)
   // Cross-platform OS mapping & safe error log sanitization.
   debug_assert(kimi_os_type("win32") == "Windows_NT", "win32 maps to Windows_NT")
   debug_assert(kimi_os_type("darwin") == "Darwin" && kimi_os_type("linux") == "Linux", "darwin/linux mapping")
@@ -488,7 +490,8 @@ test "interactive login (kimi) + renewal concurrency CAS guard + off-actor scan 
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "interactive login (copilot & cursor): real worker LoginFinish, shared Copilot LoginUpdated, Cursor CSPRNG fail-closed, errors, and cancel" {
+test "interactive login (copilot & cursor): real worker LoginFinish, shared Copilot LoginUpdated, Cursor CSPRNG fail-closed, errors, and cancel" (w : World) {
+  station_sys::set_world(w)
   let stub = IlStub::new()
   let base = "http://127.0.0.1:1"
   let dir = il_temp_dir("copcur")
@@ -582,7 +585,8 @@ test "interactive login (copilot & cursor): real worker LoginFinish, shared Copi
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "interactive login R3: committed-before-timeout race, off-actor rm_rf, kimi_renew_delay in-flight None, and production ProfileJob::run_login_finish E2E" {
+test "interactive login R3: committed-before-timeout race, off-actor rm_rf, kimi_renew_delay in-flight None, and production ProfileJob::run_login_finish E2E" (w : World) {
+  station_sys::set_world(w)
   let dir = il_temp_dir("r3")
   let words_zh = host_upkeep::Words::{ lang: station_ops::lang_of(Some("zh")), product: station_ops::product_of("") }
   let curls = CursorUrls::{ website: "http://127.0.0.1:1/site", backend: "http://127.0.0.1:1/backend", api: "http://127.0.0.1:1/api" }
@@ -677,7 +681,8 @@ test "interactive login R3: committed-before-timeout race, off-actor rm_rf, kimi
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "interactive login R4: drop_login preserves already-committed fresh & existing Copilot logins for done + LoginUpdated + CheckAny" {
+test "interactive login R4: drop_login preserves already-committed fresh & existing Copilot logins for done + LoginUpdated + CheckAny" (w : World) {
+  station_sys::set_world(w)
   let dir = il_temp_dir("r4")
   let words_zh = host_upkeep::Words::{ lang: station_ops::lang_of(Some("zh")), product: station_ops::product_of("") }
   let curls = CursorUrls::{ website: "http://127.0.0.1:1/site", backend: "http://127.0.0.1:1/backend", api: "http://127.0.0.1:1/api" }
@@ -771,7 +776,8 @@ test "interactive login R4: drop_login preserves already-committed fresh & exist
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "interactive login R5: DELETE /profiles/:id/login route propagates 409 + job, and Err finish removes interactive lock for recovery" {
+test "interactive login R5: DELETE /profiles/:id/login route propagates 409 + job, and Err finish removes interactive lock for recovery" (w : World) {
+  station_sys::set_world(w)
   let dir = il_temp_dir("r5")
   let words_zh = host_upkeep::Words::{ lang: station_ops::lang_of(Some("zh")), product: station_ops::product_of("") }
   let curls = CursorUrls::{ website: "http://127.0.0.1:1/site", backend: "http://127.0.0.1:1/backend", api: "http://127.0.0.1:1/api" }

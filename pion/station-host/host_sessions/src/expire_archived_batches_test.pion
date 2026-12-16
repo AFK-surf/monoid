@@ -59,7 +59,8 @@ test "next_expire_archived_at reschedules None at +1h and clamps >1h Some to +1h
   )
 }
 
-test "expire_archived_workspaces paginates 1 page (<=64) per step past >64 blocked entries and returns next_due" {
+test "expire_archived_workspaces paginates 1 page (<=64) per step past >64 blocked entries and returns next_due" (w : World) {
+  station_sys::set_world(w)
   let base = station_sys::tmpdir() + "/sf-eab-" + station_sys::random_hex(6).unwrap_or("1")
   debug_assert(station_sys::mkdir_p(base), "mkdir_p base")
   let data = station_sys::realpath(base).unwrap_or(base)
@@ -184,7 +185,8 @@ test "expire_archived_workspaces paginates 1 page (<=64) per step past >64 block
   eab_rm_rf(data)
 }
 
-test "parity(cold-archive-batches): relieve_archived low-disk sweep snapshot bound, rechecks, early stop, and bounded vm_steps" {
+test "parity(cold-archive-batches): relieve_archived low-disk sweep snapshot bound, rechecks, early stop, and bounded vm_steps" (w : World) {
+  station_sys::set_world(w)
   let base = station_sys::tmpdir() + "/sf-relieve-" + station_sys::random_hex(6).unwrap_or("1")
   debug_assert(station_sys::mkdir_p(base), "mkdir_p base")
   let data = station_sys::realpath(base).unwrap_or(base)
@@ -336,7 +338,8 @@ test "parity(cold-archive-batches): relieve_archived low-disk sweep snapshot bou
   eab_rm_rf(data)
 }
 
-test "expire_archived_workspaces caps EmptyWorkspace to 1 in-flight on WaitPool and drains remaining rooms across rounds" {
+test "expire_archived_workspaces caps EmptyWorkspace to 1 in-flight on WaitPool and drains remaining rooms across rounds" (w : World) {
+  station_sys::set_world(w)
   let base = station_sys::tmpdir() + "/sf-exp-cap-" + station_sys::random_hex(6).unwrap_or("1")
   debug_assert(station_sys::mkdir_p(base), "mkdir_p base")
   let data = station_sys::realpath(base).unwrap_or(base)
@@ -435,7 +438,8 @@ fn relieve_archived_workspaces_with(
   panic("did not finish bounded sweep")
 }
 
-test "expire_archived_workspaces skips empty and upload-only rooms, resumes beyond an unsuccessful attempt" {
+test "expire_archived_workspaces skips empty and upload-only rooms, resumes beyond an unsuccessful attempt" (w : World) {
+  station_sys::set_world(w)
   let base = cs_scratch("archive-order")
   let data = station_sys::realpath(base).unwrap_or(base)
   debug_assert(station_sys::write_file_atomic(data + "/config.json", "{}".to_bytes()), "default policy")
@@ -483,7 +487,8 @@ test "expire_archived_workspaces skips empty and upload-only rooms, resumes beyo
   eab_rm_rf(base)
 }
 
-test "expire_archived_workspaces owns key and path, refuses overlap, rechecks identity and releases on cancellation" {
+test "expire_archived_workspaces owns key and path, refuses overlap, rechecks identity and releases on cancellation" (w : World) {
+  station_sys::set_world(w)
   let base = cs_scratch("archive-path")
   let data = station_sys::realpath(base).unwrap_or(base)
   debug_assert(station_sys::write_file_atomic(data + "/config.json", "{}".to_bytes()), "default policy")

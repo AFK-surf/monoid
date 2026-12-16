@@ -30,7 +30,8 @@ fn borrowed_health(db : sql_db::Db, id : String, ok : Bool) -> Unit {
   fo_set_status(db, id, if ok { "{\"state\":\"ok\",\"models\":[\"gpt-6.2-astra\"]}" } else { "{\"state\":\"login\"}" }, "{\"state\":\"ok\",\"windows\":[{\"usedPercent\":20}]}")
 }
 
-test "borrowed_failover_suspend: rate limit keeps the turn open after the switch notice" {
+test "borrowed_failover_suspend: rate limit keeps the turn open after the switch notice" (w : World) {
+  station_sys::set_world(w)
   let (st, owner, engine) = borrowed_fixture("borrowed-limit")
   let db = st.db
   let started : Array[String] = []
@@ -76,7 +77,8 @@ fn borrowed_ready(owner : TurnOwner, db : sql_db::Db, engine : SessionEngine) ->
   settle_borrowed_failover_waiters(None, None, engine, db, owner, 400L)
 }
 
-test "borrowed_failover_suspend: unsupported, auth and open failure wait for both replies" {
+test "borrowed_failover_suspend: unsupported, auth and open failure wait for both replies" (w : World) {
+  station_sys::set_world(w)
   for reason in ["model_unsupported", "auth", "open"] {
     let (st, owner, engine) = borrowed_fixture("borrowed-" + reason)
     let db = st.db
@@ -117,7 +119,8 @@ test "borrowed_failover_suspend: unsupported, auth and open failure wait for bot
   }
 }
 
-test "borrowed_failover_suspend: a cap or refusal selects another profile, exhaustion ends once" {
+test "borrowed_failover_suspend: a cap or refusal selects another profile, exhaustion ends once" (w : World) {
+  station_sys::set_world(w)
   for reason in ["capped", "refused", "exhausted"] {
     let (st, owner, engine) = borrowed_fixture("borrowed-" + reason)
     let db = st.db
@@ -153,7 +156,8 @@ test "borrowed_failover_suspend: a cap or refusal selects another profile, exhau
   }
 }
 
-test "borrowed_failover_suspend: stop, archive, removal and handover settle and ignore late replies" {
+test "borrowed_failover_suspend: stop, archive, removal and handover settle and ignore late replies" (w : World) {
+  station_sys::set_world(w)
   for reason in ["stop", "archive", "remove", "handover"] {
     let (st, owner, engine) = borrowed_fixture("borrowed-" + reason)
     let db = st.db
@@ -181,7 +185,8 @@ test "borrowed_failover_suspend: stop, archive, removal and handover settle and 
   }
 }
 
-test "borrowed_failover_suspend: transcript carry preserves the turn until the new account is ready" {
+test "borrowed_failover_suspend: transcript carry preserves the turn until the new account is ready" (w : World) {
+  station_sys::set_world(w)
   let (st, owner, engine) = borrowed_fixture("borrowed-carry")
   let db = st.db
   jno_must_run(db, "UPDATE sessions SET runtime_session_id='from-id' WHERE key='s'", [])
@@ -204,7 +209,8 @@ test "borrowed_failover_suspend: transcript carry preserves the turn until the n
   jno_rm_dir(owner.data)
 }
 
-test "borrowed_failover_suspend: an expired cap clears even when the slot is already held" {
+test "borrowed_failover_suspend: an expired cap clears even when the slot is already held" (w : World) {
+  station_sys::set_world(w)
   let (st, owner, engine) = borrowed_fixture("borrowed-expire")
   let db = st.db
   let starts : Array[String] = []
@@ -224,7 +230,8 @@ test "borrowed_failover_suspend: an expired cap clears even when the slot is alr
   jno_rm_dir(owner.data)
 }
 
-test "borrowed_failover_suspend: pausing the borrowed profile settles the waiting turn" {
+test "borrowed_failover_suspend: pausing the borrowed profile settles the waiting turn" (w : World) {
+  station_sys::set_world(w)
   let (st, owner, engine) = borrowed_fixture("borrowed-pause")
   let db = st.db
   debug_assert(actor_handle_ended_with(None, None, engine, db, owner, "s", "t", Some("rate limit"), owner.data, 100L, 10L,

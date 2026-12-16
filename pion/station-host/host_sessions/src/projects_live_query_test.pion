@@ -140,7 +140,8 @@ fn plq_check_all(db : sql_db::Db, what : String, ws : String) -> Unit {
   debug_assert(got_pm == want_pm,what + " pm_list:\n" + got_pm + "\nwant\n" + want_pm)
 }
 
-test "projects-live-query: one seek of the live sessions answers as the threads scan did" {
+test "projects-live-query: one seek of the live sessions answers as the threads scan did" (w : World) {
+  station_sys::set_world(w)
   let root = station_sys::tmpdir() + "/sf-plq-" + station_sys::random_hex(6).unwrap_or("x")
   let _ = station_sys::mkdir_p(root)
   let db = plq_db(root + "/stillfail.db")

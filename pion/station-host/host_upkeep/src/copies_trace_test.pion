@@ -60,7 +60,8 @@ fn ct_level_failed(why : String, unreached : Bool, probe : (String, Bool)) -> Ar
   told
 }
 
-test "parity(replica-stations): a station not brought level says its reason, answers, refusal and error type" {
+test "parity(replica-stations): a station not brought level says its reason, answers, refusal and error type" (w : World) {
+  station_sys::set_world(w)
   let leak = [CT_PEER, "w1", "peer unavailable", "not accepting copies", "socket hang"]
   // offline: not reached
   let off = ct_level_failed("peer unavailable: offline", true, ("offline", false))
@@ -98,7 +99,8 @@ test "parity(replica-stations): a station not brought level says its reason, ans
   debug_assert(ct_flag(lan[0], "stillfail.not_lan") == Some(true) && base_codec::json_get(lan[0], "failed") is Some(Bool(false)), "not_lan not failed")
 }
 
-test "parity(replica-stations): a station brought level says how many files it lacks, and a stopped one says nothing" {
+test "parity(replica-stations): a station brought level says how many files it lacks, and a stopped one says nothing" (w : World) {
+  station_sys::set_world(w)
   let (_, data) = rw3_tmp("copies-trace-ok")
   let ws = "w1"
   let c = rsc_make_copies(data, ORIGIN, ws, [ORIGIN, CT_PEER])
@@ -156,7 +158,8 @@ fn ct_reply(status : Int, body : String) -> Result[station_replica::S3HttpRespon
   Ok(station_replica::S3HttpResponse::{ status: status, headers: Map::new(), body: body.to_bytes() })
 }
 
-test "parity(replica-stations): an S3 place brought level, failing or unreached says its reason and error type alone" {
+test "parity(replica-stations): an S3 place brought level, failing or unreached says its reason and error type alone" (w : World) {
+  station_sys::set_world(w)
   let leak = ["ws-secret", "bucket-secret", "name-secret", "127.0.0.1", "S3 request"]
   let ok = ct_s3_sync("ct-ok", fn(method : String, url : String, _h : Map[String, String], _b : Bytes) -> Result[station_replica::S3HttpResponse, String] {
     if method == "GET" && url.contains("list-type=2") { ct_reply(200, "<ListBucketResult><IsTruncated>false</IsTruncated></ListBucketResult>") }

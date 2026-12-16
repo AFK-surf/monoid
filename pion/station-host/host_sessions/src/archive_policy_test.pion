@@ -3,7 +3,8 @@ import "host_mesh"
 import "host_upkeep"
 import "station_sys"
 
-test "archived_workspace policy changed while both leases are held" {
+test "archived_workspace policy changed while both leases are held" (w : World) {
+  station_sys::set_world(w)
   let base = cs_scratch("archive-policy")
   let data = station_sys::realpath(base).unwrap_or(base)
   let db = wt_setup_db(data)
@@ -69,7 +70,8 @@ test "archived_workspace policy changed while both leases are held" {
   debug_assert(got == "ordinary,low,default", "attempts: " + got)
 }
 
-test "archived_workspace waits for an admitted member write to settle" {
+test "archived_workspace waits for an admitted member write to settle" (w : World) {
+  station_sys::set_world(w)
   let base = cs_scratch("archive-writing")
   let data = station_sys::realpath(base).unwrap_or(base)
   let db = wt_setup_db(data)

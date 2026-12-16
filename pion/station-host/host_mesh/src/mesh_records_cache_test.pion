@@ -14,7 +14,8 @@ fn mrc_rev(dir : MeshDir, sid : String, node : String) -> Int64 {
   -1L
 }
 
-test "mesh records cache: repeated reads hit the store once, every write and roster change is seen at once" {
+test "mesh records cache: repeated reads hit the store once, every write and roster change is seen at once" (w : World) {
+  station_sys::set_world(w)
   let st = md_station(81, "records-cache")
   let peer = md_station(82, "records-cache-peer")
   let sid = workspace_scope(MD_ORIGIN, MD_WS)
@@ -121,7 +122,8 @@ test "mesh records cache: repeated reads hit the store once, every write and ros
   mep_cleanup_md_db("records-cache-peer")
 }
 
-test "mesh records cache: a relay's generation floor applies to cached rows at once" {
+test "mesh records cache: a relay's generation floor applies to cached rows at once" (w : World) {
+  station_sys::set_world(w)
   let st = md_station(83, "records-cache-gen")
   let sid = workspace_scope(MD_ORIGIN, MD_WS)
   let me = st.dir.id

@@ -113,7 +113,8 @@ fn lrm_recent_first_id(db : sql_db::Db, session : String) -> Option[Int64] {
   }
 }
 
-test "parity(latest-thread-members-bounded): O(1) prepared lookup, single-chat fast path, version refusal, and two-conn snapshots" {
+test "parity(latest-thread-members-bounded): O(1) prepared lookup, single-chat fast path, version refusal, and two-conn snapshots" (w : World) {
+  station_sys::set_world(w)
   let dir = lrm_tmp_dir("latest-thread-members")
 
   // 1) With and without delivery: prepared lookup stays O(1) as old memberships grow 40 -> 400.

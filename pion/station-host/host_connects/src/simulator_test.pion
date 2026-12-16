@@ -27,7 +27,8 @@ test "CoreSimulator location validation and finger release follow the member wir
   debug_assert(input.convert(pointer("move",0)).length() == 0,"no finger is held after release")
 }
 
-test "CoreSimulator drops the original upload if install or launch fails" {
+test "CoreSimulator drops the original upload if install or launch fails" (w : World) {
+  station_sys::set_world(w)
   let folder = make_temp_dir("sim-install")
   let name = "upload.zip"
   let path = folder+"/"+name
@@ -160,7 +161,8 @@ test "parity(sim-debug): log decoding, installed/running apps sorting, and log s
   debug_assert(host_runtime::cancelled(feed.stop), "forget_logs cancels feed stop token")
 }
 
-test "parity(sim-debug): URL/location/settings/biometrics/install validation and symlink escape refusal" {
+test "parity(sim-debug): URL/location/settings/biometrics/install validation and symlink escape refusal" (w : World) {
+  station_sys::set_world(w)
   // URL validation
   debug_assert(!simulator_url("--help"), "flag rejected as URL")
   debug_assert(!simulator_url("not a link"), "plain text rejected as URL")
@@ -201,7 +203,8 @@ test "parity(sim-debug): URL/location/settings/biometrics/install validation and
   let _ = station_sys::rmdir(folder)
 }
 
-test "parity(sim-debug): panel turn parsing, MP4 tkhd rotation matrix, and recording isolation/coalesce" {
+test "parity(sim-debug): panel turn parsing, MP4 tkhd rotation matrix, and recording isolation/coalesce" (w : World) {
+  station_sys::set_world(w)
   // 1. simulator_panel_turn
   let said = "Device Name: primary\n  UI Orientation: Portrait\nDevice Name: primary-1\n  UI Orientation: Landscape Left\n"
   debug_assert(simulator_panel_turn(said) == 1, "primary-1 Landscape Left -> 1")

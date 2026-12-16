@@ -66,7 +66,8 @@ fn abp_seed_job(db : sql_db::Db, id : String, session : String, state : String, 
   )
 }
 
-test "parity(autoarchive-jobs-bounded): AUTO_ARCHIVE_PER_PASS pacing with AUTO_ARCHIVE_CONTINUE_MS and bounded session_up_job_rows" {
+test "parity(autoarchive-jobs-bounded): AUTO_ARCHIVE_PER_PASS pacing with AUTO_ARCHIVE_CONTINUE_MS and bounded session_up_job_rows" (w : World) {
+  station_sys::set_world(w)
   // 1. Pacing: AUTO_ARCHIVE_PER_PASS + 3 idle sessions -> Pass 1 archives 8 & schedules 5000ms; Pass 2 drains 3 & returns to 600000ms.
   let data = scratch("abp-pacing")
   let db = wt_setup_db(data)
@@ -124,7 +125,8 @@ test "parity(autoarchive-jobs-bounded): AUTO_ARCHIVE_PER_PASS pacing with AUTO_A
   debug_assert(steps_arr[1] <= steps_arr[0] + 15, "40 vs 400 other jobs O(1): " + steps_arr[0].to_string() + " vs " + steps_arr[1].to_string())
 }
 
-test "parity(autoarchive-mark-viewers & marks-bounded): 40 vs 400 viewer invariance, 5000-row <= 512 bound, 300-viewer agreement, own-thread hiding, and timer stop cancel" {
+test "parity(autoarchive-mark-viewers & marks-bounded): 40 vs 400 viewer invariance, 5000-row <= 512 bound, 300-viewer agreement, own-thread hiding, and timer stop cancel" (w : World) {
+  station_sys::set_world(w)
   // 1. 40 vs 400 unrelated viewers: pins & kept_chats visit count stays invariant (O(1))
   let pin_steps : Array[Int] = []
   let keep_steps : Array[Int] = []
@@ -233,7 +235,8 @@ test "parity(autoarchive-mark-viewers & marks-bounded): 40 vs 400 viewer invaria
   db_s.close()
 }
 
-test "parity(autoarchive-unread-bounded): host_sessions unread_for_archive gating, reads_here, 7d hold, and single-snapshot WAL" {
+test "parity(autoarchive-unread-bounded): host_sessions unread_for_archive gating, reads_here, 7d hold, and single-snapshot WAL" (w : World) {
+  station_sys::set_world(w)
   let day : Int64 = 86400000L
   let data = scratch("abp-unread")
   debug_assert(station_sys::mkdir_p(data), "mkdir unread")
@@ -328,7 +331,8 @@ test "parity(autoarchive-unread-bounded): host_sessions unread_for_archive gatin
   wdb.close()
 }
 
-test "parity(autoarchive-last-bounded): 80 vs 800 bounded visits, rowid/oid replacement, nested triggers, i64 keys, and autoarchive_pass gating" {
+test "parity(autoarchive-last-bounded): 80 vs 800 bounded visits, rowid/oid replacement, nested triggers, i64 keys, and autoarchive_pass gating" (w : World) {
+  station_sys::set_world(w)
   // 1. 80 vs 800 non-message-letters and missing entries_letters index: archive_last_read stays O(1) bounded
   for scenario in ["non-message-letters", "missing-letter-index"] {
     let steps_list : Array[Int] = []
@@ -470,7 +474,8 @@ test "parity(autoarchive-last-bounded): 80 vs 800 bounded visits, rowid/oid repl
   }
 }
 
-test "regression(R2 autoarchive own-threads): platform surfaces never hidden, archived member sessions allow hiding, and keyset paging passes >32 blocked own threads" {
+test "regression(R2 autoarchive own-threads): platform surfaces never hidden, archived member sessions allow hiding, and keyset paging passes >32 blocked own threads" (w : World) {
+  station_sys::set_world(w)
   let day : Int64 = 86400000L
   let now = 10L * day
   let data = scratch("abp-r2-own")
@@ -551,7 +556,8 @@ test "regression(R2 autoarchive own-threads): platform surfaces never hidden, ar
   db_pg.close()
 }
 
-test "parity(autoarchive-jobs-bounded): manual archive prepares unready session_up_job_rows with bounded vm_steps and falls back on prep failure" {
+test "parity(autoarchive-jobs-bounded): manual archive prepares unready session_up_job_rows with bounded vm_steps and falls back on prep failure" (w : World) {
+  station_sys::set_world(w)
   // Case 1: manual archive_chat_at / stop_archived_session_jobs prepares unready session_up_job_rows
   // before stopping exited services, and keeps up_job_ids vm_steps O(1) across 40 vs 400 unrelated jobs.
   let d = scratch("abp-manual-upjobs")
@@ -656,7 +662,8 @@ test "parity(autoarchive-jobs-bounded): manual archive prepares unready session_
   db.close()
 }
 
-test "parity(autoarchive-last-bounded): ReadIndexBuilder ArchiveLast waits for handover gate, coalesces callers, and triggers AutoArchiveTimer retry" {
+test "parity(autoarchive-last-bounded): ReadIndexBuilder ArchiveLast waits for handover gate, coalesces callers, and triggers AutoArchiveTimer retry" (w : World) {
+  station_sys::set_world(w)
   let d = scratch("abp-last-worker")
   let db = wt_setup_db(d)
   let db_path = d + "/stillfail.db"

@@ -5,7 +5,8 @@ import "station_jobs"
 import "station_store"
 import "station_sys"
 
-test "Node pool copies remain visible and unavailable after Pion takes over" {
+test "Node pool copies remain visible and unavailable after Pion takes over" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("pool-copy-takeover")
   let path = dir + "/config.json"
   let raw =

@@ -114,7 +114,8 @@ fn mbw_spawn_runner_script(bin : String, data : String, rt : station_drivers::Ru
   (id, ready)
 }
 
-test "parity(mb-agents-closed): live stillfail-runner cancel before/during attach closes daemon and leaves zero left_runners_sys" {
+test "parity(mb-agents-closed): live stillfail-runner cancel before/during attach closes daemon and leaves zero left_runners_sys" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "win32" { return }
   let bin = match rl_runner_bin() { Some(b) => b; None => return }
   let data = rl_temp_dir("mb-closed-live")
@@ -152,7 +153,8 @@ test "parity(mb-agents-closed): live stillfail-runner cancel before/during attac
   rl_rm_tree(data)
 }
 
-test "parity(mb-agents-end): live stillfail-runner preserves unterminated stderr on exit, kills SIGTERM-ignoring child, and end_left_runner_hard escalates TERM->KILL" {
+test "parity(mb-agents-end): live stillfail-runner preserves unterminated stderr on exit, kills SIGTERM-ignoring child, and end_left_runner_hard escalates TERM->KILL" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "win32" { return }
   let bin = match rl_runner_bin() { Some(b) => b; None => return }
   let data = rl_temp_dir("mb-end-live")
@@ -239,7 +241,8 @@ test "parity(mb-agents-end): live stillfail-runner preserves unterminated stderr
   rl_rm_tree(data)
 }
 
-test "parity(mb-agents-leave): live stillfail-runner ack deferral, leave detach, and resolve_left_runner_from re-adopt delivers turn 2 without duplicating turn 1" {
+test "parity(mb-agents-leave): live stillfail-runner ack deferral, leave detach, and resolve_left_runner_from re-adopt delivers turn 2 without duplicating turn 1" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "win32" { return }
   let bin = match rl_runner_bin() { Some(b) => b; None => return }
   let data = rl_temp_dir("mb-leave-live")

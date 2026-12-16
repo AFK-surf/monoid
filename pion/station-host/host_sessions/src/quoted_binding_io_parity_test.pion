@@ -39,7 +39,8 @@ test "parity(quoted-file): format_incoming_message deduplicates quoted image pat
   debug_assert(!without.contains("sent with that message"), "missing attachment omits dedup note")
 }
 
-test "parity(single-binding): bind_single_in preserves later binding over new session, routes subsequent messages, and recovers after failure" {
+test "parity(single-binding): bind_single_in preserves later binding over new session, routes subsequent messages, and recovers after failure" (w : World) {
+  station_sys::set_world(w)
   let dir = wq_tmp_dir("single-bind")
   let db = mb_c_db()
   let owner = tar_owner(dir)
@@ -87,7 +88,8 @@ test "parity(single-binding): bind_single_in preserves later binding over new se
   wq_rm(dir)
 }
 
-test "parity(services-io-main-thread): persisted Feishu threads, Comma chunked file reads, person-chains 0600 & unwritable rejection, log tail, and rig 4MB rotation" {
+test "parity(services-io-main-thread): persisted Feishu threads, Comma chunked file reads, person-chains 0600 & unwritable rejection, log tail, and rig 4MB rotation" (w : World) {
+  station_sys::set_world(w)
   let dir = wq_tmp_dir("services-io")
 
   // 1. Feishu threads persisted write & reread.

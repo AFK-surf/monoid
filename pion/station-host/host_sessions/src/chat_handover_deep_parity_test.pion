@@ -259,7 +259,8 @@ test "parity(chat-handover-told): unseen_path 409 moved on all write routes, 404
   db.close()
 }
 
-test "parity(chat-handover-steps): MoveHandle peer_back told step states, heard_told wakeup, and move_tool_outcome formatting" {
+test "parity(chat-handover-steps): MoveHandle peer_back told step states, heard_told wakeup, and move_tool_outcome formatting" (w : World) {
+  station_sys::set_world(w)
   let h = ch_test_move_handle()
   let plane = host_mesh::PlaneInbox::new()
   let words = host_upkeep::Words::{ lang: station_ops::lang_of(Some("en")), product: station_ops::stillfail_product() }

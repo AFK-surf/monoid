@@ -1,3 +1,4 @@
+import "station_sys"
 import "base_codec"
 import "sql_db"
 import "host_http"
@@ -15,7 +16,8 @@ fn context_db() -> sql_db::Db {
   db
 }
 
-test "a conversation begun anew after its context was cleared is told so, afresh where asked, its long chat read back" {
+test "a conversation begun anew after its context was cleared is told so, afresh where asked, its long chat read back" (w : World) {
+  station_sys::set_world(w)
   let db = context_db()
   let owner = wt_test_owner(scratch("context"))
   debug_assert(cleared_note(db, owner, "chat:c1").is_none(), "never ran in a conversation: nothing to tell")
@@ -77,7 +79,8 @@ fn runtime_id_of(db : sql_db::Db, key : String) -> String {
   match db.first("SELECT runtime_session_id FROM sessions WHERE key=?1", [base_codec::json_str(key)]) { Ok(Some(r)) => text_column(r, "runtime_session_id"); _ => "?" }
 }
 
-test "a clear asked while a turn waits stops that turn and clears its context once it ends" {
+test "a clear asked while a turn waits stops that turn and clears its context once it ends" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("context-clear-waiting")
   let (engine, db) = clear_engine(dir)
   let owner = wt_test_owner(dir)
@@ -106,7 +109,8 @@ test "a clear asked while a turn waits stops that turn and clears its context on
   engine.close()
 }
 
-test "a clear asked while a turn runs without waiting is refused as busy" {
+test "a clear asked while a turn runs without waiting is refused as busy" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("context-clear-busy")
   let (engine, db) = clear_engine(dir)
   let owner = wt_test_owner(dir)
@@ -125,7 +129,8 @@ test "a clear asked while a turn runs without waiting is refused as busy" {
   engine.close()
 }
 
-test "a clear kept for a turn is let go when its stop fails or another turn ends" {
+test "a clear kept for a turn is let go when its stop fails or another turn ends" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("context-clear-other")
   let (engine, db) = clear_engine(dir)
   let owner = wt_test_owner(dir)
@@ -143,7 +148,8 @@ test "a clear kept for a turn is let go when its stop fails or another turn ends
   engine.close()
 }
 
-test "a turn's end keeps a clear only for that same turn ending stopped" {
+test "a turn's end keeps a clear only for that same turn ending stopped" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("context-clear-ended")
   match station_store::Store::open(dir + "/stillfail.db") { Ok(st) => st.close(); Err(e) => panic(e.message) }
   let admin_res : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(8)
@@ -170,7 +176,8 @@ test "a turn's end keeps a clear only for that same turn ending stopped" {
   engine.close()
 }
 
-test "a clear asked while a turn waits with no context, or while the turn is being suspended, stops nothing" {
+test "a clear asked while a turn waits with no context, or while the turn is being suspended, stops nothing" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("context-clear-empty")
   let (engine, db) = clear_engine(dir)
   let owner = wt_test_owner(dir)
@@ -194,7 +201,8 @@ test "a clear asked while a turn waits with no context, or while the turn is bei
   engine.close()
 }
 
-test "a turn's wait written or left is told as its session's change, other states are not" {
+test "a turn's wait written or left is told as its session's change, other states are not" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("context-state-told")
   let (engine, db) = clear_engine(dir)
   let told : Array[String] = []
@@ -226,7 +234,8 @@ test "a turn's wait written or left is told as its session's change, other state
   engine.close()
 }
 
-test "host_release_shell underflow guard and idempotent SessionEngine::close keep process shell reusable" {
+test "host_release_shell underflow guard and idempotent SessionEngine::close keep process shell reusable" (w : World) {
+  station_sys::set_world(w)
   // Extra release_shell when owners == 0 must never underflow unsigned owners or segfault the next acquire_shell.
   host_native::release_shell()
   host_native::release_shell()

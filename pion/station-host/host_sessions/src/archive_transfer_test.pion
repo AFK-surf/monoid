@@ -77,12 +77,14 @@ fn archive_transfer_case(incoming : Bool) -> Unit {
   lw_rm(base)
 }
 
-test "archive transfer: incoming and outgoing rooms exclude cleanup in both orders" {
+test "archive transfer: incoming and outgoing rooms exclude cleanup in both orders" (w : World) {
+  station_sys::set_world(w)
   archive_transfer_case(true)
   archive_transfer_case(false)
 }
 
-test "archive transfer: busy first room lets the next room proceed in the same page" {
+test "archive transfer: busy first room lets the next room proceed in the same page" (w : World) {
+  station_sys::set_world(w)
   let base = lw_temp_dir("archive-busy")
   let data = station_sys::realpath(base).unwrap_or(base)
   let db = wt_setup_db(data)

@@ -38,7 +38,8 @@ fn fs_hit_paths(group : Option[base_codec::Json]) -> Array[String] {
   out
 }
 
-test "parity(search): spotlightQuery, FileSearch personal/protected/pinned/helper grants, BFS enough_named early-stop, and cache/typist debounce" {
+test "parity(search): spotlightQuery, FileSearch personal/protected/pinned/helper grants, BFS enough_named early-stop, and cache/typist debounce" (w : World) {
+  station_sys::set_world(w)
   // 1. spotlightQuery parity (station/test/search.test.ts:289-294).
   debug_assert(spotlight_query(["a\"b"], content=true) == Some("(kMDItemFSName == \"*a\\\"b*\"cd || kMDItemTextContent == \"a\\\"b*\"cdw)"), "escaped quote")
   debug_assert(spotlight_query(["abc"], content=false) == Some("kMDItemFSName == \"*abc*\"cd"), "name-only")
@@ -273,7 +274,8 @@ test "parity(search): spotlightQuery, FileSearch personal/protected/pinned/helpe
   let _ = remove_tree_under_root(station_sys::tmpdir(), sym_base)
 }
 
-test "parity(search): AT_ONCE=2 concurrency cap and queued typist cancellation in file_search_query" {
+test "parity(search): AT_ONCE=2 concurrency cap and queued typist cancellation in file_search_query" (w : World) {
+  station_sys::set_world(w)
   let home = fs_tmp("at-once")
   let plan = fs_mkfile(home + "/plan.md", "plan content")
   let state = FileSearchState::new()

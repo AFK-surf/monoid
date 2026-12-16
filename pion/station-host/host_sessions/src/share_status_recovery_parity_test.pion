@@ -56,7 +56,8 @@ fn ssr_ok_quota_json(at : Int64, used_pct : Int) -> String {
   ]))
 }
 
-test "parity(fb68-account-restricted): async host share.status restriction routing, single-writer DB, manager alert dedup, and older-host fallback" {
+test "parity(fb68-account-restricted): async host share.status restriction routing, single-writer DB, manager alert dedup, and older-host fallback" (w : World) {
+  station_sys::set_world(w)
   let host_dir = rl_temp_dir("fb68-host")
   ssr_write_cloud(host_dir, "st-host", "Host-Station")
   let host_cfg = base_codec::json_obj([
@@ -197,7 +198,8 @@ test "parity(fb68-account-restricted): async host share.status restriction routi
   bor_store.close()
 }
 
-test "parity(fb98-borrowed-recovery): not_lent -> mark_borrow_unavailable, host recovery -> recheck_borrowed(host), !followed 5m round, and 5s cached-allowance gate" {
+test "parity(fb98-borrowed-recovery): not_lent -> mark_borrow_unavailable, host recovery -> recheck_borrowed(host), !followed 5m round, and 5s cached-allowance gate" (w : World) {
+  station_sys::set_world(w)
   // Part A: BorrowUnavailable, HostRecovered(host), and !followed 5m borrow_failed round.
   let dir = rl_temp_dir("fb98-events")
   let cfg = base_codec::json_obj([
@@ -318,7 +320,8 @@ test "parity(fb98-borrowed-recovery): not_lent -> mark_borrow_unavailable, host 
   hstore.close()
 }
 
-test "parity(fb68 & fb98): Probe D queued recheck refused by full WaitPool cleans dedup, and Probe E host recheck 429 keeps borrower ok" {
+test "parity(fb68 & fb98): Probe D queued recheck refused by full WaitPool cleans dedup, and Probe E host recheck 429 keeps borrower ok" (w : World) {
+  station_sys::set_world(w)
   // Probe D (P1-5): 5 borrowed profiles on host-a -> 4 in flight, a4 queued; pool fills; a4 dropped on release -> a4 can be asked again later.
   let ps : Array[base_codec::Json] = []
   for i in 0..<5 { ps.push(br_lent_profile("a" + i.to_string(), "host-a")) }
@@ -370,7 +373,8 @@ test "parity(fb68 & fb98): Probe D queued recheck refused by full WaitPool clean
   bstore.close()
 }
 
-test "parity(fb68 & fb98): Checked deleted/stale profile and setup-token probed() early returns settle lent health waiters" {
+test "parity(fb68 & fb98): Checked deleted/stale profile and setup-token probed() early returns settle lent health waiters" (w : World) {
+  station_sys::set_world(w)
   let dir = rl_temp_dir("fb98-settle-early")
   let store = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
   let db = store.db

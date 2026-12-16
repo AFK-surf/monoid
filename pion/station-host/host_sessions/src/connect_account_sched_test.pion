@@ -75,7 +75,8 @@ fn cas_sessions(db : sql_db::Db) -> Array[String] {
   out
 }
 
-test "with no policy in force a connect's new chat is made as before, and nothing of a pick is read" {
+test "with no policy in force a connect's new chat is made as before, and nothing of a pick is read" (w : World) {
+  station_sys::set_world(w)
   let (db, dir, owner) = cas_station("none", CAS_WEST_FIRST)
   let ev = cas_event("100.1")
   // No policy kept: the run the actor picked (none here) is handed back untouched, and its usual run is not even made.
@@ -91,7 +92,8 @@ test "with no policy in force a connect's new chat is made as before, and nothin
   db.close()
 }
 
-test "a policy in force picks the account of a connect's new chat on the station it is handed to, never the first of its runtime" {
+test "a policy in force picks the account of a connect's new chat on the station it is handed to, never the first of its runtime" (w : World) {
+  station_sys::set_world(w)
   let (db, dir, owner) = cas_station("picked", CAS_WEST_FIRST)
   cas_enforce(db, 2L)
   let ev = cas_event("200.1")
@@ -113,7 +115,8 @@ test "a policy in force picks the account of a connect's new chat on the station
   db.close()
 }
 
-test "a chat the policy lets no account run is not begun, and the station that placed it is told so it asks the policy again" {
+test "a chat the policy lets no account run is not begun, and the station that placed it is told so it asks the policy again" (w : World) {
+  station_sys::set_world(w)
   let (db, dir, owner) = cas_station("refused", CAS_WEST_ONLY)
   cas_enforce(db, 2L)
   let ev = cas_event("300.1")
@@ -139,7 +142,8 @@ test "a chat the policy lets no account run is not begun, and the station that p
   db.close()
 }
 
-test "a policy store that cannot be read never reads as no policy" {
+test "a policy store that cannot be read never reads as no policy" (w : World) {
+  station_sys::set_world(w)
   let (db, dir, owner) = cas_station("unread", CAS_WEST_ONLY)
   cas_enforce(db, 2L)
   sched_must(sched_route_policy(db, "w1") is Ok(Some(_)) && sched_policy_standing(db, "w1") is Ok(p) && p.enforced().is_some(), "read while the store reads")
@@ -157,7 +161,8 @@ test "a policy store that cannot be read never reads as no policy" {
   db.close()
 }
 
-test "a chat handed here keeps to the model and the accounts its connect binds, as its station said them" {
+test "a chat handed here keeps to the model and the accounts its connect binds, as its station said them" (w : World) {
+  station_sys::set_world(w)
   let three = CAS_WEST_FIRST + ",{\"id\":\"acct-east-2\",\"runtime\":\"claude\",\"home\":\"homes/acct-east-2\",\"access\":{\"kind\":\"subscription\"},\"egressGroup\":\"egress-east\"}"
   let (db, dir, owner) = cas_station("bound", three)
   cas_enforce(db, 2L)
@@ -222,7 +227,8 @@ test "a station with no account free for a chat stays in the placement as full, 
   sched_must(away.length() == 2 && prop(away[0].1, "offline") is Bool(true), "unreachable: offline")
 }
 
-test "the policy read for a judgment is the one last kept, and a store made by a station that keeps none gets its table" {
+test "the policy read for a judgment is the one last kept, and a store made by a station that keeps none gets its table" (w : World) {
+  station_sys::set_world(w)
   let (db, _, _) = cas_station("kept", CAS_WEST_ONLY)
   cas_enforce(db, 2L)
   sched_must(sched_policy_standing(db, "w1") is Ok(p) && p.epoch == 2L, "read")
@@ -264,7 +270,8 @@ fn cas_capped(id : String, egress : String, more : String = "") -> String {
   "{\"id\":\"" + id + "\",\"runtime\":\"claude\",\"home\":\"homes/" + id + "\",\"access\":{\"kind\":\"subscription\"},\"maxConcurrentSessions\":1,\"egressGroup\":\"" + egress + "\"" + more + "}"
 }
 
-test "a station is full for a chat only where it would run it but for the sessions under way" {
+test "a station is full for a chat only where it would run it but for the sessions under way" (w : World) {
+  station_sys::set_world(w)
   let (db, dir, owner) = cas_station("full", cas_capped("acct-west", "egress-west") + "," + cas_capped("acct-east", "egress-east"))
   cas_enforce(db, 2L)
   let usual = InboundRun::{ runtime: "claude", profile: "acct-west", profiles: base_codec::json_null(), pinned: false, model: None, effort: base_codec::json_null() }
@@ -312,7 +319,8 @@ test "a station is full for a chat only where it would run it but for the sessio
   db2.close()
 }
 
-test "a chat of this station's own connect keeps the model its connect binds, and a group connect's chat the accounts" {
+test "a chat of this station's own connect keeps the model its connect binds, and a group connect's chat the accounts" (w : World) {
+  station_sys::set_world(w)
   let connects = ",\"connects\":[{\"id\":\"connect-team\",\"kind\":\"slack\",\"workspace\":\"w1\",\"bind\":{\"runtime\":\"claude\",\"model\":\"model-y\"}},{\"id\":\"group-two\",\"kind\":\"group\",\"workspace\":\"w1\",\"bind\":{\"runtime\":\"claude\",\"profiles\":[\"acct-west\",\"acct-east-2\"]}},{\"id\":\"group-one\",\"kind\":\"group\",\"workspace\":\"w1\",\"bind\":{\"runtime\":\"claude\",\"profile\":\"acct-east\"}},{\"id\":\"group-west\",\"kind\":\"group\",\"workspace\":\"w1\",\"bind\":{\"runtime\":\"claude\",\"profile\":\"acct-west\"}}]"
   let profiles = CAS_WEST_FIRST + ",{\"id\":\"acct-east-2\",\"runtime\":\"claude\",\"home\":\"homes/acct-east-2\",\"access\":{\"kind\":\"subscription\"},\"egressGroup\":\"egress-east\"}"
   let db = sched_db()
@@ -349,7 +357,8 @@ test "a chat of this station's own connect keeps the model its connect binds, an
   db.close()
 }
 
-test "a station at its own cap of sessions is full for a new chat an account here would run, and unfit where none would" {
+test "a station at its own cap of sessions is full for a new chat an account here would run, and unfit where none would" (w : World) {
+  station_sys::set_world(w)
   // The station caps its sessions at 1; its accounts take 8 each. The first account is of another egress group.
   let db = sched_db()
   let dir = sched_scratch("connect-account-station-cap")
@@ -397,7 +406,8 @@ test "a station at its own cap of sessions is full for a new chat an account her
   db.close()
 }
 
-test "a group connect's chat made here keeps the model and effort its connect binds, with a policy in force or none" {
+test "a group connect's chat made here keeps the model and effort its connect binds, with a policy in force or none" (w : World) {
+  station_sys::set_world(w)
   // The account runs model-x by default and lists model-x and model-y; the connect binds model-y and an effort.
   let profile = "{\"id\":\"acct-east\",\"runtime\":\"claude\",\"home\":\"homes/acct-east\",\"access\":{\"kind\":\"subscription\"},\"egressGroup\":\"egress-east\",\"model\":\"model-x\",\"models\":[\"model-x\",\"model-y\"]}"
   let connects = ",\"connects\":[{\"id\":\"group-bound\",\"kind\":\"group\",\"workspace\":\"w1\",\"bind\":{\"runtime\":\"claude\",\"model\":\"model-y\",\"effort\":\"high\"}},{\"id\":\"group-plain\",\"kind\":\"group\",\"workspace\":\"w1\",\"bind\":{\"runtime\":\"claude\"}}]"
@@ -433,7 +443,8 @@ test "a group connect's chat made here keeps the model and effort its connect bi
   db.close()
 }
 
-test "a chat Monoid Hub hands here that this station refuses is told in its Hub thread, never dropped without a word" {
+test "a chat Monoid Hub hands here that this station refuses is told in its Hub thread, never dropped without a word" (w : World) {
+  station_sys::set_world(w)
   // A connect the Hub runs, imported here; the station's one account is of another egress group than the station.
   let db = sched_db()
   let dir = sched_scratch("connect-account-hub-refused")
@@ -545,7 +556,8 @@ test "a chat placed here that this station has no account for is placed again on
   db.close()
 }
 
-test "local connect inbound with enforce policy uses owner's virtual wall clock and does not expire a spent account" {
+test "local connect inbound with enforce policy uses owner's virtual wall clock and does not expire a spent account" (w : World) {
+  station_sys::set_world(w)
   let two_east = "{\"id\":\"acct-east-1\",\"runtime\":\"claude\",\"home\":\"homes/acct-east-1\",\"access\":{\"kind\":\"subscription\"},\"egressGroup\":\"egress-east\"},{\"id\":\"acct-east-2\",\"runtime\":\"claude\",\"home\":\"homes/acct-east-2\",\"access\":{\"kind\":\"subscription\"},\"egressGroup\":\"egress-east\"}"
   let (db, dir, base_owner) = cas_station("local-spent-clock", two_east)
   cas_enforce(db, 10L)
@@ -578,7 +590,8 @@ fn cas_first_key(db : sql_db::Db) -> String {
   match db.first("SELECT key FROM sessions ORDER BY created_at, key LIMIT 1", []) { Ok(Some(r)) => text_column(r, "key"); _ => "" }
 }
 
-test "a chat admitted but not yet started holds its place, so a second admitted meanwhile is refused as full" {
+test "a chat admitted but not yet started holds its place, so a second admitted meanwhile is refused as full" (w : World) {
+  station_sys::set_world(w)
   let usual = InboundRun::{ runtime: "claude", profile: "acct-east", profiles: base_codec::json_null(), pinned: false, model: None, effort: base_codec::json_null() }
   // The station's own cap of 1: the first chat is kept with its message undelivered, its turn waiting (its starter's
   // email asked, say), nothing under way. The second reads the station's one place taken.

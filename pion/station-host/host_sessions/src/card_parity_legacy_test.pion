@@ -1,3 +1,4 @@
+import "station_sys"
 // Phase2-Card parity tests for:
 // - station/test/card-answers-legacy-edits.test.ts
 // - station/test/card-pending-legacy-edit.test.ts
@@ -97,6 +98,7 @@ fn cl_is_legacy_pending_json(res : Result[base_codec::Json, readops_core::ReadEr
 }
 
 test "parity(card-answers-legacy-edits): 503 pending, 62/63 tail, 64-bit recent edit, closed card, snapshot & host chatMarks bring_on" (w : World) {
+  station_sys::set_world(w)
   host_shim::set_world(w)
   // 1. Long unprepared & prepared-with-dirty lookups (80 & 400) return 503, then succeed after edits_step.
   for prepared in [false, true] {
@@ -202,7 +204,8 @@ test "parity(card-answers-legacy-edits): 503 pending, 62/63 tail, 64-bit recent 
   let _ = station_sys::unlink(path + "-shm")
 }
 
-test "parity(card-pending-legacy-edit): card_at & review_pending_card 503, 63/64 tail, bypasses, 64-bit key, snapshot & async handover coord" {
+test "parity(card-pending-legacy-edit): card_at & review_pending_card 503, 63/64 tail, bypasses, 64-bit key, snapshot & async handover coord" (w : World) {
+  station_sys::set_world(w)
   // 1. Long unprepared lookup (80 & 400) -> 503 on both card_at and review_pending_card; succeeds after edits_step.
   for size in [80, 400] {
     let (db, tid, _) = cl_setup_old_card(":memory:", size)

@@ -1,3 +1,4 @@
+import "station_sys"
 import "base_codec"
 import "sql_db"
 import "station_store"
@@ -19,7 +20,8 @@ fn row_of(db : sql_db::Db, sql : String, args : Array[base_codec::Json]) -> Map[
   match db.first(sql, args) { Ok(Some(r)) => r; _ => panic("no row: " + sql) }
 }
 
-test "a nudge turn is in the thread of the turn it follows, and past the last its first result is forwarded there once" {
+test "a nudge turn is in the thread of the turn it follows, and past the last its first result is forwarded there once" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("nudge-fallback")
   let db = nudge_db(dir)
   let by = nudge_by(row_of(db, "SELECT * FROM sessions WHERE key='s1'", []), row_of(db, "SELECT kind,declared,started_at,thread FROM turns WHERE id='t1'", []))
@@ -35,7 +37,8 @@ test "a nudge turn is in the thread of the turn it follows, and past the last it
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "an agent that posted during the first turn has its result not forwarded after the nudges" {
+test "an agent that posted during the first turn has its result not forwarded after the nudges" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("nudge-posted")
   let db = nudge_db(dir)
   match db.run("INSERT INTO turns (id,session_key,kind,started_at,thread) VALUES ('t2','s1','nudge',1100,7)", []) { Ok(_) => (); Err(e) => panic(e.message) }
@@ -156,7 +159,8 @@ fn check_reply_index(legacy : Bool) -> Unit {
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "nudges and fallback replies seek agent messages by time" {
+test "nudges and fallback replies seek agent messages by time" (w : World) {
+  station_sys::set_world(w)
   check_reply_index(false)
   check_reply_index(true)
 }

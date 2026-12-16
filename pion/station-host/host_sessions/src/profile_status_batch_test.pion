@@ -109,7 +109,8 @@ fn psb_ids() -> Array[String] {
   ids
 }
 
-test "a pre-turn check reads its profile's row once and judges as the reads of each field did" {
+test "a pre-turn check reads its profile's row once and judges as the reads of each field did" (w : World) {
+  station_sys::set_world(w)
   let dir = sched_scratch("psb-preturn")
   let db = sched_db()
   let owner = wt_test_owner(dir)
@@ -150,7 +151,8 @@ test "a pre-turn check reads its profile's row once and judges as the reads of e
   db.close()
 }
 
-test "a turn's failover judgment reads profile_status once, whether it stays, returns to its pool or moves" {
+test "a turn's failover judgment reads profile_status once, whether it stays, returns to its pool or moves" (w : World) {
+  station_sys::set_world(w)
   let dir = sched_scratch("psb-turn")
   let st = jno_open_mem()
   let db = st.db
@@ -182,7 +184,8 @@ test "a turn's failover judgment reads profile_status once, whether it stays, re
   jno_rm_dir(dir)
 }
 
-test "a pick across runtimes reads profile_status once for every runtime it tries" {
+test "a pick across runtimes reads profile_status once for every runtime it tries" (w : World) {
+  station_sys::set_world(w)
   let dir = sched_scratch("psb-across")
   let db = sched_db()
   let owner = wt_test_owner(dir)

@@ -6,7 +6,8 @@ import "host_runtime"
 import "station_drivers"
 import "station_sys"
 
-test "acp_exchange calls acp_agy_unopened on AGY_NO_CATALOG_ERR, upgrading googleapis.com dial failure to AGY_UNREACHED_ERR and keeping non-dial errors as AGY_NO_CATALOG_ERR" {
+test "acp_exchange calls acp_agy_unopened on AGY_NO_CATALOG_ERR, upgrading googleapis.com dial failure to AGY_UNREACHED_ERR and keeping non-dial errors as AGY_NO_CATALOG_ERR" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "win32" { return }
   let dir = rl_temp_dir("agy-no-catalog")
   let home = dir + "/home"

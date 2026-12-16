@@ -51,7 +51,8 @@ fn afb_seed_deliveries(db : sql_db::Db, key : String, count : Int) -> Unit {
   )
 }
 
-test "parity(actor-afresh-source): switching accounts looks up only the runtime source it is leaving across 513 rows" {
+test "parity(actor-afresh-source): switching accounts looks up only the runtime source it is leaving across 513 rows" (w : World) {
+  station_sys::set_world(w)
   let dir = afb_temp_dir("afresh-513")
   let db = afb_open_db(dir + "/stillfail.db")
   afb_seed_session(db, "s1", "claude", "cc", Some("old-512"))
@@ -84,7 +85,8 @@ test "parity(actor-afresh-source): switching accounts looks up only the runtime 
   afb_rm(dir)
 }
 
-test "parity(background-work-read): awake check uses latest turns without reading deliveries or letter_deliveries" {
+test "parity(background-work-read): awake check uses latest turns without reading deliveries or letter_deliveries" (w : World) {
+  station_sys::set_world(w)
   let dir = afb_temp_dir("bg-awake")
   let db = afb_open_db(dir + "/stillfail.db")
   let now = 1700000000000L
@@ -117,7 +119,8 @@ test "parity(background-work-read): awake check uses latest turns without readin
   afb_rm(dir)
 }
 
-test "parity(background-work-read): latest turns keep same-time ordering and missing-session jobs use job start time" {
+test "parity(background-work-read): latest turns keep same-time ordering and missing-session jobs use job start time" (w : World) {
+  station_sys::set_world(w)
   let dir = afb_temp_dir("bg-turns-job")
   let db = afb_open_db(dir + "/stillfail.db")
   afb_seed_session(db, "s", "claude", "cc", None)
@@ -194,7 +197,8 @@ test "parity(background-work-read): latest turns keep same-time ordering and mis
   afb_rm(dir)
 }
 
-test "parity(background-work-read): restart recovery and idle autoarchive avoid counting 2000 pending deliveries" {
+test "parity(background-work-read): restart recovery and idle autoarchive avoid counting 2000 pending deliveries" (w : World) {
+  station_sys::set_world(w)
   let dir = afb_temp_dir("bg-recover-archive")
   let db = afb_open_db(dir + "/stillfail.db")
   let now = 1700000000000L

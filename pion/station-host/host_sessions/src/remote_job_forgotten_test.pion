@@ -1,3 +1,4 @@
+import "station_sys"
 // A task asked again under its id after its job ended long ago and was let go here (`JobManager::forget_ended`) is
 // answered as the store keeps it, never made a second time (the store's key would refuse it).
 
@@ -21,7 +22,8 @@ fn rjf_new(st : DsStation, id : String) -> Result[base_codec::Json, String] {
   match got { Some(r) => r; None => Err("no answer") }
 }
 
-test "remote job: a task asked again after its job was let go is answered from the store, not made twice" {
+test "remote job: a task asked again after its job was let go is answered from the store, not made twice" (w : World) {
+  station_sys::set_world(w)
   let root = ds_tmp("remote-job-forgotten")
   let st = ds_open_station("jobs", root + "/data", [1700000000000L], 0L, 1L)
   let first = match rjf_new(st, "job_rjf_1") { Ok(v) => v; Err(e) => panic("first: " + e) }

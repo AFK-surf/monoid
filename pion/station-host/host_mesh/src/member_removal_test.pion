@@ -1,8 +1,10 @@
+import "station_sys"
 import "form"
 import "mesh_door"
 import "station_rules_bridge"
 
-test "POST /lock/person closes only the removed member before it writes the reply" {
+test "POST /lock/person closes only the removed member before it writes the reply" (w : World) {
+  station_sys::set_world(w)
   let ws = "ws-member-removal"
   let secs = 1700000200L
   let (_, plane, _, bob_seed, carol_seed, _, genesis, admission, _, _, _) = lrp_setup_moved_world(ws, [], [])

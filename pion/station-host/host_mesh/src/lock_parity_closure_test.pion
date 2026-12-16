@@ -1,3 +1,4 @@
+import "station_sys"
 import "base_codec"
 import "crypto"
 import "form"
@@ -418,7 +419,8 @@ test "closure lock-bodies: production PersonSync bodiesSync convergence in both 
 
 // ── 2. lock-moved.test.ts closure ──
 
-test "closure lock-moved: waiting moved station kicks open Door on members_changed; off->open kicks unlisted Door" {
+test "closure lock-moved: waiting moved station kicks open Door on members_changed; off->open kicks unlisted Door" (w : World) {
+  station_sys::set_world(w)
   let ws = "ws-closure-moved"
   let now = 1700000300L
   let now_d = now.to_double()
@@ -513,7 +515,8 @@ test "closure lock-moved: waiting moved station kicks open Door on members_chang
 
 // ── 3. lock-root-out.test.ts closure ──
 
-test "closure lock-root-out: existing open Door stays open across ~root removal while build floor updates 9144 -> 9244" {
+test "closure lock-root-out: existing open Door stays open across ~root removal while build floor updates 9144 -> 9244" (w : World) {
+  station_sys::set_world(w)
   let ws = "ws-closure-rootout"
   let now = 1700000400L
   let now_d = now.to_double()
@@ -594,7 +597,8 @@ test "closure lock-root-out: existing open Door stays open across ~root removal 
 
 // ── 4. lock-root-gone.test.ts closure ──
 
-test "closure lock-root-gone: two-station Plane::member_line admission divergence after reset_lock" {
+test "closure lock-root-gone: two-station Plane::member_line admission divergence after reset_lock" (w : World) {
+  station_sys::set_world(w)
   let ws = "ws-closure-rg"
   let now = 1700000500L
   let now_d = now.to_double()
@@ -692,7 +696,8 @@ test "closure lock-root-gone: two-station Plane::member_line admission divergenc
 
 // ── 5. lock-root-gone-ways.test.ts closure ──
 
-test "closure lock-root-gone-ways: station-level A4 unmoved device replacement, B1 reset+repin, and B2 reset+new genesis" {
+test "closure lock-root-gone-ways: station-level A4 unmoved device replacement, B1 reset+repin, and B2 reset+new genesis" (w : World) {
+  station_sys::set_world(w)
   let ws = "ws-closure-rgw"
   let now = 1700000600L
   let now_d = now.to_double()

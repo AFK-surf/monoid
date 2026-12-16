@@ -173,7 +173,8 @@ fn xm_borrowed_pairs(x : XShares, as_ws : String) -> Array[(String, String, Bool
   out
 }
 
-test "parity(xshare): add thread scoping, trust + peer vouch, read-only vs write, revoke, roster update + offline catchup" {
+test "parity(xshare): add thread scoping, trust + peer vouch, read-only vs write, revoke, roster update + offline catchup" (w : World) {
+  station_sys::set_world(w)
   let m = XMesh::new()
   // Host A in w1; Guest workspace w2 has stations P, Q, and later R.
   let a = m.add_node("a", "st-a", "w1", [("w1", "Alpha", [("st-a", "A")])])
@@ -257,7 +258,8 @@ test "parity(xshare): add thread scoping, trust + peer vouch, read-only vs write
   m.close_all()
 }
 
-test "parity(xshare): multi-workspace host W1+W3, same chat id isolation, legacy gone ambiguity, stale list guard, ask_trust retry, and move stale_from" {
+test "parity(xshare): multi-workspace host W1+W3, same chat id isolation, legacy gone ambiguity, stale list guard, ask_trust retry, and move stale_from" (w : World) {
+  station_sys::set_world(w)
   let m = XMesh::new()
   // Host A is in W1 (home) and W3 (joined). Guest B and B2 are in W2.
   let a = m.add_node("a", "st-a", "w1", [
@@ -362,7 +364,8 @@ test "parity(xshare): multi-workspace host W1+W3, same chat id isolation, legacy
   m.close_all()
 }
 
-test "parity(xshare-caller): multi-ws caller isolation, missing as/toWorkspace refusals, reply grant & overlapping sends, handover movedError, superseded stale_from, and session.put expiry" {
+test "parity(xshare-caller): multi-ws caller isolation, missing as/toWorkspace refusals, reply grant & overlapping sends, handover movedError, superseded stale_from, and session.put expiry" (w : World) {
+  station_sys::set_world(w)
   let m = XMesh::new()
   // Host A in w2 (external host); multi-workspace Caller C in w1 (home) and w3 (joined).
   let a = m.add_node("a", "st-a", "w2", [("w2", "HostWS", [("st-a", "A")])])

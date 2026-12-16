@@ -26,7 +26,8 @@ fn rt_run_ext(r : ModelServerRecipe) -> Option[Int] {
   match r.external { Some(f) => f(); None => None }
 }
 
-test "parity(model-servers): recipes for Portato, Ollama, llama.cpp, LM Studio, Splash and 5-language noModelsKey" {
+test "parity(model-servers): recipes for Portato, Ollama, llama.cpp, LM Studio, Splash and 5-language noModelsKey" (w : World) {
+  station_sys::set_world(w)
   // Portato recipe
   let dir = lrm_tmp_dir("ms-recipes")
   let app = dir + "/Portato.app"
@@ -144,7 +145,8 @@ test "parity(model-servers): recipes for Portato, Ollama, llama.cpp, LM Studio, 
   lrm_rm_dir(dir)
 }
 
-test "parity(model-servers): model-runners dir isolation, port-before-spawn fail-closed, port_of_runner, same_start, and supervise_end_protocol" {
+test "parity(model-servers): model-runners dir isolation, port-before-spawn fail-closed, port_of_runner, same_start, and supervise_end_protocol" (w : World) {
+  station_sys::set_world(w)
   let dir = lrm_tmp_dir("ms-runners")
   let mdir = model_runners_dir(dir)
   let adir = station_drivers::runners_dir(dir, "/")
@@ -223,7 +225,8 @@ test "parity(model-servers): model-runners dir isolation, port-before-spawn fail
   lrm_rm_dir(dir)
 }
 
-test "parity(claude & model-servers): Portato profile create/check/view, Claude build_planned_launch_spec routing, and TurnOwner hub state" {
+test "parity(claude & model-servers): Portato profile create/check/view, Claude build_planned_launch_spec routing, and TurnOwner hub state" (w : World) {
+  station_sys::set_world(w)
   // 1. Served profile creation preflight: missing -> Err, 500 -> listFailed, empty -> noModels, ok -> strips endpoint/key & keeps models + default model.
   let raw_access = base_codec::json_obj([
     ("kind", base_codec::json_str("api-provider")),

@@ -38,7 +38,8 @@ fn rc_msg_event(channel : String, ts : String, text : String, addressed : Bool) 
   ])
 }
 
-test "kept replay enforces local connect config ownership and workspace isolation" {
+test "kept replay enforces local connect config ownership and workspace isolation" (w : World) {
+  station_sys::set_world(w)
   let data = rc_test_dir("kept")
   let db = rc_test_db()
   let cfg = "{\"connects\":[{\"id\":\"sl-migrated@origin1\",\"kind\":\"slack\",\"workspace\":\"ws_a\",\"requireMention\":true,\"bind\":{\"runtime\":\"claude\",\"profile\":\"cc\"}},{\"id\":\"sl-home\",\"kind\":\"feishu\",\"requireMention\":false,\"bind\":{\"runtime\":\"claude\"}}]}"
@@ -103,7 +104,8 @@ test "decode_remote_post_ts unwraps Node remote.ts {result: ts} envelope and rej
   debug_assert(decode_remote_post_ts(base_codec::json_obj([])).is_err(), "missing result rejected")
 }
 
-test "connect.event ACKs legitimate ignored events but propagates SQLite persistence errors" {
+test "connect.event ACKs legitimate ignored events but propagates SQLite persistence errors" (w : World) {
+  station_sys::set_world(w)
   let data = rc_test_dir("sqlerr")
   let db = rc_test_db()
   let described = base_codec::json_obj([
@@ -133,7 +135,8 @@ test "connect.event ACKs legitimate ignored events but propagates SQLite persist
   let _ = (station_jobs::sys_fs().remove_dir_all)(data)
 }
 
-test "remote_connect_post respects caller CancelToken and mesh stop instead of hanging" {
+test "remote_connect_post respects caller CancelToken and mesh stop instead of hanging" (w : World) {
+  station_sys::set_world(w)
   let data = rc_test_dir("cancel")
   let described = base_codec::json_obj([
     ("kind", base_codec::json_str("slack")),
@@ -152,7 +155,8 @@ test "remote_connect_post respects caller CancelToken and mesh stop instead of h
   let _ = (station_jobs::sys_fs().remove_dir_all)(data)
 }
 
-test "remote connect rejects cross-workspace overwrite and blocks mismatched want_ws post before any RPC" {
+test "remote connect rejects cross-workspace overwrite and blocks mismatched want_ws post before any RPC" (w : World) {
+  station_sys::set_world(w)
   let data = rc_test_dir("wsbind")
   let desc_a = base_codec::json_obj([
     ("kind", base_codec::json_str("slack")),
@@ -184,7 +188,8 @@ test "remote connect rejects cross-workspace overwrite and blocks mismatched wan
   let _ = (station_jobs::sys_fs().remove_dir_all)(data)
 }
 
-test "a queued Hub event reaches the local connector after import" {
+test "a queued Hub event reaches the local connector after import" (w : World) {
+  station_sys::set_world(w)
   let data = rc_test_dir("hub-import")
   let db = rc_test_db()
   let local = "support@hub.ws_a"
@@ -202,7 +207,8 @@ test "a queued Hub event reaches the local connector after import" {
   let _ = (station_jobs::sys_fs().remove_dir_all)(data)
 }
 
-test "remote_connect_post rejects files outside session workspace before RPC" {
+test "remote_connect_post rejects files outside session workspace before RPC" (w : World) {
+  station_sys::set_world(w)
   let data = rc_test_dir("wsfiles")
   let db = match sql_db::Db::create(data + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
   let _ = db.exec("CREATE TABLE sessions(key TEXT PRIMARY KEY, workspace TEXT)")
@@ -246,7 +252,8 @@ test "remote_connect_post rejects files outside session workspace before RPC" {
   let _ = (station_jobs::sys_fs().remove_dir_all)(data)
 }
 
-test "workspace-connects parity: remote Feishu and Group connect.event route sessions and remote_connect_post refuses attachments" {
+test "workspace-connects parity: remote Feishu and Group connect.event route sessions and remote_connect_post refuses attachments" (w : World) {
+  station_sys::set_world(w)
   let data = rc_test_dir("feishu-group")
   let db = rc_test_db()
   let feishu_desc = base_codec::json_obj([

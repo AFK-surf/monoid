@@ -8,7 +8,8 @@ import "station_sys"
 // - memory-sync-history.test.ts (backup-restored skill ancestry propagation & restart persistence via Kept)
 // - memory-watch.test.ts (concurrent WatchLoop ask deduplication, capacity refusal, and long-gap baseline reset)
 
-test "phase3 memory-follow: live inotify watch lifecycle, dir_identity inode change, and dynamic followed_dirs" {
+test "phase3 memory-follow: live inotify watch lifecycle, dir_identity inode change, and dynamic followed_dirs" (w : World) {
+  station_sys::set_world(w)
   let (parent, root) = cp3_tmp_dir("mem-follow")
   let skills_dir = root + "/skills"
   let alpha_dir = skills_dir + "/alpha"
@@ -45,7 +46,8 @@ test "phase3 memory-follow: live inotify watch lifecycle, dir_identity inode cha
   let _ = remove_tree_under_root(parent, root)
 }
 
-test "phase3 memory-sync-history: skills restored from backup propagate via rec_descends and persist across restart" {
+test "phase3 memory-sync-history: skills restored from backup propagate via rec_descends and persist across restart" (w : World) {
+  station_sys::set_world(w)
   let (parent, root) = cp3_tmp_dir("mem-hist")
   let st_a = mp_hex("a", 64)
   let st_b = mp_hex("b", 64)

@@ -151,7 +151,8 @@ fn dgc_live_events(ev_box : host_runtime::Mailbox[host_http::Publication]) -> Ar
   out
 }
 
-test "parity(devin): live stillfail-runner session/cancel keeps PID, preserves logical model, handles late steer, toolsLost, and escalates on timeout" {
+test "parity(devin): live stillfail-runner session/cancel keeps PID, preserves logical model, handles late steer, toolsLost, and escalates on timeout" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "win32" { return }
   let bin = match rl_runner_bin() { Some(b) => b; None => return }
   let dir = rl_temp_dir("devin-cancel-live")
@@ -315,7 +316,8 @@ test "parity(devin): live stillfail-runner session/cancel keeps PID, preserves l
   rl_rm_tree(dir)
 }
 
-test "parity(devin): real stillfail-runner stopping-turn handover preserves aborting/live steps/SQLite aborted, and crash recovery dedups + fails closed on symlink + refuses blind retune" {
+test "parity(devin): real stillfail-runner stopping-turn handover preserves aborting/live steps/SQLite aborted, and crash recovery dedups + fails closed on symlink + refuses blind retune" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "win32" { return }
   let bin = match rl_runner_bin() { Some(b) => b; None => return }
   let dir = rl_temp_dir("devin-handover-live")
@@ -457,7 +459,8 @@ test "parity(devin): real stillfail-runner stopping-turn handover preserves abor
   rl_rm_tree(dir)
 }
 
-test "parity(grok): live stillfail-runner session/cancel, retune, interject, toolsLost, windows snapshot, and stopping grace timeout" {
+test "parity(grok): live stillfail-runner session/cancel, retune, interject, toolsLost, windows snapshot, and stopping grace timeout" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "win32" { return }
   let bin = match rl_runner_bin() { Some(b) => b; None => return }
   let dir = rl_temp_dir("grok-cancel-live")

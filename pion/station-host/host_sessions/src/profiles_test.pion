@@ -1,3 +1,4 @@
+import "station_sys"
 import "base_codec"
 import "host_upkeep"
 
@@ -89,7 +90,8 @@ test "a profile's sharing as the overview says it: of the stations it names only
   debug_assert(share_view(jparse("{\"id\":\"q\"}"),state,seen,None) is Null, "not shared")
 }
 
-test "an overview's connects, chats and mesh are of its viewer's workspace alone, the station's own door seeing all" {
+test "an overview's connects, chats and mesh are of its viewer's workspace alone, the station's own door seeing all" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("overview-scope")
   let db = match sql_db::Db::create(dir + "/s.db") { Ok(d) => d; Err(e) => panic(e.message) }
   debug_assert(station_store::init_schema(db, 1).is_ok(), "init_schema")

@@ -149,7 +149,8 @@ fn ss_host_one(tag : String, allow : String) -> Sharing {
   s
 }
 
-test "a borrower refused a slot as full is told when it opens, though it was never told of the share; one the share no longer allows is not" {
+test "a borrower refused a slot as full is told when it opens, though it was never told of the share; one the share no longer allows is not" (w : World) {
+  station_sys::set_world(w)
   let profile = base_codec::json_obj([("id", base_codec::json_str("max")), ("maxConcurrentSessions", base_codec::json_int(1))])
   let claim = fn(s : Sharing, at : Int64, peer : String, session : String) -> base_codec::Json {
     match s.handle_slot_claim(at, peer, "sh-1", profile, base_codec::json_obj([("session", base_codec::json_str(session))])) {
@@ -181,7 +182,8 @@ test "a borrower refused a slot as full is told when it opens, though it was nev
   let _ = wqu_run_sync("/bin/rm", ["-rf", n.data], "/tmp", Some(["PATH=/usr/bin:/bin"]))
 }
 
-test "a share no longer hosted here lets go of its borrowers' slots and forgets who was answered its counts" {
+test "a share no longer hosted here lets go of its borrowers' slots and forgets who was answered its counts" (w : World) {
+  station_sys::set_world(w)
   let profile = base_codec::json_obj([("id", base_codec::json_str("max")), ("maxConcurrentSessions", base_codec::json_int(1))])
   let t0 = 100000L
   let s = ss_host_one("slot-clear", "")

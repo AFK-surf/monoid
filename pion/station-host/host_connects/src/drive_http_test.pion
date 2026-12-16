@@ -1,3 +1,4 @@
+import "station_sys"
 import "base_codec"
 
 test "Drive upload validates byte counts before it can publish" {
@@ -35,7 +36,8 @@ test "P1-1: plaintext ws:// to non-loopback host is refused" {
   debug_assert(h == 0L, "plaintext ws:// to remote host must be refused")
 }
 
-test "P1-2: find_connect_cfg enforces workspace isolation and refuses disabled connects" {
+test "P1-2: find_connect_cfg enforces workspace isolation and refuses disabled connects" (w : World) {
+  station_sys::set_world(w)
   let dir = make_temp_dir("hc-cfg")
   let cfg = "{\"connects\":[{\"id\":\"sl-a\",\"kind\":\"slack\",\"workspace\":\"ws_a\",\"enabled\":true,\"slack\":{\"botToken\":\"xoxb-a\"}},{\"id\":\"sl-dis\",\"kind\":\"slack\",\"workspace\":\"ws_a\",\"enabled\":false,\"slack\":{\"botToken\":\"xoxb-dis\"}},{\"id\":\"sl-b\",\"kind\":\"slack\",\"workspace\":\"ws_b\",\"enabled\":true,\"slack\":{\"botToken\":\"xoxb-b\"}}]}"
   debug_assert(write_atomic_bytes(dir + "/config.json", cfg.to_bytes()), "write config")
@@ -45,7 +47,8 @@ test "P1-2: find_connect_cfg enforces workspace isolation and refuses disabled c
   let _ = remove_path_tree_strict(dir, [])
 }
 
-test "P1-4: Drive ZIP refuses escaping symlinks, same-path replace preserves source, workspace isolation and grants enforced" {
+test "P1-4: Drive ZIP refuses escaping symlinks, same-path replace preserves source, workspace isolation and grants enforced" (w : World) {
+  station_sys::set_world(w)
   let base = make_temp_dir("drv-sec")
   let data = base + "/data"
   let root = base + "/root"
@@ -134,7 +137,8 @@ test "a folder's zip never goes through a link in the temporary files, nor empti
   let _ = remove_path_tree_strict(base, [])
 }
 
-test "a folder's zip: names in UTF-8, empty folders kept, too much refused and never cut short" {
+test "a folder's zip: names in UTF-8, empty folders kept, too much refused and never cut short" (w : World) {
+  station_sys::set_world(w)
   let base = make_temp_dir("drv-zip-shape")
   let data = base + "/data"
   let root = base + "/root"
@@ -234,7 +238,8 @@ test "a transfer cancelled is never taken up to run, and one cancelled as it run
   let _ = remove_path_tree_strict(dir, [])
 }
 
-test "Drive rename and non-replacing publish refuse existing targets without clobbering" {
+test "Drive rename and non-replacing publish refuse existing targets without clobbering" (w : World) {
+  station_sys::set_world(w)
   let base = make_temp_dir("drv-noreplace")
   let data = base + "/data"
   let root = base + "/root"
@@ -360,7 +365,8 @@ test "drive: session_workspace_depth: only <data>/sessions/<connect>/<session>/w
   debug_assert(is_session_workspace_root("/d/sessions/chat/c-1/workspace", "/d") && !is_session_workspace_root("/d/sessions/chat/c-1/workspace/a", "/d"), "the working folder itself")
 }
 
-test "drive: a chat's working folder in the data directory: reached by who reaches every folder, from it or from above" {
+test "drive: a chat's working folder in the data directory: reached by who reaches every folder, from it or from above" (w : World) {
+  station_sys::set_world(w)
   let (base, home, data, ws) = ws_station("drv-ws")
   let prot = protected_dirs_in_data(data, "")
   prot.push(data + "/homes/p1")
@@ -440,7 +446,8 @@ test "drive: around a chat's working folder the station's data stays its own, th
   let _ = remove_path_tree_strict(base, [])
 }
 
-test "drive: a chat's working folder is not reached by a read-only member, one of a joined workspace, or past the agents' home" {
+test "drive: a chat's working folder is not reached by a read-only member, one of a joined workspace, or past the agents' home" (w : World) {
+  station_sys::set_world(w)
   let (base, home, data, ws) = ws_station("drv-ws-who")
   let prot = protected_dirs_in_data(data, "")
   let ro = DriveViewer::member("", true, false, false, "r@x", "en")
@@ -520,7 +527,8 @@ test "drive: what the data directory holds is never removed or renamed through a
   let _ = remove_path_tree_strict(base, [])
 }
 
-test "drive: /drive/watch follows a chat's working folder for who reaches every folder, never for others" {
+test "drive: /drive/watch follows a chat's working folder for who reaches every folder, never for others" (w : World) {
+  station_sys::set_world(w)
   let (base, home, data, ws) = ws_station("drv-ws-watch")
   let prot = protected_dirs_in_data(data, "")
   debug_assert(drive_watch_dir_with_prot(data, prot, DriveViewer::local_home(), home, WS_REL + "/sub", true).unwrap_or("") == ws + "/sub", "followed from above")

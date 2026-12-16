@@ -1,6 +1,5 @@
-// Real-disk contract tests for the `station_sys` filesystem primitives `client/shell/src/station_fs.rs` serves, run
-// through the public Pion API so a replacement of the Rust shell must keep them green. Each group names the
-// `client/shell/src/station_fs_tests.rs` test it carries over. This file: helpers, identity and randomness, locks,
+// Real-disk contract tests for the station_sys filesystem primitives, run through the public Pion API.
+// Each group names the original Rust test it carries over. This file covers identity and randomness, locks,
 // metadata, positioned I/O, read-only streaming handles and copy-on-write clones. The rooted nofollow guards and the
 // POSIX-only groups are in `station_fs_nofollow.pion`.
 

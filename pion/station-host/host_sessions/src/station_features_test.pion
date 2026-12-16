@@ -30,7 +30,8 @@ fn sf_registry() -> Array[StationFeatureSpec] {
   ]
 }
 
-test "parity(features): a beta feature follows the station's channel" {
+test "parity(features): a beta feature follows the station's channel" (w : World) {
+  station_sys::set_world(w)
   let reg = sf_registry()
   let beta = sf_app_dir("beta", Some("beta"))
   let stable = sf_app_dir("stable", Some("stable"))
@@ -54,7 +55,8 @@ test "parity(features): a beta feature follows the station's channel" {
   let _ = station_sys::rmdir(before)
 }
 
-test "parity(features): the overview says what is on and graduated features on every channel" {
+test "parity(features): the overview says what is on and graduated features on every channel" (w : World) {
+  station_sys::set_world(w)
   let reg = sf_registry()
   let beta = sf_app_dir("ov-beta", Some("beta"))
   let stable = sf_app_dir("ov-stable", Some("stable"))

@@ -25,7 +25,8 @@ fn fwg_find_golden_text() -> String {
   panic("unable to locate station/test/front-wire-golden.json")
 }
 
-test "parity(front-wire-golden): live Plane front_ask produces byte-for-byte identical NDJSON for all 32 golden ops" {
+test "parity(front-wire-golden): live Plane front_ask produces byte-for-byte identical NDJSON for all 32 golden ops" (w : World) {
+  station_sys::set_world(w)
   let raw = fwg_find_golden_text()
   let doc = match base_codec::json_parse(raw) {
     Ok(v) => v
@@ -126,7 +127,8 @@ test "parity(front-wire-golden): live Plane front_ask produces byte-for-byte ide
   debug_assert(front.queue[1].trim() == "{\"id\":23,\"op\":\"setRelayEntries\",\"args\":{\"entries\":[{\"entry\":\"e1\",\"relay\":\"https://relay.example\"}]}}", "setRelayEntries wire mismatch: " + front.queue[1])
 }
 
-test "parity(front-wire-golden): live Unix domain socket captures all 32 golden ops plus bind/connect/conn.close/close byte-for-byte" {
+test "parity(front-wire-golden): live Unix domain socket captures all 32 golden ops plus bind/connect/conn.close/close byte-for-byte" (w : World) {
+  station_sys::set_world(w)
   let raw = fwg_find_golden_text()
   let doc = match base_codec::json_parse(raw) {
     Ok(v) => v

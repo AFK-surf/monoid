@@ -154,7 +154,8 @@ test "parity(session-home-bounded): SESSION_HOME_THREAD_SQL index plan, bounded 
   db.close()
 }
 
-test "parity(session-bindings-use-bounded): autoArchive & deleteSession bounded plans, wide rowids, pre-prep, and timer retry/cancel" {
+test "parity(session-bindings-use-bounded): autoArchive & deleteSession bounded plans, wide rowids, pre-prep, and timer retry/cancel" (w : World) {
+  station_sys::set_world(w)
   let st = sch_open_store()
   let db = st.db
   let d_bind = scratch("sch-bind-use")
@@ -227,7 +228,8 @@ test "parity(session-bindings-use-bounded): autoArchive & deleteSession bounded 
   db.close()
 }
 
-test "regression(P1-1): autoarchive_pass_with_hooks never hides active, recently-shown, or home own chats" {
+test "regression(P1-1): autoarchive_pass_with_hooks never hides active, recently-shown, or home own chats" (w : World) {
+  station_sys::set_world(w)
   let st = sch_open_store()
   let db = st.db
   let dir = scratch("sch-own-chat-safe")
@@ -379,7 +381,8 @@ test "parity(session-chat-bounded & session-chat-index): zero-prep fast path, EX
   db.close()
 }
 
-test "production wiring: AutoArchiveTimer wakes via ReadIndexBuilder bindings_ready_gen and stop prunes pending prep" {
+test "production wiring: AutoArchiveTimer wakes via ReadIndexBuilder bindings_ready_gen and stop prunes pending prep" (w : World) {
+  station_sys::set_world(w)
   let st = sch_open_store()
   let db = st.db
   let dir = scratch("autoarchive-wire-" + host_shim::wall_ms().to_string())
@@ -463,7 +466,8 @@ fn sch_null_turns(db : sql_db::Db, first : Int, last : Int) -> Unit {
   match db.exec(sql) { Ok(_) => (); Err(e) => panic(e.message) }
 }
 
-test "session notice skips turns without threads after upgrade and breaks ties by rowid" {
+test "session notice skips turns without threads after upgrade and breaks ties by rowid" (w : World) {
+  station_sys::set_world(w)
   let path = station_sys::tmpdir() + "/notice-" + clock_monotonic_us().to_string() + ".db"
   let fresh = match station_store::Store::open(path) { Ok(s) => s; Err(e) => panic(e.message) }
   debug_assert(fresh.db.exec("DROP INDEX turns_by_session_thread").is_ok(), "new store has the index")

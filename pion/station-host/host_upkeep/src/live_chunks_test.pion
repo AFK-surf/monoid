@@ -4,7 +4,8 @@ import "host_runtime"
 import "station_replica"
 import "station_sys"
 
-test "Live packs only new small transcript chunks and repairs both members of a lost bundle" {
+test "Live packs only new small transcript chunks and repairs both members of a lost bundle" (w : World) {
+  station_sys::set_world(w)
   let rig = CaRig::new()
   let cloud = rig.cloud()
   let t = cloud.targets(true)[0]
@@ -70,7 +71,8 @@ test "Live packs only new small transcript chunks and repairs both members of a 
   ca_cleanup(rig.root)
 }
 
-test "Live and Archive share full transcript chunks that compress below the limit" {
+test "Live and Archive share full transcript chunks that compress below the limit" (w : World) {
+  station_sys::set_world(w)
   let rig = CaRig::new()
   let cloud = rig.cloud()
   let open = fn() { live_ok(cloud.catalog(rig.db,cloud.targets(true)[0],"w1",CA_ORIGIN)) }

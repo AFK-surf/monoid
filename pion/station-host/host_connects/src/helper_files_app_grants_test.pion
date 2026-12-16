@@ -389,7 +389,8 @@ fn write_test_roots_cfg(data : String, roots : Array[String]) -> Unit {
   let _ = write_atomic_bytes(data + "/config.json", base_codec::json_stringify(cfg).to_bytes())
 }
 
-test "helper/app: bundle install, CODE diff, symlink deref, atomic swap, token 0600, and win32 guard" {
+test "helper/app: bundle install, CODE diff, symlink deref, atomic swap, token 0600, and win32 guard" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "win32" { return }
   let base = station_sys::tmpdir() + "/helper-app-test-" + station_sys::random_hex(6).unwrap_or("000000")
   let release = base + "/release"
@@ -447,7 +448,8 @@ test "helper/app: bundle install, CODE diff, symlink deref, atomic swap, token 0
   helper_rm_tree(base)
 }
 
-test "helper/files: protected directory proxy for list, read, write, stage, zip, errors, restart, and security" {
+test "helper/files: protected directory proxy for list, read, write, stage, zip, errors, restart, and security" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "win32" { return }
   let base_raw = station_sys::tmpdir() + "/helper-files-test-" + station_sys::random_hex(6).unwrap_or("000000")
   let _ = station_sys::mkdir_p(base_raw)
@@ -617,7 +619,8 @@ test "helper/files: protected directory proxy for list, read, write, stage, zip,
   helper_rm_tree(base)
 }
 
-test "helper/grants: folders() 2s freshness cache, granted stickiness, 30s failure backoff, and grants cache" {
+test "helper/grants: folders() 2s freshness cache, granted stickiness, 30s failure backoff, and grants cache" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "win32" { return }
   let base_raw = station_sys::tmpdir() + "/helper-grants-test-" + station_sys::random_hex(6).unwrap_or("000000")
   let _ = station_sys::mkdir_p(base_raw)
@@ -713,7 +716,8 @@ test "helper/grants: folders() 2s freshness cache, granted stickiness, 30s failu
   helper_rm_tree(base)
 }
 
-test "helper/r2: mixed normal<->protected rename, home-mounted disk table, and mid-zip cancellation" {
+test "helper/r2: mixed normal<->protected rename, home-mounted disk table, and mid-zip cancellation" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "win32" { return }
   let base_raw = station_sys::tmpdir() + "/helper-r2-test-" + station_sys::random_hex(6).unwrap_or("000000")
   let _ = station_sys::mkdir_p(base_raw)
@@ -801,7 +805,8 @@ test "helper/r2: mixed normal<->protected rename, home-mounted disk table, and m
   helper_rm_tree(base)
 }
 
-test "helper/r3: 2s mount table TTL refresh for newly mounted disk and non-blocking overview" {
+test "helper/r3: 2s mount table TTL refresh for newly mounted disk and non-blocking overview" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "win32" { return }
   let base_raw = station_sys::tmpdir() + "/helper-r3-test-" + station_sys::random_hex(6).unwrap_or("000000")
   let _ = station_sys::mkdir_p(base_raw)

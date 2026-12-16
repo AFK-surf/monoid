@@ -1,3 +1,4 @@
+import "station_sys"
 // searchChatList's scan, members and page read apart (readops_chats search_chats.pion, store/chat-list.ts
 // searchChats): the people of a chat in SEARCH_CHAT_MEMBERS's order whether read by the chats' ids (a few) or whole
 // (most of the station), the filters in SQL and in memory, pages of one order, and a schema without `project`.
@@ -58,7 +59,8 @@ fn scan_sessions_of(r : base_codec::Json, i : Int) -> Array[String] {
   out
 }
 
-test "parity(search-chat-scan): members keep their order read whole or by ids, and every page is one order" {
+test "parity(search-chat-scan): members keep their order read whole or by ids, and every page is one order" (w : World) {
+  station_sys::set_world(w)
   let db = scan_db()
   let mut scans = 0
   let mut whole_members = 0
@@ -104,7 +106,8 @@ test "parity(search-chat-scan): members keep their order read whole or by ids, a
   db.close()
 }
 
-test "parity(search-chat-scan): archived, project, model and creator filters with a query" {
+test "parity(search-chat-scan): archived, project, model and creator filters with a query" (w : World) {
+  station_sys::set_world(w)
   let db = scan_db()
   let ids = fn(extra : Array[(String, base_codec::Json)]) -> Array[Int64] {
     let all : Array[(String, base_codec::Json)] = [("query", base_codec::json_str("target"))]
@@ -123,7 +126,8 @@ test "parity(search-chat-scan): archived, project, model and creator filters wit
   db.close()
 }
 
-test "parity(search-chat-scan): a schema without threads.project searches whole rows, filtered in memory" {
+test "parity(search-chat-scan): a schema without threads.project searches whole rows, filtered in memory" (w : World) {
+  station_sys::set_world(w)
   let db = scan_db()
   debug_assert(db.exec("ALTER TABLE threads RENAME COLUMN project TO old_project;").is_ok(), "rename project")
   let mut wide = 0

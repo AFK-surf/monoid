@@ -321,6 +321,7 @@ test "AgyPostExitDrain drains queued events past idle deadline and flags truncat
 }
 
 test "agy proxy: the tunnel handler drops a paused pair on EV_ERR but preserves the reverse stream on FIN" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "win32" { return }
   let lfd = tcp_listen(w, "127.0.0.1", 0)
   debug_assert(lfd >= 0, "listen")

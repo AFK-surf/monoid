@@ -39,7 +39,8 @@ fn le_save_cfg(path : String, edit : (Array[(String, base_codec::Json)]) -> Unit
   }
 }
 
-test "parity(log-export): PUT /diagnostics/settings toggles logs, preserves telemetry.traces, checks diagnostics_view, and emits PublishOverview twice" {
+test "parity(log-export): PUT /diagnostics/settings toggles logs, preserves telemetry.traces, checks diagnostics_view, and emits PublishOverview twice" (w : World) {
+  station_sys::set_world(w)
   let dir = station_sys::tmpdir() + "/sf-diag-settings-" + host_shim::pid().to_string()
   let _ = station_sys::mkdir_mode(dir, 448)
   let cfg_path = dir + "/config.json"

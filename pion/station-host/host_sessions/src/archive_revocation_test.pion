@@ -90,6 +90,7 @@ fn archive_revoke_case(action : String) -> Unit {
   lw_rm(base)
 }
 
-test "archive transfer: cancellation, symlink and unarchive on either side of final admission" {
+test "archive transfer: cancellation, symlink and unarchive on either side of final admission" (w : World) {
+  station_sys::set_world(w)
   for action in ["cancel", "link", "before", "after"] { archive_revoke_case(action) }
 }

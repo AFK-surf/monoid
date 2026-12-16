@@ -77,6 +77,7 @@ fn pbs_setup_session(data : String, key : String) -> String {
 }
 
 test "peer-bytes-source parity: unheld send_files_inner skips truncated, rewritten-larger, and deleted files while held pass resends rewritten content and fails on mid-flight mutation" (w : World) {
+  station_sys::set_world(w)
   host_shim::set_world(w)
   let data = pbs_tmpdir("unheld-held")
   let key = "chat:c1"

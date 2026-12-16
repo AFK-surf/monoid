@@ -75,7 +75,8 @@ fn amr_drain_steps(b : ReadIndexBuilder, db : sql_db::Db) -> Int {
   steps
 }
 
-test "parity(archive-mark-reader): requests wait for handover, share preparation, and allow one to cancel" {
+test "parity(archive-mark-reader): requests wait for handover, share preparation, and allow one to cancel" (w : World) {
+  station_sys::set_world(w)
   let (base, db_path, db) = amr_fixture("share")
   let parent_stop = host_runtime::CancelToken::new()
   let cancel_abandoned = host_runtime::CancelToken::new()
@@ -122,7 +123,8 @@ test "parity(archive-mark-reader): requests wait for handover, share preparation
   amr_cleanup(base, db)
 }
 
-test "parity(archive-mark-reader): abandoned check does not start preparing marks after handover" {
+test "parity(archive-mark-reader): abandoned check does not start preparing marks after handover" (w : World) {
+  station_sys::set_world(w)
   let (base, db_path, db) = amr_fixture("abandoned")
   let parent_stop = host_runtime::CancelToken::new()
   let cancel = host_runtime::CancelToken::new()
@@ -168,7 +170,8 @@ test "parity(archive-mark-reader): abandoned check does not start preparing mark
   amr_cleanup(base, db)
 }
 
-test "parity(archive-mark-reader): stopped archive mark worker resumes its pending request" {
+test "parity(archive-mark-reader): stopped archive mark worker resumes its pending request" (w : World) {
+  station_sys::set_world(w)
   let (base, db_path, db) = amr_fixture("resume")
   let parent_stop = host_runtime::CancelToken::new()
   let cancel = host_runtime::CancelToken::new()

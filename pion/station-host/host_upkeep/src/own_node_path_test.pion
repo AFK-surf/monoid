@@ -25,7 +25,8 @@ test "files: safe_absolute and within accept Windows drive paths and reject trav
   debug_assert(remove_tree_under_root("C:\\data\\node", "D:\\data\\node\\x").is_err(), "win cross-drive removal refused")
 }
 
-test "own_node_path: discovers bins newest-first, preserves system precedence, and enriches child env" {
+test "own_node_path: discovers bins newest-first, preserves system precedence, and enriches child env" (w : World) {
+  station_sys::set_world(w)
   let root = station_sys::tmpdir() + "/stillfail-upkeep-ownnode-" + station_sys::random_hex(4).unwrap_or("0000")
   let _ = remove_tree_under_root(station_sys::tmpdir(), root)
   let data = root + "/data"

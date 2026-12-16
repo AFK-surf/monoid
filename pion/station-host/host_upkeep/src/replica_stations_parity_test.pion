@@ -27,7 +27,8 @@ fn rs_put_copy(root : String, gen_dir : String, ws : String, origin : String, he
   }
 }
 
-test "parity(replica-low-disk): multi-peer Copies::targets failover skips DISK_LOW peer to stand-in and recovers on healthy hello" {
+test "parity(replica-low-disk): multi-peer Copies::targets failover skips DISK_LOW peer to stand-in and recovers on healthy hello" (w : World) {
+  station_sys::set_world(w)
   let (parent, data) = rw3_tmp("ld-failover")
   let ws = RW3_HOME
   let origin = RW3_ORIGIN
@@ -97,7 +98,8 @@ test "parity(replica-low-disk): multi-peer Copies::targets failover skips DISK_L
   let _ = remove_tree_under_root(parent, data)
 }
 
-test "replica-low-disk: an answer of accepting to a hello asked before a refusal of copies does not take the station back" {
+test "replica-low-disk: an answer of accepting to a hello asked before a refusal of copies does not take the station back" (w : World) {
+  station_sys::set_world(w)
   let (parent, data) = rw3_tmp("ld-stale-hello")
   let ws = RW3_HOME
   let origin = RW3_ORIGIN
@@ -156,6 +158,7 @@ test "replica-low-disk: an answer of accepting to a hello asked before a refusal
 }
 
 test "parity(replica-stations): 30-day offline catch-up and keeper handover when roster changes restores losslessly" (w : World) {
+  station_sys::set_world(w)
   host_shim::set_world(w)
   let (parent, data) = rw3_tmp("stations-handover")
   let src_data = data + "/station-a"
@@ -249,7 +252,8 @@ test "parity(replica-stations): 30-day offline catch-up and keeper handover when
   let _ = remove_tree_under_root(parent, data)
 }
 
-test "replica-transcript parity: production Copies transcript sweep retry backoff scheduler and in-flight pass cancellation on stop" {
+test "replica-transcript parity: production Copies transcript sweep retry backoff scheduler and in-flight pass cancellation on stop" (w : World) {
+  station_sys::set_world(w)
   let (parent, data) = rw3_tmp("tr-sched")
   let ws = RW3_HOME
   let origin = RW3_ORIGIN
@@ -393,7 +397,8 @@ test "replica-transcript parity: production Copies transcript sweep retry backof
   let _ = remove_tree_under_root(parent, data)
 }
 
-test "replica-node-hardening parity: read_verified_own rejects hash mismatch with 0 bytes and returns immutable snapshot against in-place disk mutation" {
+test "replica-node-hardening parity: read_verified_own rejects hash mismatch with 0 bytes and returns immutable snapshot against in-place disk mutation" (w : World) {
+  station_sys::set_world(w)
   let (parent, dir) = rw3_tmp("vf-hardening")
   let file = dir + "/blob.bin"
   debug_assert(station_sys::write_file_atomic(file, "SENSITIVE-TAMPERED-PAYLOAD".to_bytes()), "write tampered")
@@ -426,6 +431,7 @@ test "replica-node-hardening parity: read_verified_own rejects hash mismatch wit
 }
 
 test "replica-manifest parity: stage_restore_copy fails closed on tampered manifest leaf hash mismatch and take_back reports exact outcome.missing == 1" (w : World) {
+  station_sys::set_world(w)
   host_shim::set_world(w)
   let (parent, data) = rw3_tmp("manifest-bring")
   let src_data = data + "/src"
@@ -522,7 +528,8 @@ test "replica-manifest parity: stage_restore_copy fails closed on tampered manif
   let _ = remove_tree_under_root(parent, data)
 }
 
-test "parity(replica-stations): bounded offline backoff (<=154 asks/day) and Copies::targets dual-keeper failover while newcomer is unreachable" {
+test "parity(replica-stations): bounded offline backoff (<=154 asks/day) and Copies::targets dual-keeper failover while newcomer is unreachable" (w : World) {
+  station_sys::set_world(w)
   let (parent, data) = rw3_tmp("stations-backoff-dual")
   let ws = RW3_HOME
   let origin = RW3_ORIGIN
@@ -621,7 +628,8 @@ test "parity(replica-stations): bounded offline backoff (<=154 asks/day) and Cop
   let _ = remove_tree_under_root(parent, data)
 }
 
-test "a station found off the local network is left out a while, longer each time, and back in the places to be levelled once that is over" {
+test "a station found off the local network is left out a while, longer each time, and back in the places to be levelled once that is over" (w : World) {
+  station_sys::set_world(w)
   let (_, data) = rw3_tmp("not-lan")
   let ws = RW3_HOME
   let origin = RW3_ORIGIN
@@ -673,7 +681,8 @@ test "a station found off the local network is left out a while, longer each tim
   debug_assert(c.targets(ws) == [p1], "a place again at once")
 }
 
-test "parity(replica-stations): NotLan exclusion does not log level warning while real level failure still logs" {
+test "parity(replica-stations): NotLan exclusion does not log level warning while real level failure still logs" (w : World) {
+  station_sys::set_world(w)
   let (parent, data) = rw3_tmp("not-lan-log")
   let ws = RW3_HOME
   let origin = RW3_ORIGIN

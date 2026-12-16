@@ -61,7 +61,8 @@ fn lip_screen_text(lg : Logins, id : String) -> String {
   }
 }
 
-test "parity(logins): interactive device-code login via Logins::act, auto Enter-to-open, secret masking, and invalid key rejection" {
+test "parity(logins): interactive device-code login via Logins::act, auto Enter-to-open, secret masking, and invalid key rejection" (w : World) {
+  station_sys::set_world(w)
   let dir = station_sys::tmpdir() + "/sf-lip-dev-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string()
   lip_assert(station_sys::mkdir_p(dir + "/mesh"), "mkdir tmp")
   let cloud = "{\"station\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"name\":\"LocalBox\",\"workspace\":\"ws1\",\"origin\":\"https://still.example\"}"
@@ -251,7 +252,8 @@ test "parity(logins): interactive device-code login via Logins::act, auto Enter-
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "parity(logins): leading VAR=val with ~/ expansion, 3-minute STALL_MS after saysDone, byCode switch, again restart, and legacy history name" {
+test "parity(logins): leading VAR=val with ~/ expansion, 3-minute STALL_MS after saysDone, byCode switch, again restart, and legacy history name" (w : World) {
+  station_sys::set_world(w)
   let dir = station_sys::tmpdir() + "/sf-lip-flow-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string()
   lip_assert(station_sys::mkdir_p(dir), "mkdir tmp")
   let clock = lip_clock()
@@ -382,7 +384,8 @@ test "parity(logins): leading VAR=val with ~/ expansion, 3-minute STALL_MS after
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "parity(logins): cross-station peer login notices, slack_page matrix, and loopback/no-browser agent guidance" {
+test "parity(logins): cross-station peer login notices, slack_page matrix, and loopback/no-browser agent guidance" (w : World) {
+  station_sys::set_world(w)
   let dir = station_sys::tmpdir() + "/sf-lip-peer-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string()
   lip_assert(station_sys::mkdir_p(dir + "/mesh"), "mkdir tmp")
   let here_id = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"

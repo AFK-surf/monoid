@@ -1,3 +1,4 @@
+import "station_sys"
 // What a session has yet to take is told to members' streams as its messages are taken (store.ts `markDelivered`:
 // `{ type: "session", key, pending }`, events.ts `session-pending`), on every way the actor takes them: a turn's input
 // written, a stop letting go of what waited, a thread's command taken; a message given to sessions changes each of
@@ -25,7 +26,8 @@ fn dpe_run(tid : Int64, ns : Array[Int]) -> Running {
   Running::{progress_post:false, progress_seq: 0L,pending:Some(pending),tried:[],profile:"cc",prompt:"",steerable:false,input:mailbox,unread:false, unread_threads: Map::new(),held:Map::new(),next_held:0,stop:host_runtime::CancelToken::new(),turn:"t1",thread_id:tid,trigger_ts:"", opening: false, direct_ack: 0, compact: false}
 }
 
-test "a turn's input written tells what its session has yet to take: one more waiting, then none" {
+test "a turn's input written tells what its session has yet to take: one more waiting, then none" (w : World) {
+  station_sys::set_world(w)
   let (tmp, db, key, tid) = tc_chat(["first", "second"])
   let seen : Array[String] = []
   let owner = dpe_owner(tmp, seen)
@@ -44,7 +46,8 @@ test "a turn's input written tells what its session has yet to take: one more wa
   db.close()
 }
 
-test "a stop letting go of what waited tells that nothing is left to take" {
+test "a stop letting go of what waited tells that nothing is left to take" (w : World) {
+  station_sys::set_world(w)
   let (tmp, db, key, _) = tc_chat(["first", "second"])
   let seen : Array[String] = []
   let owner = dpe_owner(tmp, seen)
@@ -58,7 +61,8 @@ test "a stop letting go of what waited tells that nothing is left to take" {
   db.close()
 }
 
-test "a thread's command taken tells what its session has yet to take after it" {
+test "a thread's command taken tells what its session has yet to take after it" (w : World) {
+  station_sys::set_world(w)
   let (tmp, db, key, tid) = tc_chat(["-compact", "after it"])
   let seen : Array[String] = []
   let owner = dpe_owner(tmp, seen)
@@ -82,7 +86,8 @@ test "a person's message changes each session it was given to, after its thread"
   db.close()
 }
 
-test "a session summary read while its messages were taken is dropped, and read again after" {
+test "a session summary read while its messages were taken is dropped, and read again after" (w : World) {
+  station_sys::set_world(w)
   debug_assert(host_native::acquire_shell(scratch("events-session-taken-shell")), "acquire_shell")
   let (ev, _pool, box, db, _) = session_events("events-session-taken")
   ev.changed(session_changed("home"))

@@ -188,11 +188,13 @@ fn lwi_matrix(with_index : Bool) -> Unit {
   let _ = (station_jobs::sys_fs().remove_dir_all)(root)
 }
 
-test "legacy_ws indexed: every combination reads the rows the replaced expression read, refused exactly as before" {
+test "legacy_ws indexed: every combination reads the rows the replaced expression read, refused exactly as before" (w : World) {
+  station_sys::set_world(w)
   lwi_matrix(true)
 }
 
-test "legacy_ws indexed: without sessions_of_ws the same rows pass and fail closed" {
+test "legacy_ws indexed: without sessions_of_ws the same rows pass and fail closed" (w : World) {
+  station_sys::set_world(w)
   lwi_matrix(false)
 }
 
@@ -212,7 +214,8 @@ test "legacy_ws indexed: the production schema plans every case by sessions_of_w
   st.db.close()
 }
 
-test "legacy_ws indexed: bench 1,500 home sessions (50 with no ws) and 3 others, old vs new" {
+test "legacy_ws indexed: bench 1,500 home sessions (50 with no ws) and 3 others, old vs new" (w : World) {
+  station_sys::set_world(w)
   let root = lwi_dir("lwi-bench")
   let st = match station_store::Store::open(root + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
   let db = st.db

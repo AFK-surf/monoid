@@ -34,7 +34,8 @@ fn an_told(owner : TurnOwner, session : String) -> Array[String] {
   out
 }
 
-test "a word for an agent is its station notice, not for a session archived, and nothing in its chat" {
+test "a word for an agent is its station notice, not for a session archived, and nothing in its chat" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("agent-notices")
   let db = an_db()
   let owner = wt_test_owner(dir)
@@ -49,7 +50,8 @@ test "a word for an agent is its station notice, not for a session archived, and
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "a move card declined tells its agent as tools/move.ts does, as a station notice" {
+test "a move card declined tells its agent as tools/move.ts does, as a station notice" (w : World) {
+  station_sys::set_world(w)
   let dir = station_sys::tmpdir() + "/an-move-" + station_sys::random_hex(6).unwrap_or("t")
   let _ = station_sys::mkdir_mode(dir, 448)
   let db = an_db()
@@ -69,7 +71,8 @@ test "a move card declined tells its agent as tools/move.ts does, as a station n
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "a site's sign-in told to its agent is its station notice, and the actor is woken to deliver it" {
+test "a site's sign-in told to its agent is its station notice, and the actor is woken to deliver it" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("agent-notices-signin")
   let db = an_db()
   let owner = wt_test_owner(dir)

@@ -1,3 +1,4 @@
+import "station_sys"
 import "base_codec"
 import "crypto"
 import "station_cloud"
@@ -544,7 +545,8 @@ test "one-way service permissions are independent" {
   }
 }
 
-test "organization claim closes old member and Hub credentials and refuses workspace joins" {
+test "organization claim closes old member and Hub credentials and refuses workspace joins" (w : World) {
+  station_sys::set_world(w)
   let p = hub_test_plane()
   let old = hub_test_member(p, 1L, 1000L, "GET")
   let s = match p.client.store.state { Some(st) => st; None => panic("state") }
@@ -565,7 +567,8 @@ test "organization claim closes old member and Hub credentials and refuses works
   debug_assert(p.member_gone(door, 10L) is Close(_, _), "refresh after release")
 }
 
-test "directional workspace rejects reverse requests and revokes active forward streams" {
+test "directional workspace rejects reverse requests and revokes active forward streams" (w : World) {
+  station_sys::set_world(w)
   let peer = times("b", 64)
   let p = stream_test_plane("/org-forward", peer, true)
   let store = p.client.store
@@ -618,7 +621,8 @@ test "directional workspace rejects reverse requests and revokes active forward 
   debug_assert(pump.failed != "" && pump.up && pump.down && eligible_peer_http(store, "w1", peer, 2L).is_none(), "revoked")
 }
 
-test "organization consumer accepts only completion notifications from a tasks rig" {
+test "organization consumer accepts only completion notifications from a tasks rig" (w : World) {
+  station_sys::set_world(w)
   let peer = times("b", 64)
   let store = stream_test_plane("/org-notify", peer, true).client.store
   let st = match store.state { Some(x) => x; None => panic("state") }

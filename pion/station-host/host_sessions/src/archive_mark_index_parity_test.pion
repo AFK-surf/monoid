@@ -171,7 +171,8 @@ test "parity(archive-mark-index): mixed replacements (recursive OFF/ON), rowid a
   db_ign.close()
 }
 
-test "parity(archive-mark-index): bounded batches, dual-connection WAL writers, rollback, and wide 64-bit rowids" {
+test "parity(archive-mark-index): bounded batches, dual-connection WAL writers, rollback, and wide 64-bit rowids" (w : World) {
+  station_sys::set_world(w)
   // 1) Bounded batch preparation as writers mutate rows.
   let db = ami_open_mem()
   ami_drop_index(db)

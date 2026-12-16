@@ -60,7 +60,8 @@ fn cp3_tmp_dir(tag : String) -> (String, String) {
   (parent, dir)
 }
 
-test "phase3 replica-low-disk: disk_low_now fail-closed hysteresis on unreadable path" {
+test "phase3 replica-low-disk: disk_low_now fail-closed hysteresis on unreadable path" (w : World) {
+  station_sys::set_world(w)
   let (parent, base) = cp3_tmp_dir("lowdisk")
   let missing_data = base + "/no-such-data-dir"
   let history = CopyHistory::load(base)
@@ -86,7 +87,8 @@ test "phase3 replica-low-disk: disk_low_now fail-closed hysteresis on unreadable
   let _ = remove_tree_under_root(parent, base)
 }
 
-test "phase3 replica-manifest: interleaved FolderPlace head advance + kept_drop preserves manifest/chunk/multi-gen refs and fails closed" {
+test "phase3 replica-manifest: interleaved FolderPlace head advance + kept_drop preserves manifest/chunk/multi-gen refs and fails closed" (w : World) {
+  station_sys::set_world(w)
   let (parent, root) = cp3_tmp_dir("manifest")
   let gen2 = "mx6n7cai-55667788"
 
@@ -177,7 +179,8 @@ test "phase3 replica-pace: S3Client PUT sends exact Content-Length, non-chunked 
   debug_assert(waits > 0, "pace waits on slices past initial burst")
 }
 
-test "phase3 replica-handoff: newest_kept selects newest whole copy over stale/incomplete and flags newer unknown format v:2" {
+test "phase3 replica-handoff: newest_kept selects newest whole copy over stale/incomplete and flags newer unknown format v:2" (w : World) {
+  station_sys::set_world(w)
   let (parent, root) = cp3_tmp_dir("handoff")
   let gen1 = "mx6n7cah-11111111"
   let gen2 = "mx6n7cai-22222222"

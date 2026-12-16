@@ -60,7 +60,8 @@ fn nr_unavailable(q : ShareEventQueue) -> Array[(String, Bool)] {
   out
 }
 
-test "share(fb146): a host that cannot renew its sign-in now is said as that and stays reachable; one over says to sign in again; one away is said maybe offline" {
+test "share(fb146): a host that cannot renew its sign-in now is said as that and stays reachable; one over says to sign in again; one away is said maybe offline" (w : World) {
+  station_sys::set_world(w)
   let mesh = ShareMesh::new()
   let a_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
   let b_id = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"

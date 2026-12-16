@@ -1,3 +1,4 @@
+import "station_sys"
 import "base_codec"
 import "builders_core"
 import "builders_replica"
@@ -229,26 +230,31 @@ fn s3_partial_pin_case(order : String) -> Unit {
 }
 
 test "S3 deletion shutdown keeps A when B's pin becomes unreadable after registration" (w : World) {
+  station_sys::set_world(w)
   host_shim::set_world(w)
   s3_partial_pin_case("registered")
 }
 
 test "S3 deletion shutdown exports healthy A despite an earlier unreadable B pin" (w : World) {
+  station_sys::set_world(w)
   host_shim::set_world(w)
   s3_partial_pin_case("before-delete")
 }
 
 test "S3 deletion shutdown offers both targets when the second ledger settles during the first re-export" (w : World) {
+  station_sys::set_world(w)
   host_shim::set_world(w)
   s3_partial_pin_case("healthy")
 }
 
 test "S3 deletion shutdown retains the first full offer when the next export runs out of time" (w : World) {
+  station_sys::set_world(w)
   host_shim::set_world(w)
   s3_partial_pin_case("healthy-short")
 }
 
 test "S3 deletion shutdown does not add a target missing from the original stamp even after repair" (w : World) {
+  station_sys::set_world(w)
   host_shim::set_world(w)
   s3_partial_pin_case("before-delete-repaired")
 }

@@ -339,7 +339,8 @@ test "move-db parity: station_store::Store reads back sessions, threads, thread_
   db.close()
 }
 
-test "move-db parity: ember to chat normalization, idempotent duplicate ts, and file-backed reopen roundtrip" {
+test "move-db parity: ember to chat normalization, idempotent duplicate ts, and file-backed reopen roundtrip" (w : World) {
+  station_sys::set_world(w)
   let dir = station_sys::tmpdir() + "/host-sessions-movedb-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string()
   debug_assert(station_sys::mkdir_p(dir), "mkdir move-db dir")
   let db_path = dir + "/stillfail.db"

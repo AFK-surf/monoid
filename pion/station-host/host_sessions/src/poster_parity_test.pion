@@ -1,8 +1,10 @@
+import "station_sys"
 // Parity tests for `station/test/posters-waits.test.ts`:
 // Single-flight deduplication on `PosterFlight` / `poster_ensure_with`, cache hit,
 // zero `.tmp.` leftovers, missing maker fallback, and missing video fallback.
 
-test "parity(posters-waits): single-flight dedup, cache hit, clean temp files, and missing maker/video fallback" {
+test "parity(posters-waits): single-flight dedup, cache hit, clean temp files, and missing maker/video fallback" (w : World) {
+  station_sys::set_world(w)
   let root = station_sys::tmpdir() + "/poster-parity-" + host_shim::pid().to_string() + "-" + host_upkeep::random_hex(4)
   let thumbs = root + "/thumbs"
   let _ = station_sys::mkdir_p(root)

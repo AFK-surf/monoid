@@ -1,3 +1,4 @@
+import "station_sys"
 test "a stall is a step not gone on from for ten seconds, never a wait" {
   debug_assert(!stalled(STEP_WAITING, 3600000L), "a wait for the next event is no stall")
   debug_assert(!stalled(STEP_REQUEST, 9999L), "under ten seconds is no stall")
@@ -24,7 +25,8 @@ test "told to stop, 8 s enter budget starts on session_stop while 20 s total bud
   debug_assert(stop_overdue(STEP_STOPPING, 20000L, 12000L) is Some(_), "stopping at 20 s total")
 }
 
-test "sample_written and settle_sample_file preserve completed non-empty reports and unlink empty or failed ones" {
+test "sample_written and settle_sample_file preserve completed non-empty reports and unlink empty or failed ones" (w : World) {
+  station_sys::set_world(w)
   let empty = station_sys::tmpdir() + "/stillfail-sample-empty-" + host_shim::pid().to_string() + ".txt"
   let full = station_sys::tmpdir() + "/stillfail-sample-full-" + host_shim::pid().to_string() + ".txt"
   let failed = station_sys::tmpdir() + "/stillfail-sample-failed-" + host_shim::pid().to_string() + ".txt"

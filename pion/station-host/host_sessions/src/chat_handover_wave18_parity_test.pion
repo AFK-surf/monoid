@@ -53,7 +53,8 @@ fn w18s_waiter_count(owner : TurnOwner, key : String) -> Int {
   n
 }
 
-test "parity(chat-handover-told): HoldAllOrWait multi-key non-freezing, turnLate timeout, auth-recheck wakeup, and stop_turn cancel pruning" {
+test "parity(chat-handover-told): HoldAllOrWait multi-key non-freezing, turnLate timeout, auth-recheck wakeup, and stop_turn cancel pruning" (w : World) {
+  station_sys::set_world(w)
   let data = w18s_tmp("turn-wait")
   let room1 = data + "/sessions/c1/workspace"
   let room2 = data + "/sessions/c2/workspace"
@@ -162,7 +163,8 @@ test "parity(chat-handover-told): HoldAllOrWait multi-key non-freezing, turnLate
   db.close()
 }
 
-test "parity(chat-handover-told): moveOn test hook gates MoveHandle, NOTICE_MARK filters bot notices, and OnceBook transfers across MoveHandle" {
+test "parity(chat-handover-told): moveOn test hook gates MoveHandle, NOTICE_MARK filters bot notices, and OnceBook transfers across MoveHandle" (w : World) {
+  station_sys::set_world(w)
   let data = w18s_tmp("moveon")
   let mv_a = w18s_dummy_move_handle(data)
   let mv_b = w18s_dummy_move_handle(data)
@@ -206,7 +208,8 @@ test "parity(chat-handover-told): moveOn test hook gates MoveHandle, NOTICE_MARK
   debug_assert(round.length() == 1 && field(round[0], "key") == "k-handover", "MoveHandle keep_sends_fn -> kept_sends_fn round-trips send")
 }
 
-test "parity(chat-handover-moves): MoveScheduler isolates middle chat failure and chat-failures records/clears single-chat failures" {
+test "parity(chat-handover-moves): MoveScheduler isolates middle chat failure and chat-failures records/clears single-chat failures" (w : World) {
+  station_sys::set_world(w)
   let data = w18s_tmp("moves")
   let moved : Array[String] = []
   let mods : Array[station_replica::MoveModule] = [

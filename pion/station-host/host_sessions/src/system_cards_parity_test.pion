@@ -1,3 +1,4 @@
+import "station_sys"
 import "base_codec"
 import "form"
 import "host_runtime"
@@ -15,7 +16,8 @@ import "station_store"
 // - system-cards-bounded.test.ts
 // - system-cards-e2e.test.ts
 
-test "parity(login-card-post): chat_post refuses a login card not under way here, allows live local or remote station" {
+test "parity(login-card-post): chat_post refuses a login card not under way here, allows live local or remote station" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("lcp-test")
   let logins = open_logins(dir)
   let started = match logins.manager.start_words(

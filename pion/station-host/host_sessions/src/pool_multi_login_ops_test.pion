@@ -8,7 +8,8 @@ import "station_ops"
 import "station_store"
 import "station_sys"
 
-test "pool logins multi-slot: 4 concurrent slots, 5th busy, same profile_id mutex, isolated cancel, logins[] cancel-first, role leave cancels all" {
+test "pool logins multi-slot: 4 concurrent slots, 5th busy, same profile_id mutex, isolated cancel, logins[] cancel-first, role leave cancels all" (w : World) {
+  station_sys::set_world(w)
   let root = plt_root("multi-slot")
   // Add p2 and p3 subscription profiles to config.json
   let profiles = "[{\"id\":\"p1\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"home\":\"homes/p1\"},"
@@ -72,7 +73,8 @@ test "pool logins multi-slot: 4 concurrent slots, 5th busy, same profile_id mute
   let _ = (station_jobs::sys_fs().remove_dir_all)(root)
 }
 
-test "pool logins: 17+ ended logins re-asking first promotes it to logins[0] and login without displacing active" {
+test "pool logins: 17+ ended logins re-asking first promotes it to logins[0] and login without displacing active" (w : World) {
+  station_sys::set_world(w)
   let root = plt_root("multi-promote")
   let door = plt_door(root)
   let q = host_upkeep::ShareEventQueue::new()
@@ -118,7 +120,8 @@ test "pool logins: 17+ ended logins re-asking first promotes it to logins[0] and
   let _ = (station_jobs::sys_fs().remove_dir_all)(root)
 }
 
-test "pool profile_ops via pool_configured: rename, disable, enable, skip borrowed/machine/missing, patch response" {
+test "pool profile_ops via pool_configured: rename, disable, enable, skip borrowed/machine/missing, patch response" (w : World) {
+  station_sys::set_world(w)
   let root = plt_root("prof-ops")
   let profiles = "[{\"id\":\"p1\",\"name\":\"Before\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"home\":\"homes/p1\",\"withheld\":true},"
   + "{\"id\":\"p-borrowed\",\"name\":\"Borrowed\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"share\":{\"borrowed\":true,\"host\":\"h\"}},"
@@ -267,7 +270,8 @@ test "pool profile_ops via pool_configured: rename, disable, enable, skip borrow
   let _ = (station_jobs::sys_fs().remove_dir_all)(root)
 }
 
-test "disabled account re-login: checked_follow_up_quota_at submits QuotaAny and after_sign_in_quota_gen replaces stale blocked+restricted quota while keeping enabled: false" {
+test "disabled account re-login: checked_follow_up_quota_at submits QuotaAny and after_sign_in_quota_gen replaces stale blocked+restricted quota while keeping enabled: false" (w : World) {
+  station_sys::set_world(w)
   let root = plt_root("disabled-quota")
   let profiles = "[{\"id\":\"p-off\",\"name\":\"Disabled\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"home\":\"homes/p-off\",\"enabled\":false}]"
   debug_assert(station_sys::write_file_atomic(root + "/config.json", ("{\"profiles\":" + profiles + "}").to_bytes()), "config")

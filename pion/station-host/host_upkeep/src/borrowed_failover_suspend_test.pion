@@ -8,7 +8,8 @@ fn borrowed_claim_fixture() -> (String, Sharing) {
   (root, sp_sharing(root))
 }
 
-test "borrowed_failover_suspend: release before a claim reply also releases the late grant" {
+test "borrowed_failover_suspend: release before a claim reply also releases the late grant" (w : World) {
+  station_sys::set_world(w)
   let (root, sharing) = borrowed_claim_fixture()
   let reply : Channel[Result[String, String]] = Channel::new(1)
   sharing.claim_borrowed_slot(100L, "copy", "s", false, reply)
@@ -22,7 +23,8 @@ test "borrowed_failover_suspend: release before a claim reply also releases the 
   let _ = remove_tree_under_root(station_sys::tmpdir(), root)
 }
 
-test "borrowed_failover_suspend: an old grant cannot release a replacement claim in flight" {
+test "borrowed_failover_suspend: an old grant cannot release a replacement claim in flight" (w : World) {
+  station_sys::set_world(w)
   let (root, sharing) = borrowed_claim_fixture()
   let old : Channel[Result[String, String]] = Channel::new(1)
   let next : Channel[Result[String, String]] = Channel::new(1)

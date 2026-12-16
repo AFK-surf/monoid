@@ -129,7 +129,8 @@ fn rmw_sorted_parts(enc : station_replica::EncodedManifest) -> Array[String] {
   out
 }
 
-test "replica manifest wire: level puts leaves then root then the compact head, later only the changed parts; superseded parts go" {
+test "replica manifest wire: level puts leaves then root then the compact head, later only the changed parts; superseded parts go" (w : World) {
+  station_sys::set_world(w)
   let base = rmw_tmp("level")
   let data = base + "/data"
   let root = base + "/keeper"
@@ -157,7 +158,8 @@ test "replica manifest wire: level puts leaves then root then the compact head, 
   let _ = remove_tree_under_root(base, base)
 }
 
-test "replica manifest wire: a keeper from before gets the transcripts inline and no manifest part" {
+test "replica manifest wire: a keeper from before gets the transcripts inline and no manifest part" (w : World) {
+  station_sys::set_world(w)
   let base = rmw_tmp("old")
   let data = base + "/data"
   let root = base + "/keeper"
@@ -175,7 +177,8 @@ test "replica manifest wire: a keeper from before gets the transcripts inline an
   let _ = remove_tree_under_root(base, base)
 }
 
-test "replica manifest wire: kept_put takes a manifest whole without its chunks, refuses a missing or changed leaf, reads unchanged leaves once" {
+test "replica manifest wire: kept_put takes a manifest whole without its chunks, refuses a missing or changed leaf, reads unchanged leaves once" (w : World) {
+  station_sys::set_world(w)
   let base = rmw_tmp("put")
   let root = base + "/keeper"
   let tag = "put-" + clock_monotonic_us().to_string()
@@ -212,7 +215,8 @@ test "replica manifest wire: kept_put takes a manifest whole without its chunks,
   let _ = remove_tree_under_root(base, base)
 }
 
-test "replica manifest wire: hand_over_one_kept sends a manifest head as it is to a keeper taking it, inline to one from before" {
+test "replica manifest wire: hand_over_one_kept sends a manifest head as it is to a keeper taking it, inline to one from before" (w : World) {
+  station_sys::set_world(w)
   let base = rmw_tmp("handover")
   let mine = base + "/mine"
   let tf = rmw_chunks("ho-" + clock_monotonic_us().to_string(), [])
@@ -238,7 +242,8 @@ test "replica manifest wire: hand_over_one_kept sends a manifest head as it is t
   let _ = remove_tree_under_root(base, base)
 }
 
-test "replica manifest wire: a leaf read once is taken again only from the same copy's file as lstat said it: another copy's, or one rewritten in place, is read and refused" {
+test "replica manifest wire: a leaf read once is taken again only from the same copy's file as lstat said it: another copy's, or one rewritten in place, is read and refused" (w : World) {
+  station_sys::set_world(w)
   let base = rmw_tmp("poison")
   let root = base + "/keeper"
   let other = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
@@ -273,7 +278,8 @@ test "replica manifest wire: a leaf read once is taken again only from the same 
   let _ = remove_tree_under_root(base, base)
 }
 
-test "replica manifest wire: one root, other inline chunks beside it: each head to a keeper from before carries that head's union, never the last one's" {
+test "replica manifest wire: one root, other inline chunks beside it: each head to a keeper from before carries that head's union, never the last one's" (w : World) {
+  station_sys::set_world(w)
   let base = rmw_tmp("dual")
   let data = base + "/data"
   let root = base + "/keeper"
@@ -310,7 +316,8 @@ test "replica manifest wire: one root, other inline chunks beside it: each head 
   let _ = remove_tree_under_root(base, base)
 }
 
-test "replica manifest wire: with transcripts, one root, another inline chunk beside it the second time: that chunk is sent too" {
+test "replica manifest wire: with transcripts, one root, another inline chunk beside it the second time: that chunk is sent too" (w : World) {
+  station_sys::set_world(w)
   let base = rmw_tmp("dual-tr")
   let data = base + "/data"
   let root = base + "/keeper"

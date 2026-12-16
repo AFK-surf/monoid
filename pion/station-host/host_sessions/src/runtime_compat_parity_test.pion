@@ -1,3 +1,4 @@
+import "station_sys"
 // Parity tests for `station/test/runtime-compat.test.ts` against production `runtime_compat.pion`
 // (`runtime_compatible_reply`, `project_sse_piece`, `sse_frame_once`, `compute_overview_patch`,
 // `identities_view`, `runtime_compat_from_headers`).
@@ -271,7 +272,8 @@ test "parity(runtime-compat): OnceBook caches canonical response and projects pe
   debug_assert(t6 == 6L && b6.contains("\"hermes\""), "modern concurrent waiter gets full view")
 }
 
-test "parity(runtime-compat): MemberEvents::tell preserves MoreMany multicast for legacy clients when event is unchanged" {
+test "parity(runtime-compat): MemberEvents::tell preserves MoreMany multicast for legacy clients when event is unchanged" (w : World) {
+  station_sys::set_world(w)
   let inbox = host_mesh::PlaneInbox::new()
   let viewer = host_mesh::Viewer::{ managed_by_org: false,
     sub: "u1",
@@ -406,7 +408,8 @@ test "parity(runtime-compat): POST /changed/sessions digest refresh filters orde
   db.close()
 }
 
-test "parity(runtime-compat): real /events?overviewPatch=1 subscription sends filtered baseline overview then filtered overview-patch" {
+test "parity(runtime-compat): real /events?overviewPatch=1 subscription sends filtered baseline overview then filtered overview-patch" (w : World) {
+  station_sys::set_world(w)
   let inbox = host_mesh::PlaneInbox::new()
   let viewer = host_mesh::Viewer::{ managed_by_org: false,
     sub: "u1",
@@ -462,7 +465,8 @@ test "parity(runtime-compat): real /events?overviewPatch=1 subscription sends fi
   db.close()
 }
 
-test "parity(profilePatch): checkedAt-only changes suppressed, profilePatch=1 sends profilesPatch.set, legacy sends set.profiles, compat projects profilesPatch" {
+test "parity(profilePatch): checkedAt-only changes suppressed, profilePatch=1 sends profilesPatch.set, legacy sends set.profiles, compat projects profilesPatch" (w : World) {
+  station_sys::set_world(w)
   let base_ov = "{\"counts\":{\"sessions\":1},\"profiles\":[{\"id\":\"p1\",\"runtime\":\"claude\",\"check\":{\"state\":\"ok\",\"checkedAt\":1000},\"quota\":{\"state\":\"ok\",\"checkedAt\":1000,\"windows\":[{\"usedPercent\":10}]}},{\"id\":\"p2\",\"runtime\":\"claude\",\"check\":{\"state\":\"ok\",\"checkedAt\":1000},\"quota\":{\"state\":\"ok\",\"checkedAt\":1000,\"windows\":[{\"usedPercent\":20}]}},{\"id\":\"p3\",\"runtime\":\"hermes\",\"check\":{\"state\":\"ok\",\"checkedAt\":1000},\"quota\":{\"state\":\"ok\",\"checkedAt\":1000,\"windows\":[{\"usedPercent\":30}]}}]}"
   let checked_at_only = base_ov.replace("\"checkedAt\":1000", "\"checkedAt\":2000")
   debug_assert(compute_overview_patch(base_ov, checked_at_only, profile_patch=true).is_none(), "checkedAt-only change must return None (profilePatch=true)")

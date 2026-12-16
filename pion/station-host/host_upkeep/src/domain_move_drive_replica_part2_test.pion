@@ -58,6 +58,7 @@ fn d6_export_all(data : String) -> String {
 }
 
 test "parity(replica-chat-bounded): read_chat bounds entries/sessions, 65536-char head.name (present & absent), and U+2028/U+2029 within --bytes" (w : World) {
+  station_sys::set_world(w)
   host_shim::set_world(w)
   let data = d6_tmpdir("rcb")
   let db = match sql_db::Db::create(data + "/stillfail.db") { Ok(d) => d; Err(e) => { d6_cleanup(data); panic(e.message) } }
@@ -155,6 +156,7 @@ test "parity(replica-chat-bounded): read_chat bounds entries/sessions, 65536-cha
 }
 
 test "parity(replica-export-bounded): 200-chat incremental export pass reads <= 12 rows for 1 message and reopen writes 0" (w : World) {
+  station_sys::set_world(w)
   host_shim::set_world(w)
   let data = d6_tmpdir("reb")
   let db = match sql_db::Db::create(data + "/stillfail.db") { Ok(d) => d; Err(e) => { d6_cleanup(data); panic(e.message) } }
@@ -217,6 +219,7 @@ test "parity(replica-export-bounded): 200-chat incremental export pass reads <= 
 }
 
 test "parity(replica-export): SQLite export -> chat delete -> incremental batch -> take_back restore round-trip" (w : World) {
+  station_sys::set_world(w)
   host_shim::set_world(w)
   let base = d6_tmpdir("rexp-rt")
   let src = base + "/src"
@@ -315,6 +318,7 @@ test "parity(replica-export): SQLite export -> chat delete -> incremental batch 
 }
 
 test "parity(replica-path-escape-security): unplace_carried blocks on corrupt made.txt without mutating state and restores ORIGINAL on retry" (w : World) {
+  station_sys::set_world(w)
   host_shim::set_world(w)
   let base = d6_tmpdir("rpes")
   let data = base + "/data"
@@ -441,6 +445,7 @@ test "parity(replica-path-escape-security): unplace_carried blocks on corrupt ma
 }
 
 test "parity(replica-export): take_back keeps pending restore when attachment dir is blocked, resumes cleanly on retry, and refuses second restore as notEmpty" (w : World) {
+  station_sys::set_world(w)
   host_shim::set_world(w)
   let base = d6_tmpdir("rexp-pend")
   let src = base + "/src"
@@ -568,6 +573,7 @@ test "parity(replica-export): take_back keeps pending restore when attachment di
 }
 
 test "parity(replica-path-escape-security): take_back restore merge isolation preserves existing local conflict file untouched" (w : World) {
+  station_sys::set_world(w)
   host_shim::set_world(w)
   let base = d6_tmpdir("rpes-merge")
   let src = base + "/src"

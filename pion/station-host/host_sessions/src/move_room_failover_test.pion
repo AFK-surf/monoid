@@ -21,7 +21,8 @@ fn mr_running(prof : String, key : String) -> Running {
   }
 }
 
-test "move-room: a spent session stays rather than move onto a nearly spent account in use, and moves once it is free" {
+test "move-room: a spent session stays rather than move onto a nearly spent account in use, and moves once it is free" (w : World) {
+  station_sys::set_world(w)
   let dir = fo_temp("move-room")
   let now = 1000000L
   let store = match station_store::Store::open(":memory:") { Ok(s) => s; Err(e) => panic(e.message) }

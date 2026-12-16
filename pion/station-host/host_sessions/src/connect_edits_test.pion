@@ -24,7 +24,8 @@ fn edits_of(db : sql_db::Db, connect : String) -> Array[String] {
   out
 }
 
-test "a Slack edit goes to the message of its own connect's workspace alone, where two workspaces share the Slack thread" {
+test "a Slack edit goes to the message of its own connect's workspace alone, where two workspaces share the Slack thread" (w : World) {
+  station_sys::set_world(w)
   let db = match sql_db::Db::create("") { Ok(d) => d; Err(e) => panic(e.message) }
   debug_assert(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { t.exec(station_store::core_schema_ddl()) }).is_ok(), "install station_store schema")
   let data = station_sys::tmpdir() + "/host-sessions-edits-" + host_shim::pid().to_string()

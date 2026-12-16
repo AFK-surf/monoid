@@ -19,7 +19,8 @@ fn tg_test_updates(text : String) -> Array[base_codec::Json] {
   }
 }
 
-test "telegram state file is Node's bytes: compact, ordered, no newline" {
+test "telegram state file is Node's bytes: compact, ordered, no newline" (w : World) {
+  station_sys::set_world(w)
   let data = make_temp_dir("tg_state")
   let key = telegram_state_key("ws", "123456", "mybot")
   debug_assert(key == "ws|123456|mybot", "state key: " + key)
@@ -42,7 +43,8 @@ test "telegram state file is Node's bytes: compact, ordered, no newline" {
   debug_assert(tg_test_read(data) == "{\"v\":1,\"bots\":{\"ws|123456|mybot\":{\"offset\":731000042}},\"pairings\":[]}", "after removal: " + tg_test_read(data))
 }
 
-test "telegram state keeps what it does not own and prunes what left" {
+test "telegram state keeps what it does not own and prunes what left" (w : World) {
+  station_sys::set_world(w)
   let data = make_temp_dir("tg_state_keep")
   let seed = "{\"v\":1,\"bots\":{\"|9|gone\":{\"offset\":5,\"extra\":true},\"ws|1|kept\":{\"offset\":7}},\"pairings\":[{\"connect\":\"gone\",\"workspace\":null,\"code\":\"X\",\"by\":\"b\",\"byName\":\"B\",\"expiresAt\":1,\"more\":1}]}"
   debug_assert(station_sys::write_file_atomic(telegram_state_path(data), seed.to_bytes(), mode=384), "seeded")
@@ -58,7 +60,8 @@ test "telegram state keeps what it does not own and prunes what left" {
   debug_assert(telegram_state_offset(odd, "k") is None, "v2 is none")
 }
 
-test "telegram state: a write leaves no code past its time in the file" {
+test "telegram state: a write leaves no code past its time in the file" (w : World) {
+  station_sys::set_world(w)
   let data = make_temp_dir("tg_state_dead")
   let seed = "{\"v\":1,\"bots\":{},\"pairings\":[{\"connect\":\"mybot\",\"workspace\":null,\"code\":\"DEAD2345\",\"by\":\"a\",\"byName\":\"A\",\"expiresAt\":1000},{\"connect\":\"mybot\",\"workspace\":null,\"code\":\"LIVE2345\",\"by\":\"b\",\"byName\":\"B\",\"expiresAt\":9000000000000}]}"
   debug_assert(station_sys::write_file_atomic(telegram_state_path(data), seed.to_bytes(), mode=384), "seeded")
@@ -73,7 +76,8 @@ test "telegram state: a write leaves no code past its time in the file" {
   debug_assert(tg_test_read(again) == "{\"v\":1,\"bots\":{\"k\":{\"offset\":1}},\"pairings\":[]}", "prune drops it: " + tg_test_read(again))
 }
 
-test "telegram state: a file that could not be read is written again once it is mended" {
+test "telegram state: a file that could not be read is written again once it is mended" (w : World) {
+  station_sys::set_world(w)
   let data = make_temp_dir("tg_state_mend")
   debug_assert(station_sys::write_file_atomic(telegram_state_path(data), "{bad".to_bytes(), mode=384), "seeded")
   debug_assert(!telegram_state_set_offset(data, "ws|1|k", 5L), "not written over")
@@ -82,7 +86,8 @@ test "telegram state: a file that could not be read is written again once it is 
   debug_assert(telegram_state_offset(data, "ws|1|k") == Some(6L), "read back")
 }
 
-test "telegram state: a file that is there but cannot be read is never written over, by any writer" {
+test "telegram state: a file that is there but cannot be read is never written over, by any writer" (w : World) {
+  station_sys::set_world(w)
   let data = make_temp_dir("tg_state_bad")
   let _ = station_sys::write_file_atomic(telegram_state_path(data), "{bad".to_bytes(), mode=384)
   let p = TgPairing::{ connect: "mybot", workspace: None, code: "K7Q2M9XA", by: "a@b", by_name: "A", expires_at: 9000000000000L }
@@ -102,7 +107,8 @@ test "telegram state: a file that is there but cannot be read is never written o
   debug_assert(telegram_pairings(none, 1L).length() == 1, "and it is read back")
 }
 
-test "telegram updates: an offset is kept only after delivery, and a failed update comes again" {
+test "telegram updates: an offset is kept only after delivery, and a failed update comes again" (w : World) {
+  station_sys::set_world(w)
   let data = make_temp_dir("tg_updates")
   let key = "ws|1|bot"
   let updates = tg_test_updates("[{\"update_id\":100},{\"update_id\":101},{\"update_id\":102}]")
@@ -195,7 +201,8 @@ test "telegram uploads say sizes as Telegram people read them" {
   debug_assert(telegram_session_link("https://x/y", "chat") == "[chat](https://x/y)", "session link")
 }
 
-test "telegram names book is Node's bytes: compact, at first, a rename and a group title kept once" {
+test "telegram names book is Node's bytes: compact, at first, a rename and a group title kept once" (w : World) {
+  station_sys::set_world(w)
   let data = make_temp_dir("tg_names")
   telegram_note_person(data, "mybot", "123", "Alice", true, 1000L)
   let one = match station_sys::read_file_strict(telegram_names_path(data)) { Ok(b) => b.to_string(); Err(_) => "<missing>" }
@@ -241,7 +248,8 @@ test "telegram send: a keyboard Telegram refuses gives the numbered words, as ma
   debug_assert(same == "Pick" && kept.v2 == "Pick", "no numbered words: the text as it is")
 }
 
-test "telegram updates: with a state file that cannot be read the offset is held in memory, asked for, and said as unwritable" {
+test "telegram updates: with a state file that cannot be read the offset is held in memory, asked for, and said as unwritable" (w : World) {
+  station_sys::set_world(w)
   let data = make_temp_dir("tg_unreadable")
   let key = "ws|1|bot"
   debug_assert(station_sys::write_file_atomic(telegram_state_path(data), "not json".to_bytes(), mode=384), "an unreadable state file")
@@ -295,7 +303,8 @@ test "telegram send: a stop given asks Telegram nothing and is said as stopped, 
   }
 }
 
-test "telegram status comes back to open once the state file can be written again" {
+test "telegram status comes back to open once the state file can be written again" (w : World) {
+  station_sys::set_world(w)
   let data = make_temp_dir("tg_status")
   let key = "ws|1|bot"
   let path = telegram_state_path(data)
@@ -327,7 +336,8 @@ test "telegram status says the station cannot keep messages from the third faile
   debug_assert(!telegram_not_kept(0, false), "and not before any failed")
 }
 
-test "telegram: an update the handler answers Ok to moves the offset on past it, a failed one keeps it and stops the batch, and a restart asks after what was kept" {
+test "telegram: an update the handler answers Ok to moves the offset on past it, a failed one keeps it and stops the batch, and a restart asks after what was kept" (w : World) {
+  station_sys::set_world(w)
   let data = make_temp_dir("tg_refused")
   let key = "ws|1|bot"
   let mem = TgOffsetMem::new()
@@ -356,7 +366,8 @@ test "telegram: an update the handler answers Ok to moves the offset on past it,
   debug_assert(telegram_state_offset(data2, key).is_none() && telegram_ask_offset(data2, key, mem2).is_none(), "its offset is kept: it comes again")
 }
 
-test "a refusal whose notice fails stops the batch at it; the next chat's update in the same batch waits and is taken after it" {
+test "a refusal whose notice fails stops the batch at it; the next chat's update in the same batch waits and is taken after it" (w : World) {
+  station_sys::set_world(w)
   let data = make_temp_dir("tg_notice_fails")
   let key = "ws|1|bot"
   let mem = TgOffsetMem::new()
@@ -386,7 +397,8 @@ test "telegram send: a text card's last message is the one it is ended on, as a 
   debug_assert(!tg_card_is_asked(false, "") && !tg_card_is_asked(false, "login"), "no card, a login: the first message, as before")
 }
 
-test "telegram state keeps how a card's message was sent after the pairings, left out when none, bounded, pruned with its connect, and as Node writes it" {
+test "telegram state keeps how a card's message was sent after the pairings, left out when none, bounded, pruned with its connect, and as Node writes it" (w : World) {
+  station_sys::set_world(w)
   let data = make_temp_dir("tg_tails")
   debug_assert(telegram_tail_how(data, "mybot", "987654321:710") == "", "none kept yet")
   debug_assert(telegram_state_set_offset(data, "ws|123456|mybot", 731000042L), "an offset")
@@ -437,7 +449,8 @@ test "after a rate limit, a batch that still fails says the station cannot keep 
   debug_assert(!telegram_not_kept(3, quiet.not_kept), "and it is not said twice")
 }
 
-test "telegram deliver: only the actor's own false is a refusal: a stop, a closed queue or channel decide nothing" {
+test "telegram deliver: only the actor's own false is a refusal: a stop, a closed queue or channel decide nothing" (w : World) {
+  station_sys::set_world(w)
   let ev = ConnectInboundEvent::{
     kind: "telegram-pair", connect_id: "c1", workspace: "w1", surface: "telegram:1", channel: "1", thread_ts: "1", message_ts: "1",
     author: "u", text: "code", attachments: None, is_mention: false, bind_runtime: "", bind_profile: "", explicit_runtime: "",

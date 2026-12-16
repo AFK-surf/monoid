@@ -1,3 +1,4 @@
+import "station_sys"
 import "base_codec"
 import "form"
 import "station_drivers"
@@ -5,7 +6,8 @@ import "station_rules_bridge"
 
 // A new chat's admission (session_admit_sched.pion) where the policy it was read of is in force no more by the pick;
 // what it admits under one in force is tests/hub_rig's `session-admit`. Made-up accounts.
-test "a policy turned off between a chat's admission and its pick leaves the full accounts out, as with no policy" {
+test "a policy turned off between a chat's admission and its pick leaves the full accounts out, as with no policy" (w : World) {
+  station_sys::set_world(w)
   let db = sched_db()
   let dir = sched_scratch("session-admit-off")
   let cfg = wire_cfg(wire_profile("acct-sub", "subscription", ",\"maxConcurrentSessions\":8") + "," + wire_profile("acct-payg", "anthropic-api", ""), "")
@@ -25,7 +27,8 @@ test "a policy turned off between a chat's admission and its pick leaves the ful
 
 // A `stationOnly` rule (as a policy kept from the compiled default's `default:chat` says) admits this station with no
 // account: the chat is made, its account the station's own pick; held to the pool and the station's cap all the same.
-test "a stationOnly rule admits this station with its own pick of account, and still refuses it full or tainted" {
+test "a stationOnly rule admits this station with its own pick of account, and still refuses it full or tainted" (w : World) {
+  station_sys::set_world(w)
   let db = sched_db()
   let dir = sched_scratch("session-admit-station-only")
   let cfg = wire_cfg(wire_profile("acct-1", "subscription", "") + "," + wire_profile("acct-2", "subscription", ""), "")

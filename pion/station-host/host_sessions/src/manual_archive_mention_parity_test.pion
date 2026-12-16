@@ -69,7 +69,8 @@ fn mam_is_archived(db : sql_db::Db, key : String) -> Bool {
   }
 }
 
-test "parity(manual-archive-mention): unmentioned message records entry + deferred_files without waking; mention restores session + home thread and delivers" {
+test "parity(manual-archive-mention): unmentioned message records entry + deferred_files without waking; mention restores session + home thread and delivers" (w : World) {
+  station_sys::set_world(w)
   let dir = station_sys::tmpdir() + "/mam1-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
   mam_assert(station_sys::mkdir_p(dir), "mkdir tmp")
   let store = match station_store::Store::open(":memory:") { Ok(s) => s; Err(e) => panic(e.message) }
@@ -121,7 +122,8 @@ test "parity(manual-archive-mention): unmentioned message records entry + deferr
   store.close()
 }
 
-test "parity(manual-archive-mention): auto-archived peer wakes on any message, manual-archived stays archived; other bot mention leaves manual-archived untouched" {
+test "parity(manual-archive-mention): auto-archived peer wakes on any message, manual-archived stays archived; other bot mention leaves manual-archived untouched" (w : World) {
+  station_sys::set_world(w)
   let dir = station_sys::tmpdir() + "/mam2-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
   mam_assert(station_sys::mkdir_p(dir), "mkdir tmp")
   let store = match station_store::Store::open(":memory:") { Ok(s) => s; Err(e) => panic(e.message) }
@@ -146,7 +148,8 @@ test "parity(manual-archive-mention): auto-archived peer wakes on any message, m
   store.close()
 }
 
-test "parity(manual-archive-mention): conversation peers restore together, left_at clears on mention, and single-session connect restores on mention in new channel" {
+test "parity(manual-archive-mention): conversation peers restore together, left_at clears on mention, and single-session connect restores on mention in new channel" (w : World) {
+  station_sys::set_world(w)
   let dir = station_sys::tmpdir() + "/mam3-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
   mam_assert(station_sys::mkdir_p(dir), "mkdir tmp")
   let store = match station_store::Store::open(":memory:") { Ok(s) => s; Err(e) => panic(e.message) }
@@ -215,7 +218,8 @@ test "parity(manual-archive-mention): conversation peers restore together, left_
   store.close()
 }
 
-test "parity(manual-archive-mention): manual unarchive follow-up, both connect arrival orders, entries_edits index EQP, dual-connect order, and still.fail chat refusal" {
+test "parity(manual-archive-mention): manual unarchive follow-up, both connect arrival orders, entries_edits index EQP, dual-connect order, and still.fail chat refusal" (w : World) {
+  station_sys::set_world(w)
   let dir = station_sys::tmpdir() + "/mam4-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
   mam_assert(station_sys::mkdir_p(dir), "mkdir tmp")
   let store = match station_store::Store::open(":memory:") { Ok(s) => s; Err(e) => panic(e.message) }
@@ -346,7 +350,8 @@ fn mam_merged_text(db : sql_db::Db, thread_ts : String, msg_ts : String) -> Stri
   }
 }
 
-test "parity(manual-archive-mention): quoted-message late completion preserves platform edits and deferred files without waking archived bot" {
+test "parity(manual-archive-mention): quoted-message late completion preserves platform edits and deferred files without waking archived bot" (w : World) {
+  station_sys::set_world(w)
   let dir = station_sys::tmpdir() + "/mam5-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
   mam_assert(station_sys::mkdir_p(dir), "mkdir tmp")
   let store = match station_store::Store::open(":memory:") { Ok(s) => s; Err(e) => panic(e.message) }
@@ -417,7 +422,8 @@ test "parity(manual-archive-mention): quoted-message late completion preserves p
   store.close()
 }
 
-test "parity(manual-archive-mention): cold workspace restore barrier blocks chat_history fetch across threads until single-flight restore finishes" {
+test "parity(manual-archive-mention): cold workspace restore barrier blocks chat_history fetch across threads until single-flight restore finishes" (w : World) {
+  station_sys::set_world(w)
   let stop = host_runtime::CancelToken::new()
   let dir = station_sys::tmpdir() + "/mam6-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
   mam_assert(station_sys::mkdir_p(dir), "mkdir tmp")
@@ -513,7 +519,8 @@ test "parity(manual-archive-mention): cold workspace restore barrier blocks chat
   store.close()
 }
 
-test "parity(manual-archive-mention): restore error is preserved across deferred pre-turn gates and corrupt config.json fails closed" {
+test "parity(manual-archive-mention): restore error is preserved across deferred pre-turn gates and corrupt config.json fails closed" (w : World) {
+  station_sys::set_world(w)
   // 1) Restore error in RESTORES is NOT prematurely consumed when deliver_pending_with defers on rooms.held.
   let tmp = station_sys::tmpdir() + "/sf-mam-err-" + station_sys::random_hex(6).unwrap_or("0")
   mam_assert(station_sys::mkdir_p(tmp + "/sessions/team/team_s1/workspace"), "mkdir room")

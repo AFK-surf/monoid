@@ -53,7 +53,8 @@ fn rw22_whole_count(told : Array[base_codec::Json]) -> Int {
   n
 }
 
-test "w22 copies: the run's first sweep, longer than the gathering, is told no second whole sweep" {
+test "w22 copies: the run's first sweep, longer than the gathering, is told no second whole sweep" (w : World) {
+  station_sys::set_world(w)
   let (parent, base) = rw3_tmp("w22-first")
   let c = rw20_copies(base)
   rw22_with_transcripts(c)
@@ -81,7 +82,8 @@ test "w22 copies: the run's first sweep, longer than the gathering, is told no s
   let _ = remove_tree_under_root(parent, base)
 }
 
-test "w22 copies: a 30-minute whole sweep taking longer than the gathering ends once, never told again while it goes on" {
+test "w22 copies: a 30-minute whole sweep taking longer than the gathering ends once, never told again while it goes on" (w : World) {
+  station_sys::set_world(w)
   let (parent, base) = rw3_tmp("w22-periodic")
   let c = rw20_copies(base)
   rw22_with_transcripts(c)
@@ -214,6 +216,7 @@ fn rw22_going_on(looks : Array[Int], most : Int, what : String) -> Unit {
 }
 
 test "w22 builders-replica: a sweep cut short goes on where it stopped without finding the sessions again, exporting what one pass does" (w : World) {
+  station_sys::set_world(w)
   host_shim::set_world(w)
   let (_parent, data) = rw3_tmp("w22-sweep")
   debug_assert(host_native::acquire_shell(data), "acquire_shell")
@@ -276,6 +279,7 @@ test "w22 builders-replica: a sweep cut short goes on where it stopped without f
 }
 
 test "w22 builders-replica: a look at the sessions told, cut short, goes on without walking their brains again" (w : World) {
+  station_sys::set_world(w)
   host_shim::set_world(w)
   let (_parent, data) = rw3_tmp("w22-told")
   debug_assert(host_native::acquire_shell(data), "acquire_shell")

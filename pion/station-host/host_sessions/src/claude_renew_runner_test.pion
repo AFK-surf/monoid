@@ -1,3 +1,4 @@
+import "station_sys"
 // A Claude process asking for a new token as it runs (agents/claude.ts `renewToken`, `renewer`), through the turn's own
 // reading (`stream_turn_with`): a login that renews (the machine's, a local subscription's with a refresh token) is
 // renewed as Claude Code's own refresh does it, the refused token named, and the process given the new one; the same
@@ -55,7 +56,8 @@ fn crr_oauth_login(dir : String) -> Unit {
   crr_login(dir, "{\"accessToken\":\"" + CRR_OLD + "\",\"refreshToken\":\"sk-ant-ort01-refresh\",\"expiresAt\":" + (host_shim::wall_ms() + 600000L).to_string() + ",\"scopes\":[\"user:inference\",\"user:profile\"]}")
 }
 
-test "renew(claude): an OAuth login's process asking for a token is given the renewed one, the refused token named, renewed once" {
+test "renew(claude): an OAuth login's process asking for a token is given the renewed one, the refused token named, renewed once" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "win32" { return }
   let dir = crr_dir("ok")
   crr_oauth_login(dir)
@@ -72,7 +74,8 @@ test "renew(claude): an OAuth login's process asking for a token is given the re
   rl_rm_tree(dir)
 }
 
-test "renew(claude): an OAuth login renewed to the token the process holds already is answered refresh_failed" {
+test "renew(claude): an OAuth login renewed to the token the process holds already is answered refresh_failed" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "win32" { return }
   let dir = crr_dir("same")
   crr_oauth_login(dir)
@@ -84,7 +87,8 @@ test "renew(claude): an OAuth login renewed to the token the process holds alrea
   rl_rm_tree(dir)
 }
 
-test "renew(claude): an OAuth login whose renewal is refused is answered refresh_failed and its turn fails on authentication" {
+test "renew(claude): an OAuth login whose renewal is refused is answered refresh_failed and its turn fails on authentication" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "win32" { return }
   let dir = crr_dir("refused")
   crr_oauth_login(dir)
@@ -97,7 +101,8 @@ test "renew(claude): an OAuth login whose renewal is refused is answered refresh
   rl_rm_tree(dir)
 }
 
-test "renew(claude): a setup token's login is answered its file's token as before, never renewed through OAuth" {
+test "renew(claude): a setup token's login is answered its file's token as before, never renewed through OAuth" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "win32" { return }
   let dir = crr_dir("setup")
   crr_login(dir, "{\"accessToken\":\"" + CRR_NEW + "\",\"expiresAt\":" + (host_shim::wall_ms() + 86400000L).to_string() + ",\"scopes\":[\"user:inference\"]}")

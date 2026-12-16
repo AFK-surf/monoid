@@ -60,7 +60,8 @@ fn hdt_known() -> Known {
   Known::{ gen: "1-00000001", batches: Map::new(), files: Map::new(), others: Map::new(), unverified: false, unverified_gens: Map::new(), to: -1L, made: -1L, kept: Map::new(), manifest: None, head_digest: "", head: None }
 }
 
-test "a keeper applies a head patch to the head it holds, and refuses one of another base" {
+test "a keeper applies a head patch to the head it holds, and refuses one of another base" (w : World) {
+  station_sys::set_world(w)
   let (parent, root) = hdt_root("keeper")
   let a = hdt_head(1L, "11111111")
   let b = hdt_head(2L, "11111111")
@@ -84,7 +85,8 @@ test "a keeper applies a head patch to the head it holds, and refuses one of ano
   let _ = remove_tree_under_root(parent, root)
 }
 
-test "a pass's head goes as a patch, and a keeper holding another head stops the levelling" {
+test "a pass's head goes as a patch, and a keeper holding another head stops the levelling" (w : World) {
+  station_sys::set_world(w)
   let (parent, root) = hdt_root("sender")
   let kinds : Array[String] = []
   let ask = hdt_keeper(root, kinds)
@@ -110,7 +112,8 @@ test "a pass's head goes as a patch, and a keeper holding another head stops the
   let _ = remove_tree_under_root(parent, root)
 }
 
-test "a whole head given a base goes only onto that head, and a place taking patches must answer a digest" {
+test "a whole head given a base goes only onto that head, and a place taking patches must answer a digest" (w : World) {
+  station_sys::set_world(w)
   let (parent, root) = hdt_root("whole-base")
   let kinds : Array[String] = []
   let ask = hdt_keeper(root, kinds)
@@ -185,7 +188,8 @@ fn hd_str(o : base_codec::Json, key : String) -> String {
   }
 }
 
-test "SFP1 golden vectors: valid patches give their bytes, malformed ones are refused" {
+test "SFP1 golden vectors: valid patches give their bytes, malformed ones are refused" (w : World) {
+  station_sys::set_world(w)
   let doc = hd_golden()
   for c in hd_cases(doc, "valid") {
     let target = hd_hex(hd_str(c, "target"))

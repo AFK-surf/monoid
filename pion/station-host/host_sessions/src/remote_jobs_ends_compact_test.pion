@@ -1,3 +1,4 @@
+import "station_sys"
 // What `RemoteJobsEndsDesk` keeps of ended jobs held as compact records, not JSON trees: answered from memory byte for
 // byte as the store reads them (no notices, notices with text to escape, the end's own digits), and the notices'
 // units counted once a job, taken off as one is let go or kept again.
@@ -23,7 +24,8 @@ fn rjx_entry(state : String, ended_at : String, notices : Array[(String, String)
   base_codec::json_obj([("state", base_codec::json_str(state)), ("endedAt", at), ("notices", base_codec::json_arr(ns))])
 }
 
-test "remote_jobs_ends compact: kept ends answer the store's bytes, with and without notices" {
+test "remote_jobs_ends compact: kept ends answer the store's bytes, with and without notices" (w : World) {
+  station_sys::set_world(w)
   let rig = rjc_rig("compact")
   rig.insert("j-none", "exited", Some(1700000000123L))
   rig.insert("j-text", "failed", Some(9007199254740991L))
@@ -57,7 +59,8 @@ test "remote_jobs_ends compact: kept ends answer the store's bytes, with and wit
   rig.done()
 }
 
-test "remote_jobs_ends compact: an end's exact digits said again as read" {
+test "remote_jobs_ends compact: an end's exact digits said again as read" (w : World) {
+  station_sys::set_world(w)
   let desk = RemoteJobsEndsDesk::new()
   let rig = rjc_rig("digits")
   let entry = rjx_entry("exited", "1.50e3", [("12", "n")])
@@ -76,7 +79,8 @@ test "remote_jobs_ends compact: an end's exact digits said again as read" {
   rig.done()
 }
 
-test "remote_jobs_ends compact: notice units taken off as a job is let go, counted once as it is kept again" {
+test "remote_jobs_ends compact: notice units taken off as a job is let go, counted once as it is kept again" (w : World) {
+  station_sys::set_world(w)
   let desk = RemoteJobsEndsDesk::new()
   let rig = rjc_rig("units")
   let a = rjx_entry("exited", "10", [("1", "aaaa"), ("2", "bb")])

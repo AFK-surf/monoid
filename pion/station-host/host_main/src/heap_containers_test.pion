@@ -6,7 +6,8 @@ import "host_runtime"
 import "station_common"
 import "station_sys"
 
-test "heap: the snapshot says every container's count, as its owners told it, none below 0" {
+test "heap: the snapshot says every container's count, as its owners told it, none below 0" (w : World) {
+  station_sys::set_world(w)
   let dir = hp_test_dir("containers")
   let told = host_runtime::Told::new(host_runtime::Live::JobsInMemory)
   told.set(5)

@@ -42,7 +42,8 @@ fn home_test_write_cloud(data : String, home : String, station : String, joined 
   let _ = station_sys::write_file_atomic(data + "/mesh/cloud.json", base_codec::json_stringify(doc).to_bytes())
 }
 
-test "comma-home-index: persistent isolation, lone surrogate vs U+FFFD UTF-16LE paths, and bidirectional home-change discard (home->joined & joined->home)" {
+test "comma-home-index: persistent isolation, lone surrogate vs U+FFFD UTF-16LE paths, and bidirectional home-change discard (home->joined & joined->home)" (w : World) {
+  station_sys::set_world(w)
   let dir = age_test_tmp("comma-home-index")
   comma_indexes_dir(dir)
   // 1. Lone surrogate 0xD800 vs U+FFFD 0xFFFD produce distinct UTF-16LE SHA-256 index DB paths

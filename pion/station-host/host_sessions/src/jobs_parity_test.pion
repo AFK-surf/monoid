@@ -56,7 +56,8 @@ fn jp_jobs_extract_text(res : Option[base_codec::Json]) -> (String, Bool) {
   }
 }
 
-test "parity(jobs): live job_start entrypoint enforces bounded JOB_AT_PORT and 20-job running limit" {
+test "parity(jobs): live job_start entrypoint enforces bounded JOB_AT_PORT and 20-job running limit" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("jobs-start-bounds")
   let work = dir + "/work"
   jp_jobs_must(station_sys::mkdir_p(work), "mkdir work")
@@ -263,6 +264,7 @@ fn jp_jobs_pump_until(jobs : station_jobs::JobManager, pred : () -> Bool, deadli
 }
 
 test "parity(jobs): stillfail-job screen and show coordinate via POSIX gate and loopback /jobs/screen" (w : World) {
+  station_sys::set_world(w)
   host_shim::set_world(w)
   if station_sys::os_name() == "win32" { return }
   let dir = scratch("jobs-screen-fifo")
@@ -422,7 +424,8 @@ test "parity(jobs): stillfail-job screen and show coordinate via POSIX gate and 
   jno_rm_dir(dir)
 }
 
-test "parity(jobs): workspace-leave stop_all_live_jobs stops services & earlier-station jobs and appends reason" {
+test "parity(jobs): workspace-leave stop_all_live_jobs stops services & earlier-station jobs and appends reason" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "win32" { return }
   let dir = scratch("jobs-stop-all")
   let work = dir + "/work"

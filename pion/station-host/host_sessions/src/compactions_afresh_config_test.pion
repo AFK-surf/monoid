@@ -26,7 +26,8 @@ fn cac_config(dir : String, text : String) -> Unit {
   cac_check(station_sys::write_file_atomic(dir + "/config.json", text.to_bytes()), "config.json written")
 }
 
-test "compactions afresh: off in config.json stays off, a config.json that cannot be parsed clears nothing, none takes the default of 8" {
+test "compactions afresh: off in config.json stays off, a config.json that cannot be parsed clears nothing, none takes the default of 8" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("compactions-afresh-config")
   let (engine, db) = clear_engine(dir)
   let owner = wt_test_owner(dir)

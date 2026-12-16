@@ -1,3 +1,4 @@
+import "station_sys"
 import "base_codec"
 import "host_upkeep"
 import "sql_db"
@@ -18,7 +19,8 @@ fn told_since(ev : MemberEvents, at : String, event : String) -> Int {
   n
 }
 
-test "a chat let go to the cloud archive is not told its devices; another change saying no entries is" {
+test "a chat let go to the cloud archive is not told its devices; another change saying no entries is" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("cloud-evict-quiet")
   let db = quiet_db(dir)
   let ev = open_member_events(dir, db, None)

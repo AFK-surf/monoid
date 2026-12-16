@@ -1,3 +1,4 @@
+import "station_sys"
 // Top-level production parity tests for `station/test/waiting-progress.test.ts`:
 // Exercises `post.pion::post_state_at` -> `waiting_timers.pion::arm_mid_turn_wait` /
 // `slide_mid_turn_wait` / `cancel_mid_turn_wait` / `poll_mid_turn_waits` on real SQLite.
@@ -9,7 +10,8 @@ import "sql_db"
 import "station_jobs"
 import "station_store"
 
-test "parity(waiting-progress): mid-turn waiting timer steers open turn after chat_state(waiting), slides on tool calls, and cancels on all_done" {
+test "parity(waiting-progress): mid-turn waiting timer steers open turn after chat_state(waiting), slides on tool calls, and cancels on all_done" (w : World) {
+  station_sys::set_world(w)
   let db = match sql_db::Db::create("") { Ok(d) => d; Err(e) => panic(e.message) }
   debug_assert(station_store::init_schema(db).is_ok(), "init_schema")
   debug_assert(install_progress_last_post(db).is_ok(), "record progress posts")
@@ -176,7 +178,8 @@ test "parity(waiting-progress): mid-turn waiting timer steers open turn after ch
   db.close()
 }
 
-test "parity(waiting-progress): active runner first waiting crossing handover preserves reply and fires waitOver once" {
+test "parity(waiting-progress): active runner first waiting crossing handover preserves reply and fires waitOver once" (w : World) {
+  station_sys::set_world(w)
   // Part A: Active runner's first `waiting` committed off-actor and its `StateWriteDone` is still queued
   // in the actor mailbox when `settle_for_handover_at` runs -> must apply `MID_TURN_WAITS`, send the
   // committed HTTP 200 reply, capture `midWaitingMs` in `handover.json`, and steer exactly once after expiry.

@@ -22,7 +22,8 @@ fn sse_guard_src() -> String {
   match txg_repo_root() { Some(r) => r + "/pion/station-host/host_sessions/src"; None => panic("the repository's root") }
 }
 
-test "sse omissions: no write nudges the Comma index alone, but the lines kept with why" {
+test "sse omissions: no write nudges the Comma index alone, but the lines kept with why" (w : World) {
+  station_sys::set_world(w)
   let dir = sse_guard_src()
   let names = match station_sys::read_dir(dir) { Some(ns) => ns; None => panic("read_dir " + dir) }
   let used : Map[Int, Int] = Map::new()

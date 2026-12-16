@@ -1,3 +1,4 @@
+import "station_sys"
 import "base_codec"
 import "host_runtime"
 import "host_upkeep"
@@ -129,7 +130,8 @@ test "move: a turn's end lets go of its own asked chat alone, before the turn is
   debug_assert(field(shown_one(s, "w1"), "stage") == "begin", "the next turn's chat said beginning")
 }
 
-test "move: only managers see a refusal, the whole chat is moving on retry, other workspaces see neither" {
+test "move: only managers see a refusal, the whole chat is moving on retry, other workspaces see neither" (w : World) {
+  station_sys::set_world(w)
   let data = w7b_tmp_dir("move-overview")
   let db = move_db()
   let h = MoveHandle::new_inert(data)
@@ -150,7 +152,8 @@ test "move: only managers see a refusal, the whole chat is moving on retry, othe
   w7b_rm_dir(data)
 }
 
-test "move: only a failed show stays visible, even if the store is gone or settlement finishes first" {
+test "move: only a failed show stays visible, even if the store is gone or settlement finishes first" (w : World) {
+  station_sys::set_world(w)
   for outcome in ["early", "show", "settled", "success"] {
     let dir = w7b_tmp_dir("move-end")
     let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }

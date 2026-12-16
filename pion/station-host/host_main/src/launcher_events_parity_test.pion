@@ -30,7 +30,8 @@ fn le_cleanup(dir : String) -> Unit {
 
 let LE_HUNG_JSON : String = "{\"at\":1795091426000,\"kind\":\"node_hung_killed\",\"level\":\"error\",\"pid\":4242,\"version\":\"0.1.1000\",\"uptimeMs\":3600000,\"heartbeatTimeoutMs\":90000,\"healthAgeMs\":92000,\"rssBytes\":734003200,\"openFds\":812,\"heldMaxMs\":1200,\"front\":\"ok\",\"presenceOnline\":true,\"relayConflict\":false}"
 
-test "parity(launcher-events): each event is said once at its level, and the file is gone" {
+test "parity(launcher-events): each event is said once at its level, and the file is gone" (w : World) {
+  station_sys::set_world(w)
   let data = le_tmp("once")
   let content = LE_HUNG_JSON + "\n{\"at\":1,\"kind\":\"front_gone\",\"level\":\"warn\",\"retries\":2}\n"
   le_assert(station_sys::write_file_atomic(data + "/run/launcher-events.jsonl", content.to_bytes()), "write events")
@@ -79,7 +80,8 @@ test "parity(launcher-events): each event is said once at its level, and the fil
   le_cleanup(data)
 }
 
-test "parity(launcher-events): no file or no run dir says nothing" {
+test "parity(launcher-events): no file or no run dir says nothing" (w : World) {
+  station_sys::set_world(w)
   let data = le_tmp("none")
   let n1 = report_launcher_events(data, fn(_ : String, _ : String, _ : base_codec::Json) -> Unit { panic("unexpected") })
   let n2 = report_launcher_events(data + "/missing", fn(_ : String, _ : String, _ : base_codec::Json) -> Unit { panic("unexpected") })
@@ -87,7 +89,8 @@ test "parity(launcher-events): no file or no run dir says nothing" {
   le_cleanup(data)
 }
 
-test "parity(launcher-events): malformed lines are passed over and file removed" {
+test "parity(launcher-events): malformed lines are passed over and file removed" (w : World) {
+  station_sys::set_world(w)
   let data = le_tmp("badlines")
   let body = "{\"at\":1,\"kind\":\"node_cra\n\n[1,2]\nnull\n{\"at\":2}\n{\"at\":3,\"kind\":\"handoff_failed\",\"level\":\"warn\",\"reason\":\"the new station exited with 1 before it was ready\"}\n"
   le_assert(station_sys::write_file_atomic(data + "/run/launcher-events.jsonl", body.to_bytes()), "write")
@@ -196,7 +199,8 @@ test "parity(launcher-events): engine circuit breaker fields are kept and the re
   le_assert(base_codec::json_get(node.fields, "pionStamp") is None, "node pionStamp filtered")
 }
 
-test "parity(launcher-events): record_node_crash and report_node_crash once, 4000-char cap, whitelist, and invalid cleanup" {
+test "parity(launcher-events): record_node_crash and report_node_crash once, 4000-char cap, whitelist, and invalid cleanup" (w : World) {
+  station_sys::set_world(w)
   let data = le_tmp("crash")
 
   // Record & report once.

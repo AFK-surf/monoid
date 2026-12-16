@@ -21,7 +21,8 @@ fn um_own_node(data : String, os : String) -> Option[OwnNode] {
   own_node_for(data, "24.22.1", os, "x64", "C:\\Windows")
 }
 
-test "updates matrix: how_to_install_for_os covers all runtimes on POSIX and Windows with npm, brew, and OwnNode fallback" {
+test "updates matrix: how_to_install_for_os covers all runtimes on POSIX and Windows with npm, brew, and OwnNode fallback" (w : World) {
+  station_sys::set_world(w)
   let root = station_sys::tmpdir() + "/sf-um-inst-" + station_sys::random_hex(6).unwrap_or("0")
   let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), root)
   let bin = root + "/bin"
@@ -111,7 +112,8 @@ test "updates matrix: how_to_install_for_os covers all runtimes on POSIX and Win
   let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), root)
 }
 
-test "updates matrix: how_to_update_for_path covers agy, kiro, hermes, devin, pi, vp shim, brew cask/cellar, npm prefix, claude native, codex standalone, and elsewhere refusals" {
+test "updates matrix: how_to_update_for_path covers agy, kiro, hermes, devin, pi, vp shim, brew cask/cellar, npm prefix, claude native, codex standalone, and elsewhere refusals" (w : World) {
+  station_sys::set_world(w)
   let root = station_sys::tmpdir() + "/sf-um-upd-" + station_sys::random_hex(6).unwrap_or("0")
   let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), root)
   let path_bin = root + "/pathbin"
@@ -169,7 +171,8 @@ test "updates matrix: how_to_update_for_path covers agy, kiro, hermes, devin, pi
   let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), root)
 }
 
-test "updates matrix: Windows winget, vp.exe, and npm .cmd prefix shim update and uninstall dispatch" {
+test "updates matrix: Windows winget, vp.exe, and npm .cmd prefix shim update and uninstall dispatch" (w : World) {
+  station_sys::set_world(w)
   // winget_package extraction matches TS wingetPackage, and no_update_program_label strips .exe/.cmd.
   debug_assert(winget_package("C:\\Users\\a\\AppData\\Local\\Microsoft\\WinGet\\Packages\\Anthropic.ClaudeCode_Microsoft.Winget.Source_8wekyb3d8bbwe\\claude.exe") == Some("Anthropic.ClaudeCode"), "winget Anthropic.ClaudeCode")
   debug_assert(winget_package("C:\\Users\\a\\AppData\\Local\\Microsoft\\WinGet\\Packages\\Some_Tool_Microsoft.Winget.Source_8wekyb3d8bbwe\\claude.exe") == Some("Some_Tool"), "winget Some_Tool")
@@ -242,7 +245,8 @@ test "updates matrix: Windows winget, vp.exe, and npm .cmd prefix shim update an
   let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), root)
 }
 
-test "updates matrix: how_to_uninstall_with_home covers claude native symlink safety, devin, vp, brew @version, npm prefix, and Unable refusals" {
+test "updates matrix: how_to_uninstall_with_home covers claude native symlink safety, devin, vp, brew @version, npm prefix, and Unable refusals" (w : World) {
+  station_sys::set_world(w)
   let root = station_sys::tmpdir() + "/sf-um-uninst-" + station_sys::random_hex(6).unwrap_or("0")
   let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), root)
   let home = root + "/home"

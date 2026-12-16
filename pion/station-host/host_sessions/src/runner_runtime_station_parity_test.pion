@@ -137,7 +137,8 @@ test "station-i18n-cards parity: English approval cards, list separator, and mon
   let _ = station_ops::set_station_lang(None)
 }
 
-test "runtime-sessions-page-bounded parity: runtime_sessions paged by primary key with no full scan or temp B-tree" {
+test "runtime-sessions-page-bounded parity: runtime_sessions paged by primary key with no full scan or temp B-tree" (w : World) {
+  station_sys::set_world(w)
   let data = scratch("rrs-runtime-page")
   let db = wt_setup_db(data)
   debug_assert(
@@ -239,7 +240,8 @@ test "runner-lines parity: exact boundaries, drop reset via rest(), and 8 MiB si
   debug_assert(big.parts.length() == 0 && big.size == 0, "buffer cleared after emit")
 }
 
-test "runtime-migration-bounded parity: non-rewriting column add, original_runtime trigger, runtime_session_sources, session_of_runtime, and ORIGINAL_RUNTIME_ORDERED index plan" {
+test "runtime-migration-bounded parity: non-rewriting column add, original_runtime trigger, runtime_session_sources, session_of_runtime, and ORIGINAL_RUNTIME_ORDERED index plan" (w : World) {
+  station_sys::set_world(w)
   // 1) Migrating an old schema adds runtime_sessions.runtime & sessions.original_runtime without updating existing runtime_sessions rows.
   let d1 = scratch("rrs-rt-mig-1")
   let p1 = d1 + "/stillfail.db"

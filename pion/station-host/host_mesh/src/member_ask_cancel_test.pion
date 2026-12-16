@@ -112,7 +112,8 @@ fn mac_call_sync(pending : Map[Int64, host_shim::ShellDone], id : Int64, op : St
   mac_wait_one(pending, id)
 }
 
-test "parity(reader-cancel): AskStopped cancels in-flight GET and POST /batch reads while parent door stays open, and ignores writes" {
+test "parity(reader-cancel): AskStopped cancels in-flight GET and POST /batch reads while parent door stays open, and ignores writes" (w : World) {
+  station_sys::set_world(w)
   debug_assert(is_member_read("GET", "/chats"), "GET is read")
   debug_assert(is_member_read("GET", "/threads/1/entries?limit=50"), "GET with query is read")
   debug_assert(is_member_read("POST", "/batch"), "POST /batch is read")
@@ -207,7 +208,8 @@ fn mac_drain_streamed(p : Plane) -> Unit {
   }
 }
 
-test "parity(reader-cancel): late stream_open after AskStopped or ask deadline emits MemberNote::Gone only once" {
+test "parity(reader-cancel): late stream_open after AskStopped or ask deadline emits MemberNote::Gone only once" (w : World) {
+  station_sys::set_world(w)
   let p = stream_test_plane("/member-ask-late-stream", "", false)
   let (door, q) = mac_setup_door(p, 78L)
 
@@ -253,7 +255,8 @@ test "parity(reader-cancel): late stream_open after AskStopped or ask deadline e
   debug_assert(q.try_take() is None, "unknown stream_open emits exactly one Gone")
 }
 
-test "parity(reader-cancel): live QUIC stream.reset(0) cancels in-flight GET and POST /batch via istream.stopped while connection stays open" {
+test "parity(reader-cancel): live QUIC stream.reset(0) cancels in-flight GET and POST /batch via istream.stopped while connection stays open" (w : World) {
+  station_sys::set_world(w)
   if !host_shim::shell_active() {
     let _ = host_shim::start(station_sys::tmpdir(), false)
   }

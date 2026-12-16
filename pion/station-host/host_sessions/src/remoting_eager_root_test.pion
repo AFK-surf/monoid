@@ -20,6 +20,7 @@ import "station_store"
 import "station_sys"
 
 test "host_sessions: early task.prepare before Remoting::start writes under data/remote and survives Serving" (w : World) {
+  station_sys::set_world(w)
   host_shim::set_world(w)
   if !host_shim::shell_active() { let _ = host_shim::start(station_sys::tmpdir(), false) }
   while host_shim::wait(0L).is_some() {}

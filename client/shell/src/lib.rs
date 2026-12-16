@@ -25,8 +25,6 @@ mod handles;
 mod image_thumb;
 #[cfg(feature = "station")]
 mod android_tv_tls;
-#[cfg(any(feature = "station", test))]
-mod station_fs;
 mod iroh_ops;
 mod istream;
 mod keep;

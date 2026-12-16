@@ -137,7 +137,8 @@ fn ppcc_count(j : base_codec::Json, k : String) -> Int {
   match prop(j, k) { base_codec::Json::Arr(a) => a.length(); _ => -1 }
 }
 
-test "pace-cache: the cached view is the store's read byte for byte: cold, warm, a minute on, a full refresh, the clock back, each viewer" {
+test "pace-cache: the cached view is the store's read byte for byte: cold, warm, a minute on, a full refresh, the clock back, each viewer" (w : World) {
+  station_sys::set_world(w)
   let (dir, db) = ppcc_env("parity")
   let now = PPCC_HOUR * PACE_HOUR_MS + 30L * 60000L
   let cold = ppcc_same(dir, db, now, "cold")
@@ -160,7 +161,8 @@ test "pace-cache: the cached view is the store's read byte for byte: cold, warm,
   db.close()
 }
 
-test "pace-cache: a write on the actor's own connection in the same minute: the kept version, no read, 304" {
+test "pace-cache: a write on the actor's own connection in the same minute: the kept version, no read, 304" (w : World) {
+  station_sys::set_world(w)
   let (dir, db) = ppcc_env("own")
   let now = PPCC_HOUR * PACE_HOUR_MS + 30L * 60000L
   let (s1, etag1, _, _) = ppcc_job(dir, db, "", now, None)
@@ -180,7 +182,8 @@ test "pace-cache: a write on the actor's own connection in the same minute: the 
   db.close()
 }
 
-test "pace-cache: another connection writing elsewhere in the same minute: one tail quota read, no usage read, the same version" {
+test "pace-cache: another connection writing elsewhere in the same minute: one tail quota read, no usage read, the same version" (w : World) {
+  station_sys::set_world(w)
   let (dir, db) = ppcc_env("other")
   let now = PPCC_HOUR * PACE_HOUR_MS + 30L * 60000L
   let (_, etag1, _, _) = ppcc_job(dir, db, "", now, None)
@@ -206,7 +209,8 @@ test "pace-cache: another connection writing elsewhere in the same minute: one t
   db.close()
 }
 
-test "pace-cache: another connection's quota write in the same minute is seen at once, an hour in ms too" {
+test "pace-cache: another connection's quota write in the same minute is seen at once, an hour in ms too" (w : World) {
+  station_sys::set_world(w)
   let (dir, db) = ppcc_env("quota")
   let now = PPCC_HOUR * PACE_HOUR_MS + 30L * 60000L
   let rev_of = fn(body : String) -> String {
@@ -227,7 +231,8 @@ test "pace-cache: another connection's quota write in the same minute is seen at
   db.close()
 }
 
-test "pace-cache: quota writes the actor tells are in the next answer with no read" {
+test "pace-cache: quota writes the actor tells are in the next answer with no read" (w : World) {
+  station_sys::set_world(w)
   let (dir, db) = ppcc_env("told")
   let now = PPCC_HOUR * PACE_HOUR_MS + 30L * 60000L
   let (_, etag1, _, _) = ppcc_job(dir, db, "", now, None)
@@ -248,7 +253,8 @@ test "pace-cache: quota writes the actor tells are in the next answer with no re
   db.close()
 }
 
-test "pace-cache: a minute on reads the usage of the last two hours alone, the hours before kept" {
+test "pace-cache: a minute on reads the usage of the last two hours alone, the hours before kept" (w : World) {
+  station_sys::set_world(w)
   let (dir, db) = ppcc_env("tail")
   let now = PPCC_HOUR * PACE_HOUR_MS + 30L * 60000L
   let _ = ppcc_job(dir, db, "", now, None)
@@ -284,7 +290,8 @@ test "pace-cache: a minute on reads the usage of the last two hours alone, the h
   db.close()
 }
 
-test "pace-cache: a backfilled hour is read again by the full refresh 15 minutes on" {
+test "pace-cache: a backfilled hour is read again by the full refresh 15 minutes on" (w : World) {
+  station_sys::set_world(w)
   let (dir, db) = ppcc_env("full")
   let now = PPCC_HOUR * PACE_HOUR_MS + 10L * 60000L
   let _ = ppcc_same(dir, db, now, "cold")
@@ -305,7 +312,8 @@ test "pace-cache: a backfilled hour is read again by the full refresh 15 minutes
   db.close()
 }
 
-test "pace-cache: a config or catalog change in the same minute is answered with no read" {
+test "pace-cache: a config or catalog change in the same minute is answered with no read" (w : World) {
+  station_sys::set_world(w)
   let (dir, db) = ppcc_env("config")
   let now = PPCC_HOUR * PACE_HOUR_MS + 30L * 60000L
   let (_, etag1, _, _) = ppcc_job(dir, db, "", now, None)

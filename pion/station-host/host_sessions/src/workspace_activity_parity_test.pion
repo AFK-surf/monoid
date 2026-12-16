@@ -200,7 +200,8 @@ test "workspace-activity parity: selected-workspace lookup uses primary key seek
   db.close()
 }
 
-test "workspace-activity parity: ReadIndexBuilder resumes partial backfill after handover write lock and returning_sessions_in reads one snapshot" {
+test "workspace-activity parity: ReadIndexBuilder resumes partial backfill after handover write lock and returning_sessions_in reads one snapshot" (w : World) {
+  station_sys::set_world(w)
   let dir = wa_test_dir("handover")
   let path = dir + "/stillfail.db"
   let db = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
@@ -286,7 +287,8 @@ test "workspace-activity parity: ReadIndexBuilder resumes partial backfill after
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "workspace-activity parity: missing-table upgrade under write lock stays queued in ReadIndexBuilder and back_in_workspace_with triggers both running and pending sessions" {
+test "workspace-activity parity: missing-table upgrade under write lock stays queued in ReadIndexBuilder and back_in_workspace_with triggers both running and pending sessions" (w : World) {
+  station_sys::set_world(w)
   let dir = wa_test_dir("rejoin")
   let path = dir + "/stillfail.db"
   let db = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
@@ -439,7 +441,8 @@ test "workspace-activity parity: missing-table upgrade under write lock stays qu
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "workspace-activity parity: e2e rejoin detects pre-MCP-ready join, picks latest-delivery thread, recognizes remote connects in ws, settles DB open turn, and avoids rig spin" {
+test "workspace-activity parity: e2e rejoin detects pre-MCP-ready join, picks latest-delivery thread, recognizes remote connects in ws, settles DB open turn, and avoids rig spin" (w : World) {
+  station_sys::set_world(w)
   let dir = wa_test_dir("rejoin-e2e")
   let path = dir + "/stillfail.db"
   let db = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
@@ -535,7 +538,8 @@ test "workspace-activity parity: e2e rejoin detects pre-MCP-ready join, picks la
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "workspace-activity parity: closing unfinished ReadIndexBuilder settles registered waiter immediately" {
+test "workspace-activity parity: closing unfinished ReadIndexBuilder settles registered waiter immediately" (w : World) {
+  station_sys::set_world(w)
   let dir = wa_test_dir("close-unfinished")
   let path = dir + "/stillfail.db"
   let db = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
@@ -561,7 +565,8 @@ test "workspace-activity parity: closing unfinished ReadIndexBuilder settles reg
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "workspace-activity parity: ReadIndexBuilder prepares old recovery waits and awake deadlines after handover without holding activity readiness" {
+test "workspace-activity parity: ReadIndexBuilder prepares old recovery waits and awake deadlines after handover without holding activity readiness" (w : World) {
+  station_sys::set_world(w)
   let dir = wa_test_dir("recover-awake")
   let path = dir + "/stillfail.db"
   let db = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
@@ -645,7 +650,8 @@ test "workspace-activity parity: ReadIndexBuilder prepares old recovery waits an
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "workspace-activity parity: interrupted worker retries after busy failure and selected-workspace query vm_steps stays bounded" {
+test "workspace-activity parity: interrupted worker retries after busy failure and selected-workspace query vm_steps stays bounded" (w : World) {
+  station_sys::set_world(w)
   let dir = wa_test_dir("retry-vm")
   let path = dir + "/stillfail.db"
   let db = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }

@@ -1,3 +1,4 @@
+import "station_sys"
 // A burst of transcript changes while a head is large (copies.ts `#gatherTranscripts`, `#transcriptBurstLeft`): the
 // next transcript pass waits what is left of TRANSCRIPT_BURST_MIN_MS since the last whole transcript pass, where a small
 // head, the first change after a quiet, a deletion, a whole sweep wanted and the clock gone back go as before. Node holds
@@ -72,7 +73,8 @@ test "W27 copies: the transcript burst's wait is what S3 takes at most" {
   debug_assert(TRANSCRIPT_GATHER_MS == 30000L, "TRANSCRIPT_GATHER_MS")
 }
 
-test "W27 copies: a large head, a transcript change a second for 300 s, is told a transcript pass a minute" {
+test "W27 copies: a large head, a transcript change a second for 300 s, is told a transcript pass a minute" (w : World) {
+  station_sys::set_world(w)
   let (c, parent, base) = tb_copies("large", 300)
   let ex = TbExport::{ more: [], at: 0, fail: false }
   let told : Array[(Int64, base_codec::Json)] = []
@@ -93,7 +95,8 @@ test "W27 copies: a large head, a transcript change a second for 300 s, is told 
   let _ = remove_tree_under_root(parent, base)
 }
 
-test "W27 copies: a small head, a transcript change a second, is told a transcript pass each 30 s as before" {
+test "W27 copies: a small head, a transcript change a second, is told a transcript pass each 30 s as before" (w : World) {
+  station_sys::set_world(w)
   let (c, parent, base) = tb_copies("small", 2)
   let ex = TbExport::{ more: [], at: 0, fail: false }
   let told : Array[(Int64, base_codec::Json)] = []
@@ -102,7 +105,8 @@ test "W27 copies: a small head, a transcript change a second, is told a transcri
   let _ = remove_tree_under_root(parent, base)
 }
 
-test "W27 copies: after TRANSCRIPT_BURST_MIN_MS of quiet a transcript change waits TRANSCRIPT_GATHER_MS; less quiet, what is left" {
+test "W27 copies: after TRANSCRIPT_BURST_MIN_MS of quiet a transcript change waits TRANSCRIPT_GATHER_MS; less quiet, what is left" (w : World) {
+  station_sys::set_world(w)
   let (c, parent, base) = tb_copies("quiet", 300)
   let last = 1000L
   c.last_transcript_pass_at = last
@@ -117,7 +121,8 @@ test "W27 copies: after TRANSCRIPT_BURST_MIN_MS of quiet a transcript change wai
   let _ = remove_tree_under_root(parent, base)
 }
 
-test "W27 copies: a burst's wait is cut short by the clock gone back, a whole sweep wanted and a deletion" {
+test "W27 copies: a burst's wait is cut short by the clock gone back, a whole sweep wanted and a deletion" (w : World) {
+  station_sys::set_world(w)
   let (c, parent, base) = tb_copies("shorter", 300)
   let last = 100000L
   c.last_transcript_pass_at = last
@@ -149,7 +154,8 @@ test "W27 copies: a burst's wait is cut short by the clock gone back, a whole sw
   let _ = remove_tree_under_root(parent, base)
 }
 
-test "W27 copies: a transcript pass ended while a gathering waited: it comes what is left of the burst after" {
+test "W27 copies: a transcript pass ended while a gathering waited: it comes what is left of the burst after" (w : World) {
+  station_sys::set_world(w)
   let (c, parent, base) = tb_copies("ended", 300)
   let ex = TbExport::{ more: [], at: 0, fail: false }
   let told : Array[(Int64, base_codec::Json)] = []
@@ -174,7 +180,8 @@ test "W27 copies: a transcript pass ended while a gathering waited: it comes wha
   let _ = remove_tree_under_root(parent, base)
 }
 
-test "W27 copies: a transcript pass over passes with more is timed from the whole one's end; a failed one sets nothing" {
+test "W27 copies: a transcript pass over passes with more is timed from the whole one's end; a failed one sets nothing" (w : World) {
+  station_sys::set_world(w)
   let (c, parent, base) = tb_copies("more", 300)
   let ex = TbExport::{ more: [true, true], at: 0, fail: false }
   let told : Array[(Int64, base_codec::Json)] = []
@@ -206,7 +213,8 @@ test "W27 copies: a transcript pass over passes with more is timed from the whol
   let _ = remove_tree_under_root(parent, base)
 }
 
-test "W27 copies: the run's first whole sweep unasked is a transcript pass; mid-sweep the sessions are told alone" {
+test "W27 copies: the run's first whole sweep unasked is a transcript pass; mid-sweep the sessions are told alone" (w : World) {
+  station_sys::set_world(w)
   let (c, parent, base) = tb_copies("sweep", 300)
   rw22_with_transcripts(c)
   let ex = TbExport::{ more: [true, true, true], at: 0, fail: false }
@@ -227,7 +235,8 @@ test "W27 copies: the run's first whole sweep unasked is a transcript pass; mid-
   let _ = remove_tree_under_root(parent, base)
 }
 
-test "W27 copies: sessions changed while a retry waits gather a transcript pass once the retry passes" {
+test "W27 copies: sessions changed while a retry waits gather a transcript pass once the retry passes" (w : World) {
+  station_sys::set_world(w)
   let (c, parent, base) = tb_copies("retry-sessions", 2)
   let ex = TbExport::{ more: [], at: 0, fail: true }
   let told : Array[(Int64, base_codec::Json)] = []
@@ -246,7 +255,8 @@ test "W27 copies: sessions changed while a retry waits gather a transcript pass 
   let _ = remove_tree_under_root(parent, base)
 }
 
-test "W27 copies: a gathering come early waits only what is left of the burst, never TRANSCRIPT_GATHER_MS more" {
+test "W27 copies: a gathering come early waits only what is left of the burst, never TRANSCRIPT_GATHER_MS more" (w : World) {
+  station_sys::set_world(w)
   let (c, parent, base) = tb_copies("left-short", 300)
   // Gathered while the head was small (TRANSCRIPT_GATHER_MS), the last transcript pass 25 s before.
   c.last_transcript_pass_at = 30000L
@@ -258,7 +268,8 @@ test "W27 copies: a gathering come early waits only what is left of the burst, n
   let _ = remove_tree_under_root(parent, base)
 }
 
-test "W27 copies: while a whole sweep goes on a transcript change waits TRANSCRIPT_GATHER_MS, whatever ended last" {
+test "W27 copies: while a whole sweep goes on a transcript change waits TRANSCRIPT_GATHER_MS, whatever ended last" (w : World) {
+  station_sys::set_world(w)
   let (c, parent, base) = tb_copies("sweeping", 300)
   c.last_transcript_pass_at = 100000L
   c.sweeping = true
@@ -271,7 +282,8 @@ test "W27 copies: while a whole sweep goes on a transcript change waits TRANSCRI
   let _ = remove_tree_under_root(parent, base)
 }
 
-test "W27 copies: a pass going on after more failing keeps the transcript pass under way, timed as its retry ends" {
+test "W27 copies: a pass going on after more failing keeps the transcript pass under way, timed as its retry ends" (w : World) {
+  station_sys::set_world(w)
   let (c, parent, base) = tb_copies("more-fail", 300)
   let ex = TbExport::{ more: [true], at: 0, fail: false }
   let told : Array[(Int64, base_codec::Json)] = []

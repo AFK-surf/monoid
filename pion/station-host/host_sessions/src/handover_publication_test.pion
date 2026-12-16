@@ -1,3 +1,4 @@
+import "station_sys"
 import "host_http"
 import "host_runtime"
 import "js_json"
@@ -86,7 +87,8 @@ test "handover publication: a bridge keeps both success and failure after a live
   }
 }
 
-test "handover publication: Claude leaves a running turn and its partial result for the next station" {
+test "handover publication: Claude leaves a running turn and its partial result for the next station" (w : World) {
+  station_sys::set_world(w)
   let input = publication_input("closed")
   let slot = osr_make_warm(input.key, input.turn)
   let step = publication_step()

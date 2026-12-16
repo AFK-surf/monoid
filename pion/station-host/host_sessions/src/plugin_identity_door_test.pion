@@ -61,7 +61,8 @@ fn pid_start(tag : String) -> (sql_db::Db, String) {
   (pcp_db(""), data)
 }
 
-test "claimed identity (1): a claim with the plugin's grant missing is an external user's still" {
+test "claimed identity (1): a claim with the plugin's grant missing is an external user's still" (w : World) {
+  station_sys::set_world(w)
   let (db, data) = pid_start("ungranted")
   let ws = "ws_id1"
   pcx_ck(station_store::claim_plugin_identity(db, ws, PID, "alice", "alice@example.com", 1L) is Ok(_), "a row there")
@@ -71,7 +72,8 @@ test "claimed identity (1): a claim with the plugin's grant missing is an extern
   let _ = (station_jobs::sys_fs().remove_dir_all)(data)
 }
 
-test "claimed identity (2): only a signed-in member claims, for themselves; nobody claims or lets go for another" {
+test "claimed identity (2): only a signed-in member claims, for themselves; nobody claims or lets go for another" (w : World) {
+  station_sys::set_world(w)
   let (db, data) = pid_start("door")
   let ws = "ws_id2"
   let alice = pid_viewer(ws, "Alice@example.com", "member")
@@ -102,7 +104,8 @@ test "claimed identity (2): only a signed-in member claims, for themselves; nobo
   let _ = (station_jobs::sys_fs().remove_dir_all)(data)
 }
 
-test "claimed identity (3, 4): a claimed user is that member, apart from the channel's others; the claim or the grant gone, nobody at once" {
+test "claimed identity (3, 4): a claimed user is that member, apart from the channel's others; the claim or the grant gone, nobody at once" (w : World) {
+  station_sys::set_world(w)
   let (db, data) = pid_start("claimed")
   let ws = "ws_id3"
   let _ = station_store::open_plugin_identities(ws, [PID], PID_MEMBERS)
@@ -194,7 +197,8 @@ test "plugin identity: a uid is a member's only while the plugin may claim, the 
   db.close()
 }
 
-test "claimed identity: as it goes, the turn, the process, the wait and every job of her chat end, and nothing of another's" {
+test "claimed identity: as it goes, the turn, the process, the wait and every job of her chat end, and nothing of another's" (w : World) {
+  station_sys::set_world(w)
   let (_, data) = pid_start("ended")
   let store = match station_store::Store::open(data + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
   let db = store.db

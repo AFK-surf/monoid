@@ -269,6 +269,7 @@ test "parity(conversation-chat): active_conversation_members excludes left membe
 }
 
 test "parity(conversation-list-marks): merged unchatted row, summary conv field, legacy pin folding, and archived single row" (w : World) {
+  station_sys::set_world(w)
   host_shim::set_world(w)
   let db = conv_db()
   debug_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,title,created_at) VALUES(1,'slack:T1','C1','100.1','Team thread',1000)", []).is_ok(), "t1")
@@ -327,6 +328,7 @@ test "parity(conversation-list-marks): merged unchatted row, summary conv field,
 }
 
 test "parity(conversation-review-fixes): dangling home fallback, stable agents order, archived pagination dedup, scoped chatMarks folding, and threads_at O(1) plan" (w : World) {
+  station_sys::set_world(w)
   host_shim::set_world(w)
   let db = conv_db()
   // #5: Dangling threads.home -> falls back to survivor.
@@ -460,6 +462,7 @@ test "parity(conversation-handover): chat_page preserves conv; tolerant import d
 }
 
 test "parity(conversation-extra): two-agent decider attribution (card assignee vs thread person) and cc thread deduplication" (w : World) {
+  station_sys::set_world(w)
   host_shim::set_world(w)
   let db = conv_db()
   debug_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,title,created_at) VALUES(1,'slack:T1','C1','10.1','Shared',100),(2,'chat','CHAT','cl:C1:10.1','Shared',100),(3,'slack:T1','C2','10.9','Other',100)", []).is_ok(), "threads")

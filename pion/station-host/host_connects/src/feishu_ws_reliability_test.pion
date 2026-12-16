@@ -117,7 +117,8 @@ fn fwr_seen(data : String, connect : String, chat : String) -> Int64 {
   }
 }
 
-test "feishu seen: a later message kept first never moves the position past an earlier one not kept yet; one failed holds it" {
+test "feishu seen: a later message kept first never moves the position past an earlier one not kept yet; one failed holds it" (w : World) {
+  station_sys::set_world(w)
   let data = fwr_dir("live")
   let other = "{\"fs-other\":{\"chats\":{\"oc_x\":\"om_x\"},\"topics\":{\"t\":\"om_t\"},\"seen\":{\"oc_x\":5}},\"fs\":{\"chats\":{\"oc_a\":\"om_root\"},\"topics\":{\"omt_1\":\"om_r\"}}}\n"
   debug_assert(write_private_bytes(data + "/feishu-threads.json", other.to_bytes()), "seed")
@@ -149,7 +150,8 @@ test "feishu seen: a later message kept first never moves the position past an e
   let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), data)
 }
 
-test "feishu seen: a catch-up cut at its pages holds below where it stopped until the next run takes over" {
+test "feishu seen: a catch-up cut at its pages holds below where it stopped until the next run takes over" (w : World) {
+  station_sys::set_world(w)
   let data = fwr_dir("cu")
   debug_assert(write_private_bytes(data + "/feishu-threads.json", "{\"fs\":{\"chats\":{\"oc_a\":\"om_root\",\"oc_b\":\"om_b\"},\"topics\":{},\"seen\":{\"oc_a\":5000}}}\n".to_bytes()), "seed")
   let seen = FeishuSeenTracker::new(data, "fs")
@@ -177,7 +179,8 @@ test "feishu seen: a catch-up cut at its pages holds below where it stopped unti
   let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), data)
 }
 
-test "feishu seen: an unreadable file is never written over" {
+test "feishu seen: an unreadable file is never written over" (w : World) {
+  station_sys::set_world(w)
   let data = fwr_dir("bad")
   debug_assert(write_private_bytes(data + "/feishu-threads.json", "{not json".to_bytes()), "seed")
   let seen = FeishuSeenTracker::new(data, "fs")

@@ -64,7 +64,8 @@ fn fu_round(db : sql_db::Db, dir : String, pool : WaitPool, box : host_runtime::
   owner.clear_hooks()
 }
 
-test "failover hooks: a recheck still marks its generation, and unwiring lets the owner and the profiles door go" {
+test "failover hooks: a recheck still marks its generation, and unwiring lets the owner and the profiles door go" (w : World) {
+  station_sys::set_world(w)
   let dir = fu_dir()
   let store = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
   let db = store.db

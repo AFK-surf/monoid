@@ -1,3 +1,4 @@
+import "station_sys"
 import "base_codec"
 import "sql_db"
 import "station_drivers"
@@ -194,7 +195,8 @@ test "a lead change is said in the led chat, coded, naming its leader" {
   db.close()
 }
 
-test "runtime switch pre-checks models enabled: mixed profiles pass, all-off refuses with omitted model and explicit profile" {
+test "runtime switch pre-checks models enabled: mixed profiles pass, all-off refuses with omitted model and explicit profile" (w : World) {
+  station_sys::set_world(w)
   let db = configure_store()
   // Session `me` starts on claude with model "opus"; switching to codex omitting `model` passes `None` to check_runtime_models.
   let seen_models : Array[String] = []
