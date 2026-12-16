@@ -1,5 +1,6 @@
 import "base_codec"
 import "host_native"
+import "host_runtime"
 import "host_shim"
 import "readops_core"
 import "readops_usage"
@@ -18,8 +19,10 @@ import "sql_db"
 // (`usage_db_sig`): with that the same, a store moved on only elsewhere still says it, and the version is taken as its
 // own again.
 
-// Answers kept at most (the latest used last).
+// Answers kept at most (the latest used last), and their tails at most in all (`tail.length()`): a tail past it alone
+// is answered, never kept.
 let OUTFLOW_USAGE_CACHE_CAP : Int = 16
+let OUTFLOW_USAGE_CACHE_MAX_BYTES : Int = 8388608
 let USAGE_QUARTER_MS : Int64 = 900000L
 // The files `outflow_person` reads beside `config.json` (readops_usage outflow.pion `teams_with`, `outflow_person_with`).
 let USAGE_PEOPLE_FILES : Array[String] = [
@@ -42,24 +45,66 @@ struct UsageKept {
 
 struct UsageCache {
   mut kept : Array[UsageKept]
+  mut bytes : Int
+  // (the index keeper's: what it keeps, told to `stillfail heap`; None in a test, which leaves the counts alone)
+  told : Option[(host_runtime::Told, host_runtime::Told)]
 }
 
-fn UsageCache::new() -> UsageCache { UsageCache::{ kept: [] } }
+fn UsageCache::new() -> UsageCache { UsageCache::{ kept: [], bytes: 0, told: None } }
+
+fn UsageCache::new_live() -> UsageCache {
+  UsageCache::{
+    kept: [],
+    bytes: 0,
+    told: Some((host_runtime::Told::new(host_runtime::Live::UsageCacheEntries), host_runtime::Told::new(host_runtime::Live::UsageCacheBytes))),
+  }
+}
+
+fn UsageCache::tell(self : UsageCache) -> Unit {
+  match self.told {
+    Some((entries, bytes)) => { entries.set(self.kept.length()); bytes.set(self.bytes) }
+    None => ()
+  }
+}
 
 fn UsageCache::clear(self : UsageCache) -> Unit {
   self.kept.clear()
+  self.bytes = 0
+  self.tell()
 }
 
-// Kept again without the one under `key` and, past the cap, the least used; `last` (when set) put last.
-fn UsageCache::keep(self : UsageCache, key : String, last : Option[UsageKept]) -> Unit {
-  let rest : Array[UsageKept] = []
-  for k in self.kept { if k.key != key { rest.push(k) } }
-  let room = if last is Some(_) { OUTFLOW_USAGE_CACHE_CAP - 1 } else { OUTFLOW_USAGE_CACHE_CAP }
+// Lets go of what was read with other people files or config (`aux`): no ask is answered by it again.
+fn UsageCache::drop_aux(self : UsageCache, aux : String) -> Unit {
   let next : Array[UsageKept] = []
-  let skip = if rest.length() > room { rest.length() - room } else { 0 }
+  let mut bytes = 0
+  for k in self.kept { if k.aux == aux { next.push(k); bytes += k.tail.length() } }
+  if next.length() != self.kept.length() {
+    self.kept = next
+    self.bytes = bytes
+    self.tell()
+  }
+}
+
+// Kept again without the one under `key` and, past the cap or the bytes, the least used; `last` (when set and not
+// past the bytes alone) put last.
+fn UsageCache::keep(self : UsageCache, key : String, last : Option[UsageKept]) -> Unit {
+  let last = match last { Some(k) if k.tail.length() <= OUTFLOW_USAGE_CACHE_MAX_BYTES => Some(k); _ => None }
+  let rest : Array[UsageKept] = []
+  let mut bytes = 0
+  for k in self.kept { if k.key != key { rest.push(k); bytes += k.tail.length() } }
+  let (room, adding) = match last { Some(k) => (OUTFLOW_USAGE_CACHE_CAP - 1, k.tail.length()); None => (OUTFLOW_USAGE_CACHE_CAP, 0) }
+  let mut skip = if rest.length() > room { rest.length() - room } else { 0 }
+  for i in 0..<skip { bytes -= rest[i].tail.length() }
+  while skip < rest.length() && bytes + adding > OUTFLOW_USAGE_CACHE_MAX_BYTES {
+    bytes -= rest[skip].tail.length()
+    skip += 1
+  }
+  let next : Array[UsageKept] = []
   for i in skip..<rest.length() { next.push(rest[i]) }
   match last { Some(k) => next.push(k); None => () }
   self.kept = next
+  self.bytes = bytes + adding
+  self.tell()
 }
 
 fn usage_cache_i64(v : base_codec::Json) -> Option[Int64] {
@@ -184,6 +229,7 @@ fn UsageCache::answer(
   let key = ws + "\u{0}" + (if home { "1" } else { "0" }) + "\u{0}" + from.to_int64().to_string() + "\u{0}" + tz.to_int64().to_string()
   let version = match usage_data_version(db) { Some(v) => v; None => return match fill() { Ok((s, _)) => Ok(s); Err(e) => Err(e) } }
   let aux = match usage_aux_sig(data) { Some(a) => a; None => return match fill() { Ok((s, _)) => Ok(s); Err(e) => Err(e) } }
+  self.drop_aux(aux)
   for i in 0..<self.kept.length() {
     let k = self.kept[i]
     if k.key != key { continue }

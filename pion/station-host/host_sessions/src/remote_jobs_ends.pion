@@ -28,6 +28,24 @@ let TERMINAL_NOTICES_MOST : Int = 8192
 // (the notices' text kept, in UTF-16 units: a notice holds up to 4000)
 let TERMINAL_NOTICE_UNITS_MOST : Int = 8388608
 
+// An ended job's end as the store read it: `{state, endedAt}` said again from it byte for byte (`endedAt` with the
+// digits it was read with), with no JSON tree kept a job.
+struct TerminalJobEnd {
+  state : String
+  ended_at : Double
+  ended_at_repr : String
+}
+
+// An ended job's end with its newest notices: the notices kept as their JSON text ("" for none), read again as asked.
+struct TerminalJobNotices {
+  state : String
+  ended_at : Double
+  ended_at_repr : String
+  notices_json : String
+  // (what `jobs_ends_notice_units` counts it as)
+  units : Int
+}
+
 struct JobsEndsWaiter {
   ids : Array[String]
   // (what memory answered: the read on the lane was for the other ids alone)
@@ -43,9 +61,9 @@ struct RemoteJobsEndsDesk {
   waiters : Map[Int64, JobsEndsWaiter]
   mut next : Int64
   // id -> `{state, endedAt}` as the store read it, of an ended job alone
-  terminal_ends : Map[String, base_codec::Json]
+  terminal_ends : Map[String, TerminalJobEnd]
   // id -> `{state, endedAt, notices}` as the store read it, of an ended job alone
-  terminal_notices : Map[String, base_codec::Json]
+  terminal_notices : Map[String, TerminalJobNotices]
   mut notice_units : Int
   mut del_gen : Int
   mut notices_gen : Int
@@ -234,11 +252,43 @@ fn jobs_ends_entry_ended(entry : base_codec::Json) -> Bool {
   ended_state && (base_codec::json_get(entry, "endedAt") is Some(base_codec::Json::Num(_, _)))
 }
 
-fn jobs_ends_entry_at(entry : base_codec::Json, ended_at : Int64) -> Bool {
-  match base_codec::json_get(entry, "endedAt") {
-    Some(base_codec::Json::Num(n, _)) => n == ended_at.to_double()
-    _ => false
+// What was kept of an entry the store read of a job that ended (`jobs_ends_entry_ended`): None for one that did not.
+fn terminal_job_end(entry : base_codec::Json) -> Option[TerminalJobEnd] {
+  match (base_codec::json_get(entry, "state"), base_codec::json_get(entry, "endedAt")) {
+    (Some(base_codec::Json::Str(state)), Some(base_codec::Json::Num(at, repr))) => Some(TerminalJobEnd::{ state, ended_at: at, ended_at_repr: repr })
+    _ => None
   }
+}
+
+fn TerminalJobEnd::json(self : TerminalJobEnd) -> base_codec::Json {
+  base_codec::json_obj([("state", base_codec::json_str(self.state)), ("endedAt", base_codec::Json::Num(self.ended_at, self.ended_at_repr))])
+}
+
+fn terminal_job_notices(end : TerminalJobEnd, entry : base_codec::Json) -> TerminalJobNotices {
+  let notices_json = match base_codec::json_get(entry, "notices") {
+    Some(base_codec::Json::Arr(ns)) if ns.length() > 0 => base_codec::json_stringify(base_codec::json_arr(ns))
+    _ => ""
+  }
+  TerminalJobNotices::{
+    state: end.state,
+    ended_at: end.ended_at,
+    ended_at_repr: end.ended_at_repr,
+    notices_json,
+    units: jobs_ends_notice_units(entry),
+  }
+}
+
+fn TerminalJobNotices::json(self : TerminalJobNotices) -> base_codec::Json {
+  let notices = if self.notices_json == "" {
+    base_codec::json_arr([])
+  } else {
+    match base_codec::json_parse(self.notices_json) { Ok(n) => n; Err(_) => base_codec::json_arr([]) }
+  }
+  base_codec::json_obj([
+    ("state", base_codec::json_str(self.state)),
+    ("endedAt", base_codec::Json::Num(self.ended_at, self.ended_at_repr)),
+    ("notices", notices),
+  ])
 }
 
 fn jobs_ends_notice_units(entry : base_codec::Json) -> Int {
@@ -277,7 +327,18 @@ fn RemoteJobsEndsDesk::settle_gens(self : RemoteJobsEndsDesk) -> Unit {
 
 fn RemoteJobsEndsDesk::forget_kept(self : RemoteJobsEndsDesk, id : String) -> Unit {
   self.terminal_ends.remove(id)
-  self.terminal_notices.remove(id)
+  match self.terminal_notices.get(id) {
+    Some(prev) => {
+      self.notice_units = if self.notice_units > prev.units { self.notice_units - prev.units } else { 0 }
+      self.terminal_notices.remove(id)
+    }
+    None => ()
+  }
+}
+
+// How many ends and ends with notices are kept, and their notices' units (`stillfail heap`).
+fn RemoteJobsEndsDesk::live_sizes(self : RemoteJobsEndsDesk) -> (Int, Int, Int) {
+  (self.terminal_ends.length(), self.terminal_notices.length(), self.notice_units)
 }
 
 // What memory answers for `id` without the store: a job `JobManager` holds (its state and end, the truth there; with
@@ -298,11 +359,11 @@ fn RemoteJobsEndsDesk::kept(
       match ended_at {
         Some(at) => {
           match self.terminal_ends.get(id) {
-            Some(e) if !jobs_ends_entry_at(e, at) => self.forget_kept(id)
+            Some(e) if e.ended_at != at.to_double() => self.forget_kept(id)
             _ => ()
           }
           match self.terminal_notices.get(id) {
-            Some(e) if !jobs_ends_entry_at(e, at) => self.forget_kept(id)
+            Some(e) if e.ended_at != at.to_double() => self.forget_kept(id)
             _ => ()
           }
         }
@@ -315,9 +376,13 @@ fn RemoteJobsEndsDesk::kept(
         ]))
       }
       if ended_at.is_none() { return None }
-      self.terminal_notices.get(id)
+      match self.terminal_notices.get(id) { Some(e) => Some(e.json()); None => None }
     }
-    None => if with_notices { self.terminal_notices.get(id) } else { self.terminal_ends.get(id) }
+    None => if with_notices {
+      match self.terminal_notices.get(id) { Some(e) => Some(e.json()); None => None }
+    } else {
+      match self.terminal_ends.get(id) { Some(e) => Some(e.json()); None => None }
+    }
   }
 }
 
@@ -342,31 +407,34 @@ fn RemoteJobsEndsDesk::keep_ended(
       Some(j) => job_state_ended(j.state) && j.ended_at.is_some()
       None => true
     }
-    if !live_ended || !jobs_ends_entry_ended(entry) {
-      self.forget_kept(id)
-      continue
-    }
-    let end = if w.with_notices {
-      base_codec::json_obj([
-        ("state", base_codec::json_get(entry, "state").unwrap_or(base_codec::json_null())),
-        ("endedAt", base_codec::json_get(entry, "endedAt").unwrap_or(base_codec::json_null())),
-      ])
-    } else {
-      entry
+    let end = match terminal_job_end(entry) {
+      Some(e) if live_ended && jobs_ends_entry_ended(entry) => e
+      _ => {
+        self.forget_kept(id)
+        continue
+      }
     }
     if self.terminal_ends.length() >= TERMINAL_ENDS_MOST && !self.terminal_ends.contains(id) {
       self.terminal_ends.clear()
     }
     self.terminal_ends.set(id, end)
     if notices_fresh {
-      let units = jobs_ends_notice_units(entry)
-      if units > TERMINAL_NOTICE_UNITS_MOST { continue }
-      if self.terminal_notices.length() >= TERMINAL_NOTICES_MOST || self.notice_units + units > TERMINAL_NOTICE_UNITS_MOST {
+      let next = terminal_job_notices(end, entry)
+      // (what was kept of it before is counted no more: kept again in its place, or let go)
+      match self.terminal_notices.get(id) {
+        Some(prev) => {
+          self.notice_units = if self.notice_units > prev.units { self.notice_units - prev.units } else { 0 }
+          self.terminal_notices.remove(id)
+        }
+        None => ()
+      }
+      if next.units > TERMINAL_NOTICE_UNITS_MOST { continue }
+      if self.terminal_notices.length() >= TERMINAL_NOTICES_MOST || self.notice_units + next.units > TERMINAL_NOTICE_UNITS_MOST {
         self.terminal_notices.clear()
         self.notice_units = 0
       }
-      self.terminal_notices.set(id, entry)
-      self.notice_units += units
+      self.terminal_notices.set(id, next)
+      self.notice_units += next.units
     }
   }
 }
