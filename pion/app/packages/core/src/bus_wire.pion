@@ -7,7 +7,7 @@ import "signals"
 // The core's frames that came as values on its bus (`core_bus`, the native apps' in-process core): what the app's
 // queue hands on in a frame's place is its marker (`"\u{1}<gen>:<seq>:<id>:<tag>"`), and the frame is taken off the
 // bus by it the first time it is read (bus_take, bus_take_frame): as the message would have been parsed. Read into
-// the JSON a parse of what the core used to write gives (bus_frame_to_wire), the core's strings shared, never parsed.
+// the JSON a parse of what the core used to write gives (bus_frame_to_wire), the core's strings shared, kept Markdown parsed as shown.
 // Each marker's frame is taken once: what is not read at once (one let go of, one waiting for a drag to stop) keeps the
 // frame itself (`LaterItem::Frame`), never its marker. A marker of another generation (a core stopped since) or with
 // the bus off is no frame: read as nothing, as unparseable JSON was. A typed view (`core::typed_views`, the `chats`
@@ -197,6 +197,10 @@ pub fn bus_json_to_codec(j : core_bus::BusJson) -> codec::Json {
 /// the counts of the core's messages say of it (bus_counted), nothing written out.
 fn bus_json_sized(j : core_bus::BusJson, n : signals::Ref[Int]) -> codec::Json {
   match j {
+    core_bus::BusJson::RawJson(s, len) => {
+      n.v += len
+      match codec::parse_json(s) { Ok(v) => v; Err(_) => codec::Json::Null }
+    }
     core_bus::BusJson::Null => {
       n.v += 4
       codec::Json::Null

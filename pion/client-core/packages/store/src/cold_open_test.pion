@@ -756,3 +756,37 @@ test "a chat's opening notes the keys it made for its view to take once; clear l
   cold_open_must(store.keys_noted() == 3, "let go past the bound: " + store.keys_noted().to_string())
   cold_open_must(store.take_key_for("text 514") == md_key("text 514"), "a key noted after the bound is taken")
 }
+
+test "raw Markdown belongs only to the current reading and its exact tree" {
+  let db = make_account(1)
+  let store = MdStore::new(unwrap_s(sql::Sql::open(db.shell, "acct")), test_station())
+  let trees = store.trees()
+  let text = "words"
+  let raw = "[1]"
+  let tree = base_codec::json_arr([base_codec::json_int(1)])
+  let key = store.take_key_for(text)
+  store.put_prepared(key, raw, "t:1", test_now())
+  cold_open_must(store.get(key, test_now()) == Some(raw), "current")
+  trees.put(text, tree, raw.length())
+  cold_open_must(trees.raw_if_same(text, tree) == Some(raw), "same")
+  cold_open_must(trees.raw_if_same(text, base_codec::json_arr([base_codec::json_int(1)])).is_none(), "other tree")
+  let old = older_md_keys(key)[0]
+  store.put_prepared(old, "[2]", "t:1", test_now())
+  let _ = store.take_key_for(text)
+  let _ = store.get(old, test_now())
+  trees.put(text, tree, 3)
+  cold_open_must(trees.raw_if_same(text, tree).is_none(), "older reading")
+  let _ = store.take_key_for(text)
+  let _ = store.get(key, test_now())
+  trees.put_sized(text, tree, text.length(), 3)
+  cold_open_must(trees.raw_if_same(text, tree).is_none(), "fresh")
+  let _ = store.take_key_for(text)
+  trees.clear()
+  let _ = store.get(key, test_now())
+  cold_open_must(trees.pending_raw.is_none(), "key cleared")
+  let _ = store.take_key_for(text)
+  let _ = store.get(key, test_now())
+  trees.clear()
+  trees.put(text, tree, 3)
+  cold_open_must(trees.raw_if_same(text, tree).is_none(), "raw cleared")
+}

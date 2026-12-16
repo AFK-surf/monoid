@@ -493,13 +493,15 @@ pub fn MdStore::remember_key(self : MdStore, text : String, key : String) -> Uni
 
 /// `md_key(text)`: the key `remember_key` noted, let go of as it is taken, or made now.
 pub fn MdStore::take_key_for(self : MdStore, text : String) -> String {
-  match self.key_memo.get(text) {
+  let key = match self.key_memo.get(text) {
     Some(k) => {
       self.key_memo.remove(text)
       k
     }
     None => md_key(text)
   }
+  self.budget.trees.note_pending_key(text, key)
+  key
 }
 
 /// Keys noted and not yet taken.
@@ -1102,6 +1104,12 @@ pub fn MdStore::older_kept(self : MdStore, key : String) -> Option[String] {
 }
 
 pub fn MdStore::get(self : MdStore, key : String, now : Int64) -> Option[String] {
+  let raw = self.get_raw(key, now)
+  self.budget.trees.note_pending_raw(key, raw)
+  raw
+}
+
+fn MdStore::get_raw(self : MdStore, key : String, now : Int64) -> Option[String] {
   self.drain_evicted()
   match self.puts.get(key) {
     Some(p) => return Some(p.resolve_json())
