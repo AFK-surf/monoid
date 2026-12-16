@@ -49,7 +49,8 @@ def make_mini_app_and_invar(root: Path, lock_content: str) -> tuple[Path, Path]:
     (invar_java / "Delta.java").write_text("package dev.invar;\npublic class Delta {}\n", encoding="utf-8")
     (invar_dir / "android/app/src/main/res/values").mkdir(parents=True)
     (invar_dir / "android/app/src/main/res/values/invar.xml").write_text(
-        '<?xml version="1.0" encoding="utf-8"?><resources><string name="invar_ok">ok</string></resources>\n',
+        '<?xml version="1.0" encoding="utf-8"?><resources><string name="invar_ok">ok</string>'
+        '<color name="invar_notice">#FF5F6368</color></resources>\n',
         encoding="utf-8",
     )
 
@@ -85,7 +86,8 @@ def make_mini_app_and_invar(root: Path, lock_content: str) -> tuple[Path, Path]:
     )
     (android_dir / "app/src/main/res/values").mkdir(parents=True)
     (android_dir / "app/src/main/res/values/app.xml").write_text(
-        '<?xml version="1.0" encoding="utf-8"?><resources><string name="app_ok">ok</string></resources>\n',
+        '<?xml version="1.0" encoding="utf-8"?><resources><string name="app_ok">ok</string>'
+        '<color name="invar_notice">#FFE5704A</color></resources>\n',
         encoding="utf-8",
     )
     (android_dir / "app/src/beta/res/values").mkdir(parents=True)
