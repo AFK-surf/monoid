@@ -400,6 +400,43 @@ test "comma-home-index & comma-stats: workspace paths isolated by sha256, attent
   db.close()
 }
 
+test "comma-stats: pruning searches only tombstones and preserves a current age index in either upgrade order" {
+  for names in [["stats_index", "task_index"], ["task_index", "stats_index"]] {
+    for vacuum in [false, true] {
+      let db = age_mem_db()
+      for n in names {
+        let idx = match RevIndex::open(db, n) { Ok(i) => i; Err(e) => panic(e) }
+        if n == "stats_index" { let _ = idx.following() }
+        age_exec(db, "DROP INDEX " + n + "_removed_rev")
+      }
+      age_exec(db, "INSERT INTO stats_index VALUES ('a','local','usage',1,'{}',0)")
+      match install_stats_age(db) { Ok(_) => (); Err(e) => panic(e) }
+      age_test_finish(db)
+      debug_assert(stats_age_ready(db, max_dirty=Some(0)) is Ok(true), "ready before upgrade")
+      let saved = "SELECT schema_version AS n FROM comma_stats_age_progress WHERE id = 1"
+      let initial = uc_i64(db, saved)
+      if vacuum { age_exec(db, "VACUUM") }
+      for n in names {
+        let idx = match RevIndex::open(db, n) { Ok(i) => i; Err(e) => panic(e) }
+        debug_assert(db.has_schema("index", n + "_removed_rev") is Ok(false), "open defers upgrade")
+        let _ = idx.following()
+        let plan = match db.all("EXPLAIN QUERY PLAN DELETE FROM " + n + " WHERE removed = 1 AND rev <= ?1", [sql_db::int64_to_json(1L)]) { Ok(v) => v; Err(e) => panic(e.message) }
+        let mut found = false
+        for r in plan {
+          let detail = match sql_db::row_val(r, "detail") { Str(s) => s; _ => "" }
+          if detail.contains(n + "_removed_rev") { found = true }
+          debug_assert(!detail.contains("SCAN") && !detail.contains(n + "_rev"), detail)
+        }
+        debug_assert(found, "uses partial index")
+        let ready = match stats_age_ready(db, max_dirty=Some(0)) { Ok(v) => v; Err(e) => panic(e) }
+        debug_assert(ready != vacuum, "only VACUUM invalidates age")
+        if vacuum { debug_assert(uc_i64(db, saved) == initial, "preserve stale schema version") }
+      }
+      db.close()
+    }
+  }
+}
+
 test "comma-held-reconnect: upgrading station under BEGIN IMMEDIATE lock, hold skips DELETE without trigger, and transactional prune floor rollback/commit" {
   // 1. Upgrading index while old writer holds BEGIN IMMEDIATE lock: guard_prunes returns false, hold skips DELETE (no tombstone lost), and succeeds after unlock.
   let root1 = scratch("comma-held-upgrade")
@@ -410,7 +447,7 @@ test "comma-held-reconnect: upgrading station under BEGIN IMMEDIATE lock, hold s
   let _ = match init_s.write([("tomb-k", "stats", "{\"a\":1}")], fn(_j : base_codec::Json) -> Bool { true }) { Ok(n) => n; Err(e) => panic(e) }
   let _ = match init_s.write([], fn(_j : base_codec::Json) -> Bool { true }) { Ok(n) => n; Err(e) => panic(e) }
   // Simulate pre-upgrade DB without prune triggers yet.
-  let _ = db0.exec("DROP TRIGGER IF EXISTS stats_index_pruned; DROP TRIGGER IF EXISTS task_index_pruned;")
+  let _ = db0.exec("DROP TRIGGER IF EXISTS stats_index_pruned; DROP TRIGGER IF EXISTS task_index_pruned; DROP INDEX stats_index_removed_rev; DROP INDEX task_index_removed_rev;")
   db0.close()
 
   let old = match sql_db::Db::attach(path1, wait_ms=20) { Ok(d) => d; Err(e) => panic(e.message) }
@@ -448,6 +485,7 @@ test "comma-held-reconnect: upgrading station under BEGIN IMMEDIATE lock, hold s
   debug_assert(s_idx.pruned() == 2L, "pruned floor recorded after trigger-guarded DELETE")
   debug_assert(uc_i64(old, "SELECT COUNT(*) AS n FROM stats_index WHERE removed = 1") == 0L, "tombstone pruned once guarded")
   let trig_cnt = uc_i64(old, "SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'trigger' AND name IN ('stats_index_pruned', 'task_index_pruned')")
+  debug_assert(uc_i64(old, "SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'index' AND name IN ('stats_index_removed_rev', 'task_index_removed_rev')") == 2L, "both partial indexes installed")
   debug_assert(trig_cnt == 2L, "both prune triggers installed after lock released")
   next_db.close()
   old.close()
