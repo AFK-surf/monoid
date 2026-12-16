@@ -1480,21 +1480,7 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }} # read-only API fallback if the public release download fails
     steps:
-      - name: Disable Defender real-time scan (or exclude workspace and temp paths)
-        shell: pwsh
-        run: |
-          $t = Get-Date
-          $paths = @($env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, $env:RUNNER_TOOL_CACHE, $env:LOCALAPPDATA, "$env:USERPROFILE\.cache")
-          # (a runner whose Defender service is stopped refuses it, 0x800106ba: it scans nothing then, so go on)
-          $rt = "exclusions-only"
-          try { Add-MpPreference -ExclusionPath $paths -ErrorAction Stop } catch { $rt = "unavailable" }
-          if ($rt -ne "unavailable") {
-            try {
-              Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop
-              if ((Get-MpPreference).DisableRealtimeMonitoring) { $rt = "disabled" }
-            } catch {}
-          }
-          "Defender real-time scan ($rt) configured in $([int]((Get-Date) - $t).TotalMilliseconds) ms"
+      # (Skip Defender pwsh step on windows-11-arm: Tamper Protection keeps real-time monitoring on while pwsh + Defender WMI spend ~45 s, longer than this job's own steps.)
       # (the natives' keys are git's blobs: the checkout as git has it)
       - run: git config --global core.autocrlf false
       - uses: actions/checkout@v7
@@ -1510,6 +1496,7 @@ jobs:
             pion/rules/js
             pion/station-host/tests
       - uses: ./.github/actions/setup
+        with: { pnpm-save: 'false' }
       - uses: ./.github/actions/natives
         with: { manifests: "${{ needs.plan.outputs.branch_manifests }}" }
       - name: The release laid out for win32-arm64
@@ -1602,21 +1589,7 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }} # read-only API fallback if the public release download fails
     steps:
-      - name: Disable Defender real-time scan (or exclude workspace and temp paths)
-        shell: pwsh
-        run: |
-          $t = Get-Date
-          $paths = @($env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, $env:RUNNER_TOOL_CACHE, $env:LOCALAPPDATA, "$env:USERPROFILE\.cache")
-          # (a runner whose Defender service is stopped refuses it, 0x800106ba: it scans nothing then, so go on)
-          $rt = "exclusions-only"
-          try { Add-MpPreference -ExclusionPath $paths -ErrorAction Stop } catch { $rt = "unavailable" }
-          if ($rt -ne "unavailable") {
-            try {
-              Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop
-              if ((Get-MpPreference).DisableRealtimeMonitoring) { $rt = "disabled" }
-            } catch {}
-          }
-          "Defender real-time scan ($rt) configured in $([int]((Get-Date) - $t).TotalMilliseconds) ms"
+      # (Skip Defender pwsh step on windows-11-arm: Tamper Protection + pwsh/WMI spend ~45 s without disabling real-time monitoring.)
       - run: git config --global core.autocrlf false
       - uses: actions/checkout@v7
         with:
@@ -1629,6 +1602,7 @@ jobs:
             bin
             pion/rules/js
       - uses: ./.github/actions/setup
+        with: { pnpm-save: 'false' }
       - uses: ./.github/actions/natives
         with: { manifests: "${{ needs.plan.outputs.branch_manifests }}" }
       - name: Agents' runners and terminals on Windows on ARM64
@@ -1646,21 +1620,7 @@ jobs:
       run:
         shell: bash
     steps:
-      - name: Disable Defender real-time scan (or exclude workspace and temp paths)
-        shell: pwsh
-        run: |
-          $t = Get-Date
-          $paths = @($env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, $env:RUNNER_TOOL_CACHE, $env:LOCALAPPDATA, "$env:USERPROFILE\.cache")
-          # (a runner whose Defender service is stopped refuses it, 0x800106ba: it scans nothing then, so go on)
-          $rt = "exclusions-only"
-          try { Add-MpPreference -ExclusionPath $paths -ErrorAction Stop } catch { $rt = "unavailable" }
-          if ($rt -ne "unavailable") {
-            try {
-              Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop
-              if ((Get-MpPreference).DisableRealtimeMonitoring) { $rt = "disabled" }
-            } catch {}
-          }
-          "Defender real-time scan ($rt) configured in $([int]((Get-Date) - $t).TotalMilliseconds) ms"
+      # (Skip Defender pwsh step on windows-11-arm: Tamper Protection + pwsh/WMI spend ~45 s without disabling real-time monitoring.)
       - run: git config --global core.autocrlf false
       - uses: actions/checkout@v7
         with:

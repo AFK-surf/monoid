@@ -1182,21 +1182,7 @@ jobs:
       run:
         shell: bash
     steps:
-      # (Defender's scan kept off what it writes and runs, as the windows job's: a new program's scan holds it open)
-      - shell: pwsh
-        run: |
-          $t = Get-Date
-          $paths = @($env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, $env:RUNNER_TOOL_CACHE, $env:LOCALAPPDATA)
-          # (a runner whose Defender service is stopped refuses it, 0x800106ba: it scans nothing then, so go on)
-          $rt = "exclusions-only"
-          try { Add-MpPreference -ExclusionPath $paths -ErrorAction Stop } catch { $rt = "unavailable" }
-          if ($rt -ne "unavailable") {
-            try {
-              Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop
-              if ((Get-MpPreference).DisableRealtimeMonitoring) { $rt = "disabled" }
-            } catch {}
-          }
-          "Defender real-time scan ($rt) configured in $([int]((Get-Date) - $t).TotalMilliseconds) ms"
+      # (Skip Defender pwsh step on windows-11-arm: Tamper Protection + pwsh/WMI spend ~45 s without disabling real-time monitoring.)
       - uses: actions/checkout@v7
         with:
           sparse-checkout: |
