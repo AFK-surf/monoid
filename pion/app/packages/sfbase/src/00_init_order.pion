@@ -105,6 +105,9 @@ let cellular_pending : signals::Ref[Option[Bool]] = signals::ref_new(Option::Non
 // monoid-process-global: the app's setter, said once as it starts, one for the process
 let on_shown : signals::Ref[Option[(Double) -> Unit]] = signals::ref_new(Option::None)
 
+// monoid-process-global: all windows share the core connection and its network wake
+let on_network : signals::Ref[Option[() -> Unit]] = signals::ref_new(Option::None)
+
 // origin: app_frame.mbt:354:1:29:29
 let attention : Attention = Attention::{
   told: false,

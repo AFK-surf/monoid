@@ -672,3 +672,133 @@ test "drag defer: another client and a partial discard leave the original deadli
   if b.version != 2 || has_drag_deferred() { panic("cap extended") }
   dd_teardown()
 }
+
+///|
+/// Charge the clock only when a subscription actually changes.
+fn dd_backlog(now : signals::Ref[Double], n : Int, cost : Double) -> (Array[Sub], Array[signals::Watch]) {
+  let subs : Array[Sub] = []
+  let watches : Array[signals::Watch] = []
+  defer_wire_for(350.0)
+  for i in 0..<n {
+    let s = dd_sub("chats", params=collections::ordered_map_from_array([("limit", codec::Json::Number((i + 1).to_double(), Option::None))]))
+    let w = signals::watch(fn() { now.v = now.v + cost })
+    w.read(fn() { s.changes.get() }) |> ignore
+    watches.push(w)
+    subs.push(s)
+    dd_deliver(dd_whole(s.id)) |> ignore
+  }
+  now.v = 1351.0
+  (subs, watches)
+}
+
+///|
+test "drag defer: expensive subscriptions run FIFO and unrelated arrivals leave the next timer intact" {
+  let (now, timers) = dd_setup()
+  let other = dd_sub("stations")
+  let (subs, watches) = dd_backlog(now, 4, 5.0)
+  for i in 0..<4 {
+    dd_run(timers)
+    for j, s in subs {
+      if s.version != (if j <= i { 2 } else { 1 }) { panic("wrong slice \{i} at \{j}") }
+    }
+    if i < 3 {
+      if timers.length() != 1 || timers[0].0 != 8 || drag_defer_since.v != 1000.0 { panic("lost deadline or continuation") }
+      dd_deliver(dd_delta(other.id, i + 1)) |> ignore
+      if other.version != i + 2 || subs[i + 1].version != 1 { panic("unrelated message drained backlog") }
+      now.v = now.v + 8.0
+    }
+  }
+  if timers.length() != 0 || has_drag_deferred() || drag_defer_since.v != -1.0 { panic("queue not reset") }
+  for w in watches { w.stop() }
+  dd_teardown()
+}
+
+///|
+test "drag defer: eight half millisecond updates fit before the first yield" {
+  let (now, timers) = dd_setup()
+  let (subs, watches) = dd_backlog(now, 10, 0.5)
+  dd_run(timers)
+  if now.v != 1355.0 || subs[7].version != 2 || subs[8].version != 1 || timers[0].0 != 8 { panic("wrong budget") }
+  dd_run(timers)
+  if now.v != 1356.0 || has_drag_deferred() { panic("lost tail") }
+  for w in watches { w.stop() }
+  dd_teardown()
+}
+
+///|
+test "drag defer: motion during a slice pauses the rest" {
+  let (now, timers) = dd_setup()
+  let (subs, watches) = dd_backlog(now, 3, 0.5)
+  let motion_watch = signals::watch(fn() { set_wire_moving() })
+  motion_watch.read(fn() { subs[0].changes.get() }) |> ignore
+  dd_run(timers)
+  if subs[0].version != 2 || subs[1].version != 1 || timers[0].0 <= 8 { panic("continued into drag") }
+  dd_run(timers)
+  if subs[1].version != 1 { panic("early resume") }
+  clear_wire_moving()
+  dd_run(timers)
+  if subs[2].version != 2 || has_drag_deferred() { panic("lost resume") }
+  motion_watch.stop()
+  for w in watches { w.stop() }
+  dd_teardown()
+}
+
+///|
+test "drag defer: the first queued delta takes a later base inside its batch" {
+  let (now, timers) = dd_setup()
+  let b = dd_sub("chat")
+  let a = dd_sub("chats")
+  defer_wire_for(350.0)
+  dd_deliver("{\"id\":\{b.id},\"delta\":[{\"path\":[\"n\"],\"set\":7}],\"from\":\{a.id}" + dd_tail) |> ignore
+  dd_deliver(dd_whole(a.id)) |> ignore
+  if !client.drag_deferred_of(b.id) || !client.drag_deferred_of(a.id) { panic("missing dependency") }
+  // Force the first-value path in Client::take after admission to the queue.
+  b.value = Option::None
+  now.v = 1351.0
+  dd_run(timers)
+  if dd_value(b) != "{\"n\":7,\"items\":[{\"k\":2,\"t\":\"b\"},{\"k\":3,\"t\":\"c\"}]}" || a.version != 2 || drag_flushing.v || has_drag_deferred() { panic("wrong base or unfinished batch") }
+  dd_teardown()
+}
+
+///|
+test "drag defer: cap, background, unknown barrier and scheduler removal drain synchronously" {
+  for mode in 0..<4 {
+    let (now, timers) = dd_setup()
+    let (subs, watches) = dd_backlog(now, 3, 5.0)
+    match mode {
+      0 => {
+        now.v = 1000.0 + drag_defer_cap_ms
+        set_wire_moving()
+        dd_run(timers)
+      }
+      1 => {
+        decode_fg_check.v = Some(fn() { false })
+        dd_run(timers)
+      }
+      2 => drag_barrier("{}")
+      _ => set_drag_flush_scheduler(Option::None)
+    }
+    if subs[2].version != 2 || has_drag_deferred() || drag_defer_since.v != -1.0 { panic("partial drain \{mode}") }
+    for w in watches { w.stop() }
+    dd_teardown()
+  }
+}
+
+///|
+test "drag defer: skip discarded ids and detach both sides of a dependency cycle once" {
+  let (now, timers) = dd_setup()
+  let gone = dd_sub("stations")
+  let a = dd_sub("chat")
+  let b = dd_sub("chats")
+  defer_wire_for(350.0)
+  dd_deliver(dd_whole(gone.id)) |> ignore
+  for pair in [(a.id, b.id), (b.id, a.id)] {
+    let (id, base) = pair
+    dd_deliver("{\"id\":\{id},\"delta\":[{\"path\":[\"n\"],\"set\":7}],\"from\":\{base}" + dd_tail) |> ignore
+  }
+  client.discard_drag_later(gone)
+  now.v = 1351.0
+  dd_run(timers)
+  if gone.version != 1 || a.version != 2 || b.version != 2 || drag_flushing.v || has_drag_deferred() || drag_defer_since.v != -1.0 { panic("cycle replayed or lost an update") }
+  dd_teardown()
+}

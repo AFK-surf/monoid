@@ -907,18 +907,23 @@ fn report_memory_runaway_live() -> Unit {
 // moved to 00_init_order.pion: pending_core_failed
 
 ///|
-/// The host's reports set going, before the app's first frame.
-fn reports_start() -> Unit {
-  // Touch moves can arrive between frames without changing c.pointer(). Track a pressed mouse by window
-  // as before. The core counts foreground messages parsed within 100 ms of either move, including the boundary.
-  ui::touch_moves_told(Some(core::set_wire_moving))
-  // Back in front after a while away, the first frames and their entry motion lay out no backlog of whole values the
-  // core says meanwhile: they wait a moment and are taken in one batch (`core::defer_wire_for`).
+/// Give the first frames after a wake time to draw before applying queued updates.
+fn reports_wake_hooks() -> Unit {
   sfbase::set_on_shown(Some(fn(away) {
     if away >= SHOWN_QUIET_AWAY_MS {
       core::defer_wire_for(SHOWN_QUIET_MS)
     }
   }))
+  sfbase::set_on_network(Some(fn() { core::defer_wire_for(SHOWN_QUIET_MS) }))
+}
+
+///|
+/// The host's reports set going, before the app's first frame.
+fn reports_start() -> Unit {
+  // Touch moves can arrive between frames without changing c.pointer(). Track a pressed mouse by window
+  // as before. The core counts foreground messages parsed within 100 ms of either move, including the boundary.
+  ui::touch_moves_told(Some(core::set_wire_moving))
+  reports_wake_hooks()
   let dragged_at : collections::OrderedMap[Int, (Double, Double)] = collections::ordered_map_new()
   ui::on_frame_built(fn(c) {
     let (x, y, down) = signals::untracked(fn() { c.pointer() })

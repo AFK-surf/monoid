@@ -18,6 +18,12 @@ pub fn set_on_shown(f : Option[(Double) -> Unit]) -> Unit {
 }
 
 ///|
+/// Run before the core wakes on a network change.
+pub fn set_on_network(f : Option[() -> Unit]) -> Unit {
+  on_network.v = f
+}
+
+///|
 /// The words' language as the core says it (its prefs' `lang`: as chosen, else the device's), I18n.kt's follow, and the
 /// product they name (its `product`): told
 /// each frame (appearance) and as the app's tree is made, before any page of nodes says a word.
@@ -646,12 +652,14 @@ fn system_said(json : String) -> Unit {
       // a package handed to the system's installer could not be installed
       .InstallAllow(_) => toast_later(sf::t("android-chat.file.allowInstall", args=[("app", sf::product())]))
       .InstallFailed(_, error) => toast_later(sf::t("android-chat.file.installFailed", args=[("error", error)]))
-      hostapi::SystemSaid::Network =>
-      (src.call)(
-        "client.wake",
-        codec::Json::Object(collections::ordered_map_from_array([("away", codec::Json::Number(0.0, Option::None)), ("network", codec::Json::True)])),
-        fn(_) { },
-      )
+      hostapi::SystemSaid::Network => {
+        if on_network.v is Some(f) { f() }
+        (src.call)(
+          "client.wake",
+          codec::Json::Object(collections::ordered_map_from_array([("away", codec::Json::Number(0.0, Option::None)), ("network", codec::Json::True)])),
+          fn(_) { },
+        )
+      }
       _ => ()
     }
   }

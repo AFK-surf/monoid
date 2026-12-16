@@ -829,23 +829,44 @@ struct ChatTurnsOut {
 }
 
 ///|
-/// Rows need only these two parts of a chat. Standalone rows read the view directly.
-let chat_projects_lent : view::Lent[() -> Bool] = view::Lent::new()
+/// Only rows for this station and session may share the list's computed values.
+struct ChatRowLent {
+  station : String
+  session : String
+  projects : () -> Bool
+  agent_of : (String) -> String
+  offline : () -> Bool
+  archived : () -> Bool
+  moving : () -> Bool
+}
 
 ///|
-let chat_agent_known_lent : view::Lent[(String) -> Bool] = view::Lent::new()
+let chat_row_lent : view::Lent[ChatRowLent] = view::Lent::new()
+
+///|
+fn chat_row_view(v : view::View, here : MessageNodeHere) -> ChatRowLent {
+  if v.lent(chat_row_lent) is Some(l) && here.station == l.station && here.session == l.session {
+    return l
+  }
+  ChatRowLent::{
+    station: here.station,
+    session: here.session,
+    projects: fn() { (here.view)().projects },
+    agent_of: fn(a) { message_agent_of(here, a) },
+    offline: fn() { (here.view)().offline },
+    archived: fn() { (here.view)().archived },
+    moving: fn() { here_moving(here) },
+  }
+}
 
 ///|
 fn here_projects_on(v : view::View, here : MessageNodeHere) -> () -> Bool {
-  v.lent(chat_projects_lent).unwrap_or(fn() { (here.view)().projects })
+  chat_row_view(v, here).projects
 }
 
 ///|
 fn here_agent_of(v : view::View, here : MessageNodeHere) -> (String) -> String {
-  match v.lent(chat_agent_known_lent) {
-    Some(known) => fn(a) { if a != "" && known(a) { a } else { "" } }
-    None => fn(a) { message_agent_of(here, a) }
-  }
+  chat_row_view(v, here).agent_of
 }
 
 ///|
@@ -1006,11 +1027,27 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
     }
     keys
   }, same=fn(a, b) { a == b }, loc="src/sfpages/chat_body_node.pion@stillfail")
-  v.lends(chat_projects_lent, fn() { projects_on.get() }) |> ignore
-  v.lends(chat_agent_known_lent, fn(k) { agent_keys.get().contains(k) }) |> ignore
+  // An agent joining or leaving changes links only on rows that name that agent.
+  let known : signals::Keyed[String] = signals::keyed()
+  v.reacts(fn() { agent_keys.get() }, fn(keys) { known.set(keys) })
+  let offline = signals::computed(fn(_) { (here.view)().offline }, same=fn(a, b) { a == b }, loc="src/sfpages/chat_body_node.pion@stillfail")
+  let archived = signals::computed(fn(_) { (here.view)().archived }, same=fn(a, b) { a == b }, loc="src/sfpages/chat_body_node.pion@stillfail")
+  let moving = signals::computed(fn(_) { here_moving(here) }, same=fn(a, b) { a == b }, loc="src/sfpages/chat_body_node.pion@stillfail")
+  v.lends(chat_row_lent, ChatRowLent::{
+    station: here.station,
+    session: here.session,
+    projects: fn() { projects_on.get() },
+    agent_of: fn(k) { if k != "" && known.has(k) { k } else { "" } },
+    offline: fn() { offline.get() },
+    archived: fn() { archived.get() },
+    moving: fn() { moving.get() },
+  }) |> ignore
   v.owns(fn() {
-    projects_on.dispose()
-    agent_keys.dispose()
+    projects_on.retire()
+    agent_keys.retire()
+    offline.retire()
+    archived.retire()
+    moving.retire()
   }) |> ignore
   let sending = match sending { Some(v2) => v2, None => fn() { [] } }
   let core = match core { Some(v2) => v2, None => Option::None }

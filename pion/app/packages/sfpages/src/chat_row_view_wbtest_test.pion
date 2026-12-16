@@ -1,4 +1,5 @@
 import "collections"
+import "sf"
 import "sfbase"
 import "signals"
 import "view"
@@ -30,7 +31,7 @@ test "Chat rows keep their bindings asleep across working updates" {
       t.run_for(1000.0)
       t.tree_frames_from_now()
       cv.set(next)
-      if name != "unread" && name != "projects" { entries.set(sfbase::entries_of(next)) }
+      if name != "unread" && name != "projects" && name != "hide" { entries.set(sfbase::entries_of(next)) }
       t.frame()
       let bindings = hs_sum(t.tree_frames()).3
       if bindings > limit { panic("\{name} on platform \{platform}: \{bindings} bindings, limit \{limit}") }
@@ -53,7 +54,45 @@ test "Chat rows keep their bindings asleep across working updates" {
     update("append", 38, sfbase::ChatView::{ ..cv.get(), messages: collections::arr_concat(rows, [msg(21)]) })
     update("projects", 50, sfbase::ChatView::{ ..cv.get(), projects: true })
     update("agent", 22, sfbase::ChatView::{ ..cv.get(), agents: [cv.get().agents[0], sfbase::Agent::{ ..a, key: "late", status: "idle" }] })
+    update("removed", 22, sfbase::ChatView::{ ..cv.get(), agents: [cv.get().agents[0]] })
+    update("hide", 50, sfbase::ChatView::{ ..cv.get(), projects: false })
+    update("agent", 22, sfbase::ChatView::{ ..cv.get(), agents: [cv.get().agents[0], sfbase::Agent::{ ..a, key: "late", status: "idle" }] })
+    update("empty", 22, sfbase::ChatView::{ ..cv.get(), agents: [cv.get().agents[0], sfbase::Agent::{ ..a, key: "", status: "idle" }] })
     t.dispose()
   }
+  cp_reset()
+}
+
+///|
+test "Chat rows share status only within the same station and session" {
+  cp_reset()
+  let src = body_src("chat-working")
+  let initial = cp_chat_view(false, [cp_proposal_msg(1)])
+  let cv = signals::signal(initial)
+  let views : collections::OrderedMap[String, view::View] = collections::ordered_map_new()
+  let t = body_new(src, 390.0, 844.0, 2, cv, signals::signal(sfbase::entries_of(initial)), made=fn(k, p) { body_view_holds(views, k, p) })
+  t.frame()
+  let v = collections::opt_unwrap(collections::ordered_map_get_mapkey(views, "m:cp1"))
+  let here = MessageNodeHere::{ station: body_ref.station, session: body_ref.session, view: fn() { initial }, width: fn() { 390.0 }, tips: sf::TipLayer::new(fn() { Option::None }), stint: fn() { 0 }, jump: Option::None, picture: Option::None }
+  let row = chat_row_view(v, here)
+  let status = fn() { ((row.offline)(), (row.archived)(), (row.moving)()) }
+  let reads = signals::ref_new(0)
+  let w = signals::watch(fn() { reads.v = reads.v + 1 })
+  if w.read(status) != (false, false, false) { panic("initial status") }
+  cv.set(sfbase::ChatView::{ ..initial, unread: 3.0 })
+  t.frame()
+  if w.changed_now() || reads.v != 0 { panic("unread woke status") }
+  cv.set(sfbase::ChatView::{ ..initial, offline: true })
+  if w.read(status) != (true, false, false) { panic("offline") }
+  cv.set(sfbase::ChatView::{ ..initial, archived: true, projects: true, moving: Some(sfbase::ChatMoving::{ to: "other", text: "", held: false, detail: "", progress: None }) })
+  if w.read(status) != (false, true, true) || !(row.projects)() { panic("move") }
+  for other in [MessageNodeHere::{ ..here, station: "other" }, MessageNodeHere::{ ..here, session: "other" }] {
+    let local = chat_row_view(v, other)
+    if (local.moving)() || (local.archived)() || (local.projects)() { panic("borrowed another chat") }
+  }
+  cv.set(initial)
+  if w.read(status) != (false, false, false) { panic("status did not reset") }
+  w.stop()
+  t.dispose()
   cp_reset()
 }
