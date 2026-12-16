@@ -97,7 +97,7 @@ test "a recent phone photo that disappeared before it could be read reports a fa
   t.pick_answer(1)
   t.run_for(ui::move_most_ms)
   if named(calls, "composer.add").length() != 0 { panic("an unreadable photo must not be attached") }
-  if sfbase::app.toast.get().words != "部分所选照片无法读取，请从「照片和视频」重新选择。" { panic("an unreadable recent photo must show an error") }
+  if sfbase::app.toast.get().words != sf::t("android-chat.composer.recentReadFailed") { panic("an unreadable recent photo must show an error") }
 }
 
 ///|
