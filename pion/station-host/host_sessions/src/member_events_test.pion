@@ -1078,3 +1078,38 @@ test "member event joins follow local and committed peer writes and explicit inv
   debug_assert(ev.samples.thread_ws.length() == 0 && ev.samples.job_ws.length() == 0, "errors leave both caches empty")
   db.close()
 }
+
+test "member event joins keep across the busiest writes to sessions, threads and jobs, not across a column they read" {
+  let dir = scratch("events-join-columns")
+  let db = events_db(dir)
+  let ev = open_member_events(dir, db, None)
+  let home = viewer_of("w1", true, "member")
+  let joined = viewer_of("w2", false, "viewer")
+  let thread = sees("thread", base_codec::json_int(2))
+  let job = sees("job", base_codec::json_str("j1"))
+  let check = fn(target : base_codec::Json, w1 : Bool, w2 : Bool) -> Unit {
+    debug_assert(ev.reaches(home, "zh", target) == w1 && ev.reaches(joined, "zh", target) == w2, "visibility " + base_codec::json_stringify(target))
+  }
+  let ran = w15c_ran(db, fn() {
+    for i in 0..<50 {
+      check(thread, false, true)
+      check(job, false, true)
+      let n = base_codec::json_int(i)
+      ds_must(db.run("UPDATE sessions SET last_active_at=?1, running=1, context=?1, context_before=?1 WHERE key='there'", [n]).is_ok(), "session")
+      ds_must(db.run("UPDATE sessions SET runtime_session_id='r', shown_at=?1, profile='cc', effort='high', title='t' WHERE key='home'", [n]).is_ok(), "session")
+      ds_must(db.run("UPDATE jobs SET state='exited', exit_code=0, ended_at=?1, pgid=NULL WHERE id='j1'", [n]).is_ok(), "job")
+      ds_must(db.run("UPDATE threads SET project='p', tags='[]', archived_at=NULL WHERE id=2", []).is_ok(), "thread")
+    }
+  })
+  debug_assert(w15c_calls(ran, "FROM thread_sessions t JOIN sessions") == 1, "one thread join" + w15c_list(ran))
+  debug_assert(w15c_calls(ran, "FROM jobs j JOIN sessions") == 1, "one job join" + w15c_list(ran))
+  ds_must(db.run("UPDATE sessions SET ws='w1', last_active_at=99 WHERE key='there'", []).is_ok(), "move")
+  check(thread, true, false)
+  check(job, true, false)
+  ds_must(db.run("UPDATE jobs SET session_key='home', state='running' WHERE id='j1'", []).is_ok(), "move job")
+  check(job, true, false)
+  ds_must(db.run("UPDATE sessions SET ws='w2' WHERE key='home'", []).is_ok(), "move home")
+  check(job, false, true)
+  check(thread, true, false)
+  db.close()
+}

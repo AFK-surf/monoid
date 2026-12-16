@@ -740,7 +740,7 @@ fn MemberEvents::sees_thread(self : MemberEvents, viewer : host_mesh::Viewer, id
   let cache = self.samples.thread_ws
   let keep = self.db.autocommit()
   if keep {
-    let gen = (self.db.table_generation("thread_sessions"), self.db.table_generation("sessions"), sql_db::thread_ws_write_gen())
+    let gen = sql_db::thread_ws_write_gen()
     if self.samples.thread_ws_gen != gen {
       cache.clear()
       self.samples.thread_ws_gen = gen
@@ -767,7 +767,7 @@ fn MemberEvents::sees_job(self : MemberEvents, viewer : host_mesh::Viewer, id : 
   let cache = self.samples.job_ws
   let keep = self.db.autocommit()
   if keep {
-    let gen = (self.db.table_generation("jobs"), self.db.table_generation("sessions"), sql_db::job_ws_write_gen())
+    let gen = sql_db::job_ws_write_gen()
     if self.samples.job_ws_gen != gen {
       cache.clear()
       self.samples.job_ws_gen = gen
