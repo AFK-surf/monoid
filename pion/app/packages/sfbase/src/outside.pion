@@ -8,10 +8,7 @@ import "words"
 // Cross-workspace mention sharing before sending:
 // - Inspects serialized `[title](href)` links locally via `words::mention_links_in`.
 // - If no link targets another workspace, sends immediately (0 `chat.outsideRefs` RPCs).
-// - The confirmation keeps the local edit sequence, core generation, revision and visible draft.
-// - A take checks the revision in the same core, or the visible content while a new revision is unavailable.
-// - Sharing changes access. Wait for the new core to confirm the same content before sharing.
-//   A core that omits draft IDs from its adopted snapshot keeps the legacy share request.
+// - Confirm the exact words shown, rechecking when the user edits them.
 
 ///|
 /// A chat of another workspace that what is sent refers to: its station and id, its title,
@@ -35,14 +32,8 @@ pub struct OutsideAsk {
   pub key : String
   pub station : String
   pub words : String
-  pub draft_id : String
-  pub content_rev : Double
-  priv revisioned : Bool
-  priv generation : Int
-  priv manifest : codec::Json
   pub local_seq : Int
   pub stale : () -> Bool
-  pub arm_take : Bool
   pub send : (String) -> Unit
   pub chats : sf::LiveArray[OutsideRef]
   pub checking : signals::Signal[Bool]
@@ -61,24 +52,6 @@ fn outside_reset() -> Unit {
 }
 
 ///|
-/// Compare the same fields as composer.take when revisions belong to different cores.
-fn outside_manifest(w : Writing) -> codec::Json {
-  let params = collections::ordered_map_from_array([("expectedText", codec::Json::String(w.state.text.untracked()))])
-  writing_manifest(params, w.state.files.untracked(), w.state.quotes.untracked())
-  codec::Json::Object(params)
-}
-
-///|
-/// The visible draft's ID, content revision and local edit sequence. The ID can
-/// be empty until the new core's snapshot is adopted, even with revision support.
-fn outside_draft_rev(key : String) -> (String, Double, Int) {
-  match collections::ordered_map_get_mapkey(writings, key) {
-    Some(w) => (w.state.draft_id, w.state.content_rev, w.state.local_content_seq)
-    Option::None => ("", -1.0, 0)
-  }
-}
-
-///|
 /// Whether the draft for `s` changed since `s` started its cross-workspace check.
 fn outside_is_stale(s : OutsideAsk) -> Bool {
   if (s.stale)() { return true }
@@ -88,13 +61,6 @@ fn outside_is_stale(s : OutsideAsk) -> Bool {
       if w.state.local_content_seq != s.local_seq {
         return true
       }
-      if s.revisioned {
-        if w.state.generation != s.generation || s.draft_id == "" || w.state.draft_id == "" {
-          if outside_manifest(w) != s.manifest { return true }
-        } else if w.state.draft_id != s.draft_id || w.state.content_rev != s.content_rev {
-          return true
-        }
-      }
       let cur_ser = words::js_space_trim(refs_serialized(s.key, w.field))
       let want = words::js_space_trim(s.words)
       if want != "" && cur_ser != want {
@@ -102,12 +68,12 @@ fn outside_is_stale(s : OutsideAsk) -> Bool {
       }
       false
     }
-    Option::None => s.revisioned
+    Option::None => false
   }
 }
 
 ///|
-/// Aborts stale asking `s` without auto-sending (the core pushes the latest draft and the user confirms again).
+/// Close a stale confirmation without sending.
 fn outside_abort(s : OutsideAsk) -> Unit {
   let was_current = outside_is(s)
   signals::start_batch()
@@ -141,56 +107,34 @@ fn has_outside_mention(station : String, words : String) -> Bool {
 
 ///|
 /// Sends what draft `key` holds (`words`, serialized `[title](href)` form, written on `station`) by `send`, once
-/// cross-workspace mentions (if any) are checked/shared. Local-only or no-mention drafts send immediately with 0 RPCs.
-pub fn send_sharing(src : Source, key : String, station : String, words : String, send : (String) -> Unit, arm_take? : Bool, stale? : () -> Bool, recheck~ : Bool = false) -> Unit {
-  let arm_take = match arm_take { Some(v) => v, None => true }
+/// cross-workspace mentions (if any) are checked/shared. Local drafts need no reference lookup.
+pub fn send_sharing(src : Source, key : String, station : String, words : String, send : (String) -> Unit, stale? : () -> Bool, recheck~ : Bool = false) -> Unit {
   let stale = match stale { Some(check) => check, None => fn() { false } }
   // (a send taken: a pasted bare link's title come late no longer turns it into a mention under the words it took)
   refs_cancel_paste_lookups(key)
-  let has_outside = !src.read_only && station.contains("/") && has_outside_mention(station, words)
-  let armed = !src.read_only && station.contains("/") && (has_outside || arm_take)
-  if armed {
-    match collections::ordered_map_get_mapkey(writings, key) {
-      // (a write of it not answered yet: what is checked is what the core has once it is (writing_ack), so a share
-      // never carries a revision the core has passed, nor a take goes unchecked past a write of another window that
-      // write's answer would show (writing_follows). Words of its own on their way alone hold a plain send back
-      // nothing: the take checks the visible draft while the text writes advance its revision)
-      Some(w) if w.pending.untracked() > w.state.in_flight_text || (has_outside && w.state.in_flight_text > 0) => {
-        let want = words::js_space_trim(words)
-        let was_recalled = collections::ordered_set_contains_mapkey(writing_recalled, key)
-        let seq = w.state.local_content_seq
-        w.state.on_text_settled = Some(fn() {
-          let cur_words = words::js_space_trim(refs_serialized(key, w.field))
-          if collections::ordered_set_contains_mapkey(writing_recalled, key) != was_recalled ||
-          w.state.local_content_seq != seq ||
-          cur_words != want {
-            return
-          }
-          if cur_words != "" || !w.state.files.untracked().is_empty() || !w.state.quotes.untracked().is_empty() {
-            send_sharing(src, key, station, cur_words, send, arm_take=arm_take, stale=stale, recheck~)
-          }
-        })
+  // Serialize takes and attachment edits. Text writes can still be in flight when the next message leaves.
+  if !src.read_only && station.contains("/") &&
+  collections::ordered_map_get_mapkey(writings, key) is Some(w) && w.pending.untracked() > w.state.in_flight_text {
+    let want = words::js_space_trim(words)
+    let was_recalled = collections::ordered_set_contains_mapkey(writing_recalled, key)
+    let seq = w.state.local_content_seq
+    w.state.on_non_text_settled = Some(fn() {
+      let cur_words = words::js_space_trim(refs_serialized(key, w.field))
+      if collections::ordered_set_contains_mapkey(writing_recalled, key) != was_recalled ||
+      w.state.local_content_seq != seq || cur_words != want {
         return
       }
-      _ => ()
-    }
+      if cur_words != "" || !w.state.files.untracked().is_empty() || !w.state.quotes.untracked().is_empty() {
+        send_sharing(src, key, station, cur_words, send, stale=stale, recheck~)
+      }
+    })
+    return
   }
+  let has_outside = !src.read_only && station.contains("/") && has_outside_mention(station, words)
   if !has_outside {
     if recheck || stale() {
       toast_later(sf::t("web-main.outside.changed"))
       return
-    }
-    if arm_take && !src.read_only && station.contains("/") {
-      match collections::ordered_map_get_mapkey(writings, key) {
-        Some(w) if writing_answered(w) && (w.state.draft_id != "" || w.state.revisioned) => outside_arm_take_expect_for(src, w)
-        // Older cores omit draftId. Keep their take request unchanged at every frame rate.
-        Some(w) if (w.state.draft_id != "" || w.state.revisioned) && w.state.in_flight_text > 0 && w.pending.untracked() == w.state.in_flight_text &&
-        w.state.core_sync == .Synced && w.state.pending_before_adopt is Option::None => {
-          let did = if writing_same_generation(src, key, w.state) { w.state.draft_id } else { "" }
-          w.state.take_expect = Some(TakeExpect::Manifest(did))
-        }
-        _ => ()
-      }
     }
     send(words)
     return
@@ -200,10 +144,9 @@ pub fn send_sharing(src : Source, key : String, station : String, words : String
     Some(s) if s.key == key && (s.checking.get() || s.open.get()) => return
     _ => ()
   }
-  let (draft_id, content_rev, local_seq) = outside_draft_rev(key)
-  let (revisioned, generation, manifest) = match collections::ordered_map_get_mapkey(writings, key) {
-    Some(w) if draft_id != "" || w.state.revisioned => (true, w.state.generation, outside_manifest(w))
-    _ => (false, -1, codec::Json::Null)
+  let local_seq = match collections::ordered_map_get_mapkey(writings, key) {
+    Some(w) => w.state.local_content_seq
+    Option::None => 0
   }
   outside_ask_seq.v += 1
   let s : OutsideAsk = OutsideAsk::{
@@ -212,14 +155,8 @@ pub fn send_sharing(src : Source, key : String, station : String, words : String
     key: key,
     station: station,
     words: words,
-    draft_id: draft_id,
-    content_rev: content_rev,
     local_seq: local_seq,
-    revisioned,
-    generation,
-    manifest,
     stale: stale,
-    arm_take: arm_take,
     send: send,
     chats: sf::LiveArray::from([]),
     checking: signals::signal(true),
@@ -258,7 +195,6 @@ pub fn send_sharing(src : Source, key : String, station : String, words : String
         toast_later(sf::t("web-main.outside.changed"))
         return
       }
-      outside_arm_take_expect(src, s)
       signals::start_batch()
       outside_ask.set(Option::None)
       (s.send)(s.words)
@@ -272,36 +208,6 @@ pub fn send_sharing(src : Source, key : String, station : String, words : String
       if recheck { toast_later(sf::t("web-main.outside.changed")) }
     }
   })
-}
-
-///|
-/// Whether every write of draft `w` is answered and the core holds what it shows (`core_sync`, its words told:
-/// `pending_before_adopt`). The new revision can still be missing after a restart.
-fn writing_answered(w : Writing) -> Bool {
-  w.state.in_flight_text == 0 &&
-  w.pending.untracked() == 0 &&
-  w.state.core_sync == .Synced &&
-  w.state.pending_before_adopt is Option::None
-}
-
-///|
-/// A revision is valid only in the core that issued it. During restart the old
-/// snapshot stays visible, so check its contents in the new core instead.
-fn outside_arm_take_expect_for(src : Source, w : Writing) -> Unit {
-  if !writing_same_generation(src, w.key, w.state) || w.state.draft_id == "" {
-    w.state.take_expect = Some(TakeExpect::Manifest(""))
-  } else if w.state.content_rev >= 0.0 {
-    w.state.take_expect = Some(TakeExpect::Rev(w.state.draft_id, w.state.content_rev))
-  }
-}
-
-///|
-/// After the stale check, use the current revision or check the draft by value.
-/// Leave requests to cores that never supplied a draft ID unchanged.
-fn outside_arm_take_expect(src : Source, s : OutsideAsk) -> Unit {
-  if s.arm_take && s.revisioned && collections::ordered_map_get_mapkey(writings, s.key) is Some(w) {
-    outside_arm_take_expect_for(src, w)
-  }
 }
 
 ///|
@@ -333,11 +239,8 @@ fn outside_is(s : OutsideAsk) -> Bool {
 
 ///|
 /// Asking `s` decided yes (sent as it is, or shared): closes dialog and sends immediately.
-fn outside_goes(src : Source, s : OutsideAsk) -> Unit {
+fn outside_goes(s : OutsideAsk) -> Unit {
   let go = outside_is(s)
-  if go {
-    outside_arm_take_expect(src, s)
-  }
   signals::start_batch()
   s.open.set(false)
   if go {
@@ -374,15 +277,14 @@ fn outside_recheck(src : Source, s : OutsideAsk) -> Unit {
         writing_text(src, w, raw)
       }
       let current = words::js_space_trim(raw)
-      send_sharing(src, s.key, s.station, current, s.send, arm_take=s.arm_take, stale=s.stale, recheck=true)
+      send_sharing(src, s.key, s.station, current, s.send, stale=s.stale, recheck=true)
     }
     _ => toast_later(sf::t("web-main.outside.changed"))
   }
 }
 
 ///|
-/// The asking's yes (分享并发送, or 仍然发送 with none to share): verifies draft revision first; if changed,
-/// discards and re-checks; else shares via `chat.outsideShare { serialized: true, draftKey, draftId, contentRev }`.
+/// Share the confirmed words, or ask again after a local change.
 pub fn outside_yes(src : Source, s : OutsideAsk) -> Unit {
   if !outside_is(s) || !s.open.get() || s.busy.get() {
     return
@@ -392,20 +294,8 @@ pub fn outside_yes(src : Source, s : OutsideAsk) -> Unit {
     return
   }
   if !outside_sharable(s) {
-    outside_goes(src, s)
+    outside_goes(s)
     return
-  }
-  // Sharing changes access before take can check the manifest. Keep the dialog open
-  // until the new core supplies a revision for the same visible draft.
-  let (draft_id, content_rev, _) = outside_draft_rev(s.key)
-  if s.revisioned {
-    let params = collections::ordered_map_from_array([("key", codec::Json::String(s.key))])
-    let (generation, fresh) = (src.generation)("composer", params)
-    guard fresh && collections::ordered_map_get_mapkey(writings, s.key) is Some(w) &&
-    w.state.generation == generation && w.state.adopted >= 0 && (draft_id == "" || content_rev >= 0.0) else {
-      s.error.set(sf::t("web-main.outside.changed"))
-      return
-    }
   }
   s.busy.set(true)
   s.error.set("")
@@ -414,11 +304,6 @@ pub fn outside_yes(src : Source, s : OutsideAsk) -> Unit {
     ("text", codec::Json::String(s.words)),
     ("serialized", codec::Json::True),
   ])
-  if s.revisioned && draft_id != "" && content_rev >= 0.0 {
-    params.set("draftKey", codec::Json::String(s.key))
-    params.set("draftId", codec::Json::String(draft_id))
-    params.set("contentRev", codec::Json::Number(content_rev, Option::None))
-  }
   (src.call)("chat.outsideShare", codec::Json::Object(params), fn(res) {
     s.busy.set(false)
     if !outside_is(s) || !s.open.get() { return }
@@ -427,21 +312,8 @@ pub fn outside_yes(src : Source, s : OutsideAsk) -> Unit {
       return
     }
     match res {
-      Ok(_) => outside_goes(src, s)
-      Err(e) => {
-        if settings::text(Some(e), "code") == "draft_changed" {
-          // The refusal can arrive before the new topic. Never recheck the rejected snapshot.
-          let (id, rev, _) = outside_draft_rev(s.key)
-          if id == draft_id && rev == content_rev {
-            outside_abort(s)
-            toast_later(sf::t("web-main.outside.changed"))
-          } else {
-            outside_recheck(src, s)
-          }
-        } else {
-          s.error.set(sf::t("web-main.outside.failed", args=[("error", error_words(e))]))
-        }
-      }
+      Ok(_) => outside_goes(s)
+      Err(e) => s.error.set(sf::t("web-main.outside.failed", args=[("error", error_words(e))]))
     }
   })
 }

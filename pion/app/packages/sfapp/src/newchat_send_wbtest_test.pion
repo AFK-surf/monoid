@@ -893,10 +893,9 @@ test "made as nodes: clearing draft before composer.text settles does not let st
 }
 
 ///|
-test "made as nodes: rapid Enter on legacy_unedited draft clears immediately and sends only once" {
+test "made as nodes: rapid Enter on a legacy draft clears immediately and sends only once" {
   new_run()
   let calls : Array[Made] = []
-  let mig_done : signals::Ref[Option[(Result[codec::Json, codec::Json]) -> Unit]] = signals::ref_new(Option::None)
   let base = sffixture::fixture("chat")
   let migrated = signals::ref_new(false)
   let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) {
@@ -912,10 +911,6 @@ test "made as nodes: rapid Enter on legacy_unedited draft clears immediately and
     sfbase::Topic::{ value: Some(codec::Json::Object(m)), error: now.error, version: now.version + 1 }
   }, call: fn(name, params, done) {
     calls.push(Made::{ name: name, params: params, bytes: Option::None, done: done })
-    if name == "composer.text" && settings::flag(Some(params), "ifLegacy") {
-      mig_done.v = Some(done)
-      return
-    }
     if name == "composer.take" {
       migrated.v = true
       done(Ok(codec::Json::Object(collections::ordered_map_from_array([
@@ -937,25 +932,11 @@ test "made as nodes: rapid Enter on legacy_unedited draft clears immediately and
     t.enter()
   }
   let migs = collections::arr_filter(named(calls, "composer.text"), fn(m) { settings::flag(Some(m.params), "ifLegacy") })
-  if !(migs.length() == 1) {
-    panic("expected 1 legacy migration composer.text across 4 rapid Enter presses, got " + migs.length().to_string())
-  }
-  if !(sfbase::sending_of("ws1/st1\u{1}s-c1").length() == 1) {
-    panic("expected 1 optimistic local message, got " + sfbase::sending_of("ws1/st1\u{1}s-c1").length().to_string())
-  }
-  match mig_done.v {
-    Some(done) => done(Ok(codec::Json::Object(collections::ordered_map_from_array([
-      ("version", codec::Json::Number(1.0, Option::None)),
-      ("draftId", codec::Json::String("d-legacy")),
-      ("contentRev", codec::Json::Number(2.0, Option::None)),
-      ("encoding", codec::Json::Number(1.0, Option::None)),
-    ]))))
-    Option::None => panic("legacy migration composer.text was not called")
-  }
+  if !migs.is_empty() || named(calls, "composer.take").length() != 1 { panic("legacy draft must be taken directly once") }
   t.draw()
   let sends = named(calls, "chat.send")
   if !(sends.length() == 1) {
-    panic("expected 1 chat.send after legacy migration, got " + sends.length().to_string())
+    panic("expected 1 chat.send for a legacy draft, got " + sends.length().to_string())
   }
   if !(settings::text(Some(sends[0].params), "text") == "旧草稿") {
     panic("unexpected sent text: " + settings::text(Some(sends[0].params), "text"))
