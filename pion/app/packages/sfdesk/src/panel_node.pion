@@ -904,7 +904,7 @@ fn side_station_node(q : view::View, src : sfbase::Source, station : String, tip
       let here = fn() { settings::here_of(core, w.id, w.name) }
       settings::frame(core, signals::untracked(here))
       // (a dialog a fixture's mode puts up over its page, before the page is made: setting_page's)
-      settings_fixture(src, core)
+      run_settings_fixture(src, core)
       if on_tape {
         p.lends(sf::pane_lent, true) |> ignore
       }

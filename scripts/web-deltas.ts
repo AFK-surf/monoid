@@ -265,7 +265,7 @@ export async function runWebDeltas(opts: WebDeltaOptions): Promise<WebDeltaSumma
         if (existsSync(brPath)) return statSync(brPath).size;
         const compressed = await brotliCompressAsync(newBuf, {
           params: {
-            [zlibConstants.BROTLI_PARAM_QUALITY]: 10,
+            [zlibConstants.BROTLI_PARAM_QUALITY]: 11,
             [zlibConstants.BROTLI_PARAM_SIZE_HINT]: newBuf.length,
           },
         });

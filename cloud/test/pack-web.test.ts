@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { brotliDecompressSync } from "node:zlib";
+import { brotliCompressSync, brotliDecompressSync, constants } from "node:zlib";
 
 test("the static build packs the web app once and leaves the other sites alone", () => {
   const build = readFileSync(new URL("../build-static.ts", import.meta.url), "utf8");
@@ -15,8 +15,9 @@ test("the production packer compresses only the first frame and core files", asy
   const dir = mkdtempSync(join(tmpdir(), "web-brotli-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const core = ["assets/worker-Dh_7sT-2.js", "assets/sqlite3-DAa12a34.wasm", "assets/stillfail_iroh_wasm_bg-Bj3Ezp_1.wasm"];
-  const app = ["mbui/app.js", "mbui/host.js", "mbui/stillfail_web.wasm"];
-  const write = (name: string) => writeFileSync(join(dir, name), Buffer.from(name + "\0".repeat(4096)));
+  const app = ["mbui/app.js", "mbui/host.js", "mbui/stillfail_web.wasm", "mbui/core.wasm", "mbui/stillfail_web.mjs"];
+  const sample = Array.from({ length: 128 }, (_, i) => `export const chunk${i}=${i * i};`).join("\n");
+  const write = (name: string) => writeFileSync(join(dir, name), Buffer.from(name + "\n" + sample));
   mkdirSync(join(dir, "assets"));
   core.forEach(write);
   write("assets/worker.js");
@@ -32,7 +33,15 @@ test("the production packer compresses only the first frame and core files", asy
   for (const file of files) {
     const plain = readFileSync(join(dir, file));
     const br = readFileSync(join(dir, file + ".br"));
+    const expectedQ10 = brotliCompressSync(plain, {
+      params: { [constants.BROTLI_PARAM_QUALITY]: 10, [constants.BROTLI_PARAM_SIZE_HINT]: plain.length },
+    });
+    const expectedQ11 = brotliCompressSync(plain, {
+      params: { [constants.BROTLI_PARAM_QUALITY]: 11, [constants.BROTLI_PARAM_SIZE_HINT]: plain.length },
+    });
     assert.ok(br.length < plain.length);
+    assert.ok(expectedQ11.length < expectedQ10.length);
+    assert.deepEqual(br, expectedQ11);
     assert.deepEqual(brotliDecompressSync(br), plain);
   }
 });

@@ -15,6 +15,19 @@ import "view"
 // package's, once.
 
 ///|
+/// Wires `settings_fixture` into the desktop frame for tests and fixture tools (kept out of production paths so
+/// `settings_fixture` and its `settings/src/fixture.pion` callees are dead-code-eliminated from shipped builds).
+pub fn register_settings_fixture() -> Unit {
+  wide.on_settings_fixture = settings_fixture
+}
+
+///|
+/// Runs the registered settings fixture hook (a no-op in production builds where no fixture is registered).
+pub fn run_settings_fixture(src : sfbase::Source, core : settings::Core) -> Unit {
+  (wide.on_settings_fixture)(src, core)
+}
+
+///|
 /// A dialog a fixture's mode puts up over its page (MBUI_FIXTURE=settings-policy-text, settings-security-join, …:
 /// @settings.fixture_desk), once the page is drawn with what it needs; before it is made where a frame makes it once
 /// (pane_made, tape_made, the narrow frame's).
