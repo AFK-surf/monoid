@@ -219,7 +219,33 @@ test("a sign-in refused on its page in the station's browser says why, without t
     assert.equal(first, tr("zh", "station.login.callbackError", { reason: "access_denied: The user denied it" }));
     assert.ok(rest.join("\n").includes("invalid code"), "what the command said stays");
     assert.ok(!error.includes("secretcode") && !error.includes("secretstate"), error);
+    const memberDone = logins.get("sub")!;
+    assert.equal(memberDone.callbackError, undefined, "member sign-in does not expose internal callbackError");
+    assert.equal("callbackError" in memberDone, false, "member sign-in JSON stays untouched");
     assert.equal(b.tabs.size, 0);
+
+    // Pool sign-in records structured callbackError from loopback callback alone, never from CLI stdout.
+    await logins.start({ id: "pool-sub", runtime: "claude" as const, home: join(dir, "homes", "pool-sub"), pool: true }, "en");
+    const poolWaiting = await upon((wake) => logins.changes(wake), () => (logins.get("pool-sub")?.state === "needs_code" ? logins.get("pool-sub") : undefined), "pool-sub needs_code");
+    await b.pages.open("profile:pool-sub", poolWaiting!.url!, { generation: String(poolWaiting!.run), pool: true });
+    b.asks("T2", "http://localhost:54545/callback?error=access_denied&error_description=account_on_hold&state=s");
+    await logins.submitCode("pool-sub", "wrong#y", "en");
+    const poolDone = await upon((wake) => logins.changes(wake), () => (logins.get("pool-sub")?.state === "failed" ? logins.get("pool-sub") : undefined), "pool-sub failed");
+    assert.equal(poolDone!.callbackError, "access_denied: account_on_hold");
+
+    // Forged CLI stdout without loopback callback leaves callbackError unset.
+    const fakeStdout = join(dir, "fake-stdout-hold");
+    script(fakeStdout, `#!/usr/bin/env node\nconsole.error("access_denied: account_on_hold");\nprocess.exit(1);\n`);
+    const forgedLogins = new LoginManager(dir, { claude: exe(fakeStdout), codex: exe(fakeStdout) });
+    forgedLogins.attach(b.pages);
+    try {
+      await forgedLogins.start({ id: "pool-forged", runtime: "claude" as const, home: join(dir, "homes", "pool-forged"), pool: true }, "en");
+      const forgedDone = await upon((wake) => forgedLogins.changes(wake), () => (forgedLogins.get("pool-forged")?.state === "failed" ? forgedLogins.get("pool-forged") : undefined), "pool-forged failed");
+      assert.equal(forgedDone!.callbackError, undefined);
+      assert.ok(forgedDone!.error!.includes("account_on_hold"));
+    } finally {
+      await forgedLogins.close();
+    }
   } finally {
     await logins.close();
   }

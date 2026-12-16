@@ -72,6 +72,8 @@ export const POOL_LOGIN_WORDS = {
   timedOut: "sign-in timed out",
   invalidCode: "invalid verification code",
   saveFailed: "could not save profile",
+  accountOnHold: "account is on hold",
+  accessDenied: "access denied by provider",
   failed: "sign-in failed",
   replaced: "sign-in was replaced on this station",
   gone: "sign-in is no longer on this station",
@@ -203,9 +205,25 @@ export function saidUserCode(c: unknown): string | null {
 /// The words the accounts end a sign-in with at its deadline.
 const POOL_LOGIN_TIMED_OUT = ["station.login.timedOut", "station.login.verifyTimedOut", "station.login.copilotExpired"];
 
-/// What the accounts said of a failed sign-in, as one of POOL_LOGIN_WORDS: its deadline, else that it failed (what it
-/// said kept in the station's log alone).
-function failedWords(raw: string | null): string {
+/// Standalone token match for provider account-on-hold callback errors (bounded by string boundary or non-`[a-z0-9_]`).
+const ACCOUNT_ON_HOLD = /(?:^|[^a-z0-9_])(?:account_on_hold|account (?:is )?on hold)(?:$|[^a-z0-9_])/;
+
+/// Classifies a structured OAuth loopback callback error into a fixed `POOL_LOGIN_WORDS` entry, or null for any other error.
+export function callbackErrorWord(refused: string | null | undefined): string | null {
+  if (typeof refused !== "string" || refused === "") return null;
+  const lower = refused.toLowerCase();
+  if (ACCOUNT_ON_HOLD.test(lower)) return POOL_LOGIN_WORDS.accountOnHold;
+  const sep = lower.indexOf(": ");
+  const code = (sep >= 0 ? lower.slice(0, sep) : lower).trim();
+  if (code === "access_denied") return POOL_LOGIN_WORDS.accessDenied;
+  return null;
+}
+
+/// What the accounts said of a failed sign-in, as one of POOL_LOGIN_WORDS: a structured OAuth callback refusal, its
+/// deadline, else that it failed (what it said kept in the station's log alone).
+function failedWords(raw: string | null, callbackRefused?: string | null): string {
+  const cb = callbackErrorWord(callbackRefused);
+  if (cb !== null) return cb;
   if (raw !== null && LANGS.some((l) => POOL_LOGIN_TIMED_OUT.some((k) => raw === tr(l, k)))) return POOL_LOGIN_WORDS.timedOut;
   return POOL_LOGIN_WORDS.failed;
 }
@@ -894,7 +912,7 @@ export class PoolLogins {
       state = job.state;
       if (job.state === "failed") {
         log.warn("share", "a pool sign-in failed", { login: e.id, error: job.error });
-        error = failedWords(job.error);
+        error = failedWords(job.error, job.callbackError);
       } else if (waitingForCode(job.state)) error = e.codeError;
       if (e.fresh && job.state === "done") {
         const made = this.deps.pending(e.key);

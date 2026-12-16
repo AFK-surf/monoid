@@ -28,6 +28,8 @@ pub let POOL_LOGIN_ROOM : Int = 6144
 pub let POOL_WORD_TIMED_OUT : String = "sign-in timed out"
 pub let POOL_WORD_INVALID_CODE : String = "invalid verification code"
 pub let POOL_WORD_SAVE_FAILED : String = "could not save profile"
+pub let POOL_WORD_ACCOUNT_ON_HOLD : String = "account is on hold"
+pub let POOL_WORD_ACCESS_DENIED : String = "access denied by provider"
 pub let POOL_WORD_FAILED : String = "sign-in failed"
 pub let POOL_WORD_REPLACED : String = "sign-in was replaced on this station"
 pub let POOL_WORD_GONE : String = "sign-in is no longer on this station"
@@ -36,11 +38,46 @@ pub let POOL_WORD_NOT_STARTED : String = "sign-in could not start"
 // A snapshot's `error`, normalized to the fixed `POOL_WORD_*` / `POOL_NOT_POOL` set alone (pool-login.ts `poolLoginWord`).
 pub fn pool_login_word(v : Option[String], fallback~ : String = POOL_WORD_FAILED) -> Option[String] {
   let s = match v { Some(x) if x != "" => x; _ => return None }
-  if s == POOL_WORD_TIMED_OUT || s == POOL_WORD_INVALID_CODE || s == POOL_WORD_SAVE_FAILED || s == POOL_WORD_FAILED || s == POOL_WORD_REPLACED || s == POOL_WORD_GONE || s == POOL_WORD_NOT_STARTED || s == POOL_NOT_POOL {
+  if s == POOL_WORD_TIMED_OUT || s == POOL_WORD_INVALID_CODE || s == POOL_WORD_SAVE_FAILED || s == POOL_WORD_ACCOUNT_ON_HOLD || s == POOL_WORD_ACCESS_DENIED || s == POOL_WORD_FAILED || s == POOL_WORD_REPLACED || s == POOL_WORD_GONE || s == POOL_WORD_NOT_STARTED || s == POOL_NOT_POOL {
     Some(s)
   } else {
     Some(fallback)
   }
+}
+
+fn pl_is_word_char(c : Int) -> Bool {
+  (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 95
+}
+
+fn pl_has_token(haystack : String, needle : String) -> Bool {
+  let nlen = needle.length()
+  let hlen = haystack.length()
+  if nlen == 0 || nlen > hlen { return false }
+  let mut from = 0
+  while from <= hlen - nlen {
+    let rest = haystack.slice(from, hlen)
+    let rel = rest.index_of(needle)
+    if rel < 0 { return false }
+    let at = from + rel
+    let before_ok = at == 0 || !pl_is_word_char(haystack.code_unit_at(at - 1))
+    let after_ok = at + nlen == hlen || !pl_is_word_char(haystack.code_unit_at(at + nlen))
+    if before_ok && after_ok { return true }
+    from = at + 1
+  }
+  false
+}
+
+// Classifies a structured OAuth loopback callback error into a fixed `POOL_WORD_*` entry (pool-login.ts `callbackErrorWord`).
+pub fn pool_callback_error_word(refused : Option[String]) -> Option[String] {
+  let raw = match refused { Some(x) if x != "" => x; _ => return None }
+  let lower = station_common::ascii_lower(raw)
+  if pl_has_token(lower, "account_on_hold") || pl_has_token(lower, "account on hold") || pl_has_token(lower, "account is on hold") {
+    return Some(POOL_WORD_ACCOUNT_ON_HOLD)
+  }
+  let sep = lower.index_of(": ")
+  let code = (if sep >= 0 { lower.slice(0, sep) } else { lower }).trim()
+  if code == "access_denied" { return Some(POOL_WORD_ACCESS_DENIED) }
+  None
 }
 
 // The runtimes a pool lends and so signs in (pool-login.ts `POOL_LOGIN_RUNTIMES`).

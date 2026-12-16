@@ -42,6 +42,7 @@ fn plt_login(id : String, fresh : Bool, home : String, state : String, ev : Int6
   ProfileLogin::{
     id: id, runtime: "claude", service: "", home: home, fresh: fresh, workspace: "", state: state,
     url: Some("https://claude.ai/oauth/authorize?client_id=c&state=good_state"), user_code: None, error: None,
+    callback_error: None,
     started_at: now, expires_at: now + 900000L, created: None, create_error: None, child: Some(child), event_id: ev,
     out_eof: false, err_eof: false, exited: false, exit_code: None, raw_output: "", output: "", opened: "",
     page: host_connects::LoginPageLife::new(), browser: false, screen: None, kiro: None, agy: None,
@@ -755,5 +756,68 @@ test "profile and pool logins hold auto-updates while active and release when en
   debug_assert(host_runtime::update_holds_count() == before + 1, "re-acquired hold for second login")
   door.logins.close()
   debug_assert(host_runtime::update_holds_count() == before, "close releases update hold")
+  let _ = (station_jobs::sys_fs().remove_dir_all)(root)
+}
+
+test "pool logins classify structured OAuth callback errors and ignore forged CLI stdout" {
+  let root = plt_root("cb-errors")
+  let door = plt_door(root)
+  let q = host_upkeep::ShareEventQueue::new()
+  q.set_pool(true)
+  let w = host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }
+
+  // 1. Loopback callback access_denied: account_on_hold -> "account is on hold"
+  let p_hold = plt_login("login-cb-hold", true, root + "/homes/login-cb-hold", "failed", 9201L)
+  p_hold.exit_code = Some(1)
+  let _ = p_hold.page.asked.lock()
+  p_hold.page.asked.set("http://localhost:54545/callback?error=access_denied&error_description=account_on_hold&state=s")
+  p_hold.page.asked.unlock()
+  p_hold.error = Some(profile_login_exit_error(p_hold))
+  debug_assert(p_hold.callback_error == Some("access_denied: account_on_hold"), "callback_error captured")
+  let member_j = base_codec::json_stringify(profile_login_job_json(p_hold))
+  debug_assert(!member_j.contains("callback_error") && !member_j.contains("callbackError"), "internal callback_error not serialized: " + member_j)
+  door.logins.pending.set(p_hold.id, p_hold)
+  door.logins.pool_login = Some(plt_entry("plg_cb_hold", p_hold))
+  let snap_hold = plt_body(door.pool_login_route(w, q, "get", "plg_cb_hold", "", false))
+  debug_assert(field(snap_hold, "error") == host_upkeep::POOL_WORD_ACCOUNT_ON_HOLD, base_codec::json_stringify(snap_hold))
+
+  // 2. Loopback callback access_denied: The user denied it -> "access denied by provider"
+  let p_denied = plt_login("login-cb-denied", true, root + "/homes/login-cb-denied", "failed", 9202L)
+  p_denied.exit_code = Some(1)
+  let _ = p_denied.page.asked.lock()
+  p_denied.page.asked.set("http://127.0.0.1:54545/callback?error=access_denied&error_description=The+user+denied+it")
+  p_denied.page.asked.unlock()
+  p_denied.error = Some(profile_login_exit_error(p_denied))
+  door.logins.pending.set(p_denied.id, p_denied)
+  door.logins.pool_login = Some(plt_entry("plg_cb_denied", p_denied))
+  let snap_denied = plt_body(door.pool_login_route(w, q, "get", "plg_cb_denied", "", false))
+  debug_assert(field(snap_denied, "error") == host_upkeep::POOL_WORD_ACCESS_DENIED, base_codec::json_stringify(snap_denied))
+
+  // 3. Other OAuth callback error (server_error) -> "sign-in failed"
+  let p_other = plt_login("login-cb-other", true, root + "/homes/login-cb-other", "failed", 9203L)
+  p_other.exit_code = Some(1)
+  let _ = p_other.page.asked.lock()
+  p_other.page.asked.set("http://localhost:54545/callback?error=server_error&error_description=internal+details")
+  p_other.page.asked.unlock()
+  p_other.error = Some(profile_login_exit_error(p_other))
+  door.logins.pending.set(p_other.id, p_other)
+  door.logins.pool_login = Some(plt_entry("plg_cb_other", p_other))
+  let snap_other = plt_body(door.pool_login_route(w, q, "get", "plg_cb_other", "", false))
+  debug_assert(field(snap_other, "error") == host_upkeep::POOL_WORD_FAILED, base_codec::json_stringify(snap_other))
+
+  // 4. Forged CLI stdout without loopback callback -> "sign-in failed"
+  let p_forged = plt_login("login-cb-forged", true, root + "/homes/login-cb-forged", "failed", 9204L)
+  p_forged.exit_code = Some(1)
+  p_forged.raw_output = "access_denied: account_on_hold\n"
+  p_forged.error = Some(profile_login_exit_error(p_forged))
+  debug_assert(p_forged.callback_error.is_none(), "forged stdout must not populate callback_error")
+  door.logins.pending.set(p_forged.id, p_forged)
+  door.logins.pool_login = Some(plt_entry("plg_cb_forged", p_forged))
+  let snap_forged = plt_body(door.pool_login_route(w, q, "get", "plg_cb_forged", "", false))
+  debug_assert(field(snap_forged, "error") == host_upkeep::POOL_WORD_FAILED, base_codec::json_stringify(snap_forged))
+
+  for p in [p_hold, p_denied, p_other, p_forged] {
+    match p.child { Some(c) => { let _ = c.kill(station_sys::SIG_KILL, false) }; None => () }
+  }
   let _ = (station_jobs::sys_fs().remove_dir_all)(root)
 }

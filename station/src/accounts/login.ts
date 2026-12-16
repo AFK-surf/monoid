@@ -106,6 +106,8 @@ export type LoginJob = {
   run?: number;
   /// Started by the pool's console (share/pool-login.ts): never shown to, cancelled or given a code by a member.
   pool?: true;
+  /// Internal structured OAuth callback refusal for pool sign-in error classification alone (set only when `pool === true`).
+  callbackError?: string;
 };
 
 /// A sign-in's tab in the station's browser (logins/pages.ts) is known by this.
@@ -665,7 +667,7 @@ export class LoginManager {
       // Its page in the station's browser may say what the command does not (Claude Code: only that no code came), and
       // the tab goes with the sign-in: read before it does.
       const refused = callbackError(this.pages?.askedOf(pageKey(id)) ?? null) ?? callbackError(this.pages?.urlOf(pageKey(id)) ?? null);
-      this.finish(id, "failed", refused === null ? why : `${tr(lang, "station.login.callbackError", { reason: refused })}\n${why}`);
+      this.finish(id, "failed", refused === null ? why : `${tr(lang, "station.login.callbackError", { reason: refused })}\n${why}`, undefined, refused);
     });
     log.info("login", "login started", { profile: id, runtime: profile.runtime });
     this.emit(id);
@@ -1263,7 +1265,7 @@ export class LoginManager {
     else this.cancel(profile);
   }
 
-  private finish(profile: string, state: LoginState, error: string | null, browserEnd?: PoolBrowserEnd) {
+  private finish(profile: string, state: LoginState, error: string | null, browserEnd?: PoolBrowserEnd, callbackRefused?: string | null) {
     const running = this.jobs.get(profile);
     if (!running) return;
     this.jobs.delete(profile);
@@ -1320,7 +1322,7 @@ export class LoginManager {
       });
     }
     void this.pages?.close(pageKey(profile), browserEnd ?? (state === "done" ? "done" : state === "cancelled" ? "cancelled" : "error"), String(running.run));
-    this.finished.set(profile, { ...running.job, state, error });
+    this.finished.set(profile, { ...running.job, state, error, ...(running.job.pool === true && callbackRefused ? { callbackError: callbackRefused } : {}) });
     log.info("login", "login ended", { profile, state, error });
     this.emit(profile);
   }

@@ -55,9 +55,13 @@ fn pool_error_of(r : host_http::Reply) -> String {
   }
 }
 
-// What a failed sign-in's own words say, as one of the fixed words (pool-login.ts `failedWords`): its deadline, else
-// that it failed.
+// What a failed sign-in's own words say, as one of the fixed words (pool-login.ts `failedWords`): a structured OAuth
+// callback refusal, its deadline, else that it failed.
 fn pool_failed_words(p : ProfileLogin) -> String {
+  match host_upkeep::pool_callback_error_word(p.callback_error) {
+    Some(word) => return word
+    None => ()
+  }
   match p.error {
     Some(e) => {
       for key in ["station.login.timedOut", "station.login.verifyTimedOut", "station.login.copilotExpired"] {
