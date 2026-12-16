@@ -89,7 +89,7 @@ async function webAnswer(request: Request, env: Omit<WebEnv, "ASSETS">, assets: 
   const copy = compressible && acceptsBrotli(request) ? await packed(url, assets) : null;
   const answer = hardened(copy ?? await page(request, env, assets), connectConsole(request, env), copy !== null);
   if (compressible) answer.headers.append("vary", "accept-encoding");
-  built(url, answer);
+  await built(url, answer, assets);
   if (copy) {
     answer.headers.append("cache-control", "no-transform");
     if (url.origin === betaOrigin(env)) answer.headers.set("x-robots-tag", NOINDEX);
@@ -100,10 +100,58 @@ async function webAnswer(request: Request, env: Omit<WebEnv, "ASSETS">, assets: 
 /** Vite names its output with an eight-character hash. The app uses one version for the whole package. */
 const VITE_ASSET = /^\/assets\/[\w.-]+-[\w-]{8}\.(?:m?js|css|wasm|woff2?|ttf|png|svg|webp)$/;
 
-function built(url: URL, answer: Response): void {
-  const versioned = url.pathname.startsWith("/mbui/") && url.searchParams.get("b");
-  if (!versioned && !VITE_ASSET.test(url.pathname)) return;
+type AssetFetcher = (request: Request) => Promise<Response> | Response;
+
+const appVersions = new WeakMap<AssetFetcher, string | null>();
+
+async function deployedAppVersion(url: URL, assets: AssetFetcher): Promise<string | null | undefined> {
+  if (appVersions.has(assets)) return appVersions.get(assets)!;
+  const version = await readAppVersion(url, assets);
+  if (version !== undefined) appVersions.set(assets, version);
+  return version;
+}
+
+async function readAppVersion(url: URL, assets: AssetFetcher): Promise<string | null | undefined> {
+  let file: Response;
+  try {
+    file = await assets(new Request(new URL("/build.json", url)));
+  } catch {
+    return undefined;
+  }
+  if (file.status >= 500 || file.status === 408 || file.status === 429) {
+    void file.body?.cancel();
+    return undefined;
+  }
+  if (file.status !== 200 || /^text\/html/i.test(file.headers.get("content-type") ?? "")) {
+    void file.body?.cancel();
+    return null;
+  }
+  let text: string;
+  try {
+    text = await file.text();
+  } catch {
+    return undefined;
+  }
+  try {
+    const parsed: unknown = JSON.parse(text);
+    const version = typeof parsed === "object" && parsed !== null && "appVersion" in parsed ? (parsed as { appVersion?: unknown }).appVersion : null;
+    return typeof version === "string" && version.length > 0 ? version : null;
+  } catch {
+    return null;
+  }
+}
+
+async function built(url: URL, answer: Response, assets?: AssetFetcher): Promise<void> {
+  const version = url.pathname.startsWith("/mbui/") ? url.searchParams.get("b") : null;
+  if (!version && !VITE_ASSET.test(url.pathname)) return;
   if (answer.status !== 200 || /^text\/html/i.test(answer.headers.get("content-type") ?? "")) return;
+  if (version && assets) {
+    const current = await deployedAppVersion(url, assets);
+    if (current === undefined || (current !== null && version !== current)) {
+      answer.headers.set("cache-control", "no-store");
+      return;
+    }
+  }
   answer.headers.set("cache-control", "public, max-age=31536000, immutable");
 }
 
@@ -229,12 +277,23 @@ async function adminAnswer(request: Request, assets: (request: Request) => Promi
     return hardened(new Response("Not found", { status: 404, headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" } }), null, false);
   }
   const answer = hardened(unkept(file), null, false);
-  built(url, answer);
+  await built(url, answer);
   return answer;
+}
+
+const boundAssets = new WeakMap<Fetcher, AssetFetcher>();
+
+function assetsOf(fetcher: Fetcher): AssetFetcher {
+  let fn = boundAssets.get(fetcher);
+  if (!fn) {
+    fn = (r) => fetcher.fetch(r);
+    boundAssets.set(fetcher, fn);
+  }
+  return fn;
 }
 
 export default {
   fetch(request: Request, env: WebEnv): Response | Promise<Response> {
-    return serveWeb(request, env, (r) => env.ASSETS.fetch(r));
+    return serveWeb(request, env, assetsOf(env.ASSETS));
   },
 };

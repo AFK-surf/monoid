@@ -96,6 +96,24 @@ test("the app's scripts go as their build brotlied them, and what a build names 
       // without its build's name it is asked after as before; the page itself is kept by nothing
       assert.doesNotMatch((await fetch("/mbui/app.js")).headers.get("cache-control") ?? "", /immutable/, at);
       assert.equal((await fetch("/mbui/missing.js?b=123")).headers.get("cache-control"), "no-store", `a missing file is the page${at}`);
+      // matching appVersion in build.json gets immutable; a stale ?b= from an older release still serves 200 with no-store
+      const gpuCurrentBr = await fetch("/mbui/host_webgpu.js?b=123", { headers: { "accept-encoding": "gzip, br" } });
+      assert.equal(gpuCurrentBr.status, 200, at);
+      assert.equal(gpuCurrentBr.headers.get("cache-control"), "public, max-age=31536000, immutable, no-transform", at);
+      assert.equal(await gpuCurrentBr.text(), "// the app's webgpu host", at);
+      const gpuCurrentPlain = await fetch("/mbui/host_webgpu.js?b=123", { headers: { "accept-encoding": "gzip" } });
+      assert.equal(gpuCurrentPlain.status, 200, at);
+      assert.equal(gpuCurrentPlain.headers.get("cache-control"), "public, max-age=31536000, immutable", at);
+      assert.equal(await gpuCurrentPlain.text(), "// the app's webgpu host", at);
+      const gpuStaleBr = await fetch("/mbui/host_webgpu.js?b=old", { headers: { "accept-encoding": "gzip, br" } });
+      assert.equal(gpuStaleBr.status, 200, at);
+      assert.match(gpuStaleBr.headers.get("vary") ?? "", /accept-encoding/i, at);
+      assert.equal(gpuStaleBr.headers.get("cache-control"), "no-store, no-transform", at);
+      assert.equal(await gpuStaleBr.text(), "// the app's webgpu host", at);
+      const gpuStalePlain = await fetch("/mbui/host_webgpu.js?b=old", { headers: { "accept-encoding": "gzip" } });
+      assert.equal(gpuStalePlain.status, 200, at);
+      assert.equal(gpuStalePlain.headers.get("cache-control"), "no-store", at);
+      assert.equal(await gpuStalePlain.text(), "// the app's webgpu host", at);
     }
   } finally {
     await h.close();

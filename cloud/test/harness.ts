@@ -622,10 +622,12 @@ export async function harness(
 export const STAND_IN_FILES: Record<string, string> = {
   "/web/index.html": "<title>still.fail</title>",
   "/web/web.html": "<title>still.fail · web</title>",
+  "/web/build.json": JSON.stringify({ version: "0.1.123", build: 123, revision: "0".repeat(40), appVersion: "123" }),
   "/web/assets/app.js": "// the web app",
   "/web/sw.js": "// the notifications' worker",
   "/web/mbui/app.js": "// the app, as app-web built it",
   "/web/mbui/host.js": "// the app's web host",
+  "/web/mbui/host_webgpu.js": "// the app's webgpu host",
   "/admin/index.html": "<title>still.fail 管理后台</title>",
   "/admin/assets/console.js": "// the console",
   "/preview/_stillfail/frame.html": "<title>still.fail preview</title>",
@@ -633,14 +635,17 @@ export const STAND_IN_FILES: Record<string, string> = {
   "/preview/404.html": "这是 still.fail 的预览地址",
 };
 
-/** Model cloud/pack-web.ts with a Brotli copy of app.js and a missing copy of host.js. */
-const STAND_IN_PACKED: Record<string, string> = { "/web/mbui/app.js.br": "/web/mbui/app.js" };
+/** Model cloud/pack-web.ts with a Brotli copy of app.js and host_webgpu.js, and a missing copy of host.js. */
+const STAND_IN_PACKED: Record<string, string> = {
+  "/web/mbui/app.js.br": "/web/mbui/app.js",
+  "/web/mbui/host_webgpu.js.br": "/web/mbui/host_webgpu.js",
+};
 
 function standInAssets(request: Request): Response {
   const path = new URL(request.url).pathname;
   const packed = STAND_IN_PACKED[path];
   if (packed) return new MFResponse(brotliCompressSync(STAND_IN_FILES[packed]!)) as unknown as Response;
   const body = STAND_IN_FILES[path];
-  const headers = path.endsWith(".html") ? { "content-type": "text/html; charset=utf-8" } : {};
+  const headers = path.endsWith(".html") ? { "content-type": "text/html; charset=utf-8" } : path.endsWith(".json") ? { "content-type": "application/json" } : {};
   return body === undefined ? new MFResponse("Not found", { status: 404 }) as unknown as Response : new MFResponse(body, { headers }) as unknown as Response;
 }
