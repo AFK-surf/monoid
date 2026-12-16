@@ -248,6 +248,7 @@ fn hang_summary_metric_params(s : ui::HangSummary, peak_ms : Double, decode_ms :
   attrs.set("moved_frames", codec::Json::Number(moved_frames.to_double(), Option::None))
   attrs.set("moved_laid_frames", codec::Json::Number(moved_laid_frames.to_double(), Option::None))
   hang_summary_moved_laid_dominant_params(attrs, s.moved_laid_over_8_dominant())
+  hang_summary_damage_whole_params(attrs, s.damage_whole_reasons())
   if sampled {
     attrs.set("sampled", codec::Json::True)
   }
@@ -287,6 +288,36 @@ fn hang_summary_metric_params(s : ui::HangSummary, peak_ms : Double, decode_ms :
     ("duration_ms", codec::Json::Number(dmath::round_half_up(s.shown_ms), Option::None)),
     ("attrs", codec::Json::Object(attrs)),
   ]))
+}
+
+///|
+/// Count full redraws by the reason incremental damage could not be used.
+fn hang_summary_damage_whole_params(attrs : collections::OrderedMap[String, codec::Json], counts : (Int, Int, Int, Int, Int, Int, Int, Int)) -> Unit {
+  let (first, frame, known, diff, list, rebind, light, capture) = counts
+  if first > 0 {
+    attrs.set("dmg_whole_first", codec::Json::Number(first.to_double(), Option::None))
+  }
+  if frame > 0 {
+    attrs.set("dmg_whole_frame", codec::Json::Number(frame.to_double(), Option::None))
+  }
+  if known > 0 {
+    attrs.set("dmg_whole_known", codec::Json::Number(known.to_double(), Option::None))
+  }
+  if diff > 0 {
+    attrs.set("dmg_whole_diff", codec::Json::Number(diff.to_double(), Option::None))
+  }
+  if list > 0 {
+    attrs.set("dmg_whole_list", codec::Json::Number(list.to_double(), Option::None))
+  }
+  if rebind > 0 {
+    attrs.set("dmg_whole_rebind", codec::Json::Number(rebind.to_double(), Option::None))
+  }
+  if light > 0 {
+    attrs.set("dmg_whole_light", codec::Json::Number(light.to_double(), Option::None))
+  }
+  if capture > 0 {
+    attrs.set("dmg_whole_capture", codec::Json::Number(capture.to_double(), Option::None))
+  }
 }
 
 ///|

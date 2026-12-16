@@ -172,16 +172,17 @@ test "styles: screens with kit's components (switches, a sheet), drawn as before
   // (the settings' account avatar's 45.5, 192 -> 53.5, 190), a button's or a tag's line up and down; every other instance
   // where it was, the narrow station pages' to the byte.
   // invar 657903d1 (nav_stack View::moved_by) removes one float32 ULP of rounding from 20 narrow station bar x positions.
+  // invar 0eaf92c8: narrow nav_stack slides change only atlas UV slots 12/13 for 46 kind 11 A8 tiles. All 1,356 instances keep geometry, colors, clips and tile sizes. All shape_pieces_key values match. Wide lists match byte for byte.
   inspect_eq((out.to_string()).to_string(), (
-    #|settings narrow 41138:8fe56110
-    #|station narrow 76940:c7faa2ee
-    #|me-reading narrow 33768:dd6cf6b7
+    #|settings narrow 41136:9be204f8
+    #|station narrow 76943:bc5c3afb
+    #|me-reading narrow 33770:d1aa4ed0
     #|settings wide 58171:ac85b7a4
     #|station wide 86272:a24019fd
     #|me-reading wide 51948:3315982
-    #|settings-dark narrow 41121:63d0628c
-    #|station-dark narrow 76648:44c467f
-    #|me-reading-dark narrow 33845:4307698a
+    #|settings-dark narrow 41119:de6a87a0
+    #|station-dark narrow 76651:d48c277a
+    #|me-reading-dark narrow 33847:32099df9
     #|settings-dark wide 57762:613d0ec7
     #|station-dark wide 85692:16e52c86
     #|me-reading-dark wide 51669:46401a6e

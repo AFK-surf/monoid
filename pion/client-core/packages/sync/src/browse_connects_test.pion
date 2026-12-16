@@ -230,6 +230,16 @@ test "4H-16a client reports: the screen's present jank, true GPU, late vsyncs an
   ch_must(dominant.contains("\"stillfail.mlo8_dom_paint\":3"), "mlo8_dom_paint: " + dominant)
   ch_must(dominant.contains("\"stillfail.mlo8_dom_msgs\":4"), "mlo8_dom_msgs: " + dominant)
   ch_must(dominant.contains("\"stillfail.mlo8_dom_other\":5"), "mlo8_dom_other: " + dominant)
+  let damage = one(8, "\"present_jank\":3,\"dmg_whole_first\":1,\"dmg_whole_frame\":2,\"dmg_whole_known\":3,\"dmg_whole_diff\":4,\"dmg_whole_list\":5,\"dmg_whole_rebind\":6,\"dmg_whole_light\":7,\"dmg_whole_capture\":8,\"dmg_whole_unknown\":9")
+  ch_must(damage.contains("\"stillfail.dmg_whole_first\":1"), "dmg_whole_first: " + damage)
+  ch_must(damage.contains("\"stillfail.dmg_whole_frame\":2"), "dmg_whole_frame: " + damage)
+  ch_must(damage.contains("\"stillfail.dmg_whole_known\":3"), "dmg_whole_known: " + damage)
+  ch_must(damage.contains("\"stillfail.dmg_whole_diff\":4"), "dmg_whole_diff: " + damage)
+  ch_must(damage.contains("\"stillfail.dmg_whole_list\":5"), "dmg_whole_list: " + damage)
+  ch_must(damage.contains("\"stillfail.dmg_whole_rebind\":6"), "dmg_whole_rebind: " + damage)
+  ch_must(damage.contains("\"stillfail.dmg_whole_light\":7"), "dmg_whole_light: " + damage)
+  ch_must(damage.contains("\"stillfail.dmg_whole_capture\":8"), "dmg_whole_capture: " + damage)
+  ch_must(!damage.contains("dmg_whole_unknown"), "unknown damage reason: " + damage)
 }
 
 test "4H-16a client reports: a sampled window a finger moved in sends ui.hang_summary whatever it holds; sampled with no frame moved, or not a flag, sends none" {
