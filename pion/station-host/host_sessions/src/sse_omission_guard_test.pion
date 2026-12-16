@@ -13,6 +13,7 @@ let SSE_GUARD_ALLOWED : Array[(String, String, String)] = [
   ("comma_changes.pion", "Some(fn(rows : Array[base_codec::Json]) -> Unit { bridge.nudge_rows(rows) })", "the index's sink itself"),
   ("comma_changes.pion", "None => owner.comma_bridge.nudge_rows(rows)", "`told_rows` with no events wired (a test's owner)"),
   ("comma_changes.pion", "None => bridge.nudge_rows(rows)", "`rows_or_index` with no events wired (a test's caller)"),
+  ("remote.pion", "self.events.on_rows = None", "closing lets the index's sink go: it holds the bridge"),
   ("post.pion", "if let Some(owner) = owner_opt { owner.comma_bridge.nudge_rows([comma_session_row(key)]) }", "a progress state with no words: told by `apply_state_write_post_commit`"),
 ]
 

@@ -895,6 +895,8 @@ fn Remoting::close(self : Remoting) -> Unit {
   self.workspace_sizes.close()
   let _ = self.computer_views.close_all()
   match self.device_pairs { Some(airplay) => airplay.close(); None => () }
+  // (the job manager outlives this: what it was given holds this, or its hosts, a cycle RC never frees)
+  self.jobs.on_notify = fn(_ : String, _ : String) -> Unit {}
   self.jobs.on_notice_committed = fn(_ : String) -> Unit {}
   self.jobs.on_remote_changed = fn(_ : station_jobs::JobRecord) -> Unit {}
   self.cancel_immediate_pending_job_spawns()
@@ -930,6 +932,9 @@ fn Remoting::close(self : Remoting) -> Unit {
   self.procs.clear()
   match self.spool_check { Some(ch) => { ch.close(); self.spool_check = None }; None => () }
   self.logins.stop()
+  // (after the hand-over, which may still tell rows)
+  self.events.on_rows = None
+  self.on_usage_count = fn(_ : String) -> Unit {}
 }
 
 fn Remoting::install_waits(self : Remoting, waits : WaitPool) -> Unit {
