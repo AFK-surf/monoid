@@ -966,16 +966,19 @@ fn chats_view_panel(src : sfbase::Source, ws : String, from : sf::Anchor, shown 
 ///|
 /// Open park-safe searchable project filter picker panel (`ProjectListChain`).
 /// Shared by `chats_view_panel`'s "更多项目 >" (returns via `panel_back()`) and `active_filter_bar_node` pills (closes).
-fn open_project_filter_panel(src : sfbase::Source, ws : String, from : sf::Anchor, along? : view::Along, from_menu? : Bool) -> Unit {
+fn open_project_filter_panel(src : sfbase::Source, ws : String, from : sf::Anchor, along? : view::Along, from_menu? : Bool, current? : () -> sfbase::ProjectFilter, choose? : (sfbase::ProjectFilter) -> Unit) -> Unit {
   let along = match along { Some(v2) => v2, None => .End }
-  let from_menu = match from_menu { Some(v2) => v2, None => false }
+  // Custom pickers track their own opener rather than the sidebar menu.
+  let track_sidebar = from_menu.unwrap_or(false) && choose.is_none()
 
+  let cur = current.unwrap_or(fn() { sfbase::project_filter_of(ws) })
+  let select = choose.unwrap_or(fn(next) { sfbase::set_project_filter(ws, next) })
   let query : signals::Signal[String] = signals::signal("")
   let field = ui::Field::new()
   let prev_serial = filter_menu_serial.v
   let sub_serial : signals::Ref[Int] = signals::ref_new(-1)
   sf::panel_nodes(sf::t("web-main.projects.filter_project"), fn(pv, close) {
-    if from_menu {
+    if track_sidebar {
       pv.owns(fn() {
         if filter_menu_serial.v == sub_serial.v {
           filter_menu_serial.v = prev_serial
@@ -1034,10 +1037,9 @@ fn open_project_filter_panel(src : sfbase::Source, ws : String, from : sf::Ancho
           out
         }
         sf::panel_list_node(list_host, keys, est=44.0, fills=true, fn(r, k) {
-          let cur = fn() { sfbase::project_filter_of(ws) }
           if k == "all" {
             sf::action_box_node(r, fn() { sf::t("web-main.projects.filter_all") }, fn(_) {
-              sfbase::set_project_filter(ws, sfbase::ProjectFilter::All)
+              select(sfbase::ProjectFilter::All)
               finish()
             }, fn(row) {
               row.row(.Is(true), loc="src/sfpages/sidebar.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/sidebar.pion@stillfail").min_height(.By(fn() { Some(sf::theme().items.least) }), loc="src/sfpages/sidebar.pion@stillfail").padding(.Is((proj_pad_x, proj_s2, proj_pad_x, proj_s2)), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
@@ -1047,7 +1049,7 @@ fn open_project_filter_panel(src : sfbase::Source, ws : String, from : sf::Ancho
             |> ignore
           } else if k == "unclassified" {
             sf::action_box_node(r, fn() { sf::t("web-main.projects.unclassified") }, fn(_) {
-              sfbase::set_project_filter(ws, .Unclassified)
+              select(.Unclassified)
               finish()
             }, fn(row) {
               row.row(.Is(true), loc="src/sfpages/sidebar.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/sidebar.pion@stillfail").min_height(.By(fn() { Some(sf::theme().items.least) }), loc="src/sfpages/sidebar.pion@stillfail").padding(.Is((proj_pad_x, proj_s2, proj_pad_x, proj_s2)), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
@@ -1097,7 +1099,7 @@ fn open_project_filter_panel(src : sfbase::Source, ws : String, from : sf::Ancho
           } else if k.starts_with("p/") {
             let pname = utf16::exact_view(k, start=2)
             sf::action_box_node(r, fn() { pname }, fn(_) {
-              sfbase::set_project_filter(ws, .Named(pname))
+              select(.Named(pname))
               finish()
             }, fn(row) {
               row.row(.Is(true), loc="src/sfpages/sidebar.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/sidebar.pion@stillfail").min_height(.By(fn() { Some(sf::theme().items.least) }), loc="src/sfpages/sidebar.pion@stillfail").gap(.Is(proj_s2), loc="src/sfpages/sidebar.pion@stillfail").padding(.Is((proj_pad_x, proj_s2, proj_pad_x, proj_s2)), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
@@ -1113,8 +1115,8 @@ fn open_project_filter_panel(src : sfbase::Source, ws : String, from : sf::Ancho
       }, loc="src/sfpages/sidebar.pion@stillfail")
     }, loc="src/sfpages/sidebar.pion@stillfail")
     |> ignore
-  }, from=from, w=cvp_panel_w, along=along)
-  if from_menu {
+  }, from=from, w=cvp_panel_w, along=along, tall=if choose.is_none() { 0.0 } else if sf::theme().chat_list.keys { 0.45 } else { 0.65 })
+  if track_sidebar {
     sub_serial.v = sf::last_presented()
     filter_menu_serial.v = sub_serial.v
   }

@@ -392,9 +392,9 @@ fn ClientCore::search_cached_hits(
   exclude : String,
   limit : Int,
   picker : Bool,
-  opened : Array[(String, String)],
+  opened : Array[(String, String)], project : Option[String] = None,
 ) -> sql::SqlResult[Array[store::SearchChatHit]] {
-  match self.chat_find_ranked(briefs, words, exclude, limit, picker, opened) {
+  match self.chat_find_ranked(briefs, words, exclude, limit, picker, opened, project=project) {
     Some(found) => return found
     None => ()
   }
@@ -425,7 +425,7 @@ fn ClientCore::search_cached_hits(
       eligible=eligible, opened=opened, filter_empty_eligible=true,
     )
   } else {
-    views::listed_search_ranked_hits(self.db, briefs, stations, words, exclude, limit, self.lang)
+    views::listed_search_ranked_hits(self.db, briefs, stations, words, exclude, limit, self.lang, eligible=fn(doc) { search_in_project(doc, project) })
   }
   match res {
     sql::SqlResult::Ok((ranked, _)) => {
@@ -451,9 +451,9 @@ fn ClientCore::search_picker_chat_matches(
 }
 
 fn ClientCore::search_chat_matches(
-  self : ClientCore, ws : String, briefs : Array[views::StationBrief], words : Array[String], limit : Int,
+  self : ClientCore, ws : String, briefs : Array[views::StationBrief], words : Array[String], limit : Int, project : Option[String] = None,
 ) -> sql::SqlResult[Array[store::SearchChatHit]] {
-  let indexed = match self.search_cached_hits(briefs, words, "", limit, false, []) {
+  let indexed = match self.search_cached_hits(briefs, words, "", limit, false, [], project=project) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(hits) => hits
   }
@@ -474,6 +474,7 @@ fn ClientCore::search_chat_matches(
   let ranked : Array[(Int, Int, store::SearchChatHit)] = []
   let places : Map[String, Int] = Map::new()
   for r in records {
+    if project.is_some() && !search_in_project(search_decode(r.json), project) { continue }
     let name = match names.get(r.station) { Some(n) => n; None => continue }
     match views::listed_search_entry(
       r.station, name, r.id, r.thread, r.last_active, r.json, search_decode(r.json), words, "", self.lang, false, places, 0,
@@ -552,7 +553,7 @@ fn ClientCore::with_local_search_messages(
     None => {
       let s = store::said_walk(
         stations, words, topic_text(topic, "exclude"), limit + 1,
-        exclude_led=(topic.name == "chatSearch"),
+        exclude_led=(topic.name == "chatSearch"), project=search_project(topic),
         post_filter=unicode_terms_filter(words),
         char_groups=views::unicode_search_char_groups(words),
       )

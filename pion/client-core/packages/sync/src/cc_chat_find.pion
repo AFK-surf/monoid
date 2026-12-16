@@ -69,6 +69,7 @@ struct ChatFindAsker {
 /// A search walked in parts: what it walks (each of `parts` in turn, taking at most `most` of each), where it stands
 /// (`part`, from `from`) and what it took so far, as of `gen`.
 struct ChatFindWalk {
+  project : Option[String]
   asked : String
   askers : Array[ChatFindAsker]
   gen : Int64
@@ -510,7 +511,7 @@ fn ClientCore::chat_find_walk_on(self : ClientCore, w : ChatFindWalk, whole : Bo
       }
       match store::chat_find_walk(
         self.db, w.parts[w.part], w.key, w.stations, w.words, w.exclude, w.leave_out, need, names=w.names,
-        shared_with=w.shared_with, span=span, drive=Some(drive),
+        shared_with=w.shared_with, project=w.project, span=span, drive=Some(drive),
       ) {
         sql::SqlResult::Ok(rows) => {
           for r in rows { w.found[w.part].push(r) }
@@ -828,7 +829,7 @@ fn ClientCore::chat_find_keep(self : ClientCore, asked : String, gen : Int64, ro
 fn chat_find_walk_of(
   asked : String, gen : Int64, key : String, stations : Array[String], words : Array[String], exclude : String,
   leave_out : Int, names : Array[(String, String)], shared_with : String, parts : Array[store::ChatFindWhich],
-  most : Array[Int],
+  most : Array[Int], project : Option[String] = None,
 ) -> ChatFindWalk {
   let found : Array[Array[store::ChatFound]] = []
   let drives : Array[Option[store::ChatFindDrive]] = []
@@ -837,7 +838,7 @@ fn chat_find_walk_of(
     drives.push(None)
   }
   ChatFindWalk::{
-    asked, askers: [], gen, key, stations, words, exclude, leave_out, names, shared_with, parts, drives, most, found,
+    asked, project, askers: [], gen, key, stations, words, exclude, leave_out, names, shared_with, parts, drives, most, found,
     hits_by: Map::new(), part: 0, from: ChatFindFrom::Top,
   }
 }
@@ -885,7 +886,7 @@ fn ClientCore::chat_find_ranked(
   limit : Int,
   picker : Bool,
   opened : Array[(String, String)],
-  extra_leave_out : Int = 0,
+  extra_leave_out : Int = 0, project : Option[String] = None,
 ) -> Option[sql::SqlResult[Array[store::SearchChatHit]]] {
   if words.length() == 0 || !self.chat_find_kept() {
     return None
@@ -899,6 +900,7 @@ fn ClientCore::chat_find_ranked(
   let names : Array[(String, String)] = []
   let name_of : Map[String, String] = Map::new()
   let parts = ["ranked", key, exclude, limit.to_string(), if picker { "1" } else { "0" }, extra_leave_out.to_string()]
+  match project { Some(name) => { parts[0] = "ranked-project"; parts.push(name) }; None => () }
   let place = parts.copy()
   for w in words { parts.push(w) }
   parts.push("")
@@ -934,7 +936,7 @@ fn ClientCore::chat_find_ranked(
     Some(k) if k.gen == s.find_gen => return Some(sql::SqlResult::Ok(k.hits))
     _ => ()
   }
-  let first_rest = s.find_walks.length() == 0 && chat_rest_query(parts, name_of, stations, words, opened.length())
+  let first_rest = project.is_none() && s.find_walks.length() == 0 && chat_rest_query(parts, name_of, stations, words, opened.length())
   match self.chat_find_standing(asked, takes, keep_rest=first_rest && chat_rest_ready(s, key)) {
     Some(k) => return Some(sql::SqlResult::Ok(k.hits))
     None => ()
@@ -960,14 +962,14 @@ fn ClientCore::chat_find_ranked(
     }
   }
   // (those opened here first among their rank: by their keys; the rest walked, as many as could be shown past them)
-  match store::chat_find_opened(self.db, key, opened) {
+  match store::chat_find_opened(self.db, key, opened, project=project) {
     sql::SqlResult::Ok(rows) => { for f in rows { add(f) } }
     sql::SqlResult::Err(e) => return Some(sql::SqlResult::Err(e))
   }
   let most = limit + pool.length()
   let walk = chat_find_walk_of(
     asked, self.station_searches.find_gen, key, stations, words, exclude, leave_out, names, "",
-    [store::ChatFindWhich::Titled, store::ChatFindWhich::Rest], [most, most],
+    [store::ChatFindWhich::Titled, store::ChatFindWhich::Rest], [most, most], project=project,
   )
   let (walked, w) = match self.chat_find_parts(walk, takes, first_rest=first_rest) {
     sql::SqlResult::Ok(x) => x
@@ -1006,7 +1008,7 @@ fn ClientCore::chat_find_outside(
   words : Array[String],
   limit : Int,
   ws_scope : String,
-  opened : Array[(String, String)],
+  opened : Array[(String, String)], project : Option[String] = None,
 ) -> Option[sql::SqlResult[(Array[store::SearchChatHit], Array[store::SearchChatHit])]] {
   if words.length() == 0 || !self.chat_find_kept() {
     return None
@@ -1018,6 +1020,7 @@ fn ClientCore::chat_find_outside(
   let key = self.chat_find_key()
   let stations : Array[String] = []
   let parts = ["outside", key, ws_scope, limit.to_string()]
+  match project { Some(name) => { parts[0] = "outside-project"; parts.push(name) }; None => () }
   let place = parts.copy()
   for w in words { parts.push(w) }
   parts.push("")
@@ -1059,7 +1062,7 @@ fn ClientCore::chat_find_outside(
   }
   let places = views::listed_search_opened_places(opened)
   let max_open = opened.length()
-  let opened_rows = match store::chat_find_opened(self.db, key, opened) {
+  let opened_rows = match store::chat_find_opened(self.db, key, opened, project=project) {
     sql::SqlResult::Ok(rows) => rows
     sql::SqlResult::Err(e) => return Some(sql::SqlResult::Err(e))
   }
@@ -1092,7 +1095,7 @@ fn ClientCore::chat_find_outside(
   let walk = chat_find_walk_of(
     asked, self.station_searches.find_gen, key, stations, words, "", leave_out, [], ws_scope,
     [store::ChatFindWhich::TitledShared(true), store::ChatFindWhich::TitledShared(false)],
-    [limit + pool_of(true, []).length(), limit + pool_of(false, []).length()],
+    [limit + pool_of(true, []).length(), limit + pool_of(false, []).length()], project=project,
   )
   let (walked, w) = match self.chat_find_parts(walk, takes) {
     sql::SqlResult::Ok(x) => x
@@ -1137,7 +1140,7 @@ fn ClientCore::chat_find_recent(
   limit : Int,
   exclude : String = "",
   opened : Array[(String, String)] = [],
-  fallback_if_incomplete : Bool = false,
+  fallback_if_incomplete : Bool = false, project : Option[String] = None,
 ) -> Option[sql::SqlResult[Array[store::SearchChatHit]]] {
   if !self.chat_find_kept() {
     return None
@@ -1161,6 +1164,7 @@ fn ClientCore::chat_find_recent(
   let stations : Array[String] = []
   let st_set : Map[String, Bool] = Map::new()
   let parts = ["recent", key, exclude, leave_out.to_string(), limit.to_string()]
+  match project { Some(name) => { parts[0] = "recent-project"; parts.push(name) }; None => () }
   for b in briefs {
     stations.push(b.address)
     st_set.set(b.address, true)
@@ -1206,12 +1210,12 @@ fn ClientCore::chat_find_recent(
   }
   // (those opened here first: by their keys; then the latest, as many as could be shown past them)
   if opened.length() > 0 {
-    match store::chat_find_opened(self.db, key, opened) {
+    match store::chat_find_opened(self.db, key, opened, project=project) {
       sql::SqlResult::Ok(rows) => { for f in rows { add(f) } }
       sql::SqlResult::Err(e) => return Some(sql::SqlResult::Err(e))
     }
   }
-  match store::chat_find_walk(self.db, store::ChatFindWhich::Titled, key, stations, [], exclude, leave_out, limit + pool.length()) {
+  match store::chat_find_walk(self.db, store::ChatFindWhich::Titled, key, stations, [], exclude, leave_out, limit + pool.length(), project=project) {
     sql::SqlResult::Ok(rows) => { for f in rows { add(f) } }
     sql::SqlResult::Err(e) => return Some(sql::SqlResult::Err(e))
   }

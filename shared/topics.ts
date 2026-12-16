@@ -115,7 +115,7 @@ export const TOPICS = {
   chatSearch: { scope: S, query: ["string", "def"], station: ["string", "skip"], exclude: ["string", "skip"], limit: ["u32", "skip"], messages: ["u32", "skip"], elsewhere: ["bool", "skipFalse"] },
   archivedRows: { station: S },
   archive: { scope: S, q: ["string", "skip"], limit: ["u32", "skip"], project: ["string", "skip"], tag: ["string", "skip"] },
-  search: { scope: S, query: ["string", "def"], kind: ["string", "skip"], limit: ["u32", "skip"], elsewhere: ["bool", "skip"] },
+  search: { scope: S, query: ["string", "def"], kind: ["string", "skip"], limit: ["u32", "skip"], elsewhere: ["bool", "skip"], station: ["string", "skip"], archived: ["bool", "skip"], project: ["string", "skip"] },
   stationSearch: { station: S, q: S, kind: ["string", "skip"], limit: ["u32", "skip"], archived: ["bool", "skipFalse"] },
   linkPreview: { station: S, url: S },
   filePeek: { station: S, key: S, path: S, line: ["u32", "skip"] },

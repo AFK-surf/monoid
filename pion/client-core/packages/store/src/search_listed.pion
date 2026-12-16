@@ -110,6 +110,36 @@ pub fn search_chat_threads(db : sql::Sql, keys : Array[(String, Int)]) -> Map[In
   }
 }
 
+/// Resolve a station reply in one read. A missing row must remain distinct
+/// from a known chat with no project. Prefer the current copy over an archive.
+pub fn search_thread_projects(db : sql::Sql, keys : Array[(String, Int)]) -> Map[Int, String] {
+  let out : Map[Int, String] = Map::new()
+  if keys.length() == 0 { return out }
+  let params = [search_thread_keys(keys)]
+  let read = fn(index : String) {
+    let stmt = "SELECT k.key, (SELECT coalesce(c.project, '') FROM chat AS c " + index +
+    "WHERE c.station = k.value ->> 0 AND c.thread = k.value ->> 1 " +
+    "ORDER BY c.archived, c.ord, c.id LIMIT 1) FROM json_each(?1) AS k"
+    db.query_each(stmt, params, fn(r : sql::SqlRow) -> Bool {
+      match r.col_opt_text(1) {
+        Some(name) => out.set(r.col_int(0), name)
+        None => ()
+      }
+      true
+    })
+  }
+  match read("INDEXED BY chat_thread ") {
+    sql::SqlResult::Ok(_) => out
+    sql::SqlResult::Err(_) => {
+      out.clear()
+      match read("") {
+        sql::SqlResult::Ok(_) => out
+        sql::SqlResult::Err(_) => Map::new()
+      }
+    }
+  }
+}
+
 pub fn sql_search_chat_threads_last_active() -> String {
   "SELECT k.key, " + search_thread_first("last_active") + " FROM json_each(?1) AS k"
 }
@@ -153,7 +183,13 @@ pub fn search_listed_chat_page(
   ], search_chat_hit_of)
 }
 
-pub fn search_listed_recent(db : sql::Sql, stations : Array[String], exclude : String, limit : Int) -> sql::SqlResult[Array[SearchChatHit]] {
+pub fn search_listed_recent(db : sql::Sql, stations : Array[String], exclude : String, limit : Int, project : Option[String] = None) -> sql::SqlResult[Array[SearchChatHit]] {
+  match project {
+    Some(name) => return rows_typed(db, sql_search_recent_with("coalesce(c.project, '') = ?4 AND coalesce(json_extract(c.json, '$.pending'), 0) <> 1 AND " + search_chat_excluded("c", "?2")), [
+      search_words_json(stations), sql::SqlParam::Text(exclude), sql::SqlParam::Int(limit), sql::SqlParam::Text(name),
+    ], search_chat_hit_of)
+    None => ()
+  }
   rows_typed(db, sql_search_listed_recent(), [
     search_words_json(stations), sql::SqlParam::Text(exclude), sql::SqlParam::Int(limit),
   ], search_chat_hit_of)

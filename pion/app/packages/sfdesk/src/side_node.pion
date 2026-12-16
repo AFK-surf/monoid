@@ -524,7 +524,10 @@ fn lists_band_node(o : view::View, src : sfbase::Source, tips : sf::TipLayer, wo
       }, loc="src/sfdesk/side_node.pion@stillfail")
       if signals::untracked(sf::comma_look_now) {
         line.show(at_once=true, fn() { !sf::native_on() }, fn(k) {
-          sf::icon_button_node(k, "search", fn() { sf::t("web-main.switcher.search") }, sfpages::search_pressed, tips=tips, size=sf::icon_button_side, icon_size=side_icon, loc="src/sfdesk/side_node.pion@stillfail") |> ignore
+          sf::icon_button_node(k, "search", fn() { sf::t("web-main.switcher.search") }, fn() {
+            attention_set(false)
+            if !(sf::layout(k.window_w()) is sf::Layout::Small) || sf::native_able() { switcher_summoned() } else { sfpages::search_pressed() }
+          }, tips=tips, size=sf::icon_button_side, icon_size=side_icon, loc="src/sfdesk/side_node.pion@stillfail") |> ignore
         }, loc="src/sfdesk/side_node.pion@stillfail")
       }
       // the filter: its menu (sfpages' filter_menu), a filter its list, 已归档 the archive's list; coming and going

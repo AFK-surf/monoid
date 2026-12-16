@@ -431,6 +431,8 @@ fn ClientCore::search_prune(self : ClientCore) -> Unit {
 }
 
 fn ClientCore::search_matches_station(self : ClientCore, t : protocol::Topic, station : String) -> Bool {
+  let selected = topic_text(t, "station")
+  if selected != "" && selected != station { return false }
   let ws = self.search_scope(t)
   ws.length() == 0 || ws == self.membership.station_workspace(station, fallback_ws=self.workspace)
 }

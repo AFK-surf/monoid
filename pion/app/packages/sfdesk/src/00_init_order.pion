@@ -1905,7 +1905,7 @@ let page_switch : WideSwitch = WideSwitch::{ was: Option::None }
 let switching : signals::Signal[Bool] = signals::signal(false, same=fn(a, b) { a == b })
 
 // origin: switcher.mbt:68:1:35:35
-let switcher_in : motion::Trans = motion::trans(fade=0.0, scale=0.97, oy=0.0, spec=motion::tween(motion::pop_ms, ease=.Out), ground_first=true)
+let switcher_in : motion::Trans = motion::trans(fade=0.0, spec=motion::tween(motion::pop_ms, ease=.Out), ground_first=true)
 
 // origin: switcher.mbt:72:1:35:35
 let switcher_ground_ms : Double = 120.0
@@ -1914,7 +1914,7 @@ let switcher_ground_ms : Double = 120.0
 let switcher_top_share : Double = 0.14
 
 // origin: switcher.mbt:188:1:32:32
-let switcher_most_h : Double = 480.0
+let switcher_most_h : Double = 504.0
 
 // origin: switcher.mbt:191:1:36:36
 let switcher_most_share : Double = 0.72
@@ -1932,18 +1932,18 @@ let switcher_w : Double = 560.0
 fn switcher_panel() -> ui::Style {
   style_kept("switcher_panel", fn() { switcher_surface
     .style()
-    .then(ui::style(w=.Full, max_w=.Fixed(switcher_w), clip=true)) })
+    .then(ui::style(w=.Full, max_w=.Fixed(switcher_w), pt=.S1, pb=.S0, clip=true)) })
 }
 
 // origin: switcher.mbt:213:1:30:30
 let switcher_side : Double = 16.0
 
 // origin: switcher.mbt:217:1:36:36
-let switcher_panel_rest : Double = 76.0
+let switcher_panel_rest : Double = 52.0
 
 // origin: switcher.mbt:222:1:39:39
 fn switcher_search_box() -> ui::Style {
-  css_kept("row w=Full h=S12 px=S3 align=ACenter")
+  css_kept("row w=Full h=S12 pl=S3 pr=S1 gap=S2_5 align=ACenter")
 }
 
 // origin: switcher.mbt:225:1:37:37
