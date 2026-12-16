@@ -44,7 +44,7 @@ fn parts_reference(db : sql::Sql, raw : String) -> Unit {
 test "station parts: every column and revision matches SQLite across old and new writers" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
-  let core = or_core(rt, s, "parts-pairs")
+  let core = or_core(rt, s, "parts-pairs", fresh_schema=true)
   let db = core.db
   ch_must(db.verified_tables.contains("station_part_made"), "migration verified")
   let docs = [

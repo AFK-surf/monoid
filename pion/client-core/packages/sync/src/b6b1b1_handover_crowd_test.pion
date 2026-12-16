@@ -187,7 +187,10 @@ fn CrowdStation::bring_log(self : CrowdStation, entries : Array[form::Json]) -> 
   if entries.length() == 0 {
     return
   }
-  let g = lw_hash(entries[0])
+  self.put_log(lw_hash(entries[0]), entries)
+}
+
+fn CrowdStation::put_log(self : CrowdStation, g : String, entries : Array[form::Json]) -> Unit {
   match self.logs.get(g) {
     Some(was) => if entries.length() >= was.length() { self.logs.set(g, entries.copy()) }
     None => self.logs.set(g, entries.copy())
@@ -348,7 +351,7 @@ fn CrowdStation::transport(self : CrowdStation) -> StationTransport {
         for g in self.logs.keys() {
           match self.logs.get(g) {
             Some(es) => if es.length() > 0 {
-              lhs.push(base_codec::json_arr([base_codec::json_str(g), base_codec::json_str(lw_hash(es[es.length() - 1]))]))
+              lhs.push(base_codec::json_arr([base_codec::json_str(g), base_codec::json_str(if es.length() == 1 { g } else { lw_hash(es[es.length() - 1]) })]))
             }
             None => ()
           }
@@ -648,19 +651,20 @@ fn hc_member(sub : String, role_idx : Int, with_phone : Bool) -> CrowdMember {
       ("sign_key", lw_s(app_sign_id)),
     ])),
   ]))
+  let genesis = lw_hash(g)
   let log : Array[form::Json] = [g]
   if with_phone {
     let ph_key = b6b1_crowd_seed(14000 + role_idx)
     let ph_base = b6b1_crowd_seed(15000 + role_idx)
     let ph_sign = b6b1_crowd_seed(16000 + role_idx)
-    log.push(hc_entry_kp(pkp, pkey_id, "person:" + sub, 1, Some(lw_hash(g)), 1001.0, "device", form::Json::Obj([
+    log.push(hc_entry_kp(pkp, pkey_id, "person:" + sub, 1, Some(genesis), 1001.0, "device", form::Json::Obj([
       ("key", lw_s(ed25519_key_id(ph_key))),
       ("id", lw_s(lw_pub_hex(ph_base))),
       ("label", lw_s(sub + "'s phone")),
       ("sign_key", lw_s(ed25519_key_id(ph_sign))),
     ])))
   }
-  CrowdMember::{ sub, seed: pseed, app_id, app_sign, app_sign_id, app_sign_kp, log, genesis: lw_hash(g) }
+  CrowdMember::{ sub, seed: pseed, app_id, app_sign, app_sign_id, app_sign_kp, log, genesis }
 }
 
 fn hc_add_phone(m : CrowdMember, salt_idx : Int) -> Unit {
@@ -767,11 +771,11 @@ fn hc_setup(
   }
   for s in all_sts {
     s.take_lock(chain)
-    s.bring_log([my_g])
-    s.bring_log(bob.log)
-    s.bring_log(xena.log)
+    s.put_log(g_me, [my_g])
+    s.put_log(bob.genesis, bob.log)
+    s.put_log(xena.genesis, xena.log)
     for m in crowd {
-      s.bring_log(m.log)
+      s.put_log(m.genesis, m.log)
     }
   }
 

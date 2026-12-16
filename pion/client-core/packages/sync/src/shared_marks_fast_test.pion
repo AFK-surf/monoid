@@ -168,6 +168,7 @@ fn smf_link(db : sql::Sql, st : SmfStation) -> SmfLink {
 }
 
 fn smf_db(s : sqlite_shell::SqliteShell, name : String) -> sql::Sql {
+  seed_empty_account(s, name)
   match store::open_account_db(s.sh, name) {
     sql::SqlResult::Ok(h) => h.db
     sql::SqlResult::Err(e) => panic("shared_marks_fast_test: open: " + e.message)

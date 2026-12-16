@@ -21,6 +21,7 @@ fn cic_ws(i : Int) -> String {
 }
 
 fn cic_open(rt : effect::Runtime, s : sqlite_shell::SqliteShell, name : String) -> sql::Sql {
+  seed_empty_account(s, name)
   match store::open_account_db(s.sh, name) {
     sql::SqlResult::Ok(h) => h.db
     sql::SqlResult::Err(e) => panic("cloud inventory clean: open: " + e.message)

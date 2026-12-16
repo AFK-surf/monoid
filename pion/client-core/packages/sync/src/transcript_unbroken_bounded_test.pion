@@ -21,6 +21,7 @@ fn tub_open(
   name : String,
   asked : Array[String],
 ) -> ClientCore {
+  seed_empty_account(s, name)
   let h = match store::open_account_db(s.sh, name) {
     sql::SqlResult::Ok(h) => h
     sql::SqlResult::Err(e) => panic("open: " + e.message)

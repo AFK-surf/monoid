@@ -99,7 +99,7 @@ fn om_reopen(rt : effect::Runtime, s : sqlite_shell::SqliteShell, name : String,
 test "chat_opened_named: its triggers drop a target with any write of a row that is or could be its candidate, never with a place or what was read alone" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
-  let core = co_open(rt, s, "acct-om-triggers", 0)
+  let core = co_open(rt, s, "acct-om-triggers", 0, fresh_schema=true)
   let db = core.db
   om_must(db.verified_tables.contains(store::CHAT_OPENED_NAMED), "made and held read as the account opens")
   om_must(om_int(db, "SELECT count(*) FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'chat' AND name LIKE 'chat_opened_%'") == 4, "four triggers on chat")
@@ -173,7 +173,7 @@ test "chat_opened_named: its triggers drop a target with any write of a row that
 test "chat_opened_named: an older build's chat_opened_meta and its four triggers are let go of as the database opens" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
-  let core = co_open(rt, s, "acct-om-upgrade", 0)
+  let core = co_open(rt, s, "acct-om-upgrade", 0, fresh_schema=true)
   let db = core.db
   // (what the older build made, as it made it)
   om_run(db, "CREATE TABLE IF NOT EXISTS chat_opened_meta (station TEXT NOT NULL, archived INTEGER NOT NULL, id TEXT NOT NULL, json TEXT NOT NULL, PRIMARY KEY (station, archived, id)) WITHOUT ROWID")

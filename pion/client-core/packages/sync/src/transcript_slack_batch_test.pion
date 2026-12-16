@@ -18,6 +18,7 @@ fn tsb_must(cond : Bool, msg : String) -> Unit {
 }
 
 fn tsb_db(sh : sqlite_shell::SqliteShell, name : String) -> sql::Sql {
+  seed_empty_account(sh, name)
   let db = match store::open_account_db(sh.sh, name) {
     sql::SqlResult::Ok(h) => h.db
     sql::SqlResult::Err(e) => panic("transcript/slack batch: open: " + e.message)

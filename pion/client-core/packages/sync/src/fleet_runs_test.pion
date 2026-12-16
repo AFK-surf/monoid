@@ -122,7 +122,7 @@ test "fleet counts remain warm beyond the membership budget" {
 test "fleet time range uses a covering seek after a deferred upgrade" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
-  let db = ts_core(rt, s, "fleet-index").db
+  let db = ts_core(rt, s, "fleet-index", fresh_schema=true).db
   let check = fn() -> Unit {
     let rows = mt_rows_p(db, "EXPLAIN QUERY PLAN " + views::sql_fleet_active_today(), [base_codec::json_str(TS_ST), base_codec::json_int(1), base_codec::json_int(2)])
     let plan = sql::col_text(rows[0], 3)

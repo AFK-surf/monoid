@@ -132,6 +132,7 @@ pub fn SqliteShell::new(
   asks : Option[(String, base_codec::Json) -> shell::AskResult] = None,
   calls : Option[(Int64, String, base_codec::Json, Option[Bytes]) -> Unit] = None,
   draws : Option[(Int) -> Bytes] = None,
+  install_waiting : Bool = true,
 ) -> SqliteShell {
   SHELLS_MADE[0] += 1
   let holder : Array[SqliteShell] = []
@@ -157,7 +158,8 @@ pub fn SqliteShell::new(
     },
   )
   let waiting = sqlite_ffi::alloc_len_buf()
-  sqlite_ffi::set_waiting(waiting)
+  // A temporary shell that builds a fixture must leave the active shell in charge of yielding.
+  if install_waiting { sqlite_ffi::set_waiting(waiting) }
   let s = SqliteShell::{ sh, conns: Map::new(), kept: Map::new(), next_id: 1, serial: SHELLS_MADE[0], ran: [], ran_steps: [], refuse: Map::new(), fail_commits: 0, last_err_code: 0, holder, waiting, total_calls: 0L, total_us: 0L }
   holder.push(s)
   s

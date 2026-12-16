@@ -98,7 +98,7 @@ test "connect page: the connects part keeps Telegram as a platform and the codes
 test "connect page: a database kept by older triggers has the pairing codes made of its overviews as it opens (1:1 with settings-parts.test.ts)" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
-  let core = or_core(rt, s, "cp-migrate")
+  let core = or_core(rt, s, "cp-migrate", fresh_schema=true)
   let ov = cp_overview(cp_pairing("mybot", "K7Q2M9XA"), "[]")
   ce_send(core, OR_ST, "overview", ov)
   ch_must(cp_column(core.db, OR_ST, "connects").contains("K7Q2M9XA"), "made as it is written")
@@ -121,7 +121,7 @@ test "connect page: a database kept by older triggers has the pairing codes made
   let dropped = "{\"connects\":[],\"slackApps\":[],\"profiled\":true,\"connectRuntimeChange\":false,\"directory\":[],\"platforms\":[\"slack\",\"telegram\"]}"
   mt_run(core.db, "UPDATE station_part SET connects = ? WHERE address = ?", params=[base_codec::json_str(dropped), base_codec::json_str(OR_ST)])
   ch_must(!cp_column(core.db, OR_ST, "connects").contains("K7Q2M9XA"), "the older triggers' part has no code")
-  let reopened = or_core(rt, s, "cp-migrate")
+  let reopened = or_core(rt, s, "cp-migrate", fresh_schema=true)
   ch_must(cp_column(reopened.db, OR_ST, "connects").contains("K7Q2M9XA"), "made again of the overview: " + cp_column(reopened.db, OR_ST, "connects"))
   s.dispose()
 }

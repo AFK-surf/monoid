@@ -18,7 +18,7 @@ fn jc_plan(db : sql::Sql, stmt : String) -> String {
 test "job chat commit: version 6 keeps counts and reads the same creator across deferred migration" {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
-  let core = or_core(rt, sh, "jc-six")
+  let core = or_core(rt, sh, "jc-six", fresh_schema=true)
   let db = core.db
   for t in store::chat_tag_triggers() {
     cmt_exec(db, "DROP TRIGGER " + t.0)

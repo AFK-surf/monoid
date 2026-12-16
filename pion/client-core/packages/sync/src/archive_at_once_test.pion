@@ -15,6 +15,7 @@ fn ao_must(cond : Bool, msg : String) -> Unit {
 fn ao_db(name : String) -> sql::Sql {
   let rt = effect::Runtime::new()
   let shell = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(shell, name)
   let db = match store::open_account_db(shell.sh, name) {
     sql::SqlResult::Ok(h) => h.db
     sql::SqlResult::Err(e) => panic("sql open failed: " + e.message)

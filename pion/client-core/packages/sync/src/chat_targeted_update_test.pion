@@ -286,8 +286,8 @@ test "targeted chat UPDATE: status+unread and fallbacks (made!=7/-7, moved, and 
   let rt = effect::Runtime::new()
   let s_fast = sqlite_shell::SqliteShell::new(rt)
   let s_full = sqlite_shell::SqliteShell::new(rt)
-  let c_fast = ctu_core(rt, s_fast, "ctu-fb-fast")
-  let c_full = ctu_core(rt, s_full, "ctu-fb-full")
+  let c_fast = ts_core(rt, s_fast, "ctu-fb-fast", fresh_schema=true)
+  let c_full = ts_core(rt, s_full, "ctu-fb-full", fresh_schema=true)
   let st = TS_ST
 
   let base = ctu_base_payload()
@@ -380,8 +380,8 @@ test "targeted chat UPDATE: batch chat_rows_known_in_burst (Window & TagWindow +
   let rt = effect::Runtime::new()
   let s_fast = sqlite_shell::SqliteShell::new(rt)
   let s_full = sqlite_shell::SqliteShell::new(rt)
-  let c_fast = ctu_core(rt, s_fast, "ctu-batch-fast")
-  let c_full = ctu_core(rt, s_full, "ctu-batch-full")
+  let c_fast = ts_core(rt, s_fast, "ctu-batch-fast", fresh_schema=true)
+  let c_full = ts_core(rt, s_full, "ctu-batch-full", fresh_schema=true)
   // (the two statements' own steps: `chat_opened_named`'s triggers, a few steps a row on either, are held to their own
   // bound in `chat_opened_named_test.pion`)
   for c in [c_fast, c_full] {

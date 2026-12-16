@@ -288,7 +288,7 @@ test "chat_find_recent keeps what it found until a row it shows or would take is
 test "chat_find_recent keeps nothing while rows are left, and search and chatSearch read the whole fallback then" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
-  let core = cf_core(rt, s, "acct-recent-left")
+  let core = cf_core(rt, s, "acct-recent-left", fresh_schema=true)
   cfn_fill(core, 72)
   let _ = cf_made(core)
   let briefs = cfn_briefs()

@@ -135,6 +135,7 @@ test "moved lazy cache: a read that fails says so and holds nothing of what it a
 
 /// A core on real SQLite whose `moved` holds `rows` moves of other chats and the walks `mlz_moved_keys` asks.
 fn mlz_moved_core(rt : effect::Runtime, s : sqlite_shell::SqliteShell, name : String, rows : Int) -> ClientCore {
+  seed_empty_account(s, name)
   let h = match store::open_account_db(s.sh, name) {
     sql::SqlResult::Ok(h) => h
     sql::SqlResult::Err(e) => panic("moved lazy cache: open: " + e.message)

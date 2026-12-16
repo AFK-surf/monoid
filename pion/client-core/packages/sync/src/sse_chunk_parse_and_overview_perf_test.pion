@@ -20,6 +20,7 @@ fn scp_must(cond : Bool, msg : String) -> Unit {
 /// An account's database opened as an app opens it (`open_account_db`: its station parts kept).
 fn scp_db(rt : effect::Runtime, name : String) -> (sqlite_shell::SqliteShell, sql::Sql) {
   let s = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(s, name)
   match store::open_account_db(s.sh, name) {
     sql::SqlResult::Ok(h) => (s, h.db)
     sql::SqlResult::Err(e) => panic("open account db: " + e.message)
