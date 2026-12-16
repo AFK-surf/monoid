@@ -1112,6 +1112,8 @@ ANCESTOR_MG_DEPTH = 12
 SCHEDULE_CACHE_MAX_AGE_S = 5 * 86400
 # Refresh after 30 minutes so source changes do not pile up in one cold rebuild.
 SOFT_CACHE_SEED_MAX_AGE_S = 1800
+# Maximum age of a prior attempt-1 push:main run trusted to keep main caches warm when the latest baseline failed on an unrelated job.
+PRIOR_WARMED_CACHE_MAX_AGE_S = 24 * 3600
 
 # Inputs whose changes rotate main-scoped git/toolchain/CAS caches written by these groups.
 # Because `merge_group` runs never save `main`-scoped caches, `push: main` must still execute
@@ -1494,6 +1496,65 @@ def _recently_warmed_on_main(group: str, raw_runs: list[dict], repo: str, run_id
     return None
 
 
+def _prior_main_cache_state(
+    group: str,
+    prior_cands: list[dict],
+    jobs_of,
+    jobs_cache: dict[int, list[dict]],
+    paths_cache: dict[str, list[str] | None],
+    now_epoch: float,
+    deadline: float,
+) -> tuple[str, int, float, str | None] | None:
+    """For a cache-seeding `group` skipped in an unclean baseline, find the newest earlier completed
+    attempt-1 `push: main` run within `PRIOR_WARMED_CACHE_MAX_AGE_S` that actually executed and passed
+    `group`'s cache-writing jobs.
+
+    Returns:
+      - `("clean", rid, age_s, None)` if no hard or soft seed input changed since `rid`
+      - `("soft_throttled", rid, age_s, path)` if only a soft seed input changed and `age_s < SOFT_CACHE_SEED_MAX_AGE_S`
+      - `("dirty", rid, age_s, path)` if a hard seed input changed, or a soft seed input changed with `age_s >= SOFT_CACHE_SEED_MAX_AGE_S`
+      - `None` if no matching prior run exists or verification fails/times out (caller fails open).
+    """
+    for r in prior_cands[:MAIN_RUNS_LOOKED_AT]:
+        if time.monotonic() >= deadline:
+            return None
+        age = _run_age_seconds(r, now_epoch)
+        if age is None or age > PRIOR_WARMED_CACHE_MAX_AGE_S:
+            break
+        if r.get("run_attempt") != 1:
+            continue
+        rid = r["id"]
+        if rid not in jobs_cache:
+            try:
+                jobs_cache[rid] = jobs_of(rid)
+            except Exception:
+                return None
+        if not _schedule_group_warmed(group, jobs_cache[rid]):
+            continue
+        r_sha = str(r.get("head_sha") or "")
+        if not re.fullmatch(r"[0-9a-f]{40}", r_sha):
+            return None
+        if r_sha not in paths_cache:
+            try:
+                _git("merge-base", "--is-ancestor", r_sha, "HEAD")
+                paths_cache[r_sha] = _changes(r_sha, "HEAD")
+            except (OSError, subprocess.SubprocessError):
+                paths_cache[r_sha] = None
+        prior_paths = paths_cache[r_sha]
+        if prior_paths is None:
+            return None
+        hard = _cache_seed_dirty(prior_paths)
+        if group in hard:
+            return ("dirty", rid, age, hard[group])
+        soft = _cache_seed_dirty(prior_paths, MAIN_SOFT_CACHE_SEED_INPUTS)
+        if group in soft:
+            if age >= SOFT_CACHE_SEED_MAX_AGE_S:
+                return ("dirty", rid, age, soft[group])
+            return ("soft_throttled", rid, age, soft[group])
+        return ("clean", rid, age, None)
+    return None
+
+
 def _recent_cache_seed_paths(limit: int = ANCESTOR_MG_DEPTH) -> list[str] | None:
     """Changed cache-seed paths across the last `limit` first-parent commits, or None if history is unreadable."""
     ancestors = _first_parent_ancestors(limit)
@@ -1586,9 +1647,37 @@ def main_push(workflow_path: str, log, now_epoch: float | None = None) -> dict[s
                 and base.get("run_attempt") == 1
                 and _plan_passed(api_jobs)
             )
+            prior_cands: list[dict] | None = None
+            prior_jobs_cache: dict[int, list[dict]] = {}
+            prior_paths_cache: dict[str, list[str] | None] = {}
             for g in MAIN_CACHE_SEED_INPUTS:
-                if g not in cache_seed_dirty and evidence.get(g) is not None and not (plan_clean and _planned_skip(g, api_jobs)):
-                    cache_seed_dirty[g] = f"(baseline run {base['id']} did not finish {g})"
+                if g in cache_seed_dirty or evidence.get(g) is None or (plan_clean and _planned_skip(g, api_jobs)):
+                    continue
+                if base.get("run_attempt") == 1 and _planned_skip(g, api_jobs):
+                    if prior_cands is None:
+                        try:
+                            prior_cands = [
+                                r for r in _filter_main_push_runs(raw_runs, repo, run_id, run_number)
+                                if r["id"] != base["id"] and r["run_number"] < base["run_number"]
+                            ]
+                        except Exception:
+                            prior_cands = []
+                    prior_state = _prior_main_cache_state(
+                        g, prior_cands, jobs_of, prior_jobs_cache, prior_paths_cache, now, deadline,
+                    )
+                    if prior_state is not None:
+                        kind, prior_rid, prior_age, dirty_path = prior_state
+                        if kind == "clean":
+                            log(f"{g}: main cache still clean (warmed in prior main run {prior_rid} "
+                                f"{int(prior_age)}s ago, skipped in baseline run {base['id']})")
+                            continue
+                        if kind == "soft_throttled":
+                            log(f"{g}: soft main cache drift after {ascii(dirty_path)} throttled "
+                                f"(warmed in prior main run {prior_rid} {int(prior_age)}s ago < {SOFT_CACHE_SEED_MAX_AGE_S}s)")
+                            continue
+                        cache_seed_dirty[g] = f"after {ascii(dirty_path)} changed"
+                        continue
+                cache_seed_dirty[g] = f"(baseline run {base['id']} did not finish {g})"
             soft_dirty = _cache_seed_dirty(paths, MAIN_SOFT_CACHE_SEED_INPUTS)
             for g, p in soft_dirty.items():
                 if g in cache_seed_dirty:

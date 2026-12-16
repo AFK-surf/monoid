@@ -264,7 +264,7 @@ jobs:
         with: { pnpm-cache-scope: station }
       - id: pion-cas
         uses: ./.github/actions/pion-cas
-        with: { slot: station-host, seed: station-host-engines }
+        with: { slot: station-host, seed: station-host-e2e-faults-0 }
       - name: Restore pinned host compiler
         uses: actions/cache@v6
         with:
@@ -997,7 +997,7 @@ jobs:
   # station-host-rows-parity, and station-host-token so those 10 downstream jobs never compile host_main redundantly.
   station-host-linux-bin:
     needs: [pion-main-unit, wait-shell]
-    if: ${{ always() && !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && needs.pion-main-unit.result == 'success' && (needs.pion-main-unit.outputs.host_e2e == 'true' || needs.pion-main-unit.outputs.host_engines == 'true' || needs.pion-main-unit.outputs.host_rows_parity == 'true' || needs.pion-main-unit.outputs.host_token == 'true') && contains(fromJSON('["success","skipped"]'), needs.wait-shell.result) }}
+    if: ${{ always() && !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && needs.pion-main-unit.result == 'success' && (needs.pion-main-unit.outputs.host_e2e == 'true' || needs.pion-main-unit.outputs.host_engines == 'true' || needs.pion-main-unit.outputs.host_rows_parity == 'true' || needs.pion-main-unit.outputs.host_token == 'true' || needs.pion-main-unit.outputs.host_linux_bin_cache == 'true') && contains(fromJSON('["success","skipped"]'), needs.wait-shell.result) }}
     runs-on: ${{ github.event_name != 'pull_request' && github.repository == 'AFK-surf/monoid' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) != '' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}
     timeout-minutes: 3
     steps:
@@ -1016,7 +1016,7 @@ jobs:
       - uses: ./.github/actions/node
       - id: pion-cas
         uses: ./.github/actions/pion-cas
-        with: { slot: station-host-e2e-faults-0, seed: station-host-engines }
+        with: { slot: station-host-e2e-faults-0, seed: station-host }
       - name: Restore pinned host compiler
         uses: actions/cache@v6
         with:
@@ -1062,6 +1062,7 @@ jobs:
           ls -lh "$host_bin"
           at "host built"
       - name: Upload shared Linux station-host binary
+        if: ${{ needs.pion-main-unit.outputs.host_e2e == 'true' || needs.pion-main-unit.outputs.host_engines == 'true' || needs.pion-main-unit.outputs.host_rows_parity == 'true' || needs.pion-main-unit.outputs.host_token == 'true' }}
         uses: actions/upload-artifact@v7
         with:
           name: station-host-linux-x64-${{ github.sha }}
@@ -1275,7 +1276,7 @@ jobs:
       - uses: ./.github/actions/setup
       - id: pion-cas
         uses: ./.github/actions/pion-cas
-        with: { slot: station-host-token, seed: station-host-engines }
+        with: { slot: station-host-token, seed: station-host-e2e-faults-0 }
       - name: Restore pinned host compiler
         uses: actions/cache@v6
         with:
@@ -1836,6 +1837,7 @@ jobs:
       host_token: ${{ steps.plan.outputs.host_token }}
       host_engines: ${{ steps.plan.outputs.host_engines }}
       host_rows_parity: ${{ steps.plan.outputs.host_rows_parity || steps.plan.outputs.host_unit }}
+      host_linux_bin_cache: ${{ steps.plan.outputs.host_linux_bin_cache }}
       launcher_guards: ${{ steps.plan.outputs.launcher_guards }}
       portable_targets: ${{ steps.plan.outputs.portable_targets }}
     steps:
@@ -1876,7 +1878,7 @@ jobs:
           expected_bools = {
               "c_shims", "main_unit", "test_harness", "host_unit", "host_upkeep",
               "host_portable_x64", "host_portable_arm64", "host_e2e", "host_token",
-              "host_engines", "host_rows_parity",
+              "host_engines", "host_rows_parity", "host_linux_bin_cache",
           }
           if len(lines) != len(expected_bools) + 1:
               sys.exit(1)
@@ -1903,7 +1905,7 @@ jobs:
             local changed_z="${3:-}"
             printf '%s\n' "$out" >> "$GITHUB_OUTPUT"
             local guards="false"
-            if [ "$force_guards" = "true" ] || printf '%s\n' "$out" | grep -qx 'test_harness=true' || { [ -z "$changed_z" ] && printf '%s\n' "$out" | grep -q '=true$'; }; then
+            if [ "$force_guards" = "true" ] || printf '%s\n' "$out" | grep -qx 'test_harness=true' || { [ -z "$changed_z" ] && printf '%s\n' "$out" | grep -v '^host_linux_bin_cache=' | grep -q '=true$'; }; then
               guards="true"
             elif [ -n "$changed_z" ] && python3 - "$changed_z" <<'PY'
           import re, sys
@@ -2007,21 +2009,21 @@ jobs:
           echo "Plan mode: ${GITHUB_EVENT_NAME} ($base..HEAD): $(printf '%s\n' "$plan_out" | tr '\n' ' ')"
 
       - name: Expand working tree when station jobs are planned
-        if: steps.plan.outputs.main_unit == 'true' || steps.plan.outputs.c_shims == 'true' || steps.plan.outputs.test_harness == 'true' || steps.plan.outputs.host_unit == 'true' || steps.plan.outputs.host_upkeep == 'true' || steps.plan.outputs.host_engines == 'true' || steps.plan.outputs.host_token == 'true' || steps.plan.outputs.host_e2e == 'true' || steps.plan.outputs.host_portable_x64 == 'true' || steps.plan.outputs.host_portable_arm64 == 'true' || steps.plan.outputs.host_rows_parity == 'true'
+        if: steps.plan.outputs.main_unit == 'true' || steps.plan.outputs.c_shims == 'true' || steps.plan.outputs.test_harness == 'true' || steps.plan.outputs.host_unit == 'true' || steps.plan.outputs.host_upkeep == 'true' || steps.plan.outputs.host_engines == 'true' || steps.plan.outputs.host_token == 'true' || steps.plan.outputs.host_e2e == 'true' || steps.plan.outputs.host_portable_x64 == 'true' || steps.plan.outputs.host_portable_arm64 == 'true' || steps.plan.outputs.host_rows_parity == 'true' || steps.plan.outputs.host_linux_bin_cache == 'true'
         run: |
           set -euo pipefail
           git -c http.lowSpeedLimit=1024 -c http.lowSpeedTime=20 sparse-checkout disable
           python3 -B pion/station-main/scripts/test_ci_plan_pion_station_main.py -k test_ignored_shared_client_and_github_files_anti_drift
 
-      - if: steps.plan.outputs.main_unit == 'true' || steps.plan.outputs.test_harness == 'true' || steps.plan.outputs.host_unit == 'true' || steps.plan.outputs.host_upkeep == 'true' || steps.plan.outputs.host_portable_x64 == 'true' || steps.plan.outputs.host_portable_arm64 == 'true' || steps.plan.outputs.host_e2e == 'true' || steps.plan.outputs.host_token == 'true' || steps.plan.outputs.host_engines == 'true' || steps.plan.outputs.host_rows_parity == 'true'
+      - if: steps.plan.outputs.main_unit == 'true' || steps.plan.outputs.test_harness == 'true' || steps.plan.outputs.host_unit == 'true' || steps.plan.outputs.host_upkeep == 'true' || steps.plan.outputs.host_portable_x64 == 'true' || steps.plan.outputs.host_portable_arm64 == 'true' || steps.plan.outputs.host_e2e == 'true' || steps.plan.outputs.host_token == 'true' || steps.plan.outputs.host_engines == 'true' || steps.plan.outputs.host_rows_parity == 'true' || steps.plan.outputs.host_linux_bin_cache == 'true'
         uses: ./.github/actions/node
 
       - name: Check whether shell-station and e2e native targets are prebuilt
         id: shell-check
-        if: steps.plan.outputs.test_harness == 'true' || steps.plan.outputs.host_unit == 'true' || steps.plan.outputs.host_upkeep == 'true' || steps.plan.outputs.host_portable_x64 == 'true' || steps.plan.outputs.host_portable_arm64 == 'true' || steps.plan.outputs.host_e2e == 'true' || steps.plan.outputs.host_token == 'true' || steps.plan.outputs.host_engines == 'true' || steps.plan.outputs.host_rows_parity == 'true'
+        if: steps.plan.outputs.test_harness == 'true' || steps.plan.outputs.host_unit == 'true' || steps.plan.outputs.host_upkeep == 'true' || steps.plan.outputs.host_portable_x64 == 'true' || steps.plan.outputs.host_portable_arm64 == 'true' || steps.plan.outputs.host_e2e == 'true' || steps.plan.outputs.host_token == 'true' || steps.plan.outputs.host_engines == 'true' || steps.plan.outputs.host_rows_parity == 'true' || steps.plan.outputs.host_linux_bin_cache == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-          NEED_X64: ${{ steps.plan.outputs.test_harness == 'true' || steps.plan.outputs.host_unit == 'true' || steps.plan.outputs.host_upkeep == 'true' || steps.plan.outputs.host_portable_x64 == 'true' || steps.plan.outputs.host_e2e == 'true' || steps.plan.outputs.host_token == 'true' || steps.plan.outputs.host_engines == 'true' || steps.plan.outputs.host_rows_parity == 'true' }}
+          NEED_X64: ${{ steps.plan.outputs.test_harness == 'true' || steps.plan.outputs.host_unit == 'true' || steps.plan.outputs.host_upkeep == 'true' || steps.plan.outputs.host_portable_x64 == 'true' || steps.plan.outputs.host_e2e == 'true' || steps.plan.outputs.host_token == 'true' || steps.plan.outputs.host_engines == 'true' || steps.plan.outputs.host_rows_parity == 'true' || steps.plan.outputs.host_linux_bin_cache == 'true' }}
           NEED_ARM64: ${{ steps.plan.outputs.host_portable_arm64 }}
           NEED_E2E_NATIVES: ${{ steps.plan.outputs.host_unit == 'true' || steps.plan.outputs.host_portable_x64 == 'true' || steps.plan.outputs.host_e2e == 'true' || steps.plan.outputs.host_token == 'true' || steps.plan.outputs.host_engines == 'true' || steps.plan.outputs.host_rows_parity == 'true' }}
         run: |
@@ -2268,7 +2270,7 @@ jobs:
       - name: Wait for same-SHA native targets
         env:
           GH_TOKEN: ${{ github.token }}
-          NEED_X64: ${{ needs.pion-main-unit.outputs.test_harness == 'true' || needs.pion-main-unit.outputs.host_unit == 'true' || needs.pion-main-unit.outputs.host_upkeep == 'true' || needs.pion-main-unit.outputs.host_portable_x64 == 'true' || needs.pion-main-unit.outputs.host_e2e == 'true' || needs.pion-main-unit.outputs.host_token == 'true' || needs.pion-main-unit.outputs.host_engines == 'true' || needs.pion-main-unit.outputs.host_rows_parity == 'true' }}
+          NEED_X64: ${{ needs.pion-main-unit.outputs.test_harness == 'true' || needs.pion-main-unit.outputs.host_unit == 'true' || needs.pion-main-unit.outputs.host_upkeep == 'true' || needs.pion-main-unit.outputs.host_portable_x64 == 'true' || needs.pion-main-unit.outputs.host_e2e == 'true' || needs.pion-main-unit.outputs.host_token == 'true' || needs.pion-main-unit.outputs.host_engines == 'true' || needs.pion-main-unit.outputs.host_rows_parity == 'true' || needs.pion-main-unit.outputs.host_linux_bin_cache == 'true' }}
           NEED_ARM64: ${{ needs.pion-main-unit.outputs.host_portable_arm64 }}
           NEED_E2E_NATIVES: ${{ needs.pion-main-unit.outputs.host_unit == 'true' || needs.pion-main-unit.outputs.host_portable_x64 == 'true' || needs.pion-main-unit.outputs.host_e2e == 'true' || needs.pion-main-unit.outputs.host_token == 'true' || needs.pion-main-unit.outputs.host_engines == 'true' || needs.pion-main-unit.outputs.host_rows_parity == 'true' }}
         run: |
