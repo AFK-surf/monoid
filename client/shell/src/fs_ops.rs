@@ -880,37 +880,6 @@ impl Inner {
                 return Ok(Some(json!({ "ok": false, "kind": "miss" })));
             }
         }
-        if op == "fs.reuse_donors" {
-            let room_dir = str_of(a, "room")?;
-            let self_mirror = str_of(a, "selfMirror")?;
-            let mut wanted: Vec<(String, i64)> = Vec::new();
-            if let Some(arr) = a.get("wanted").and_then(Value::as_array) {
-                for it in arr {
-                    if let Some(pair) = it.as_array() {
-                        if pair.len() >= 2 {
-                            if let (Some(h), Some(sz)) = (pair[0].as_str(), pair[1].as_i64()) {
-                                wanted.push((h.to_string(), sz));
-                            }
-                        }
-                    }
-                }
-            }
-            let max_wall_ms = a.get("maxWallMs").and_then(Value::as_u64);
-            #[cfg(any(feature = "station", test))]
-            {
-                return Ok(Some(crate::worktree_warm::find_room_donors_rs(
-                    std::path::Path::new(room_dir),
-                    self_mirror,
-                    &wanted,
-                    max_wall_ms,
-                )));
-            }
-            #[cfg(not(any(feature = "station", test)))]
-            {
-                let _ = (room_dir, self_mirror, wanted, max_wall_ms);
-                return Ok(Some(json!({})));
-            }
-        }
         if op == "fs.read" {
             let Ok(mut bytes) = std::fs::read(str_of(a, "path")?) else { return Ok(Some(Value::Null)) };
             // `zstd`: a file that is zstd's frames, read as what they hold (a copy's batch: station/mb src/replica).
