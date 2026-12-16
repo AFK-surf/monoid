@@ -147,7 +147,12 @@ fn nudge_by(session : Map[String,base_codec::Json], turn : Map[String,base_codec
 
 // Whether the agent of session `key` posted in `thread` since `since` (the first of its turns since the last message).
 fn replied_since(db : sql_db::Db, key : String, thread : base_codec::Json, since : base_codec::Json) -> Bool {
-  match db.first("SELECT 1 FROM entries WHERE thread=?1 AND at>=?2 AND author_kind='agent' AND author=?3 LIMIT 1",[thread,since,base_codec::json_str(key)]) {
+  // A recent reply is usually near the end. Some stores lack the sequence column.
+  let sql = match db.has_column("entries", "n") {
+    Ok(true) => "SELECT 1 FROM entries WHERE thread=?1 AND at>=?2 AND author_kind='agent' AND author=?3 ORDER BY n DESC LIMIT 1"
+    _ => "SELECT 1 FROM entries WHERE thread=?1 AND at>=?2 AND author_kind='agent' AND author=?3 LIMIT 1"
+  }
+  match db.first(sql, [thread, since, base_codec::json_str(key)]) {
     Ok(Some(_)) => true
     _ => false
   }

@@ -314,20 +314,15 @@ fn chat_query(db : sql_db::Db, session : String, tool : String, args : base_code
     } else { (raw_name, None) }
     let cross_ws = match link_ws { Some(w) if caller_ws != "" && w != caller_ws => true; _ => false }
     let same = if cross_ws { None } else if tool == "chat_history" {
-      db.first(
-        "SELECT t.id FROM threads t WHERE (t.channel||'/'||t.thread_ts=?2 OR t.home=?2) AND (t.home=?1 OR EXISTS (SELECT 1 FROM thread_sessions ts WHERE ts.thread=t.id AND ts.session=?1)) ORDER BY CASE WHEN t.home=?1 THEN 1 ELSE 0 END DESC, t.id DESC LIMIT 1",
-        [caller, base_codec::json_str(name)],
-      )?
+      history_thread(db, caller, name)?
     } else {
       let name_arg = base_codec::json_str(name)
       let ws_arg = base_codec::json_str(home_ws)
-      match db.first(
-        "SELECT t.id FROM sessions c JOIN threads t ON t.channel||'/'||t.thread_ts=?2 WHERE c.key=?1 AND (EXISTS (SELECT 1 FROM sessions s WHERE s.key=t.home AND COALESCE(NULLIF(s.ws,''),?3) IS COALESCE(NULLIF(c.ws,''),?3)) OR ((t.home IS NULL OR t.home='') AND EXISTS (SELECT 1 FROM thread_sessions ts JOIN sessions s ON s.key=ts.session WHERE ts.thread=t.id AND COALESCE(NULLIF(s.ws,''),?3) IS COALESCE(NULLIF(c.ws,''),?3)))) ORDER BY t.id DESC LIMIT 1",
-        [caller, name_arg, ws_arg],
-      )? {
+      match addressed_thread(db, caller, name, ws_arg)? {
         Some(r) => Some(r)
         None => db.first(
-          "SELECT t.id FROM sessions c JOIN sessions s ON s.key=?2 AND COALESCE(NULLIF(s.ws,''),?3) IS COALESCE(NULLIF(c.ws,''),?3) JOIN threads t ON t.home=s.key OR EXISTS (SELECT 1 FROM thread_sessions ts WHERE ts.thread=t.id AND ts.session=s.key) WHERE c.key=?1 ORDER BY CASE WHEN t.home=s.key THEN 1 ELSE 0 END DESC, t.id DESC LIMIT 1",
+          // Home wins even without a membership. Skip dangling memberships if there is no home.
+          "SELECT t.id FROM sessions c JOIN sessions s ON s.key=?2 AND COALESCE(NULLIF(s.ws,''),?3) IS COALESCE(NULLIF(c.ws,''),?3) JOIN threads t ON t.id=COALESCE((SELECT id FROM threads WHERE home=s.key ORDER BY id DESC LIMIT 1),(SELECT m.thread FROM thread_sessions m JOIN threads j ON j.id=m.thread WHERE m.session=s.key ORDER BY m.thread DESC LIMIT 1)) WHERE c.key=?1",
           [caller, name_arg, ws_arg],
         )?
       }
