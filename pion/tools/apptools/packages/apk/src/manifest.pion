@@ -129,6 +129,15 @@ pub fn set_meta_data(xml : String, name : String, value : String) -> String {
   }
 }
 
+/// Invar's host's `<meta-data>` `dev.invar.<what>` (its MainActivity's `env`, `edge`, `ground`) set to `value`; a manifest
+/// that also says it under the name a host from before Invar's rename read (`dev.mbui.<what>`: an APK of such a host
+/// repacked) has that one set alike, so whichever host the APK carries reads the same.
+pub fn set_host_meta(xml : String, what : String, value : String) -> String {
+  let text = set_meta_data(xml, "dev.invar." + what, value)
+  let old = "dev.mbui." + what
+  if text.contains("android:name=\"" + old + "\"") { set_meta_data(text, old, value) } else { text }
+}
+
 /// A browsable VIEW `<intent-filter>` for a URL scheme.
 pub fn build_scheme_intent_filter(scheme : String) -> String {
   let esc = xml_escape(scheme)
@@ -200,16 +209,16 @@ pub fn apply_manifest_overrides(xml_in : String, opts : ManifestOverrides) -> St
   }
   // 2. <meta-data> inside <application>
   match opts.edge_to_edge {
-    Some(true) => text = set_meta_data(text, "dev.mbui.edge", "true")
-    Some(false) => text = set_meta_data(text, "dev.mbui.edge", "false")
+    Some(true) => text = set_host_meta(text, "edge", "true")
+    Some(false) => text = set_host_meta(text, "edge", "false")
     None => ()
   }
   match opts.ground {
-    Some(g) => text = set_meta_data(text, "dev.mbui.ground", g)
+    Some(g) => text = set_host_meta(text, "ground", g)
     None => ()
   }
   match opts.env {
-    Some(e) => text = set_meta_data(text, "dev.mbui.env", e)
+    Some(e) => text = set_host_meta(text, "env", e)
     None => ()
   }
   // 3. urlSchemes, into the MAIN/LAUNCHER <activity> (scanned for, not a pattern: no deep backtracking)

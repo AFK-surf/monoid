@@ -45,8 +45,7 @@ test("the repository's list refuses new uses (the review's counter-examples)", (
 });
 
 test("the repository's list refuses new uses (the second review's probes)", () => {
-  // a new line of release notes: only the notes as they were are kept
-  assert.equal(leftIn(real, "docs/releases/0.1.4655.md", `- 新功能：安卓正式版换成新版 app（${N}），从 0.1.4520 原地升级`), false);
+  // a new line of release notes: none keeps the name
   assert.equal(leftIn(real, "docs/releases/0.1.9999.md", `- 新功能：${N} 回来了`), true);
   assert.equal(leftIn(real, "docs/releases/0.1.4655.md", `- 又一行 ${N}`), true);
   // a new file in the Android package's directory named after it
@@ -68,6 +67,22 @@ test("the repository's list refuses new uses (the second review's probes)", () =
   // the widget extension in a list of extensions, never a release channel or a path that only ends a group
   assert.equal(leftIn(real, "station/src/store/rows.ts", `/\\.(?:${N}|html?)$/i`), false);
   assert.equal(leftIn(real, "station/src/store/rows.ts", `(apps/${N})`), true);
+});
+
+test("the repository's list refuses new uses (the third review's probes), in files it keeps the name in", () => {
+  assert.equal(leftIn(real, "pion/app/scripts/rerecord.sh", `work=/tmp/${N}-new`), true);
+  assert.equal(leftIn(real, `pion/app/android/app/src/main/java/dev/${N}/Push.java`, `// dev.${N}.UnrelatedNewWord`), true);
+  assert.equal(leftIn(real, "pion/tools/apptools/packages/apk/src/apk_test.pion", `let dir = "/tmp/${N}-another"`), true);
+  assert.equal(leftIn(real, "pion/ui/packages/sf_assets_data/src/math_glyphs.pion", `let retired = "${N}"`), true);
+  assert.equal(leftIn(real, "docs/releases/review.md", `git show 0000000:apps/${N}/fictitious`), true);
+  assert.equal(leftIn(real, "scripts/e2e-local.sh", `E2E_STATION=/tmp/${N}-e2e-501`), true);
+  assert.equal(leftIn(real, "pion/tools/apptools/packages/apk/src/build.pion", `join(home(w), ".cache/${N}-other")`), true);
+  // what they keep for its use stays kept
+  assert.equal(leftIn(real, `pion/app/android/app/src/main/java/dev/${N}/Push.java`, `package dev.${N};`), false);
+  assert.equal(leftIn(real, `pion/app/android/app/src/main/java/dev/${N}/Push.java`, `dev.${N}.CoreHost.started`), false);
+  assert.equal(leftIn(real, "web/public/sw.js", `// (\`/${N}/*?b=...\` and hashed`), false);
+  assert.equal(leftIn(real, "pion/app/scripts/beta.sh", `"$ORIGIN/releases/$1/${N}/latest.json"`), false);
+  assert.equal(leftIn(real, "pion/tools/apptools/packages/apk/src/build.pion", `join(home, ".cache/${N}-apk")`), false);
 });
 
 test("a rule naming several files keeps something in each, or the file it keeps nothing in is said", () => {

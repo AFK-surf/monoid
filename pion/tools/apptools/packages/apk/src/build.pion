@@ -13,11 +13,25 @@ pub fn say(w : World, msg : String) -> Unit {
   io_println(w, "apk: " + msg)
 }
 
-/// Where everything fetched or made once is kept: $APK_CACHE (default ~/.cache/mbui-apk).
+/// The cache's default directory under `home`, and the one it was kept in before (until 2026-12-30: a machine's
+/// cache made before then is moved over once, not fetched and dexed again).
+pub fn default_cache_dirs(home : String) -> (String, String) {
+  (join(home, ".cache/stillfail-apk"), join(home, ".cache/mbui-apk"))
+}
+
+/// Where everything fetched or made once is kept: $APK_CACHE (default ~/.cache/stillfail-apk, the one before moved
+/// there where it alone is there).
 pub fn cache_dir(w : World) -> String {
   let d = match env_set(w, "APK_CACHE") {
     Some(d) => d
-    None => join(home(w), ".cache/mbui-apk")
+    None => {
+      let (now, before) = default_cache_dirs(home(w))
+      if !exists(w, now) && exists(w, before) {
+        // (a rename on one file system: another build moving it at once leaves one of them done, the other's mv failed)
+        let _ = try_sh(w, "mv " + q(before) + " " + q(now))
+      }
+      now
+    }
   }
   makedirs(w, d)
   d

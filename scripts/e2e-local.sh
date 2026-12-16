@@ -80,7 +80,7 @@
 #   scripts/e2e-local.sh config-lacks WORDS   the same once it has them no more
 #   scripts/e2e-local.sh status
 #
-# E2E_WORK (default: e2e-local beside this checkout), E2E_STATION (the station's data and HOME, /tmp/mbui-e2e-<uid>),
+# E2E_WORK (default: e2e-local beside this checkout), E2E_STATION (the station's data and HOME, /tmp/stillfail-e2e-<uid>),
 # E2E_PORT (18787: the cloud takes it to +5), E2E_RELAY (18740),
 # SF_SRC (the still.fail checkout to clone from; default this one).
 # Its devices are e2e/'s, each still.fail's Pion core (e2e/pion-core-driver.ts; E2E below); what waits for an event is pion/app/scripts/waitfor.mjs and
@@ -94,7 +94,7 @@ E2E=$ROOT/e2e
 CHK=$ROOT/pion/app/scripts/platform/chk
 # (E2E_WORK beside this checkout, E2E_STATION the machine's one: the local core and its recorder agree on both)
 E2E_WORK="${E2E_WORK:-$(cd "$ROOT/.." && pwd)/e2e-local}"
-E2E_STATION="${E2E_STATION:-/tmp/mbui-e2e-$(id -u)}"
+E2E_STATION="${E2E_STATION:-/tmp/stillfail-e2e-$(id -u)}"
 export E2E_WORK E2E_STATION
 WORK=$E2E_WORK
 # (absolute: some steps run from elsewhere)

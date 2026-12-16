@@ -7,7 +7,7 @@
 # eight runs of 2026-11-14. Seconds are user and system time alone on Studio with four workers (LOCK_FORK_WORKERS=4,
 # as CI's runners have), 2026-11-14. On CI those two model runners cost more than that beside a slice's other files:
 # dealt at 125 and 46, check-station (0) with rules-fork was 145-187 s and (1) with lock-roster4 127-152, the others
-# 79-137 (fork-pr-6238 43593595033, ci/film-macos-oldest 43593584773, feat/mbui-viz 43593193529), so they count 230
+# 79-137 (fork-pr-6238 43593595033, ci/film-macos-oldest 43593584773, 43593193529), so they count 230
 # and 90, what those runs make of them. A file named here and gone is skipped; one grown long is added.
 # Measured again file by file (each alone, four side by side, Studio, 2026-11-14): every file of 5 s or more at
 # its seconds, rules-fork and lock-roster4 kept at what CI makes of their models' workers. Dealt with the old list's

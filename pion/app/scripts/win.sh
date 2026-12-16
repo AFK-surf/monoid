@@ -152,26 +152,28 @@ $kv" ;;
     done
   fi
 }
+# What the program's own RCDATA "INVAR_ENV" says (build n; variant read): Invar's host reads each as the environment
+# does where the environment says none (win_life.h), its version people read INVAR_APP_VERSION (win_app.c)
+app_env_lines() {
+  printf 'INVAR_APP_ID=%s\nINVAR_APP_NAME=%s\nINVAR_APP_VERSION=0.1.%s\nINVAR_BUILD=%s\n' "$id" "$name" "$1" "$1"
+  [ -z "$schemes" ] || printf 'INVAR_SCHEMES=%s\n' "$schemes"
+  printf '%s\n' "$extra"
+  printf 'INVAR_URL_SCHEMES=%s\n' "${INVAR_URL_SCHEMES:-comma,comma-staging,comma-dev,slack}"
+}
+# What the thin stub launcher's own RCDATA "INVAR_ENV" says (launcher_stub.c reads its id and build)
+stub_env_lines() {
+  printf 'INVAR_APP_ID=%s\nINVAR_APP_NAME=%s\nINVAR_APP_VERSION=0.1.%s\nINVAR_BUILD=%s\n' "$id" "$name" "$1" "$1"
+}
 # res: the app's resources (out/win-res/app.res), linked into it (STILLFAIL_WIN_RES)
 res() {
   local n=${INVAR_BUILD:-$(git -C "$SF_SRC" rev-list --count HEAD 2>/dev/null || echo 1)}
   local icon=$A/windows/AppIcon-$(sha256sum "$AD/mac-icon.swift" | cut -c1-12).ico
   [ -f "$icon" ] || { echo "win.sh: no $icon (scripts/mac-icon.swift changed: swift scripts/mac-icon.swift --ico $icon, on a Mac)" >&2; return 1; }
-  local id name exe dir company schemes extra env_lines r=$A/out/win-res
+  local id name exe dir company schemes extra r=$A/out/win-res
   variant || return 1
   rm -rf "$r" && mkdir -p "$r"
   cp "$icon" "$r/app.ico"
-  env_lines="INVAR_APP_ID=$id
-INVAR_APP_NAME=$name
-STILLFAIL_APP_VERSION=0.1.$n
-INVAR_BUILD=$n"
-  [ -z "$schemes" ] || env_lines="$env_lines
-INVAR_SCHEMES=$schemes"
-  env_lines="$env_lines
-$extra"
-  env_lines="$env_lines
-INVAR_URL_SCHEMES=${INVAR_URL_SCHEMES:-comma,comma-staging,comma-dev,slack}"
-  printf '%s\n' "$env_lines" > "$r/app.env"
+  app_env_lines "$n" > "$r/app.env"
   cat > "$r/app.rc" <<RC
 1 ICON "app.ico"
 INVAR_ENV RCDATA "app.env"
@@ -403,7 +405,7 @@ setup() {
   mkdir -p "$stub_obj"
   cp "$icon" "$stub_obj/app.ico"
   write_asinvoker_manifest "$stub_obj/asinvoker.manifest"
-  printf 'INVAR_APP_ID=%s\nINVAR_APP_NAME=%s\nSTILLFAIL_APP_VERSION=0.1.%s\nINVAR_BUILD=%s\n' "$id" "$name" "$n" "$n" > "$stub_obj/stub.env"
+  stub_env_lines "$n" > "$stub_obj/stub.env"
   cat > "$stub_obj/stub.rc" <<RC
 1 ICON "app.ico"
 1 24 "asinvoker.manifest"
