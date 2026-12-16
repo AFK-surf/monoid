@@ -26,13 +26,13 @@ test "code_face_ttf decoded length, TrueType header, and exact SHA-256" {
   sf::reset_assets()
   install_native_assets()
   let b = sf::code_face()
-  check_native_assets(b.length() == 300144, "code_face_ttf must be 300144 bytes")
+  check_native_assets(b.length() == 304208, "code_face_ttf must be 304208 bytes")
   check_native_assets(b[0].to_int() == 0, "ttf header byte 0")
   check_native_assets(b[1].to_int() == 1, "ttf header byte 1")
   check_native_assets(b[2].to_int() == 0, "ttf header byte 2")
   check_native_assets(b[3].to_int() == 0, "ttf header byte 3")
   check_native_assets(
-    zip::sha256(b) == "3cfafa86e28b87184d592fef82846e8c10cb48653c62efcda34f082da225ec34",
+    zip::sha256(b) == "9a4444c811d0f6a513e2390a4490a1da6acf9a63e7cce7eb763850856a4038fa",
     "code_face_ttf exact SHA-256",
   )
 }

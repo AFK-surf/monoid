@@ -50,6 +50,7 @@ FACES = [
         (400, "https://github.com/subframe7536/maple-font/releases/download/v7.9/MapleMono-CN-unhinted.zip", "MapleMono-CN-Regular.ttf", ""),
         (600, "https://github.com/subframe7536/maple-font/releases/download/v7.9/MapleMono-CN-unhinted.zip", "MapleMono-CN-SemiBold.ttf", ""),
     ]),
+    ("geist-mono", "1.701", "SF Geist Mono", False, [("var", "google:geistmono/GeistMono%5Bwght%5D.ttf", None, "")]),
 ]
 
 # Where Google Fonts' own CSS for Noto Sans SC says its slices are (asked as a browser that takes woff2).
