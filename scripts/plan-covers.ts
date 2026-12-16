@@ -34,6 +34,7 @@ const parts: Part[] = [
   // checked by deploy.py --dry-run (pipeline.yml's bundle)
   { name: "the web's Worker", entries: ["cloud/src/web.ts"], keys: ["web-beta", "bundle"] },
   { name: "the admin's Worker", entries: ["cloud/src/admin-web.ts"], keys: ["admin", "bundle"] },
+  { name: "the organization Worker", entries: ["cloud/src/org-web.ts"], keys: ["org", "bundle"] },
   { name: "the preview host", entries: ["cloud/src/preview.ts"], keys: ["preview", "bundle"] },
   // (bundled by cloud/build-static.ts into the preview host's annotate.js)
   { name: "the preview's annotate bundle", entries: ["web/src/annotate/frame.ts"], keys: ["preview", "bundle"] },

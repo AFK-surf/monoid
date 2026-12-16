@@ -1,0 +1,20 @@
+[package]
+name = "org_console"
+version = "0.1.0"
+
+[dependencies]
+comma_ui = { workspace = true }
+comma_icons = { workspace = true }
+comma_tokens = { workspace = true }
+time = { workspace = true }
+ui_svg = { workspace = true }
+codec = { workspace = true }
+signals = { workspace = true }
+ui = { workspace = true }
+view = { workspace = true }
+hostapi = { workspace = true }
+motion = { workspace = true }
+collections = { workspace = true }
+
+[targets]
+"src/demo.pion" = ["native"]

@@ -1,0 +1,25 @@
+import "host_web"
+import "hostapi"
+import "org_console"
+import "ui"
+import "view"
+
+extern "C" fn dispatch(ptr : Ptr, len : Int64) -> Unit = "org_send"
+
+fn main() -> Unit {
+  host_web::install()
+  ui::run("Organization console", fn(root : view::View) {
+    for pair in [("inter.woff2", hostapi::face_ui), ("jetbrains_mono.ttf", hostapi::face_code)] {
+      ui::on_message("asset:" + pair.0, fn(_, bytes) {
+        match bytes {
+          Some(b) => {
+            hostapi::face_add_bytes(pair.1, b, 400)
+            hostapi::request_frame()
+          }
+          None => ()
+        }
+      })
+    }
+    org_console::mount(root, fn(raw) { dispatch(str_data_ptr(raw), raw.length().to_int64()) })
+  })
+}

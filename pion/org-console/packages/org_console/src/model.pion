@@ -1,0 +1,389 @@
+import "codec"
+import "time"
+import "collections"
+import "signals"
+import "ui"
+import "view"
+
+fn json(raw : String) -> codec::Json {
+  match codec::parse_json(raw) {
+    Ok(v) => v
+    Err(_) => codec::Json::Null
+  }
+}
+
+fn get(v : codec::Json, k : String) -> codec::Json {
+  match v {
+    codec::Json::Object(m) => match collections::ordered_map_get_mapkey(m, k) {
+      Some(x) => x
+      None => codec::Json::Null
+    }
+    _ => codec::Json::Null
+  }
+}
+
+fn str(v : codec::Json, k : String) -> String {
+  match get(v, k) {
+    codec::Json::String(s) => s
+    codec::Json::Number(n, _) => n.to_int().to_string()
+    codec::Json::True => "true"
+    codec::Json::False => "false"
+    _ => ""
+  }
+}
+
+fn rows(v : codec::Json, k : String) -> Array[codec::Json] {
+  match get(v, k) {
+    codec::Json::Array(a) => a
+    _ => []
+  }
+}
+
+fn q(s : String) -> String { codec::Json::String(s).stringify() }
+
+fn obj(pairs : Array[(String, String)]) -> String {
+  let parts : Array[String] = []
+  for pair in pairs { parts.push(q(pair.0) + ":" + pair.1) }
+  "{" + parts.join(",") + "}"
+}
+
+let pages : Array[String] = ["overview", "workspaces", "members", "stations", "audit"]
+let policies : Array[String] = ["allow_member_create_ws", "allow_guests", "allow_external_xshare", "allow_byod_station", "hub_default"]
+let roles : Array[String] = ["owner", "admin", "auditor", "member"]
+
+struct App {
+  mut tab : String
+  mut detail : String
+  mut record : codec::Json
+  mut search : ui::Field
+  mut role_filter : String
+  mut filters_open : Bool
+  mut dialog_generation : Int
+  send : (String) -> Unit
+  redraw : signals::Signal[Int]
+  form_tick : signals::Signal[Int]
+  scroll : view::Scroll
+  mut product : String
+  mut writing : Bool
+  mut feedback : String
+  mut copy_id : Int
+  mut unclaimed : Array[codec::Json]
+  mut mode : String
+  mut option : String
+  mut flag : Bool
+  mut seq : Int
+  mut lang : String
+  mut dark : Bool
+  mut reduce : Bool
+  mut narrow : Bool
+  mut tight : Bool
+  mut demo_mode : Bool
+  mut changed : String
+  mut animate : Bool
+  mut busy : Bool
+  mut error : String
+  mut page : String
+  mut org : String
+  mut orgs : Array[codec::Json]
+  mut info : codec::Json
+  mut spaces : Array[codec::Json]
+  mut members : Array[codec::Json]
+  mut stations : Array[codec::Json]
+  mut keys : Array[codec::Json]
+  mut recent : Array[codec::Json]
+  mut events : Array[codec::Json]
+  mut cursor : String
+  mut applied_filters : Array[(String, String)]
+  mut audit_action : String
+  mut filter : Array[ui::Field]
+  mut warnings : Bool
+  mut dialog : String
+  mut item : codec::Json
+  mut checked : Bool
+  mut role : String
+  mut fields : Array[ui::Field]
+  mut bindings : Array[codec::Json]
+  mut selected : Array[String]
+  mut pending : (codec::Json) -> Unit
+}
+
+fn app(send : (String) -> Unit) -> App {
+  App::{tab:"",detail:"",record:json("{}"),search:ui::Field::new(),role_filter:"",filters_open:false,dialog_generation:0,send, scroll: view::Scroll::new(), product: "", writing: false, feedback: "", copy_id: 0, unclaimed: [], mode: "suspend", option: "", flag: false, redraw: signals::signal(0), form_tick: signals::signal(0), seq: 0, lang: "en", dark: false, reduce: false, narrow: false, tight: false, demo_mode: false, changed: "", animate: false, busy: false, error: "", page: "loading", org: "", orgs: [], info: json("{}"), spaces: [], members: [], stations: [], keys: [], recent: [], events: [], cursor: "", applied_filters: [], audit_action: "", filter: inputs(), warnings: false, dialog: "", item: json("{}"), checked: false, role: "member", fields: inputs(), bindings: [], selected: [], pending: fn(_) { () }}
+}
+
+fn inputs() -> Array[ui::Field] {
+  [ui::Field::new(), ui::Field::new(), ui::Field::new()]
+}
+
+fn tr(a : App, key : String) -> String { word(a.lang, key) }
+
+fn draw(a : App) -> Unit {
+  let tick=a.redraw.get()+1
+  a.redraw.set(tick)
+  // Clear the model immediately on dismiss. The leaving form keeps its last
+  // visual state until Comma releases it, without collapsing its rows.
+  if a.dialog!="" {a.form_tick.set(tick)}
+}
+
+fn close(a : App) -> Unit {
+  a.feedback = ""
+  a.copy_id += 1
+  a.mode = "suspend"
+  a.option = ""
+  a.flag = false
+  a.dialog = ""
+  a.item = json("{}")
+  a.fields = inputs()
+  a.checked = false
+  a.selected = []
+  a.bindings = []
+  a.error = ""
+  a.role = "member"
+}
+
+fn open_dialog(a : App, kind : String, item : codec::Json) -> Unit {
+  close(a)
+  a.animate = true
+  a.dialog = kind
+  a.dialog_generation += 1
+  a.item = item
+  if kind == "rename" || kind == "stationDetails" {
+    a.fields[0].set(str(item, "name"))
+    a.flag = str(item, if kind == "rename" { "hub_enabled" } else { "isolated" }) == "true"
+  }
+  if kind == "once" { a.option = "install" }
+  a.bindings = rows(item, "bindings").copy()
+  if kind == "role" && str(item, "role") != "" { a.role = str(item, "role") }
+  draw(a)
+}
+
+fn clear_org(a : App) -> Unit {
+  reset_view(a)
+  a.changed = ""
+  a.seq += 1
+  a.pending = fn(_) { () }
+  a.info = json("{}")
+  a.spaces = []
+  a.members = []
+  a.stations = []
+  a.unclaimed = []
+  a.writing = false
+  a.scroll.put(0.0)
+  a.keys = []
+  a.recent = []
+  a.events = []
+  a.audit_action = ""
+  a.filter = inputs()
+  a.applied_filters = []
+  a.cursor = ""
+  a.warnings = false
+  a.busy = false
+  close(a)
+}
+
+fn receive(a : App, raw : String) -> Unit {
+  let r = json(raw)
+  let id = str(r, "id")
+  if id == "copy" + a.copy_id.to_string() {
+    a.feedback = tr(a, if str(r, "status") == "200" { "copied" } else { "manual" })
+    draw(a)
+    return
+  }
+  if id == "oauth" && a.page == "login" {
+    a.error = tr(a, "offline")
+    draw(a)
+    return
+  }
+  if id != a.seq.to_string() || !a.busy { return }
+  a.writing = false
+  let done = a.pending
+  a.pending = fn(_) { () }
+  a.busy = false
+  let status = str(r, "status")
+  let data = get(r, "data")
+  if str(data, "brand") != "" { a.product = str(data, "brand") }
+  if status == "401" {
+    clear_org(a)
+    a.orgs = []
+    a.org = ""
+    a.page = "login"
+    a.error = tr(a, "failed")
+  } else if status != "200" && status != "201" && status != "204" {
+    a.error = tr(a, match status {
+      "403" => "forbidden"
+      "409" => "conflict"
+      "429" => "limited"
+      "0" | "502" | "503" | "504" => "offline"
+      _ => "failed"
+    })
+  } else {
+    done(data)
+  }
+  draw(a)
+}
+
+// Each operation owns its continuation. A new organization invalidates every older reply.
+fn ask(a : App, op : String, args : Array[(String, String)], done : (codec::Json) -> Unit) -> Unit {
+  if a.writing { return }
+  a.writing = op == "password"
+  for pair in args { if pair.0 == "method" { a.writing = true } }
+  a.seq += 1
+  a.pending = done
+  a.busy = true
+  a.error = ""
+  let pairs = args.copy()
+  pairs.push(("id", a.seq.to_string()))
+  pairs.push(("op", q(op)))
+  a.send(obj(pairs))
+  draw(a)
+}
+
+fn route(a : App) -> Unit {
+  a.send(obj([("op", q("route")), ("body", obj([("org", q(a.org)), ("tab", q(a.page)), ("lang", q(a.lang)), ("dark", a.dark.to_string())]))]))
+}
+
+fn api(a : App, suffix : String, done : (codec::Json) -> Unit) -> Unit {
+  ask(a, "api", [("path", q("/v1/orgs/" + a.org + suffix))], done)
+}
+
+fn filtered(a : App) -> Bool {
+  for pair in a.applied_filters { if pair.1 != q("") { return true } }
+  false
+}
+
+fn apply_filters(a : App, clear : Bool) -> Unit {
+  if a.busy { return }
+  if clear {
+    a.audit_action = ""
+    for f in a.filter { f.set("") }
+  }
+  a.detail = ""
+  a.scroll.put(0.0)
+  audit(a, false, "")
+}
+
+fn audit(a : App, more : Bool, format : String) -> Unit {
+  let filters = if more || format != "" {
+    if a.events.length() == 0 || more && a.cursor == "" { return }
+    a.applied_filters.copy()
+  } else {
+    let filters = [("action", q(a.audit_action)), ("actor", q(a.filter[0].text().trim()))]
+    for i in 1..<3 {
+      let date = a.filter[i].text().trim()
+      if date != "" {
+        match time::Timestamp::parse_rfc3339(date + (if i == 1 { "T00:00:00Z" } else { "T23:59:59Z" })) {
+          Ok(t) => filters.push((if i == 1 { "from" } else { "to" }, q(t.as_second().to_string())))
+          Err(_) => { a.error = tr(a, "dateError"); draw(a); return }
+        }
+      }
+    }
+
+    filters
+  }
+  if more { filters.push(("cursor", q(a.cursor))) }
+  if format != "" { filters.push(("format", q(format))) }
+  let suffix = if format == "" { "/audit" } else { "/audit/export" }
+  ask(a, "api", [("path", q("/v1/orgs/" + a.org + suffix)), ("query", obj(filters)), ("format", q(format))], fn(data) {
+    if format == "" {
+      let page = match get(data,"events") {
+        codec::Json::Array(items) => items
+        _ => { a.error=tr(a,"failed"); return }
+      }
+      // Publish rows, filters and continuation together, only after a successful read.
+      if !more { a.applied_filters = filters.copy(); a.events = page }
+      else { for e in page { a.events.push(e) } }
+      a.cursor = str(data, "next_cursor")
+    }
+  })
+}
+
+// Refresh the open inspector against the authoritative list, independently of row order.
+fn refresh_record(a : App, kind : String) -> Unit {
+  if a.detail != kind { return }
+  let key = if kind != "members" { "id" } else if str(a.record, "sub") == "" { "email" } else { "sub" }
+  let id = str(a.record, key)
+  for x in records(a) {
+    if id != "" && str(x,key) == id { a.record = x; return }
+  }
+  a.detail = ""
+  a.record = json("{}")
+}
+
+fn load_page(a : App) -> Unit {
+  if a.demo_mode { draw(a); return }
+  route(a)
+  match a.page {
+    "overview" => api(a, "", fn(v) {
+      a.info = v
+      ask(a, "api", [("path", q("/v1/orgs/" + a.org + "/audit")), ("query", obj([("limit", q("8"))]))], fn(data) { a.recent = rows(data, "events") })
+    })
+    "workspaces" => api(a, "/workspaces", fn(v) { a.spaces = rows(v, "workspaces"); refresh_record(a, "workspaces") })
+    "members" => api(a, "/members", fn(v) {
+      a.members = rows(v, "members"); refresh_record(a, "members")
+      api(a, "/workspaces", fn(w) { a.spaces = rows(w, "workspaces") })
+    })
+    "stations" => api(a, "/stations", fn(v) {
+      a.stations = rows(v, "stations"); refresh_record(a, "stations")
+      a.unclaimed = rows(v, "unclaimed")
+      refresh_record(a, "pendingStations")
+      api(a, "/workspaces", fn(w) {
+        a.spaces = rows(w, "workspaces")
+        api(a, "/provision-keys", fn(k) { a.keys = rows(k, "keys"); refresh_record(a, "keys") })
+      })
+    })
+    "audit" => audit(a, false, "")
+    _ => ()
+  }
+}
+
+fn choose(a : App, id : String, tab : String) -> Unit {
+  clear_org(a)
+  a.org = id
+  a.page = "overview"
+  for p in pages { if tab == p { a.page = tab } }
+  api(a, "", fn(v) {
+    a.info = v
+    if str(v, "role") == "auditor" { a.page = "audit" }
+    if a.page == "overview" {
+      route(a)
+      ask(a, "api", [("path", q("/v1/orgs/" + id + "/audit")), ("query", obj([("limit", q("8"))]))], fn(data) { a.recent = rows(data, "events") })
+    } else { load_page(a) }
+  })
+}
+
+fn signed(a : App) -> Unit {
+  let tab = a.page
+  a.page = "loading"
+  ask(a, "api", [("path", q("/v1/me"))], fn(_) {
+    ask(a, "api", [("path", q("/v1/orgs"))], fn(v) {
+      a.orgs = []
+      let mut id = ""
+      for o in rows(v, "orgs") {
+        if str(o, "role") != "member" {
+          a.orgs.push(o)
+          if id == "" || str(o, "id") == a.org { id = str(o, "id") }
+        }
+      }
+      if id == "" { a.page = "none" } else { choose(a, id, tab) }
+    })
+  })
+}
+
+fn start(a : App) -> Unit {
+  ask(a, "start", [], fn(v) {
+    a.dark = str(v, "dark") == "true"
+    a.reduce = str(v, "reduce") == "true"
+    a.lang = match str(v, "lang") {
+      "zh-TW" => "zh-TW"
+      "zh" | "zh-CN" => "zh"
+      "ko" | "ko-KR" => "ko"
+      "ja" | "ja-JP" => "ja"
+      _ => "en"
+    }
+    if str(v, "signed") == "true" {
+      a.org = str(v, "org")
+      a.page = str(v, "tab")
+      signed(a)
+    } else { a.page = "login" }
+  })
+}

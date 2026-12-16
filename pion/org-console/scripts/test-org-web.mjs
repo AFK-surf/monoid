@@ -1,0 +1,284 @@
+// In-memory browser host using the same frame and queue protocol as test-stillfail-web.mjs.
+import assert from "node:assert/strict";
+import { readdirSync, readFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+const bundle=resolve(process.argv[2] || "dist/cloud-org");
+import { createHash } from "node:crypto";
+const html=readFileSync(join(bundle,"index.html"),"utf8");
+const assets=join(bundle,"assets");
+const names=new Map();
+for(const file of readdirSync(assets)){
+  const path=join(assets,file);
+  const hash=createHash("sha256").update(readFileSync(path)).digest("hex").slice(0,8);
+  assert.ok(file.includes("-"+hash+"."),file);
+  names.set(file.replace("-"+hash,""),file);
+}
+for(const key of ["host.js","org_console_web.mjs"])assert.ok(html.includes("/assets/"+names.get(key)));
+assert.ok(readFileSync(join(assets,names.get("host.js")),"utf8").includes(names.get("host_webgpu.js")));
+assert.ok(readFileSync(join(assets,names.get("org_console_web.mjs")),"utf8").includes("/assets/"+names.get("org_console_web.wasm")));
+const wasmBytes=readFileSync(join(assets,names.get("org_console_web.wasm")));
+// ---- the browser host: host.js's queue (H.post/postTake/postNext/postJson/postBytes) and frames, drawing nothing ----
+const OUTSIDE_POSTED = 11;
+const unknownCalls = new Set();
+const host = {
+  runs: [],
+  presents: 0,
+  frameRequests: 0,
+  stops: 0,
+  faces: [],
+  logs: [],
+  frame: null,
+  outside: null,
+  clock: 1000,
+};
+const posted = [];
+let postTaken = [];
+let postCur = null;
+let keyNext = 1;
+const H = {
+  env: () => "",
+  now: () => host.clock,
+  wallMs: () => 1_796_000_000_000 + host.clock,
+  utcOffsetMin: () => 0,
+  run(title, frame, pointer) { host.pointer=pointer;
+    host.runs.push(title);
+    host.frame = frame;
+  },
+  setOutside(f) {
+    host.outside = f;
+    return true;
+  },
+  requestFrame() {
+    host.frameRequests++;
+  },
+  post(channel, json, bytes) {
+    if (!channel) return;
+    const first = posted.length === 0;
+    const ch = String(channel);
+    const js = String(json);
+    const bs = bytes ? new Uint8Array(bytes) : new Uint8Array(0);
+    const byteLen = Buffer.byteLength(ch, "utf8") + Buffer.byteLength(js, "utf8") + bs.length;
+    posted.push([ch, js, bs, byteLen]);
+    if (!first) return;
+    if (host.outside) queueMicrotask(() => host.outside(OUTSIDE_POSTED, 0, 0));
+    else H.requestFrame();
+  },
+  postTake() {
+    if (posted.length > 0) postTaken = postTaken.concat(posted.splice(0));
+    return postTaken.length;
+  },
+  postPeekBytes() {
+    return postTaken.length === 0 ? -1 : postTaken[0][3];
+  },
+  postNext() {
+    postCur = postTaken.shift() || null;
+    return postCur ? postCur[0] : "";
+  },
+  postJson: () => (postCur ? postCur[1] : ""),
+  postBytes: () => (postCur ? postCur[2] : new Uint8Array(0)),
+  postDrop(channel) {
+    const ch = String(channel || "");
+    let w = 0;
+    for (let i = 0; i < posted.length; i++) {
+      if (posted[i][0] !== ch) posted[w++] = posted[i];
+    }
+    posted.length = w;
+    postTaken = postTaken.filter((m) => m[0] !== ch);
+  },
+  fontMetrics(size, _weight, _style, out) {
+    out[0] = size * 0.95;
+    out[1] = size * 0.25;
+    out[2] = Math.round(size * 1.42);
+    out[3] = out[0];
+    out[4] = out[1];
+    out[5] = 0;
+  },
+  // one cluster a UTF-16 unit: [index, units, advance, glyph key]
+  shape(text, size, _weight, _style, out) {
+    const cap = out.length / 4;
+    let k = 0;
+    for (let i = 0; i < text.length && k < cap; i++, k++) {
+      const cu = text.charCodeAt(i);
+      out[k * 4] = i;
+      out[k * 4 + 1] = 1;
+      out[k * 4 + 2] = cu === 0x0a ? 0 : cu >= 0x2e80 ? size : size * 0.55;
+      out[k * 4 + 3] = cu === 0x20 || cu === 0x0a ? -1 : keyNext++;
+    }
+    return k;
+  },
+  textKey: () => keyNext++,
+  glyph: (_key, out) => out.fill(0),
+  atlasSize: () => 4096,
+  atlasGeneration: () => 0,
+  present() {
+    host.presents++;
+  },
+  stop() {
+    host.stops++;
+  },
+  faceAddAsync(face) {
+    host.faces.push({ face, bytes: null });
+    return true;
+  },
+  faceAddBytes(face, bytes) {
+    host.faces.push({ face, bytes: new Uint8Array(bytes) });
+    return true;
+  },
+  log: (s) => host.logs.push(s),
+};
+globalThis.__mbhost = new Proxy(H, {
+  get(target, name) {
+    if (name in target) return target[name];
+    if (typeof name !== "string") return undefined;
+    unknownCalls.add(name);
+    return () => 0;
+  },
+});
+
+const {boot,showBootError}=await import(pathToFileURL(join(assets,names.get("org_console_web.mjs"))));
+const store=new Map();
+const storage={getItem:key=>store.get(key),setItem:(k,v)=>store.set(k,v),removeItem:k=>store.delete(k)};
+storage.setItem("org.account",JSON.stringify({access_token:"fixture-access",refresh_token:"fixture-refresh"}));
+const paths=[];
+const org={name:"Acme Robotics",id:"org_demo",role:"owner"};
+const page={
+  __mbhost:globalThis.__mbhost,location:{pathname:"/",search:""},history:{replaceState(){}},
+  navigator:{language:"en"},sessionStorage:storage,localStorage:storage,
+  async fetch(url,opts) {
+    if(url.startsWith("/assets/"))return new Response(readFileSync(join(bundle,url)));
+    paths.push(url);
+    assert.equal(opts.credentials,"include");
+    assert.equal(opts.headers.authorization,"Bearer fixture-access");
+    const results={
+      "/v1/me":{email:"lin@example.com"},
+      "/v1/orgs":{orgs:[org]},
+      "/v1/orgs/org_demo":{...org,used:{seats:3},max:{seats:6}},
+      "/v1/orgs/org_demo/audit?limit=8":{events:[]},
+      "/v1/orgs/org_demo/workspaces":{workspaces:[]},
+      "/v1/orgs/org_demo/members":{members:[]},
+      "/v1/orgs/org_demo/stations":{stations:[]},
+      "/v1/orgs/org_demo/provision-keys":{keys:[]},
+    };
+    return Response.json(results[url] || {},{status:results[url]?200:404});
+  }
+};
+const {host:runtime,rt}=await boot(page,wasmBytes);
+for(const imp of WebAssembly.Module.imports(new WebAssembly.Module(wasmBytes))) {
+  assert.ok(rt.imports[imp.module]?.[imp.name],imp.name);
+}
+async function frames(n) {
+  for(let i=0;i<n;i++){
+    await new Promise(resolve=>setImmediate(resolve));
+    host.clock+=16;
+    host.frame(1440,900,3,host.clock);
+    assert.equal(runtime.dead(),null);
+  }
+}
+await frames(16);
+assert.ok(host.presents>0);
+assert.ok(paths.includes("/v1/orgs/org_demo/audit?limit=8"),JSON.stringify(paths));
+assert.ok(host.faces.some(f=>f.face===3));
+assert.ok(host.faces.some(f=>f.face===1));
+host.pointer(0,78,198,0);
+host.pointer(2,78,198,0);
+await frames(10);
+assert.ok(paths.includes("/v1/orgs/org_demo/workspaces"),JSON.stringify(paths));
+assert.equal(host.stops,0);
+console.log("org wasm boot, fonts, API, frame and pointer passed",host.presents,paths);
+
+// Exercise the browser boundary independently of the frame clock.
+const {bridge}=await import(pathToFileURL(join(assets,names.get("org_bridge.mjs"))));
+let refreshes=0, redirected, download;
+const browser={
+  ...page,
+  location:{origin:"https://org.example.com",pathname:"/",search:"?tab=audit",assign(url){redirected=url}},
+  document:{createElement(tag){
+    assert.equal(tag,"a");
+    return {click(){assert.match(this.href,/^blob:/); download=this.download}};
+  }},
+  async fetch(url,opts){
+    const auth=opts.headers.authorization;
+    if(url==="/v1/auth/refresh"){
+      refreshes++;
+      assert.equal(auth,"Bearer fixture-refresh");
+      await new Promise(resolve=>setImmediate(resolve));
+      return Response.json({access_token:"fresh",refresh_token:"new"});
+    }
+    if(url==="/v1/auth/logout"){
+      assert.equal(auth,"Bearer new");
+      return Response.json({});
+    }
+    if(url==="/v1/auth/password"){
+      assert.equal(JSON.parse(opts.body).email,"lin@example.com");
+      return Response.json({access_token:"fresh",refresh_token:"new"});
+    }
+    if(auth==="Bearer fixture-access")return Response.json({},{status:401});
+    assert.equal(auth,"Bearer fresh");
+    if(url.startsWith("/v1/orgs/error/"))return Response.json({error:"fixture"},{status:Number(url.split("/").pop())});
+    return Response.json({});
+  }
+};
+const dispatch=bridge(browser);
+const me={op:"api",path:"/v1/me"};
+const results=await Promise.all([dispatch(me),dispatch(me)]);
+assert.deepEqual(results.map(r=>r.status),[200,200]);
+assert.equal(refreshes,1);
+for(const status of [403,409,429]){
+  assert.deepEqual(await dispatch({op:"api",path:"/v1/orgs/error/"+status}),{status,data:{error:"fixture"}});
+}
+for(const format of ["csv","jsonl"]){
+  await dispatch({op:"api",path:"/v1/orgs/org_demo/audit",format});
+  assert.equal(download,"audit."+format);
+}
+await dispatch({op:"logout"});
+assert.equal((await dispatch(me)).status,401);
+await dispatch({op:"oauth"});
+const redirect=new URL(redirected,browser.location.origin);
+assert.equal(redirect.searchParams.get("code_challenge_method"),"S256");
+browser.location.pathname="/auth/callback";
+browser.location.search="?state=mismatch&code=fixture";
+assert.equal((await dispatch({op:"start"})).status,401);
+assert.equal(storage.getItem("org.pending"),undefined);
+assert.equal((await dispatch({op:"password",body:{email:"lin@example.com",password:"fixture"}})).status,200);
+assert.equal((await dispatch(me)).status,200);
+console.log("PKCE state, password, refresh, errors, exports and logout passed");
+for (const [hostname,brand] of [["org.monoid.build","monoid"],["monoid.zone","monoid"],["notmonoid.build","still.fail"]]) {
+  let show, visits=0;
+  const doc={};
+  const b=bridge({...browser,document:doc,location:{hostname,pathname:"/",search:"?org=o&tab=audit",assign(){visits++}},
+    history:{replaceState(){assert.fail("deep link overwritten")}},addEventListener:(key,f)=>{if(key==="pageshow")show=f}});
+  assert.equal((await b({op:"start"})).data.brand,brand);
+  assert.ok(doc.title.startsWith(brand));
+  await b({op:"route",body:{org:"",lang:"zh",dark:false}});
+  await b({op:"oauth"}); show(); await b({op:"oauth"});
+  assert.equal(visits,2);
+}
+for(const status of [429,502,503,0,401]){
+  let broken=true;
+  storage.setItem("org.account",JSON.stringify({access_token:"fixture",refresh_token:"refresh"}));
+  const b=bridge({...browser,fetch:async url=>{
+    if(url==="/v1/me")return Response.json({},{status:broken?401:200});
+    if(!status)throw Error("offline");
+    return new Response("unavailable",{status});
+  }});
+  if(status)assert.equal((await b(me)).status,status);
+  else await assert.rejects(b(me),/offline/);
+  broken=false;
+  assert.equal((await b(me)).status,status===401?401:200);
+  if(status)assert.equal((await b({op:"password",body:{}})).status,status);
+}
+console.log("hashed assets, brands, back navigation, deep links and transient refresh failures passed");
+
+const body={setAttribute(k,v){this[k]=v}};
+showBootError({document:{body},navigator:{language:"zh-CN"}},Error("WebGL2"));
+assert.equal(body.role,"alert");
+assert.match(body.textContent,/WebGL/);
+let attempts=0;
+const retryOAuth=bridge({...browser,location:{origin:"https://org.example.com",search:"",assign(){
+  if(++attempts===1)throw Error("navigation failed");
+}}});
+await assert.rejects(retryOAuth({op:"oauth"}),/navigation failed/);
+await retryOAuth({op:"oauth"});
+assert.equal(attempts,2);
+console.log("boot failure and OAuth retry passed");
