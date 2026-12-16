@@ -201,11 +201,13 @@ fn wire_failover_profile_hooks(
     let words = failover_words_for(w_opt, profiles.data)
     profiles.mark_borrow_unavailable(db, id, host_name, words, now_ms, not_renewed~)
   })
+  // (kept in `owner.failover`: it holds the generations' map, never the owner it is kept in)
+  let last_recheck_gen = owner.failover.last_recheck_gen
   owner.failover.on_recheck_profile = Some(fn(id : String, force : Bool, reason : String) -> String {
     let now_ms = now_fn()
     let gen_num = profiles.tokens.login_generation_of(id)
     let gen = "gen:" + gen_num.to_string()
-    owner.failover.last_recheck_gen.set(id, gen_num)
+    last_recheck_gen.set(id, gen_num)
     if profiles.is_borrow_unavailable(db, id) && !station_drivers::account_restricted(reason) {
       return "failed"
     }
@@ -256,6 +258,15 @@ fn wire_failover_profile_hooks(
     }
     "checking"
   })
+}
+
+// Lets go of what `wire_failover_profile_hooks` tied together: the owner's failover keeps hooks holding the profiles
+// door, and the door's tokens one holding the owner, so neither is freed while both are wired.
+fn unwire_failover_profile_hooks(owner : TurnOwner, profiles : ProfileDoor) -> Unit {
+  owner.failover.on_refresh_models = None
+  owner.failover.on_recheck_profile = None
+  owner.failover.on_mark_borrow_unavailable = None
+  profiles.tokens.on_login_generation = None
 }
 
 fn auth_failure_outcome(

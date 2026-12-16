@@ -124,6 +124,7 @@ fn S3Backup::close(self : S3Backup, handover : Bool = false) -> Unit {
     // (closed before the cancel: the worker makes no new token, skips every target and ends)
     self.reconfigure()
     self.wake.close()
+    self.leave_sampler()
     return
   }
   self.notify()
@@ -132,6 +133,15 @@ fn S3Backup::close(self : S3Backup, handover : Bool = false) -> Unit {
     Ok(_) => ()
   }
   self.wake.close()
+  self.leave_sampler()
+}
+
+// (a closed worker samples no more round trips: the process-wide sampler would keep it and all it holds to the end;
+// a newer one started since is left in place)
+fn S3Backup::leave_sampler(self : S3Backup) -> Unit {
+  UPLOAD_SAMPLER.with_lock(fn(kept) {
+    if kept.length() > 0 && physical_equal(kept[0],self) { kept.clear() }
+  })
 }
 
 // A slot's state as the worker first takes it up (copies.ts `#levelS3`): a backoff kept from before this process for
