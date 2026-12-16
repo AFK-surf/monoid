@@ -287,7 +287,9 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest, quiet : 
   let call = chat_call_refresh(sess, req)
   let composer = if quiet { None } else { composer_call_refresh(sess, req) }
   let read_unchanged : Option[() -> Unit] = if call is Some(c) && c.read is Some(r) { Some(fn() { r.unchanged = true }) } else { None }
-  let reply = sess.core.handle_request(req, read_unchanged=read_unchanged)
+  // The frame refresh covers both router and runtime subscribers, including when the next wake runs it.
+  let yield_first = req is protocol::CoreRequest::Call(_, "inbox.keep", _, _)
+  let reply = sess.core.handle_request(req, read_unchanged=read_unchanged, defer_marks_push=yield_first)
   let edit_write = if composer.is_some() && sess.core.outbox.waiting() == 0 { Some(sess.db.write_generation()) } else { None }
   if call is Some(c) {
     c.events = sess.core.outbox.waiting()
@@ -344,7 +346,7 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest, quiet : 
       steps.own_mark = own
     }
     _ => {
-      let _ = drain_and_emit(sess, whole=whole, call=call)
+      let _ = drain_and_emit(sess, whole=whole, call=call, yield_first=yield_first)
     }
   }
   // (the workspaces followed or the one in view changed: their stations linked as they now say,

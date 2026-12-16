@@ -7,14 +7,14 @@ import "words"
 
 /// Handle a `protocol::CoreRequest` across both Slice 1 read-only queries and Slice 2 sync/outbox commands.
 /// Enforces the single unified `MembershipAuthority` O(1) read gate on ALL direct-read and mutation RPCs.
-pub fn ClientCore::handle_request(self : ClientCore, req : protocol::CoreRequest, read_unchanged : Option[() -> Unit] = None) -> Option[protocol::CoreEvent] {
+pub fn ClientCore::handle_request(self : ClientCore, req : protocol::CoreRequest, read_unchanged : Option[() -> Unit] = None, defer_marks_push : Bool = false) -> Option[protocol::CoreEvent] {
   match req {
     protocol::CoreRequest::Call(id, call_name, params, bytes) => {
       // A synchronously dispatched call (e.g. find) can read another chat.
       let deps = self.chat_page_reads.deps
       let outer = deps.reading
       deps.reading = None
-      let answer = self.trace_call(req, id, call_name, params, bytes, read_unchanged)
+      let answer = self.trace_call(req, id, call_name, params, bytes, read_unchanged, defer_marks_push)
       deps.reading = outer
       answer
     }
@@ -100,7 +100,7 @@ pub fn ClientCore::sub_gen_ok(self : ClientCore, topic : protocol::Topic, gen : 
 /// Answers a call: local reads first, then operations (cloud, station reads, station writes queued in the
 /// outbox), then the rest of the local calls, then the router. Each call has its own function, grouped by
 /// domain in the `cc_calls_*.pion` files.
-fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : Int64, call_name : String, params : base_codec::Json, bytes : Option[Bytes], read_unchanged : Option[() -> Unit]) -> Option[protocol::CoreEvent] {
+fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : Int64, call_name : String, params : base_codec::Json, bytes : Option[Bytes], read_unchanged : Option[() -> Unit], defer_marks_push : Bool) -> Option[protocol::CoreEvent] {
   let original = params
   let params = if call_name == "copies.handoff" { params } else { self.aim_moved_call(params) }
   // (a write of a chat going to another station now: refused, saying where it goes; and a move of one chat asked,
@@ -254,7 +254,7 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
     "progress.set" => return self.call_progress_set(id, params)
     "inbox.dismiss" => return self.call_inbox_dismiss(id, params)
     "inbox.snooze" => return self.call_inbox_snooze(id, params)
-    "inbox.keep" => return self.call_inbox_keep(id, params)
+    "inbox.keep" => return self.call_inbox_keep(id, params, defer_marks_push=defer_marks_push)
     "inbox.clearRead" => return self.call_inbox_clear_read(id, params)
     "board.drafts" => return self.call_board_drafts(id, params)
     "wsRecords.batch" => return self.call_ws_records_batch(id, params)

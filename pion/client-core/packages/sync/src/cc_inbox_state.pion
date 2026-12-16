@@ -868,7 +868,7 @@ fn inbox_state_made(held : Option[InboxState], gone : Option[base_codec::Json]) 
 
 /// The record of `ws` for `sub` written as `next` says over `prev`, what this turn read of it: the actor kept with it
 /// as `prev` holds it.
-fn ClientCore::inbox_write(self : ClientCore, ws : String, sub : String, prev : InboxHeld, next : (Option[InboxState], Array[String], Array[String]), notify : Bool) -> Result[Unit, String] {
+fn ClientCore::inbox_write(self : ClientCore, ws : String, sub : String, prev : InboxHeld, next : (Option[InboxState], Array[String], Array[String]), notify : Bool, defer_marks_push : Bool = false) -> Result[Unit, String] {
   let (st, owed, met) = next
   let actor = prev.actor
   // (`inbox-state.ts` `#write`: chats newly put aside, here or on another device, have their notifications taken off)
@@ -900,7 +900,8 @@ fn ClientCore::inbox_write(self : ClientCore, ws : String, sub : String, prev : 
       }
       if notify {
         self.device_touch("workspaceMarks")
-        self.push_topic_changes("workspaceMarks")
+        // The runtime drains the device touch for both sets of subscribers. Standalone callers push here.
+        if !defer_marks_push { self.push_topic_changes("workspaceMarks") }
         self.inbox_arm_wake()
       }
       Ok(())
@@ -951,7 +952,7 @@ fn inbox_listed(list : Array[String], id : String, on : Bool) -> Option[Array[St
 /// `given` merged into what is kept of `ws` for `sub` (`held`: the record as this turn read it, else read here) and,
 /// where that moved it, written once: the stations not reached now owed it in the same write, whatever their number,
 /// then carried to those reached.
-fn ClientCore::inbox_take(self : ClientCore, ws : String, sub : String, given : InboxState, besides : Option[String], held? : InboxHeld) -> Result[Unit, String] {
+fn ClientCore::inbox_take(self : ClientCore, ws : String, sub : String, given : InboxState, besides : Option[String], held? : InboxHeld, defer_marks_push : Bool = false) -> Result[Unit, String] {
   let prev = match held {
     Some(h) => h
     None => self.inbox_record(ws, sub)?
@@ -980,7 +981,7 @@ fn ClientCore::inbox_take(self : ClientCore, ws : String, sub : String, given : 
       reached.push(address)
     }
   }
-  self.inbox_write(ws, sub, prev, (Some(merged), owed, prev.met), true)?
+  self.inbox_write(ws, sub, prev, (Some(merged), owed, prev.met), true, defer_marks_push=defer_marks_push)?
   for address in reached {
     self.inbox_carry(address)
   }
@@ -1301,6 +1302,7 @@ fn ClientCore::inbox_keep_entry(
   seq : Option[Int64],
   remove : Bool,
   at~ : Option[Int64] = None,
+  defer_marks_push : Bool = false,
 ) -> Result[Unit, String] {
   let prev = self.inbox_record(ws, sub)?
   let cur = inbox_state_copy(prev.state)
@@ -1321,12 +1323,12 @@ fn ClientCore::inbox_keep_entry(
     }
     cur.kept.set(key, inbox_kept_of_dots([KeptDot::{ actor, counter, at, seq }]))
   }
-  self.inbox_take(ws, sub, cur, None, held=held)
+  self.inbox_take(ws, sub, cur, None, held=held, defer_marks_push=defer_marks_push)
 }
 
 /// `inbox.keep { workspace, key, seq?, remove? }` (`inbox-state.ts` `keep`): a chat read in the inbox kept there read, or
 /// (`remove: true`) taken out of it.
-fn ClientCore::call_inbox_keep(self : ClientCore, id : Int64, params : base_codec::Json) -> Option[protocol::CoreEvent] {
+fn ClientCore::call_inbox_keep(self : ClientCore, id : Int64, params : base_codec::Json, defer_marks_push : Bool = false) -> Option[protocol::CoreEvent] {
   let p = match read_params(self.lang, params, [param("workspace", ParamKind::Str, ParamMode::Req), param("key", ParamKind::Str, ParamMode::Req)]) {
     Ok(p) => p
     Err(e) => return Some(protocol::CoreEvent::Err(id, e))
@@ -1353,9 +1355,9 @@ fn ClientCore::call_inbox_keep(self : ClientCore, id : Int64, params : base_code
   }
   // (a system item handled is kept on this device alone: `cc_inbox_handled.pion`)
   let done = if inbox_handled_key(key) {
-    if remove { self.inbox_handled_remove(ws, [key]) } else { self.inbox_handled_restore(ws, key) }
+    if remove { self.inbox_handled_remove(ws, [key], defer_marks_push=defer_marks_push) } else { self.inbox_handled_restore(ws, key, defer_marks_push=defer_marks_push) }
   } else {
-    self.inbox_keep_entry(ws, sub, key, seq, remove, at=if remove { None } else { self.inbox_key_active_at(key) })
+    self.inbox_keep_entry(ws, sub, key, seq, remove, at=if remove { None } else { self.inbox_key_active_at(key) }, defer_marks_push=defer_marks_push)
   }
   match done {
     Ok(_) => ()

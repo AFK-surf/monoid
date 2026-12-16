@@ -16,37 +16,93 @@ fn marks_ws_summary(summary : Bool, summary_need_items : Option[(String) -> Bool
   }
 }
 
-/// The stations of each of `ws_rows` a `workspaceMarks` read merges, by its place (none for a workspace it leaves
-/// out); where they name two or more stations `self` keeps none of yet, the marked chats of those are read at once
-/// (`read_cold_stations`). One cold station is left to `of_station_state`, as it was.
+struct MarksTopology {
+  workspace_gen : Int64
+  station_gen : Int64
+  rows : Array[MarksWorkspaceInfo]
+}
+
+struct MarksWorkspaceInfo {
+  id : String
+  name : String
+  emoji : Option[String]
+  icon : Option[String]
+  stations : Array[MarksStationInfo]
+}
+
+struct MarksStationInfo {
+  address : String
+  name : String
+}
+
+/// Keep only the fields that marks use. The caller selects the database and viewer first.
+/// Apply access checks and summary preferences on each read, including a cache hit.
+fn MarksMemo::marks_topology(self : MarksMemo, db : sql::Sql) -> sql::SqlResult[MarksTopology] {
+  let workspace_gen = db.table_generation("workspace")
+  let station_gen = db.table_generation("station")
+  match self.topology {
+    Some(t) if t.workspace_gen == workspace_gen && t.station_gen == station_gen => return sql::SqlResult::Ok(t)
+    _ => ()
+  }
+  let ws_rows = match store::list_workspaces(db) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rs) => rs
+  }
+  let all_ov_rows = match store::station_page_documents(db, "", "marks") {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rs) => rs
+  }
+  let rows : Array[MarksWorkspaceInfo] = []
+  for wr in ws_rows {
+    let wj = parse_json_or_null(wr.json)
+    let stations : Array[MarksStationInfo] = []
+    for sr in store::merge_workspace_stations_rows(wr.id, Some(wr), all_ov_rows) {
+      let sj = parse_json_or_null(sr.json)
+      let sname = match j_opt_str(sj, "name") {
+        Some(nm) => if nm.length() > 0 { nm } else { sr.address }
+        None => match j_opt_str(sj, "id") {
+          Some(sid) => if sid.length() > 0 { sid } else { sr.address }
+          None => sr.address
+        }
+      }
+      stations.push(MarksStationInfo::{ address: sr.address, name: sname })
+    }
+    rows.push(MarksWorkspaceInfo::{
+      id: wr.id, name: j_opt_str(wj, "name").unwrap_or(wr.id),
+      emoji: j_opt_str(wj, "emoji"), icon: j_opt_str(wj, "icon"), stations,
+    })
+  }
+  let t = MarksTopology::{ workspace_gen, station_gen, rows }
+  if !db.is_read_only() { self.topology = Some(t) }
+  sql::SqlResult::Ok(t)
+}
+
+/// Select visible workspaces and read their cold stations together. Leave a single cold station to of_station_state.
 fn MarksMemo::preload_cold(
   self : MarksMemo,
   db : sql::Sql,
-  ws_rows : Array[store::WorkspaceRow],
-  all_ov_rows : Array[store::StationDocRow],
+  ws_rows : Array[MarksWorkspaceInfo],
   allow_workspace : Option[(String) -> Bool],
   allow_station : Option[(String) -> Bool],
   summary : Bool,
   summary_need_items : Option[(String) -> Bool],
   me : base_codec::Json,
   lang : String,
-) -> sql::SqlResult[Array[Option[Array[store::StationDocRow]]]] {
-  let merged : Array[Option[Array[store::StationDocRow]]] = []
+) -> sql::SqlResult[Array[MarksWorkspaceInfo]] {
+  let merged : Array[MarksWorkspaceInfo] = []
   let cold : Array[String] = []
   // (whether a workspace made whole names it: its rows' state lines made as they are read, and its order kept)
   let need : Map[String, Bool] = Map::new()
   for wr in ws_rows {
     match allow_workspace {
       Some(pred) => if !pred(wr.id) {
-        merged.push(None)
         continue
       }
       None => ()
     }
-    let rows = store::merge_workspace_stations_rows(wr.id, Some(wr), all_ov_rows)
-    merged.push(Some(rows))
+    merged.push(wr)
     let whole = !marks_ws_summary(summary, summary_need_items, wr.id)
-    for sr in rows {
+    for sr in wr.stations {
       match allow_station {
         Some(pred) => if !pred(sr.address) { continue }
         None => ()

@@ -208,6 +208,7 @@ fn run_frame_refreshes(
   sess : RuntimeSession,
   whole : Option[Array[String]] = None,
   wake_from : Int64 = -1L,
+  yield_first : Bool = false,
 ) -> Bool {
   let q = sess.refreshes
   if q.epoch != sess.core.account_epoch || sess.stopped || !frame_refreshes_may(sess) {
@@ -215,7 +216,7 @@ fn run_frame_refreshes(
     return false
   }
   if q.own_from >= 0 {
-    return run_own_refreshes(sess, whole)
+    return run_own_refreshes(sess, whole, yield_first)
   }
   // (between a topic's readers too: the app's messages, or a wake's slice spent, once one of them is made; the one in
   // hand counted among what waits)
@@ -267,12 +268,10 @@ fn run_frame_refreshes(
 /// what it said again past it is left to the wake the host runs after the message.
 let OWN_REFRESH_SLICE_US : Int64 = 16000L
 
-/// Inside an app's message: what it said again made (the first at once, the rest while the app sends nothing and the
-/// message is inside `OWN_REFRESH_SLICE_US`, or while more than `FRAME_REFRESHES_MOST` wait), what waited before it
-/// left in its place for the wake the host runs after the message; whether any is left. The first is made at once only
-/// if none of the message's was made yet: a second drain of it past its slice (`client.focus`'s unseen pages after its
-/// own drain) leaves all it adds to the wake.
-fn run_own_refreshes(sess : RuntimeSession, whole : Option[Array[String]]) -> Bool {
+/// When another message waits, inbox.keep can leave even its first refresh to the wake so a chat can open first.
+/// Other messages run their first refresh even after the slice expires. A second drain of the same message
+/// shares its slice. Keep older work in order for the wake and always drain excess work above the queue limit.
+fn run_own_refreshes(sess : RuntimeSession, whole : Option[Array[String]], yield_first : Bool) -> Bool {
   let q = sess.refreshes
   let start = if q.own_from > q.head { q.own_from } else { q.head }
   let taken_at = sess.telemetry.steps.taken_at
@@ -280,7 +279,7 @@ fn run_own_refreshes(sess : RuntimeSession, whole : Option[Array[String]]) -> Bo
   let mut at = start
   while at < q.waiting.length() {
     let rem = start - q.head + (q.waiting.length() - at)
-    if (at > start || q.own_ran > 0) && (app_waits() || pion_core_mono_us() - slice_from >= OWN_REFRESH_SLICE_US) &&
+    if ((yield_first && app_waits()) || ((at > start || q.own_ran > 0) && (app_waits() || pion_core_mono_us() - slice_from >= OWN_REFRESH_SLICE_US))) &&
     rem <= FRAME_REFRESHES_MOST {
       break
     }
@@ -337,15 +336,15 @@ fn frame_refreshes_left(slots : Array[RuntimeSession]) -> Bool {
   false
 }
 
-fn drain_and_emit(sess : RuntimeSession, whole : Option[Array[String]] = None, call : Option[CallRefresh] = None) -> Option[Int64] {
+fn drain_and_emit(sess : RuntimeSession, whole : Option[Array[String]] = None, call : Option[CallRefresh] = None, yield_first : Bool = false) -> Option[Int64] {
   let steps = sess.telemetry.steps
   if steps.own_mark < 0L {
-    return drain_turn(sess, whole, call=call)
+    return drain_turn(sess, whole, call=call, yield_first=yield_first)
   }
   // (inside an app's message: its drain a step of its own too, `drain_in:<the message's step>`, so a message that
   // held the thread says whether its own work or its drain did)
   let from = pion_core_mono_us()
-  let due = drain_turn(sess, whole, call=call)
+  let due = drain_turn(sess, whole, call=call, yield_first=yield_first)
   steps.note_part("drain_in", steps.taking, from, pion_core_mono_us())
   // (a route its own tasks told is the message's, no step of a wake's)
   let _ = answering_of(slot_dev(sess))
@@ -357,7 +356,7 @@ fn drain_and_emit(sess : RuntimeSession, whole : Option[Array[String]] = None, c
 /// into one wake while `app_waits() == false`, so UI frames flush promptly and `core.held` stays bounded.
 let WAKE_SLICE_US : Int64 = 32000L
 
-fn drain_turn(sess : RuntimeSession, whole : Option[Array[String]], call : Option[CallRefresh] = None) -> Option[Int64] {
+fn drain_turn(sess : RuntimeSession, whole : Option[Array[String]], call : Option[CallRefresh] = None, yield_first : Bool = false) -> Option[Int64] {
   // (one shell for every account's slot: what it answered may be any slot's, each slot's frame drained after it)
   let dev = slot_dev(sess)
   let slots = all_slots(dev)
@@ -383,7 +382,7 @@ fn drain_turn(sess : RuntimeSession, whole : Option[Array[String]], call : Optio
   for i in 0..<slots.length() {
     let caller = physical_equal(slots[i], sess)
     if !slots[i].stopped && drain_slot_frame(
-      slots[i], epochs[i], if caller { whole } else { None }, wake_from=wake_from, call=if caller { call } else { None },
+      slots[i], epochs[i], if caller { whole } else { None }, wake_from=wake_from, call=if caller { call } else { None }, yield_first=caller && yield_first,
     ) {
       drained = true
     }
@@ -559,6 +558,7 @@ fn drain_slot_frame(
   whole : Option[Array[String]],
   wake_from : Int64 = -1L,
   call : Option[CallRefresh] = None,
+  yield_first : Bool = false,
 ) -> Bool {
   // (the pages the app left behind as it was hidden, shown again by a message other than `client.focus`, which says
   // them itself as it ends: each in its turn, or at once where no frame says anything, `refresh_unseen_later`)
@@ -785,6 +785,6 @@ fn drain_slot_frame(
   }
   if sess.db.take_full_changed() { refresh_later(sess, "status") }
   if call is Some(c) && sess.refreshes.left() > 0 { c.empty = false }
-  let _ = run_frame_refreshes(sess, whole=whole, wake_from=wake_from)
+  let _ = run_frame_refreshes(sess, whole=whole, wake_from=wake_from, yield_first=yield_first)
   true
 }

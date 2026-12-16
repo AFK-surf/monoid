@@ -681,6 +681,7 @@ struct MarksWorkspace {
 
 /// Marks for the mounted database, updated by committed chat changes.
 pub struct MarksMemo {
+  mut topology : Option[MarksTopology]
   stations : Map[String, MarksStation]
   slices : Map[String, MarksStationSlice]
   workspaces : Map[String, MarksWorkspace]
@@ -730,6 +731,7 @@ pub struct MarksMemo {
 
 pub fn MarksMemo::new() -> MarksMemo {
   MarksMemo::{
+    topology: None,
     stations: Map::new(),
     slices: Map::new(),
     workspaces: Map::new(),
@@ -785,6 +787,7 @@ pub fn MarksMemo::clear(self : MarksMemo) -> Unit {
 /// What is made of the account's rows and kept beside them (its words among them), never what its stations said they
 /// took (`sent_in`, `local.ts` `#sentIn`): a language changed keeps the cards answered here settled.
 pub fn MarksMemo::clear_projection(self : MarksMemo) -> Unit {
+  self.topology = None
   self.stations.clear()
   self.slices.clear()
   self.workspaces.clear()

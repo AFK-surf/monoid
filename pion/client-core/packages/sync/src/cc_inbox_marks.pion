@@ -322,6 +322,20 @@ fn inbox_mk_system_item(
   ])
 }
 
+struct InboxSystemInputs {
+  pairing : Array[base_codec::Json]
+  pending : Array[base_codec::Json]
+  asks : Array[base_codec::Json]
+}
+
+fn ClientCore::inbox_system_inputs(self : ClientCore, now : Int64) -> InboxSystemInputs {
+  let (prompts, asks) = self.own_lock_prompts()
+  let pairing = if prompts.length() > 0 {
+    present::cj_arr(views::project_lock_prompts(prompts, [], now), "pairing")
+  } else { [] }
+  InboxSystemInputs::{ pairing, pending: self.pending_approvals_of_all(), asks }
+}
+
 /// Collects the system items answered in place for `ws`: device pairing, pending approvals and vault key asks (no
 /// station, account or notice read).
 fn ClientCore::inbox_system_items(
@@ -330,47 +344,45 @@ fn ClientCore::inbox_system_items(
   now : Int64,
   joined : Map[String, Bool],
   is_primary : Bool,
+  shared : Option[InboxSystemInputs] = None,
 ) -> Array[base_codec::Json] {
   let out : Array[base_codec::Json] = []
   // 1 & 2. Device pairing (`pairing[]`), pending approvals (`pendingApprovals[]`), and vault key asks (`asks[]`)
   // matching `LockPromptsView` in `shapes/lock.ts` and `VaultKeyAsk` in `shapes/vault.ts`.
-  let (prompts, asks) = self.own_lock_prompts()
-  if prompts.length() > 0 {
-    let lp = views::project_lock_prompts(prompts, [], now)
-    for pairing in present::cj_arr(lp, "pairing") {
-      if !inbox_prompt_targets_ws(pairing, ws, joined, is_primary) { continue }
-      let pid = {
-        let a = im_str(pairing, "device")
-        if a.length() > 0 { a } else {
-          let b = im_str(pairing, "code")
-          if b.length() > 0 { b } else { "pair" }
-        }
+  let inputs = match shared { Some(v) => v; None => self.inbox_system_inputs(now) }
+  for pairing in inputs.pairing {
+    if !inbox_prompt_targets_ws(pairing, ws, joined, is_primary) { continue }
+    let pid = {
+      let a = im_str(pairing, "device")
+      if a.length() > 0 { a } else {
+        let b = im_str(pairing, "code")
+        if b.length() > 0 { b } else { "pair" }
       }
-      let title = {
-        let a = im_str(pairing, "deviceText")
-        if a.length() > 0 { a } else {
-          let b = im_str(pairing, "label")
-          if b.length() > 0 { b } else {
-            let c = im_str(pairing, "name")
-            if c.length() > 0 { c } else { "Device pairing" }
-          }
-        }
-      }
-      let code = {
-        let a = im_str(pairing, "code")
-        if a.length() > 0 { a } else { im_str(pairing, "deviceCode") }
-      }
-      let what = if code.length() > 0 { "Code " + code } else { im_str(pairing, "email") }
-      let at = inbox_to_ms(pairing, "created_at", now)
-      self.inbox_sys_until_note("lock_pair:" + ws + ":" + pid, pairing)
-      out.push(inbox_mk_system_item(
-        "wait", "lock_pair", ws, "", "", title, what,
-        "lock_pair:" + ws + ":" + pid,
-        "security", "", pid, at,
-      ))
     }
+    let title = {
+      let a = im_str(pairing, "deviceText")
+      if a.length() > 0 { a } else {
+        let b = im_str(pairing, "label")
+        if b.length() > 0 { b } else {
+          let c = im_str(pairing, "name")
+          if c.length() > 0 { c } else { "Device pairing" }
+        }
+      }
+    }
+    let code = {
+      let a = im_str(pairing, "code")
+      if a.length() > 0 { a } else { im_str(pairing, "deviceCode") }
+    }
+    let what = if code.length() > 0 { "Code " + code } else { im_str(pairing, "email") }
+    let at = inbox_to_ms(pairing, "created_at", now)
+    self.inbox_sys_until_note("lock_pair:" + ws + ":" + pid, pairing)
+    out.push(inbox_mk_system_item(
+      "wait", "lock_pair", ws, "", "", title, what,
+      "lock_pair:" + ws + ":" + pid,
+      "security", "", pid, at,
+    ))
   }
-  for pa in self.pending_approvals_of_all() {
+  for pa in inputs.pending {
     if !inbox_prompt_targets_ws(pa, ws, joined, is_primary) { continue }
     let pid = {
       let a = im_str(pa, "id")
@@ -401,7 +413,7 @@ fn ClientCore::inbox_system_items(
       "security", "", pid, at,
     ))
   }
-  for ask in asks {
+  for ask in inputs.asks {
     let aws = im_str(ask, "workspace")
     if aws.length() > 0 && aws != ws {
       if joined.contains(aws) || !is_primary { continue }
@@ -473,10 +485,11 @@ fn ClientCore::apply_inbox_phase2_marks(
   let sys_lists : Array[(String, Array[base_codec::Json], InboxState)] = []
   if inbox_on {
     let wss : Array[String] = []
+    let shared = if ws_obj.length() > 0 { Some(self.inbox_system_inputs(now)) } else { None }
     for kv in ws_obj {
       let ws = kv.0
       wss.push(ws)
-      sys_lists.push((ws, self.inbox_system_items(ws, now, joined, ws == primary_ws), self.inbox_state_shown(ws)))
+      sys_lists.push((ws, self.inbox_system_items(ws, now, joined, ws == primary_ws, shared=shared), self.inbox_state_shown(ws)))
     }
     self.inbox_memo.sys_joined = wss
     self.inbox_memo.sys_primary = primary_ws

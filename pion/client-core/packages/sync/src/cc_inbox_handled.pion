@@ -454,7 +454,7 @@ fn ClientCore::inbox_handled_flush(self : ClientCore) -> Unit {
 
 /// The handled system items of `ws` written as `f` makes them of what is kept (read again first), the latest
 /// `INBOX_HANDLED_MOST`: nothing written where nothing moved or the record cannot be read; `workspaceMarks` told.
-fn ClientCore::inbox_handled_change(self : ClientCore, ws : String, f : (Array[base_codec::Json]) -> Array[base_codec::Json]) -> Result[Unit, String] {
+fn ClientCore::inbox_handled_change(self : ClientCore, ws : String, f : (Array[base_codec::Json]) -> Array[base_codec::Json], defer_marks_push : Bool = false) -> Result[Unit, String] {
   if self.db.is_read_only() || self.db.is_closed() {
     return Ok(())
   }
@@ -481,7 +481,7 @@ fn ClientCore::inbox_handled_change(self : ClientCore, ws : String, f : (Array[b
     sql::SqlResult::Ok(_) => {
       self.inbox_memo.handled.remove(ws)
       self.device_touch("workspaceMarks")
-      self.push_topic_changes("workspaceMarks")
+      if !defer_marks_push { self.push_topic_changes("workspaceMarks") }
       Ok(())
     }
     sql::SqlResult::Err(e) => Err(e.to_string())
@@ -490,7 +490,7 @@ fn ClientCore::inbox_handled_change(self : ClientCore, ws : String, f : (Array[b
 
 /// `keys` (system items' alone) taken out of what `ws` keeps handled (held not written too), each held in memory for
 /// its 撤销 once that is written.
-fn ClientCore::inbox_handled_remove(self : ClientCore, ws : String, keys : Array[String]) -> Result[Unit, String] {
+fn ClientCore::inbox_handled_remove(self : ClientCore, ws : String, keys : Array[String], defer_marks_push : Bool = false) -> Result[Unit, String] {
   if keys.length() == 0 {
     return Ok(())
   }
@@ -502,7 +502,7 @@ fn ClientCore::inbox_handled_remove(self : ClientCore, ws : String, keys : Array
       if keys.contains(im_str(e, "key")) { taken.push(e) } else { next.push(e) }
     }
     next
-  })
+  }, defer_marks_push=defer_marks_push)
   match done {
     Ok(_) => {
       // (what was held not written yet let go of once the rest is written: kept as it was where that failed)
@@ -521,7 +521,7 @@ fn ClientCore::inbox_handled_remove(self : ClientCore, ws : String, keys : Array
       }
       if taken.length() > 0 {
         self.device_touch("workspaceMarks")
-        self.push_topic_changes("workspaceMarks")
+        if !defer_marks_push { self.push_topic_changes("workspaceMarks") }
       }
       Ok(())
     }
@@ -531,7 +531,7 @@ fn ClientCore::inbox_handled_remove(self : ClientCore, ws : String, keys : Array
 
 /// System item `key` of `ws` kept handled again as it was before it was taken out here (撤销), in its place by when it
 /// was handled; nothing where it was not. Let go of from memory once written.
-fn ClientCore::inbox_handled_restore(self : ClientCore, ws : String, key : String) -> Result[Unit, String] {
+fn ClientCore::inbox_handled_restore(self : ClientCore, ws : String, key : String, defer_marks_push : Bool = false) -> Result[Unit, String] {
   self.inbox_handled_bind()
   let held = match self.inbox_memo.handled_gone.get(ws + "\u{1}" + key) {
     Some(e) => e
@@ -555,7 +555,7 @@ fn ClientCore::inbox_handled_restore(self : ClientCore, ws : String, key : Strin
       next.push(held)
     }
     next
-  })
+  }, defer_marks_push=defer_marks_push)
   match done {
     Ok(_) => {
       self.inbox_memo.handled_gone.remove(ws + "\u{1}" + key)
