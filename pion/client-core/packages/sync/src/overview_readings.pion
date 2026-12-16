@@ -52,6 +52,9 @@ pub struct StationReadings {
   // with its `profiles` part made of it: what proves that part is still the one `kept` makes (a raw write to the part,
   // its row gone or a rollback moves the part's generation alone). Never set as a row is read again.
   mut kept_profiles_part : Option[(Int, Int64, Int64)]
+  // Both columns proved by this writer, under the same station and generations as kept_profiles_part.
+  // Never infer this from the profiles-only clean flag that open sets.
+  mut cold_pair : Bool
   // The database and its overview row's generation the pages' baselines (`last_page_fields`, `last_model_overview`,
   // `last_agent_overview`) were made of, where known (`overview_write_fast.pion` `whole_edits`).
   mut baselines_of : Option[(Int, Int64)]
@@ -76,7 +79,7 @@ pub struct StationReadings {
 }
 
 pub fn StationReadings::new() -> StationReadings {
-  StationReadings::{ held: OverviewReadings::new(), told: false, on_changed: fn(_st : String) -> Unit {}, before: None, prepared: None, pc_reloaded: false, kept: None, kept_profiles_part: None, baselines_of: None, kept_json: None, borrow_memo: None, hot_chats: HotChatRows::new(), hot_sessions: HotSessionRows::new(), marks_memo: SharedMarksMemo::new(), shared_tag_gone: None, shared_rows_lang: None, told_any_gen: -1L, on_written_alone: fn(_st : String, _table : String, _before : Int64, _after : Int64) -> Unit {} }
+  StationReadings::{ held: OverviewReadings::new(), told: false, on_changed: fn(_st : String) -> Unit {}, before: None, prepared: None, pc_reloaded: false, kept: None, kept_profiles_part: None, cold_pair: false, baselines_of: None, kept_json: None, borrow_memo: None, hot_chats: HotChatRows::new(), hot_sessions: HotSessionRows::new(), marks_memo: SharedMarksMemo::new(), shared_tag_gone: None, shared_rows_lang: None, told_any_gen: -1L, on_written_alone: fn(_st : String, _table : String, _before : Int64, _after : Int64) -> Unit {} }
 }
 
 /// `station`'s readings held for database `db_id` (none: nothing over its overview kept).
@@ -348,6 +351,7 @@ fn StationEvents::profiles_part_proven(self : StationEvents, db : sql::Sql, spp_
 /// (`checked`), or left it as it stood, its inputs unmoved, over a part proved before and untouched since (`carry`);
 /// else nothing proved (a part written apart from its row is never taken again as made of it).
 fn StationEvents::keep_profiles_part(self : StationEvents, b : sql::Burst, after : Map[String, Int64], value : base_codec::Json, checked : Bool, carry : Bool) -> Unit {
+  self.rd.cold_pair = after.contains("profiled") && (checked || (carry && self.rd.cold_pair))
   self.rd.kept_profiles_part = if after.get("profiles").is_some() && value is base_codec::Json::Obj(_) && (checked || carry) {
     Some((b.db.id, store::station_overview_row_gen_sync(b.db, self.station), store::station_part_row_gen_sync(b.db, self.station, true)))
   } else {
