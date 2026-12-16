@@ -46,16 +46,16 @@ pub fn LeafLinks::prepare_k(self : LeafLinks, address : String, endpoint : base_
       return
     }
   }
-  let deadline = self.sh.rt.now() + ATTACH_TIMEOUT_MS.to_int64()
+  let deadline = self.sh.rt.now() + leaf_attach_timeout_ms(self.effective_slot_rtt_ms(slot)).to_int64()
   self.prepare_loop(slot, target, deadline, [false], k, trace)
 }
 
 /// The owner, if it is one that has not answered its first config in time, marked stalled and aborted where another
 /// link waits to take over.
-fn mark_unresponsive(slot : LeafSlot, now : Int64) -> Unit {
+fn LeafLinks::mark_unresponsive(self : LeafLinks, slot : LeafSlot, now : Int64) -> Unit {
   match slot.owner {
     Some(cur) =>
-    if !cur.aborted && cur.config.is_none() && now - cur.started_at >= FOLLOW_INIT_TIMEOUT_MS.to_int64() {
+    if !cur.aborted && cur.config.is_none() && now - cur.started_at >= leaf_follow_init_ms(self.effective_state_rtt_ms(slot, cur)).to_int64() {
       cur.stalled = true
       if slot.waiters > 0 {
         abort_state(cur)
@@ -100,7 +100,7 @@ fn LeafLinks::prepare_loop(self : LeafLinks, slot : LeafSlot, target : String, d
       let now = self.sh.rt.now()
       let remaining = deadline - now
       if remaining <= 0L {
-        mark_unresponsive(slot, now)
+        self.mark_unresponsive(slot, now)
         leaf_trace_stage(trace, "handover-timeout")
         k(effect::Exit::Failed(leaf_error("leaf ingress timed out", cause="leaf_handover_timeout")))
         return
@@ -129,7 +129,7 @@ fn LeafLinks::prepare_loop(self : LeafLinks, slot : LeafSlot, target : String, d
           match ex {
             effect::Exit::Succeeded(LeafWait::Changed) => self.prepare_loop(slot, target, deadline, known, k, trace)
             effect::Exit::Succeeded(LeafWait::Timeout) => {
-              mark_unresponsive(slot, self.sh.rt.now())
+              self.mark_unresponsive(slot, self.sh.rt.now())
               leaf_trace_stage(trace, "handover-timeout")
               k(effect::Exit::Failed(leaf_error("leaf ingress timed out", cause="leaf_handover_timeout")))
             }
@@ -485,7 +485,7 @@ fn leaf_race_post(
 }
 
 /// A target's attachment asked of the ingress and taken up by the endpoint (`#postAndCommit`); what it came to told to
-/// those joined on it. A POST stalled past `POST_FAILOVER_TIMEOUT_MS` marks its ingress stalled, aborted at once where
+/// those joined on it. A POST stalled past its failover limit marks its ingress stalled, aborted at once where
 /// another link waits to take over, else kept until one does or its link goes.
 fn LeafLinks::post_and_commit_k(
   self : LeafLinks,
@@ -527,13 +527,15 @@ fn LeafLinks::post_and_commit_k(
     return
   }
   let started = self.sh.rt.now()
-  // (an owner from before a wake has FOLLOW_INIT_TIMEOUT_MS to answer, as a first config: a half-open link would
-  // otherwise hold every dial of the workspace for the whole attach budget; one with a link waiting to take over has
-  // POST_FAILOVER_TIMEOUT_MS, leaving the successor room for its first config and the POST within the same budget)
-  let bound = if state.net_gen < self.net_gen && remaining > FOLLOW_INIT_TIMEOUT_MS.to_int64() {
-    FOLLOW_INIT_TIMEOUT_MS.to_int64()
-  } else if slot.waiters > 0 && remaining > POST_FAILOVER_TIMEOUT_MS.to_int64() {
-    POST_FAILOVER_TIMEOUT_MS.to_int64()
+  // Probe a pre-wake owner for one first-config interval. With a standby, reserve half
+  // the attach budget for its config and POST. Judge the timeout by the same RTT sample.
+  let rtt = self.effective_state_rtt_ms(slot, state)
+  let stale_bound_ms = leaf_follow_init_ms(rtt).to_int64()
+  let post_failover_ms = leaf_post_failover_ms(rtt).to_int64()
+  let bound = if state.net_gen < self.net_gen && remaining > stale_bound_ms {
+    stale_bound_ms
+  } else if slot.waiters > 0 && remaining > post_failover_ms {
+    post_failover_ms
   } else {
     remaining
   }
@@ -575,7 +577,7 @@ fn LeafLinks::post_and_commit_k(
         effect::Exit::Succeeded(LeafPostWait::Timeout) => {
           leaf_trace_stage(trace, "post-timeout")
           let elapsed = self.sh.rt.now() - started
-          if state.net_gen < self.net_gen && elapsed >= FOLLOW_INIT_TIMEOUT_MS.to_int64() {
+          if state.net_gen < self.net_gen && elapsed >= stale_bound_ms {
             // (silent since the wake: dead, and every link of its generation with it; it goes at once, a successor or not)
             state.stalled = true
             if slot.dead_gen < self.net_gen {
@@ -583,9 +585,9 @@ fn LeafLinks::post_and_commit_k(
             }
             abort_state(state)
             notify_slot(slot)
-          } else if elapsed >= POST_FAILOVER_TIMEOUT_MS.to_int64() {
-            // (silent past POST_FAILOVER_TIMEOUT_MS, measured from the POST's start: the lock and the configure before
-            // it shorten the bound, so the whole ATTACH_TIMEOUT_MS is never waited out on the POST alone)
+          } else if elapsed >= post_failover_ms {
+            // (silent past the failover limit, measured from the POST's start: the lock and the configure before
+            // it shorten the bound, so the whole attach budget is never waited out on the POST alone)
             state.stalled = true
             // (aborted at once only where a link waits to take over; else the scope kept until one does or it goes)
             if slot.waiters > 0 {

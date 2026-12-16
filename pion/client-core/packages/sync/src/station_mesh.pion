@@ -456,6 +456,7 @@ fn StationMesh::came(self : StationMesh, gen : Int, d : effect::Deferred[mesh::M
 /// Record an external RTT hint (from Hub welcome/pong) and forward it to the active mesh if up.
 pub fn StationMesh::note_rtt_hint(self : StationMesh, rtt_ms : Int) -> Unit {
   self.rtt_hint_ms = if rtt_ms > 0 { rtt_ms } else { 0 }
+  self.leaf.note_rtt_hint(self.rtt_hint_ms)
   match self.mesh_inst {
     Some(m) => m.note_rtt_hint(self.rtt_hint_ms)
     None => ()
@@ -507,6 +508,7 @@ pub fn StationMesh::wake(
   }
   if network {
     self.rtt_hint_ms = 0
+    self.leaf.note_rtt_hint(0)
   }
   match self.mesh_inst {
     Some(m) => {
