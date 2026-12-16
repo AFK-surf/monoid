@@ -69,6 +69,8 @@ pub fn entries() -> Array[Entry] {
     entry(Surface::Route, "Projects", Coverage::Native, Some(Prototype::ListDetail), Status::Implemented),
     entry(Surface::Route, "Project", Coverage::Native, Some(Prototype::CoreForm), Status::Implemented),
     entry(Surface::Route, "Fonts", Coverage::NotApplicable, None, Status::Planned),
+    // A terminal has no app icon of its own to change.
+    entry(Surface::Route, "AppIcons", Coverage::NotApplicable, None, Status::Planned),
     entry(Surface::Route, "Workspace", Coverage::Native, Some(Prototype::CoreForm), Status::Implemented),
     entry(Surface::Route, "Security", Coverage::Native, Some(Prototype::CoreForm), Status::Implemented),
     entry(Surface::Route, "SecurityOpen", Coverage::Native, Some(Prototype::CoreForm), Status::Implemented),
