@@ -833,15 +833,23 @@ pub fn project_chats(
   let cands : Array[(store::ChatWindowRow, Bool)] = []
   if !outbox_empty || pending_shown > 0 || changing_by_station.length() > 0 { list.refill = None }
   let totals : Map[String, GroupCounts] = Map::new()
-  if filter.group_by_project {
-    match list.group_totals(db, wq, store_filter, totals) {
+  // Without station buckets the group read can also supply the list count.
+  let groups_first = filter.group_by_project && !db.verified_tables.contains("chat_counts")
+  if groups_first {
+    match list.group_totals(db, wq, store_filter, 0, totals) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(_) => ()
+      _ => ()
     }
   }
   let mut total = match list.count(db, wq, store_filter) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(n) => n
+  }
+  if filter.group_by_project && !groups_first {
+    match list.group_totals(db, wq, store_filter, total, totals) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
+    }
   }
   // (opening a group costs the groups after it none of the window: its share is added, and said for `sync` to keep)
   let first = match paging {

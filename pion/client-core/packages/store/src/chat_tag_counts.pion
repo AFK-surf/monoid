@@ -34,23 +34,27 @@ fn tag_counts_open(db : sql::Sql, defs : Map[String, String], writable : Bool) -
 }
 
 pub fn maint_tag_counts(db : sql::Sql, b : Option[sql::Budget], n : Int) -> MaintStepped {
-  maint_counts(db, b, n, false)
+  maint_counts(db, b, n, CountSource::Tags)
 }
 
 // A full remake runs in one transaction. Remove only the delete trigger so SQLite
 // can clear both trees without visiting each row. The insert trigger fills the
 // same prefix as before, even if the count migration has not finished.
 fn remake_all_tags(db : sql::Sql) -> Array[String] {
-  let filling = db.verified_tables.contains("chat_tag_counts_fill")
-  let counted = filling || db.verified_tables.contains("chat_tag_counts")
+  remake_counted(db, "chat_tag", "chat_tag_counts", tag_count_defs, sql_chat_tag_refill())
+}
+
+fn remake_counted(db : sql::Sql, source : String, counts : String, defs : (Bool) -> Array[(String, String)], refill : String) -> Array[String] {
+  let filling = db.verified_tables.contains(counts + "_fill")
+  let counted = filling || db.verified_tables.contains(counts)
   let statements : Array[String] = []
-  let tables = ["chat_tag"]
+  let tables = [source]
   if counted {
-    statements.push("DROP TRIGGER " + tag_count_defs(filling)[3].0)
-    tables.push("chat_tag_counts")
+    statements.push("DROP TRIGGER " + defs(filling)[3].0)
+    tables.push(counts)
   }
   for table in tables { statements.push("DELETE FROM " + table) }
-  if counted { statements.push(tag_count_defs(filling)[3].1) }
-  statements.push(sql_chat_tag_refill())
+  if counted { statements.push(defs(filling)[3].1) }
+  statements.push(refill)
   statements
 }

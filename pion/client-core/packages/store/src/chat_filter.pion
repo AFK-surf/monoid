@@ -1093,8 +1093,9 @@ struct ChatBucketCount {
 }
 
 /// The filter's parameters of `CHAT_COUNTS_LIST` / `CHAT_COUNTS_GROUPS` (`?1` to `?7`).
-fn bucket_params(q : ChatWindowQuery, f : ChatListFilter) -> Array[sql::SqlParam] {
-  [json_array_param(q.stations), b01(q.mine), sql::SqlParam::Int(q.hidden), b01(q.watching), sql::SqlParam::Int(f.project_mode), sql::SqlParam::Text(f.project), b01(f.unread)]
+fn bucket_params(q : ChatWindowQuery, f : ChatListFilter, workspace : Option[String] = None) -> Array[sql::SqlParam] {
+  let selected = match workspace { Some(ws) => sql::SqlParam::Text(ws); None => json_array_param(q.stations) }
+  [selected, b01(q.mine), sql::SqlParam::Int(q.hidden), b01(q.watching), sql::SqlParam::Int(f.project_mode), sql::SqlParam::Text(f.project), b01(f.unread)]
 }
 
 /// The same with the rows read apart (`?8`, `?9`): what `CHAT_COUNTS_APART` reads.
@@ -1332,6 +1333,25 @@ pub fn chat_group_latest(db : sql::Sql, q : ChatWindowQuery, f : ChatListFilter,
   Some(result)
 }
 
+// SQLite looks up NULL and the empty string separately. The list shows one unclassified group.
+fn append_group(list : Array[ChatGroupSum], row : ChatGroupSum) -> Unit {
+  if row.unclassified {
+    for i in 0..<list.length() {
+      let prev = list[i]
+      if prev.unclassified {
+        list[i] = ChatGroupSum::{
+          unclassified: true, project: "", chat_count: prev.chat_count + row.chat_count,
+          running: prev.running + row.running, asking: prev.asking + row.asking,
+          unread: prev.unread + row.unread, latest: if row.latest > prev.latest { row.latest } else { prev.latest },
+          alert: prev.alert + row.alert, active: prev.active + row.active,
+        }
+        return
+      }
+    }
+  }
+  list.push(row)
+}
+
 /// Populate `into[station]` for every station in `q.stations` in one SQL statement (`#window`'s `groupSummary*`).
 pub fn read_chat_group_sums_by_station(
   db : sql::Sql,
@@ -1399,40 +1419,9 @@ pub fn read_chat_group_sums_by_station(
             xs
           }
         }
-        let mut merged = false
-        if unclassified {
-          for k in 0..<list.length() {
-            if list[k].unclassified {
-              let prev = list[k]
-              list[k] = ChatGroupSum::{
-                unclassified: true,
-                project: "",
-                chat_count: prev.chat_count + cn,
-                running: prev.running + run,
-                asking: prev.asking + asking,
-                unread: prev.unread + unread,
-                latest: if latest > prev.latest { latest } else { prev.latest },
-                alert: prev.alert + alert,
-                active: prev.active + active,
-              }
-              merged = true
-              break
-            }
-          }
-        }
-        if !merged {
-          list.push(ChatGroupSum::{
-            unclassified,
-            project: if unclassified { "" } else { proj },
-            chat_count: cn,
-            running: run,
-            asking,
-            unread,
-            latest,
-            alert,
-            active,
-          })
-        }
+        append_group(list, ChatGroupSum::{
+          unclassified, project: proj, chat_count: cn, running: run, asking, unread, latest, alert, active,
+        })
       }
       sql::SqlResult::Ok(())
     }
