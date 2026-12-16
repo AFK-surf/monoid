@@ -173,6 +173,12 @@ export function chatsModule(d: ChatsDeps): Module {
       }
       return items;
     },
+    canPause: (key) => d.handover.canPause(key),
+    pauseFiles: (key, by) => d.handover.pause(key, by),
+    paused: (key) => d.handover.paused(key),
+    resumeFiles: (key) => d.handover.resume(key),
+    switching: (key) => d.handover.switching(key),
+    movingHeld: (key) => d.handover.movingHeld(key),
     abandon(by) {
       d.handover.abandon(by);
     },
@@ -219,7 +225,7 @@ export function chatsModule(d: ChatsDeps): Module {
       if (o === null) return { state: "here" };
       // (its files placed there: how many of them, as that station tells it)
       const progress = o.placing !== undefined ? { done: o.placing.done, total: o.placing.total, unit: "files" } : { done: o.done, total: o.total, unit: "bytes" };
-      if (o.step === "held" || o.step === "files" || o.step === "rows") return { state: "moving", progress, ...(d.handover.waitsForTurn(o) ? { waits: "turn" as const } : {}) };
+      if (o.step === "held" || o.step === "files" || o.step === "rows") return { state: "moving", progress, ...(o.paused ? { paused: true as const } : {}), ...(d.handover.waitsForTurn(o) ? { waits: "turn" as const } : {}) };
       if (o.step === "failed") return { state: "failed", error: o.error ?? "" };
       return { state: "here" };
     },

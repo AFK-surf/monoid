@@ -963,7 +963,7 @@ pub fn outflow_chats(
     }
     let tid_param = readops_core::ids_json(tid_arr)
     let t_rows = match db.all(
-      "SELECT * FROM threads WHERE id IN (SELECT CAST(value AS INTEGER) FROM json_each(?))",
+      "SELECT t.* FROM json_each(?) j CROSS JOIN threads t ON t.id = CAST(j.value AS INTEGER)",
       [tid_param],
     ) {
       Ok(rs) => rs
@@ -997,7 +997,7 @@ pub fn outflow_chats(
     }
     if s_keys.length() > 0 {
       let s_rows = match db.all(
-        "SELECT * FROM sessions WHERE key IN (SELECT value FROM json_each(?))",
+        "SELECT s.* FROM json_each(?) j CROSS JOIN sessions s ON s.key = j.value",
         [readops_core::ids_json(s_keys)],
       ) {
         Ok(rs) => rs
@@ -2012,9 +2012,9 @@ pub fn outflow_chats_json(
     Err(e) => return Err(readops_core::map_sql_err(e))
   }
   let threads_sql = if has_auto_title {
-    "SELECT id, surface, channel, title, auto_title, created_by, created_at, hidden_at FROM threads WHERE id IN (SELECT CAST(value AS INTEGER) FROM json_each(?))"
+    "SELECT t.id, t.surface, t.channel, t.title, t.auto_title, t.created_by, t.created_at, t.hidden_at FROM json_each(?) j CROSS JOIN threads t ON t.id = CAST(j.value AS INTEGER)"
   } else {
-    "SELECT id, surface, channel, title, NULL, created_by, created_at, hidden_at FROM threads WHERE id IN (SELECT CAST(value AS INTEGER) FROM json_each(?))"
+    "SELECT t.id, t.surface, t.channel, t.title, NULL, t.created_by, t.created_at, t.hidden_at FROM json_each(?) j CROSS JOIN threads t ON t.id = CAST(j.value AS INTEGER)"
   }
   let threads_by_id : Map[String, OutflowThread] = Map::new()
   match db.each_row(threads_sql, [tid_param], fn(cur : sql_db::RowCursor) -> Unit {
@@ -2078,7 +2078,7 @@ pub fn outflow_chats_json(
   }
   if s_keys.length() > 0 {
     match db.each_row(
-      "SELECT key, ws, created_by, runtime, model FROM sessions WHERE key IN (SELECT value FROM json_each(?))",
+      "SELECT s.key, s.ws, s.created_by, s.runtime, s.model FROM json_each(?) j CROSS JOIN sessions s ON s.key = j.value",
       [readops_core::ids_json(s_keys)],
       fn(cur : sql_db::RowCursor) -> Unit {
         let sk = readops_core::js_text(cur.json(0))

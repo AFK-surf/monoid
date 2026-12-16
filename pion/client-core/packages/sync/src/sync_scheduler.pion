@@ -884,8 +884,10 @@ pub fn SyncScheduler::fetch_snapshot_k(
     fn(_preempt : effect::Preempt, tk : (effect::Exit[Int]) -> Unit) -> Unit {
       let run_attempt = fn(enqueue_cred_epoch : Int64, retries_left : Int, again : (Int64, Int) -> Unit) -> Unit {
         let fence = [""]
+        // A fence change rejects the response but only a newer read or a reset takes ownership of the flag.
+        let read_gen : Array[Int64] = [0L]
         let on_attempt_done = fn(ex : effect::Exit[Int]) -> Unit {
-          if fence[0] == self.shared_read_fence() { self.events.shared_list_read = false }
+          if read_gen[0] != 0L && read_gen[0] == self.events.shared_list_read_gen { self.events.shared_list_read = false }
           match ex {
             effect::Exit::Failed(effect::EffectError::Custom("cred_epoch_changed")) => {
               if retries_left > 0 && self.transport_epoch == enqueue_epoch {
@@ -956,6 +958,8 @@ pub fn SyncScheduler::fetch_snapshot_k(
           fence[0] = self.shared_read_fence()
           // The fresh response supersedes events told before this request began.
           self.events.shared_events.clear()
+          self.events.shared_list_read_gen += 1L
+          read_gen[0] = self.events.shared_list_read_gen
           self.events.shared_list_read = true
           is_delta_reply[0] = false
           delta_changed_box[0] = []

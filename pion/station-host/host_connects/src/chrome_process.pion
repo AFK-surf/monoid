@@ -18,6 +18,7 @@ struct ChromeProcess {
 
 struct ChromeHost {
   data : String
+  app : String
   mut process : Option[ChromeProcess]
   contexts : Map[String,String]
   login_tabs : Map[String,ChromeLoginTab]
@@ -36,8 +37,8 @@ struct ChromeHost {
   mut account_seq : Int
 }
 
-fn ChromeHost::new(data : String, users : UserBrowserScreens, stopping : host_runtime::CancelToken) -> ChromeHost {
-  ChromeHost::{data,process:None,contexts:Map::new(),login_tabs:Map::new(),pool_browsers:Map::new(),site_auth:None,site_passkeys:Mutex::new(Map::new()),target_watch:None,known_targets:Map::new(),popup_seq:0,last_use_kept:0L,user_idle:Map::new(),users,stopping,accounts:Map::new(),account_seq:0}
+fn ChromeHost::new(data : String, users : UserBrowserScreens, stopping : host_runtime::CancelToken, app : String = "") -> ChromeHost {
+  ChromeHost::{data,app,process:None,contexts:Map::new(),login_tabs:Map::new(),pool_browsers:Map::new(),site_auth:None,site_passkeys:Mutex::new(Map::new()),target_watch:None,known_targets:Map::new(),popup_seq:0,last_use_kept:0L,user_idle:Map::new(),users,stopping,accounts:Map::new(),account_seq:0}
 }
 
 fn ChromeHost::running(self : ChromeHost) -> Option[ChromeProcess] {

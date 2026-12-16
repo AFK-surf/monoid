@@ -3,11 +3,18 @@
 // chat's agent reaches them, and they go when the chat is archived. A person can see and drive its tabs from their app
 // (the `screen` tool gives the link), which is how an agent asks for a sign-in or a captcha. The session reaches it at
 // its own address on the door (browser/proxy.ts).
+import { fileURLToPath } from "node:url";
+import { hookNode, shellQuote } from "../agents/repo-rules.ts";
 import type { BrowserStatus } from "./browser.ts";
 import { sessionPath } from "./proxy.ts";
 import type { TabInfo } from "./tabs.ts";
 import type { Tool } from "../tools/mcp.ts";
 import { type FarviewConfig, type FarviewTab, type FarviewTabs, farviewHowTo } from "./farview.ts";
+
+export const BROWSER_RUN = fileURLToPath(
+  import.meta.url.endsWith(".ts") ? new URL("../../assets/agents/browser-run.mjs", import.meta.url) : new URL("./browser-run.mjs", import.meta.url),
+);
+const BROWSER_NODE = hookNode(BROWSER_RUN);
 
 export const BROWSER = {
   name: "browser",
@@ -38,6 +45,7 @@ export function howTo(s: BrowserStatus, ws: string | null): string {
     `DevTools for this chat: ${at}`,
     "",
     "Connect with your own client at this address:",
+    `- Fast Code-Act CLI (recommended, zero deps, batch steps in one shell call): \`${shellQuote(BROWSER_NODE)} ${shellQuote(BROWSER_RUN)} --ws ${at} <<'JS' ... JS\``,
     ws !== null
       ? `- chrome-devtools-mcp: \`npx -y chrome-devtools-mcp@latest --wsEndpoint ${ws}\``
       : `- chrome-devtools-mcp: \`npx -y chrome-devtools-mcp@latest --browserUrl ${s.http}\``,

@@ -384,12 +384,16 @@ fn serve_rig(
               }
             })
             // (rig/main.ts `Upkeep`: its logs, runners, jobs' and remote tasks' upkeep, its files; no sessions)
-            let rig_patrol = fn() -> host_upkeep::Patrol { host_upkeep::Patrol::{
-              sessions: None,
-              jobs: fn() -> Unit { host_sessions::ask_job_upkeep(job_notices) },
-              remote: fn(task : host_upkeep::RemoteMaintenance) -> Unit { host_sessions::ask_remote_upkeep(job_notices, task) },
-              error: fn(e : String) -> Unit { host_upkeep::station_log_warn(w, "upkeep", e) },
-            } }
+            let rig_patrol = fn(s : Scope, worker : host_upkeep::PatrolWorker) -> Unit {
+              spawn(s, fn() -> Unit {
+                (move worker).run(host_upkeep::Patrol::{
+                  sessions: None,
+                  jobs: fn() -> Unit { host_sessions::ask_job_upkeep(job_notices) },
+                  remote: fn(task : host_upkeep::RemoteMaintenance) -> Unit { host_sessions::ask_remote_upkeep(job_notices, task) },
+                  error: fn(e : String) -> Unit { host_upkeep::station_log_warn(w, "upkeep", e) },
+                })
+              })
+            }
             match host_upkeep::start_patrol(w, owners, data, data + "/stillfail.db", Mutex::new(0), token, rig_patrol) {
               Err(e) => host_upkeep::station_log_error(w, "upkeep", "upkeep patrol failed", [("error", base_codec::json_str(e))])
               Ok(_) => ()

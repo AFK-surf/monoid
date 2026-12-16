@@ -215,7 +215,7 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
     let tray = Tray::new()
     // (a mouse's: pointed at in its slot, its 归档 key there too, beside the row in what its tray is made in)
     let hover_in = if finger { row } else { holder }
-    let hoverable = fn() { !finger && (!arc || !fdrag_holding()) }
+    let hoverable = fn() { !finger && (!arc || !fdrag_actions_hidden()) }
     let pointed = fn() { hoverable() && sf::lit_in_node(hover_in) }
     let hover = fn() { hoverable() && (sf::lit_in_node(hover_in) || menu_on()) }
     // (said by its whole row: shown once that is answered, held meanwhile by what reads it here)

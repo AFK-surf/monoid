@@ -114,6 +114,7 @@ const STATION = {
 const hubRoutes = read("station/src/api/routes/hub.ts");
 const sessionRoutes = read("station/src/api/routes/sessions.ts");
 const openSession = regexAfter(sessionRoutes, "station/src/api/routes/sessions.ts", "([^/]+))?(?:");
+const transferRoutes = ["pause", "resume"].map((action) => regexAfter(read("station/src/move/routes.ts"), "station/src/move/routes.ts", "pattern: /^\\/move\\/" + action));
 const movedRoute = regexAfter(hubRoutes, "station/src/api/routes/hub.ts", "pattern: /^\\/moved");
 const markRoutes = read("station/src/mesh/serve.ts");
 const paceRoutes = read("station/src/api/routes/accounts.ts");
@@ -940,6 +941,9 @@ class Loopback {
       res.on("close", () => this.sse.delete(entry));
       return;
     }
+    if (method === "POST" && transferRoutes.some((route) => route.test(p))) {
+      return this.#json(res, 200, { ok: true, paused: p === "/move/pause" }, headers);
+    }
     if (method === "GET" && movedRoute.test(p)) {
       const after = url.searchParams.get("after");
       const limit = Number(url.searchParams.get("limit"));
@@ -1602,6 +1606,11 @@ test("live contract: a station's stream, chats, lock and a message sent, each sa
     await station.heard((e) => e.method === "GET" && e.path === "/chats" && e.url?.search === "?shared=1");
     const lock = await station.heard((e) => e.method === "GET" && e.path === "/lock");
     assert.equal(lock.url.searchParams.get("after"), "-1");
+    for (const [id, action] of [[71, "pause"], [72, "resume"]]) {
+      const result = await core.call(id, "move." + action, { station: STATION_ID });
+      assert.ok(!result.error, JSON.stringify(result));
+      await station.heard((e) => e.method === "POST" && e.path === "/move/" + action);
+    }
     const compact = await core.call(11, "copies.compact", { station: STATION_ID });
     assert.deepEqual(compact.ok, { accepted: true }, JSON.stringify(compact));
     await station.heard((e) => e.method === "POST" && e.path === "/copies/compact");

@@ -20,7 +20,8 @@ let STATIONS_UNKNOWN : String = "this station does not know its workspaces' stat
 let NOT_SHARED : String = "this station does not share that"
 let HOST_DISABLED : String = "this profile is disabled on its host"
 let POLICY_MOVE_UPGRADE : String = "Upgrade the target Station before moving this allowlist account."
-let MODEL_POLICY_CAPS : base_codec::Json = base_codec::json_arr([base_codec::json_str("modelPolicy")])
+// What a station says it can do (`caps`): judge an allowlist profile by its model policy.
+fn model_policy_caps() -> base_codec::Json { base_codec::json_arr([base_codec::json_str("modelPolicy")]) }
 
 fn policy_capable(request : base_codec::Json) -> Bool { json_strings(jget(request, "caps")).contains("modelPolicy") }
 
@@ -115,7 +116,7 @@ fn portable_of(p : base_codec::Json, moving : Bool) -> base_codec::Json {
     Some(Obj(e)) => {
       for k in keys_of(e) {
         // (Copilot: any GitHub login, provider key or other account the session would take instead)
-        if machine_proxy(k) || (!moving && jstr(p,"runtime") == "copilot" && station_common::str_array_contains(COPILOT_SCRUBBED,ascii_upper(k))) { remove_key(e,k) }
+        if machine_proxy(k) || (!moving && jstr(p,"runtime") == "copilot" && base_codec::string_in(COPILOT_SCRUBBED, ascii_upper(k))) { remove_key(e,k) }
       }
     }
     _ => ()
@@ -124,7 +125,7 @@ fn portable_of(p : base_codec::Json, moving : Bool) -> base_codec::Json {
 }
 
 // agents/copilot.ts SCRUBBED.
-let COPILOT_SCRUBBED : Array[String] = ["COPILOT_HOME","GITHUB_COPILOT_API_TOKEN","COPILOT_API_URL","COPILOT_GITHUB_TOKEN","GH_TOKEN","GITHUB_TOKEN","GH_ENTERPRISE_TOKEN","GITHUB_ENTERPRISE_TOKEN","COPILOT_PROVIDERS_CONFIG","COPILOT_PROVIDER_BASE_URL","COPILOT_PROVIDER_API_KEY","COPILOT_PROVIDER_TYPE","COPILOT_SDK_DEFAULT_CONNECTION","STILLFAIL_COPILOT_SDK","STILLFAIL_COPILOT_TOKEN"]
+let COPILOT_SCRUBBED : ImmArray[String] = ["COPILOT_HOME","GITHUB_COPILOT_API_TOKEN","COPILOT_API_URL","COPILOT_GITHUB_TOKEN","GH_TOKEN","GITHUB_TOKEN","GH_ENTERPRISE_TOKEN","GITHUB_ENTERPRISE_TOKEN","COPILOT_PROVIDERS_CONFIG","COPILOT_PROVIDER_BASE_URL","COPILOT_PROVIDER_API_KEY","COPILOT_PROVIDER_TYPE","COPILOT_SDK_DEFAULT_CONNECTION","STILLFAIL_COPILOT_SDK","STILLFAIL_COPILOT_TOKEN"]
 
 fn ascii_upper(s : String) -> String {
   let sb = StringBuilder()

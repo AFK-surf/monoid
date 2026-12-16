@@ -432,6 +432,14 @@ fn ClientCore::archive_answer(self : ClientCore, r : ArchiveRead, cursor : Strin
       put.changed
     }
   }
+  if next.is_none() {
+    self.tag_rows_committed(r.station)
+    let gone : Array[Int] = []
+    for ov in self.local_outbox.overlays_at.values(r.station) {
+      if ov.done && is_delete_overlay(ov) && !delete_overlay_still_kept(self.db, r.station, ov) { gone.push(ov.op_id) }
+    }
+    if gone.length() > 0 { self.local_outbox.drop_completed_overlays(r.station, gone) }
+  }
   if next.is_none() || floor.is_some() {
     r.slot.reading = false
     r.slot.current = next.is_none()

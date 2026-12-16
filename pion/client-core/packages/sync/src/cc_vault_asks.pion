@@ -915,6 +915,7 @@ fn ClientCore::with_vault_cards(self : ClientCore, view : base_codec::Json, stat
   } else {
     None
   }
+  let settled : Array[Int64] = []
   let out : Array[base_codec::Json] = []
   for m in messages {
     let card = match base_codec::json_get(m, "card") {
@@ -939,7 +940,8 @@ fn ClientCore::with_vault_cards(self : ClientCore, view : base_codec::Json, stat
       out.push(m)
       continue
     }
-    let shown = if self.vault_outcome(request).is_some() {
+    let local = self.vault_outcome(request).is_some()
+    let shown = if local {
       self.vault_card_decided(request, ask)
     } else {
       match memo {
@@ -955,9 +957,29 @@ fn ClientCore::with_vault_cards(self : ClientCore, view : base_codec::Json, stat
         None => ask
       }
     }
-    out.push(vault_merge(m, [("card", vault_merge(card, [("vaultAsk", shown)]))]))
+    let updated = vault_merge(card, [("vaultAsk", shown)])
+    if local {
+      if vj_has_num(m, "seq") { settled.push(vj_num(m, "seq")) }
+      let decision = base_codec::json_get(m, "decision").unwrap_or(base_codec::json_null())
+      let resolved = vault_merge(decision, [("resolved", base_codec::json_bool(true))])
+      let message = base_codec::json_obj(vh_without(vj_fields(Some(m)), "asked"))
+      out.push(vault_merge(message, [("card", updated), ("decision", resolved)]))
+    } else {
+      out.push(vault_merge(m, [("card", updated)]))
+    }
   }
-  vault_merge(view, [("messages", base_codec::json_arr(out))])
+  let result = vault_merge(view, [("messages", base_codec::json_arr(out))])
+  if settled.length() == 0 { return result }
+  let fields = vj_fields(Some(result)).copy()
+  let asks : Array[base_codec::Json] = []
+  for ask in vj_arr(base_codec::json_get(view, "asks")) {
+    if !settled.contains(vj_num(ask, "seq")) { asks.push(ask) }
+  }
+  base_codec::json_obj_set(fields, "asks", base_codec::json_arr(asks))
+  if let Some(d) = base_codec::json_get(view, "decision") {
+    if settled.contains(vj_num(d, "seq")) { return base_codec::json_obj(vh_without(fields, "decision")) }
+  }
+  base_codec::json_obj(fields)
 }
 
 /// The latest ask of `vid` by `cert`'s device and box that holds (`vaultAsked`), the greater canonical text of two of

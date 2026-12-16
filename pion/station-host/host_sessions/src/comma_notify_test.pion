@@ -6,7 +6,7 @@ import "base_codec"
 // What moved: those chats; with `usage`, this station's spending too.
 fn nt_told(ts : Array[Int], usage : Bool) -> PeerNotifyPending {
   let p = PeerNotifyPending::new()
-  for t in ts { p.moved.threads.set(t.to_string(), base_codec::json_int(t)) }
+  for t in ts { p.moved.threads.set(t.to_string(), (t.to_double(), "")) }
   p.usage = usage
   p
 }

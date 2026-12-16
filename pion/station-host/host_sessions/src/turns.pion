@@ -197,7 +197,7 @@ struct TurnOwner {
   once : host_mesh::OnceBook
   // People's names as their credentials say them, by email (admin.ts `names`): what a member's reads show of who wrote.
   names : Map[String,String]
-  opener : Option[(String,String,String,String) -> Unit]
+  mut opener : Option[(String,String,String,String) -> Unit]
   mut remote_live : Option[(String,String,String,String,String,Option[String],Option[String]) -> Unit]
   // CMFT v2 sessions' own MCP servers and turns under way (cmft_state.pion).
   cmft : CmftState
@@ -205,7 +205,7 @@ struct TurnOwner {
   tiers : TierWaits
   // Store changes told to members' streams as the sessions program's are (MemberEvents `changed`): a chat its connect
   // hid or showed again (default_hidden.pion).
-  told : Option[(Array[base_codec::Json]) -> Unit]
+  mut told : Option[(Array[base_codec::Json]) -> Unit]
   // Cached connect bot identities (id -> (botName, botUserId)) refreshed on startup / overview updates (no per-turn disk reads).
   connect_bots : Map[String, (String, String)]
   // What the connects here learned their people are called, read as messages are handed (host_connects people_names.pion).
@@ -215,8 +215,17 @@ struct TurnOwner {
   // In-turn failover state: 402 credit strike debounce, spent cooldowns, model_unsupported negative cache.
   failover : FailoverState
   // Where a chat this station made is told as it is made (the plugins' `chat.created`: plugin_hooks_door.pion).
-  chat_made : Option[(String, Int64) -> Unit]
+  mut chat_made : Option[(String, Int64) -> Unit]
   model_servers : ModelServersHub
+}
+
+// Lets go of the hooks that reach remoting, the member events and the engine as the actor ends, so the owner they
+// close over is freed with them.
+fn TurnOwner::clear_hooks(self : TurnOwner) -> Unit {
+  self.opener = None
+  self.remote_live = None
+  self.told = None
+  self.chat_made = None
 }
 
 fn SessionEngine::store(self : SessionEngine, name : String, args : Array[base_codec::Json]) -> Result[Unit,String] {

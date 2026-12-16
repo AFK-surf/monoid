@@ -547,5 +547,16 @@ fn Catalog::commit(self : Catalog, events : Array[station_replica::S3Tombstone],
   (a.save)(next.pin,false)?
   ca_delete_objects_strict(self.client,self.retired.keys())?
   self.committed_hash = next.pin.hash
+  self.release_caches()
   Ok(())
+}
+
+/// Lets go of what was read to stage a commit: opened bundles, loaded leaves, staged items and the last frame. A
+/// committed catalog takes no more writes; a read after it loads its leaves again.
+fn Catalog::release_caches(self : Catalog) -> Unit {
+  self.opened.clear()
+  self.loaded.clear()
+  self.pending.clear()
+  self.plain = Bytes::new(0)
+  self.frame = ""
 }

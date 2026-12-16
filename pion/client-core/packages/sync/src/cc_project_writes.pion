@@ -81,13 +81,15 @@ struct ProjectLane {
   reading : Map[String, Bool]
   mut counts : Option[ProjectTotals]
   mut snapshot : Option[(String, Map[String, views::ProjectInfo])]
+  /// The workspace's tags renamed or taken off from here, in the order asked (`cc_tag_writes.pion`).
+  mut tag_writes : Array[TagWrite]
 }
 
 fn ClientCore::project_lane(self : ClientCore, ws : String) -> ProjectLane {
   match self.project_lanes.get(ws) {
     Some(lane) => lane
     None => {
-      let lane = ProjectLane::{ writes: [], following: [], preparing: ProjectPreparation::Idle, reading: Map::new(), counts: None, snapshot: None }
+      let lane = ProjectLane::{ writes: [], following: [], preparing: ProjectPreparation::Idle, reading: Map::new(), counts: None, snapshot: None, tag_writes: [] }
       self.project_lanes.set(ws, lane)
       lane
     }
@@ -297,6 +299,7 @@ fn ClientCore::drop_project_lanes(self : ClientCore, ws_scope : Option[String]) 
           match w.stage { ProjectStage::Waiting | ProjectStage::Sending | ProjectStage::ChangingLink => ids.push(w.id); _ => () }
           w.stage = ProjectStage::Done
         }
+        for id in lane.tag_calls_waiting() { ids.push(id) }
         self.project_lanes.remove(ws)
       }
       None => ()

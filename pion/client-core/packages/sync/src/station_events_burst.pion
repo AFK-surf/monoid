@@ -420,6 +420,7 @@ fn StationEvents::clear_row_callbacks(self : StationEvents) -> Unit {
   self.rows_told_archived_projects = false
   self.rows_told_archived_tags = false
   self.rows_told_db_gen = -1L
+  self.rd.on_written_alone = fn(_st : String, _table : String, _before : Int64, _after : Int64) -> Unit { }
   self.rows_told_chat_gen = -1L
   self.rows_told_chat_writes = 0L
 }
@@ -436,6 +437,7 @@ fn StationEvents::rows_told_clear(self : StationEvents) -> Unit {
   self.rows_told_archived_tags = false
   self.rows_told_chat_writes = 0L
   self.rows_told_db_gen = self.db.table_generation("chat")
+  self.rd.told_any_gen = self.db.table_generation(ANY_TABLE)
   self.rows_told_chat_gen = match self.chat_gen_of {
     Some(f) => f()
     None => -1L
@@ -492,6 +494,7 @@ fn StationEvents::tell_rows_gone(self : StationEvents, b : sql::Burst, cond : St
 /// rows read for the first time).
 fn StationEvents::take_rows_told(self : StationEvents, first : Bool) -> Unit {
   let db_before = self.rows_told_db_gen
+  let any_before = self.rd.told_any_gen
   let gen_before = self.rows_told_chat_gen
   let threads = self.rows_told_unread
   let untracked_level = self.rows_told_untracked
@@ -513,6 +516,7 @@ fn StationEvents::take_rows_told(self : StationEvents, first : Bool) -> Unit {
   let db_after = self.rows_told_db_gen
   let span = (db_before, db_after)
   let known = gen_before >= 0L && observed_writes == tracked_writes && db_after - db_before == tracked_writes
+  if known && db_after > db_before && any_before == self.rd.told_any_gen { (self.rd.on_written_alone)(self.station, "chat", db_before, db_after) }
   let bad_writes = untracked || (gen_before >= 0L && !known)
   if bad_writes {
     let unread = if known && untracked_level == 1 { Some(UnreadTold::{ rows, archived, threads }) } else { None }
@@ -591,14 +595,23 @@ fn read_chat_alone(db : sql::Sql, station : String, archived : Int, cid : String
     Some(h) => h.has_opened_named(db, station)
     None => db.verified_tables.contains(store::CHAT_OPENED_NAMED)
   })
+  // A bound archive flag makes SQLite prepare this point read again on each bind
+  // because of the partial indexes on active chats. Keep other archive keys bound.
+  let active = archived == 0
+  let flag = if active { "0" } else { "?" }
   let read = if kept || opened {
-    "SELECT c.ord,c.unread,c.mine,c.pinned_at,c.running,c.tone,c.asks,c.desk,c.json," + (if kept { "r.key" } else { "NULL" }) + count_columns(counted) + chat_target_columns_c + (if opened { opened_flags } else { "" }) + " FROM chat c" + (if kept { " LEFT JOIN chat_row r ON r.station=c.station AND r.id=c.id" } else { "" }) + (if opened { opened_joins } else { "" }) + " WHERE c.station=? AND c.archived=? AND c.id=?"
+    "SELECT c.ord,c.unread,c.mine,c.pinned_at,c.running,c.tone,c.asks,c.desk,c.json," + (if kept { "r.key" } else { "NULL" }) + count_columns(counted) + chat_target_columns_c + (if opened { opened_flags } else { "" }) + " FROM chat c" + (if kept { " LEFT JOIN chat_row r ON r.station=c.station AND r.id=c.id" } else { "" }) + (if opened { opened_joins } else { "" }) + " WHERE c.station=? AND c.archived=" + flag + " AND c.id=?"
   } else if count_active {
-    "SELECT ord, unread, mine, pinned_at, running, tone, asks, desk, json, NULL" + count_columns(counted) + chat_target_columns + " FROM chat c WHERE station = ? AND archived = ? AND id = ?"
+    "SELECT ord, unread, mine, pinned_at, running, tone, asks, desk, json, NULL" + count_columns(counted) + chat_target_columns + " FROM chat c WHERE station = ? AND archived = " + flag + " AND id = ?"
   } else {
-    "SELECT ord, unread, mine, pinned_at, running, tone, asks, desk, json, NULL" + chat_target_columns + " FROM chat WHERE station = ? AND archived = ? AND id = ?"
+    "SELECT ord, unread, mine, pinned_at, running, tone, asks, desk, json, NULL" + chat_target_columns + " FROM chat WHERE station = ? AND archived = " + flag + " AND id = ?"
   }
-  store::row_typed(db, read, [sql::SqlParam::Text(station), sql::SqlParam::Int(archived), sql::SqlParam::Text(cid)], fn(r : sql::SqlRow) -> ChatExistingRow {
+  let params = if active {
+    [sql::SqlParam::Text(station), sql::SqlParam::Text(cid)]
+  } else {
+    [sql::SqlParam::Text(station), sql::SqlParam::Int(archived), sql::SqlParam::Text(cid)]
+  }
+  store::row_typed(db, read, params, fn(r : sql::SqlRow) -> ChatExistingRow {
     read_chat_existing_row(r, cid, counted, 0, 8, 9, 10, opened=opened)
   })
 }
@@ -616,6 +629,7 @@ fn upsert_chat_change_in_burst(
   need_counts : views::CountRead = views::CountRead::Skip,
   prior_row : Option[ChatExistingRow] = None,
   hot : Option[HotChatRows] = None,
+  texts : Option[OpenedTexts] = None,
 ) -> sql::SqlResult[ChatPut] {
   let cid = j_str(payload, "id")
   // (rows held across bursts only where this put reads its row alone)
@@ -644,7 +658,7 @@ fn upsert_chat_change_in_burst(
       }
     }
   }
-  finish_chat_change(b, station, payload, docs, archived, cid, existing, place, replace, need_counts, count_active, hot)
+  finish_chat_change(b, station, payload, docs, archived, cid, existing, place, replace, need_counts, count_active, hot, texts)
 }
 
 /// `upsert_chat_change_in_burst` of the row it writes over (`existing`), read or held.
@@ -661,6 +675,7 @@ fn finish_chat_change(
   need_counts : views::CountRead,
   count_active : Bool,
   hot : Option[HotChatRows],
+  texts : Option[OpenedTexts],
 ) -> sql::SqlResult[ChatPut] {
   let inherited = if replace { None } else { existing }
   let mut merged = payload
@@ -673,7 +688,7 @@ fn finish_chat_change(
       let need_kept = base_codec::json_get(merged, "kept").is_none()
       let need_pin = r.pinned_at.is_some() && base_codec::json_get(merged, "pinned").is_none() && base_codec::json_get(merged, "pinnedAt").is_none()
       if need_hidden || need_muted || need_kept || need_pin {
-        match r.prev_json() {
+        match r.prev_fields() {
           Some(prev_j) => {
             if need_hidden {
               match base_codec::json_get(prev_j, "hidden") { Some(v) => { merged = j_set_field(merged, "hidden", v) }; None => () }
@@ -802,7 +817,7 @@ fn finish_chat_change(
   }
   // Strictly strip `"unread"` from `chat.json` (1:1 with `client/core-ts/src/db/chats.ts:128-129`).
   let clean = j_without_keys(merged, ["unread"])
-  let raw = base_codec::json_stringify(clean)
+  let raw = match texts { Some(t) => chat_record_text(t, cid, clean); None => base_codec::json_stringify(clean) }
   let after = match unread {
     Some(u) => j_set_field(merged, "unread", base_codec::json_bool(u == 1L))
     None => clean

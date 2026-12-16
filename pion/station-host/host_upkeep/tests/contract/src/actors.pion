@@ -9,7 +9,7 @@ fn actors(w : World,data : String) -> Result[Unit,String] {
   let setup = db.exec("CREATE TABLE deliveries(session TEXT,thread INTEGER,n INTEGER,delivered_at INTEGER);CREATE TABLE letter_deliveries(session TEXT,thread INTEGER,n INTEGER,delivered_at INTEGER);INSERT INTO deliveries VALUES('s',1,1,NULL)")
   db.close()
   match setup { Err(e) => return Err(e.message); Ok(_) => () }
-  let cfg = host_upkeep::UpkeepConfig::{data:data,database:path,routes:None}
+  let cfg = host_upkeep::UpkeepConfig::{data:data,database:path}
   let errors : Channel[String] = Channel::new(1)
   scope(w,fn(s : Scope) -> Unit {
     let h = match host_upkeep::UpkeepHandle::start(w,s,cfg) { Ok(h) => h; Err(e) => { let _ = errors.send(e); return } }
@@ -109,26 +109,28 @@ fn patrol_start(w : World, root : String) -> Result[Unit, String] {
     let opened = AtomicInt::new(0)
     let both : Channel[Bool] = Channel::new(1)
     scope(w, fn(s : Scope) -> Unit {
-      let result = host_upkeep::start_patrol(w, s, root, database, Mutex::new(0), stop, fn() -> host_upkeep::Patrol {
-        host_upkeep::Patrol::{
-          sessions: None, jobs: fn() -> Unit { () },
-          remote: fn(_task : host_upkeep::RemoteMaintenance) -> Unit { () },
-          error: fn(_e : String) -> Unit { () },
-        }
-      }, machine=fn(_w : World, _data : String) -> host_upkeep::PatrolWorld {
-        host_upkeep::PatrolWorld::{
-          now: fn() -> Int64 { 0L },
-          disk: fn() -> Option[(Int64, Int64)] { None },
-          mono_now: fn() -> Int64 {
-            // The first worker cannot report ready until the second has opened its connection.
-            match opened.fetch_add(1) {
-              0 => { let _ = both.recv() }
-              1 => { let _ = both.send(true) }
-              _ => ()
+      let result = host_upkeep::start_patrol(w, s, root, database, Mutex::new(0), stop, fn(scope_ : Scope, worker : host_upkeep::PatrolWorker) -> Unit {
+        spawn(scope_, fn() -> Unit {
+          (move worker).run(host_upkeep::Patrol::{
+            sessions: None, jobs: fn() -> Unit { () },
+            remote: fn(_task : host_upkeep::RemoteMaintenance) -> Unit { () },
+            error: fn(_e : String) -> Unit { () },
+          }, machine=fn(_w : World, _data : String) -> host_upkeep::PatrolWorld {
+            host_upkeep::PatrolWorld::{
+              now: fn() -> Int64 { 0L },
+              disk: fn() -> Option[(Int64, Int64)] { None },
+              mono_now: fn() -> Int64 {
+                // The first worker cannot report ready until the second has opened its connection.
+                match opened.fetch_add(1) {
+                  0 => { let _ = both.recv() }
+                  1 => { let _ = both.send(true) }
+                  _ => ()
+                }
+                0L
+              },
             }
-            0L
-          },
-        }
+          })
+        })
       })
       debug_assert(result.is_ok() == (database == path), "an unreadable database fails startup")
       debug_assert(!host_runtime::cancelled(stop), "a failed patrol leaves the station running")

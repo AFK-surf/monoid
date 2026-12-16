@@ -396,6 +396,7 @@ fn ClientCore::wire_station_hooks(
   // A workspace reset can replace the memo while the stream stays open.
   events.count_read = Some(fn(st : String) -> views::CountRead { self.rows_memo.count_read(st, !self.db.indexes_later.contains("chat_tag_row")) })
   events.rd.held = self.overview_readings
+  events.rd.on_written_alone = fn(st : String, table : String, before : Int64, after : Int64) -> Unit { self.carry_other_stations(st, table, before, after) }
   events.rd.on_changed = fn(st : String) -> Unit { self.overview_readings_changed(st) }
   events.on_opened_rows_committed = fn(st : String, rows : Array[RowTold], before_gen : Int64, after_gen : Int64, archived : ArchivedTold, span : (Int64, Int64)) -> Unit {
     // Apply the whole batch before a move or outbox callback can read the list again.
@@ -495,6 +496,7 @@ fn ClientCore::wire_station_hooks(
     staged_row_threads.clear()
     // (what was classified from here: by the rows of its own chat alone)
     self.classify_rows_changed(st, changed_threads=Some(batch_threads))
+    self.tag_rows_committed(st)
     let batch_sessions : Map[String, Bool] = Map::new()
     for sk in staged_row_sessions.keys() { batch_sessions.set(sk, true) }
     staged_row_sessions.clear()
@@ -641,6 +643,19 @@ fn ClientCore::wire_station_hooks(
     self.queue_view_refresh(include)
     self.push_subs_changed_where(fn(t) { !protocol::evaluate_topic_policy(t).lazy_when_idle && include(t) })
   })
+}
+
+/// `table` written by station `st`'s burst alone, from `before` to `after` (`StationReadings::on_written_alone`): what
+/// every other station's live bursts hold of it (their `chat` rows, their viewer's marks) carried over it.
+fn ClientCore::carry_other_stations(self : ClientCore, st : String, table : String, before : Int64, after : Int64) -> Unit {
+  let all = [self.events]
+  for k in self.extra_events.keys() {
+    match self.extra_events.get(k) { Some(ev) => all.push(ev); None => () }
+  }
+  for ev in all {
+    if ev.station == st { continue }
+    if table == "chat" { ev.rd.hot_chats.advance_other_station(self.db, before, after) } else if table == "shared_mark" { ev.rd.marks_memo.advance_other_station(self.db, before, after) }
+  }
 }
 
 fn ClientCore::push_named_chat_row_topics(self : ClientCore, changed : Array[(String, String)]) -> Unit {
@@ -1058,9 +1073,11 @@ fn ClientCore::drain_marks_wanted(
     // `marks_follow_focus`; sync.ts `#marksAsk`)
     let ev = sync.events
     let heard_epoch = ev.heard_epoch()
-    let fence = sync.shared_read_fence()
+    let live_epoch = ev.live_epoch()
+    let ws = self.membership.station_workspace(station, fallback_ws=self.workspace)
     let retry_stands = fn() -> Bool {
-      !mw.gone && ev.marks_pending && fence == sync.shared_read_fence() &&
+      !mw.gone && ev.marks_pending && !ev.stopped && ev.live_epoch() == live_epoch && ev.heard_epoch() == heard_epoch &&
+      self.is_station_admitted_for_pending(station) && !self.membership.has_pending_auth_confirm(ws) &&
       ev.state is ConnectionState::Connected && (ev.active_stream_fiber.is_some() || ev.handing_over)
     }
     if want_whole {
@@ -1073,11 +1090,16 @@ fn ClientCore::drain_marks_wanted(
         if want_whole && !mw.gone {
           ev.heard_list_read("marks", heard_epoch, ex is effect::Exit::Succeeded(_))
         }
-        if want_whole && ex is effect::Exit::Failed(effect::EffectError::IoError(_)) &&
-        attempt < 5 && retry_stands() {
+        let delay = match ex {
+          effect::Exit::Failed(effect::EffectError::IoError(_)) => 2000 << attempt
+          effect::Exit::Failed(err) if retryable_shared_fence_error(err) => 100 << attempt
+          effect::Exit::Interrupted => 100 << attempt
+          _ => 0
+        }
+        if want_whole && delay > 0 && attempt < 5 && retry_stands() {
           ev.marks_retry = Some(self.rt.fork_quiet_named("marks-retry:" + station, fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
             // timer: retry a transient whole marks read with bounded exponential backoff (sync.ts #marksWhole).
-            effect::sleep_k(2000 << attempt, fn(slept : effect::Exit[Unit]) -> Unit {
+            effect::sleep_k(delay, fn(slept : effect::Exit[Unit]) -> Unit {
               if slept is effect::Exit::Succeeded(_) {
                 ev.marks_retry = None
                 if retry_stands() && !mw.whole {

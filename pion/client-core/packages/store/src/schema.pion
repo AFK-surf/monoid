@@ -1051,3 +1051,57 @@ pub fn open_account_db(sh : shell::Shell, name : String, slack_read : Option[(In
     slack: slack,
   })
 }
+
+// The snapshot stays readable by older cores. Their writes supersede any
+// newer jobs kept separately, including those on an inline legacy detail.
+fn detail_jobs_triggers() -> Array[(String, String)] {
+  let out : Array[(String, String)] = []
+  for table in ["session", "session_detail"] {
+    let prefix = if table == "session" { "session_detail_jobs_sess_" } else { "session_detail_jobs_det_" }
+    for event in [("ins", "AFTER INSERT"), ("upd", "AFTER UPDATE OF detail"), ("del", "AFTER DELETE")] {
+      let name = prefix + event.0
+      let row = if event.0 == "del" { "old" } else { "new" }
+      let condition = if table == "session" && row == "new" { " WHEN new.detail IS NOT NULL" } else { "" }
+      out.push((name, "CREATE TRIGGER " + name + " " + event.1 + " ON " + table + condition +
+        " BEGIN DELETE FROM session_detail_jobs WHERE station = " + row + ".station AND key = " + row + ".key; END"))
+    }
+  }
+  out
+}
+
+pub fn has_session_detail_jobs(db : sql::Sql) -> Bool {
+  if !has_session_detail(db) { return false }
+  match db.verified_tables.get("session_detail_jobs") {
+    Some(v) => v
+    None => match db.all("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'session_detail_jobs'") {
+      sql::SqlResult::Ok(rows) => {
+        db.verified_tables.set("session_detail_jobs", rows.length() > 0)
+        rows.length() > 0
+      }
+      _ => false
+    }
+  }
+}
+
+pub fn ensure_session_detail_jobs(db : sql::Sql) -> sql::SqlResult[Unit] {
+  if !has_session_detail(db) { return sql::SqlResult::Ok(()) }
+  let result = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    match b.exec("CREATE TABLE IF NOT EXISTS session_detail_jobs (station TEXT NOT NULL, key TEXT NOT NULL, jobs TEXT NOT NULL, PRIMARY KEY (station, key)) WITHOUT ROWID") {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      _ => ()
+    }
+    for t in detail_jobs_triggers() {
+      match b.exec("DROP TRIGGER IF EXISTS " + t.0) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        _ => ()
+      }
+      match b.exec(t.1) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        _ => ()
+      }
+    }
+    b.exec("DELETE FROM session_detail_jobs WHERE station >= '' AND NOT EXISTS (SELECT 1 FROM session s WHERE s.station = session_detail_jobs.station AND s.key = session_detail_jobs.key AND (s.detail IS NOT NULL OR EXISTS (SELECT 1 FROM session_detail d WHERE d.station=s.station AND d.key=s.key)))")
+  })
+  db.verified_tables.set("session_detail_jobs", result is sql::SqlResult::Ok(_))
+  result
+}

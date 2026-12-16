@@ -97,7 +97,7 @@ fn sql_archived_project_ssv(include_subchats : Bool, use_top_idx : Bool) -> Stri
 /// `db/chat-reads.ts` `stationArchivedTag`: one station's archive of one tag (`?2`) and optionally one project (`?3` 1,
 /// `?4` project), walking `chat_tag_archive` / `_top` in archive order and fetching only the matching `LIMIT ?8` rows via
 /// `chat_named_id`, with optional NUL-safe SQL prefiltering (`?5..7`) against `title` and `last.text` only.
-fn sql_archived_tag_ssv(include_subchats : Bool, use_top_idx : Bool) -> String {
+fn sql_archived_tag_ssv(include_subchats : Bool, use_top_idx : Bool, many : Bool = false) -> String {
   let idx = if include_subchats || !use_top_idx { "chat_tag_archive" } else { "chat_tag_archive_top" }
   let led = if include_subchats { "" } else { " AND g.led = 0" }
   "SELECT c.id, c.thread, c.archived_at, c.session, c.title, " +
@@ -106,11 +106,12 @@ fn sql_archived_tag_ssv(include_subchats : Bool, use_top_idx : Bool) -> String {
   "json_type(c.json, '$.archived.alone') IS 'true', c.ord, json_type(c.json, '$.opened[0]') IS NOT NULL " +
   "FROM chat_tag AS g INDEXED BY " + idx + " " +
   "CROSS JOIN chat AS c INDEXED BY chat_named_id ON c.station = g.station AND c.archived = 1 AND c.id = g.id " +
-  "WHERE g.station = ?1 AND g.archived = 1 AND g.archived_mark = 1" + led + " AND g.tag = ?2 " +
+  "WHERE g.station = ?1 AND g.archived = 1 AND g.archived_mark = 1" + led + " AND " + archive_tag_match(many, "?2") + " " +
   "AND (?3 = 0 OR coalesce(g.project, '') = ?4) " +
   "AND (?5 = '' OR instr(lower(replace(replace(coalesce(c.title, ''), char(304), 'i'), char(8490), 'k')), ?5) > 0 OR instr(lower(replace(replace(CASE json_type(c.json, '$.last.text') WHEN 'text' THEN json_extract(c.json, '$.last.text') ELSE '' END, char(304), 'i'), char(8490), 'k')), ?5) > 0) " +
   "AND (?6 = '' OR instr(lower(replace(replace(coalesce(c.title, ''), char(304), 'i'), char(8490), 'k')), ?6) > 0 OR instr(lower(replace(replace(CASE json_type(c.json, '$.last.text') WHEN 'text' THEN json_extract(c.json, '$.last.text') ELSE '' END, char(304), 'i'), char(8490), 'k')), ?6) > 0) " +
   "AND (?7 = '' OR instr(lower(replace(replace(coalesce(c.title, ''), char(304), 'i'), char(8490), 'k')), ?7) > 0 OR instr(lower(replace(replace(CASE json_type(c.json, '$.last.text') WHEN 'text' THEN json_extract(c.json, '$.last.text') ELSE '' END, char(304), 'i'), char(8490), 'k')), ?7) > 0) " +
+  (if many { "GROUP BY g.id " } else { "" }) +
   "ORDER BY coalesce(g.archived_at, 0) DESC, g.ord, g.id LIMIT ?8"
 }
 
@@ -127,12 +128,12 @@ fn sql_archived_project_count_ssv(include_subchats : Bool, use_top_idx : Bool) -
 
 /// `db/chat-reads.ts` `stationArchivedTagCount` (`?1` station, `?2` tag, `?3` 1 where of project `?4` too; none read
 /// apart: `?5`, `?6` "").
-fn sql_archived_tag_count_ssv(include_subchats : Bool, use_top_idx : Bool) -> String {
+fn sql_archived_tag_count_ssv(include_subchats : Bool, use_top_idx : Bool, many : Bool = false) -> String {
   let idx = if include_subchats || !use_top_idx { "chat_tag_archive" } else { "chat_tag_archive_top" }
   let led = if include_subchats { "" } else { " AND g.led = 0" }
-  "SELECT count(*)\n" +
+  (if many { "SELECT count(DISTINCT g.id)\n" } else { "SELECT count(*)\n" }) +
   "      FROM chat_tag AS g INDEXED BY " + idx + "\n" +
-  "      WHERE g.station = ?1 AND g.archived = 1 AND g.archived_mark = 1" + led + " AND g.tag = ?2\n" +
+  "      WHERE g.station = ?1 AND g.archived = 1 AND g.archived_mark = 1" + led + " AND " + archive_tag_match(many, "?2") + "\n" +
   "        AND (?3 = 0 OR coalesce(g.project, '') = ?4)\n" +
   "        AND (?5 = '' OR g.thread IS NULL OR instr(?5, char(1) || g.station || char(2) || g.thread || char(1)) = 0)\n" +
   "        AND (?6 = '' OR g.session IS NULL OR instr(?6, char(1) || g.station || char(2) || g.session || char(1)) = 0)"
@@ -305,6 +306,8 @@ fn collect_archive_filters_ssv(
   read : Array[StationBrief],
   cache : Option[ArchiveFiltersCache],
   include_subchats : Bool = false,
+  tag_changes : Array[TagChange] = [],
+  restoring_of : (String) -> (Array[Int], Array[String]) = fn(_st) { ([], []) },
 ) -> sql::SqlResult[(Array[(String, Int)], Int, Array[(String, Int)], String)] {
   let projects : Map[String, Int] = Map::new()
   let project_order : Array[String] = []
@@ -315,13 +318,36 @@ fn collect_archive_filters_ssv(
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(s) => s
     }
+    let keys = restoring_of(b.address)
+    // Count the rows leaving once, independently of how many filter choices there are.
+    let gone_projects : Map[String, Int] = Map::new()
+    let gone_tags : Map[String, Int] = Map::new()
+    if keys.0.length() > 0 || keys.1.length() > 0 {
+      match archive_restoring_count(db, b.address, keys, include_subchats~, leaving=Some((gone_projects, gone_tags))) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        _ => ()
+      }
+    }
     for pair in st_projects {
       let (name, n) = pair
+      let n = n - gone_projects.get(name).unwrap_or(0)
+      if n <= 0 { continue }
       if projects.get(name).is_none() { project_order.push(name) }
       projects.set(name, projects.get(name).unwrap_or(0) + n)
     }
+    let seen : Map[String, Bool] = Map::new()
     for pair in st_tags {
-      let (name, n) = pair
+      let (raw, n) = pair
+      let name = match shown_tag(tag_changes, b.address, raw) { Some(t) => t; None => continue }
+      if seen.contains(name) { continue }
+      seen.set(name, true)
+      let n = if tag_changes.length() > 0 && tag_sources(tag_changes, b.address, name).length() > 1 {
+        match archive_filtered_available_of(db, b.address, None, Some(name), restoring_of, include_subchats~, tag_changes~) {
+          sql::SqlResult::Ok(k) => k
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        }
+      } else { n - gone_tags.get(raw).unwrap_or(0) }
+      if n <= 0 { continue }
       if name.length() > 0 {
         if tags.get(name).is_none() { tag_order.push(name) }
         tags.set(name, tags.get(name).unwrap_or(0) + n)
@@ -356,8 +382,10 @@ fn archive_filters_ssv(
   read : Array[StationBrief],
   cache : Option[ArchiveFiltersCache],
   include_subchats : Bool = false,
+  tag_changes : Array[TagChange] = [],
+  restoring_of : (String) -> (Array[Int], Array[String]) = fn(_st) { ([], []) },
 ) -> sql::SqlResult[Array[(String, base_codec::Json)]] {
-  let (named, unclassified, tagged, version) = match collect_archive_filters_ssv(db, read, cache, include_subchats=include_subchats) {
+  let (named, unclassified, tagged, version) = match collect_archive_filters_ssv(db, read, cache, include_subchats~, tag_changes~, restoring_of~) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(v) => v
   }
@@ -404,8 +432,10 @@ pub fn project_archive_filters(
   lang : String = "zh",
   version : String = "",
   include_subchats : Bool = false,
+  tag_changes : Array[TagChange] = [],
+  restoring_of : (String) -> (Array[Int], Array[String]) = fn(_st) { ([], []) },
 ) -> sql::SqlResult[base_codec::Json] {
-  let (named, unclassified, tagged, cur_version) = match collect_archive_filters_ssv(db, read, filters_cache, include_subchats=include_subchats) {
+  let (named, unclassified, tagged, cur_version) = match collect_archive_filters_ssv(db, read, filters_cache, include_subchats~, tag_changes~, restoring_of~) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(v) => v
   }
@@ -660,7 +690,9 @@ pub fn project_archive(
   project : Option[String] = None,
   tag : Option[String] = None,
   include_subchats : Bool = false,
+  tag_changes : Array[TagChange] = [],
 ) -> sql::SqlResult[base_codec::Json] {
+  let search_cache = if tag.is_some() && tag_changes.length() > 0 { None } else { search_cache }
   let filtered = project.is_some() || tag.is_some()
   // (`needle.split(/\s+/)`: JavaScript's white space, the full-width space among it)
   let words = split_words_ssv(query)
@@ -712,7 +744,7 @@ pub fn project_archive(
     }
     if words.length() == 0 {
       match if filtered {
-        archive_filtered_available_of(db, b.address, project, tag, restoring_of, include_subchats=include_subchats)
+        archive_filtered_available_of(db, b.address, project, tag, restoring_of, include_subchats~, tag_changes~)
       } else if include_subchats {
         archive_available_of(db, b.address, counts, restoring_of)
       } else {
@@ -727,7 +759,7 @@ pub fn project_archive(
     read.push(b)
     if words.length() == 0 {
       match if filtered {
-        archive_filtered_available_of(db, b.address, project, tag, restoring_of, include_subchats=include_subchats)
+        archive_filtered_available_of(db, b.address, project, tag, restoring_of, include_subchats~, tag_changes~)
       } else if include_subchats {
         archive_available_of(db, b.address, counts, restoring_of)
       } else {
@@ -767,9 +799,9 @@ pub fn project_archive(
               match tag {
                 Some(t) => archived_rows(
                   db,
-                  sql_archived_tag_ssv(include_subchats, use_top_index(db, "chat_tag_archive_top")),
+                  sql_archived_tag_ssv(include_subchats, use_top_index(db, "chat_tag_archive_top"), many=tag_changes.length() > 0),
                   [
-                    sql::SqlParam::Text(b.address), sql::SqlParam::Text(t),
+                    sql::SqlParam::Text(b.address), sql::SqlParam::Text(archive_tag_arg(tag_changes, b.address, t)),
                     sql::SqlParam::Int(if project.is_some() { 1 } else { 0 }), sql::SqlParam::Text(fp),
                     sql::SqlParam::Text(p1), sql::SqlParam::Text(p2), sql::SqlParam::Text(p3),
                     sql::SqlParam::Int(cap),
@@ -810,7 +842,7 @@ pub fn project_archive(
         // / `ByThreads`, constrained by the active project/tag filter)
         if use_sql_filter {
           let last = windows.length() - 1
-          match archive_found_rows(db, b.address, windows[last], hits_of(b.address).unwrap_or(Map::new()), project=project, tag=tag, include_subchats=include_subchats) {
+          match archive_found_rows(db, b.address, windows[last], hits_of(b.address).unwrap_or(Map::new()), project=project, tag=tag, include_subchats~, tag_changes~) {
             sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
             sql::SqlResult::Ok(rs) => windows[last] = rs
           }
@@ -841,9 +873,9 @@ pub fn project_archive(
           match tag {
             Some(t) => archived_rows(
               db,
-              sql_archived_tag_ssv(include_subchats, use_top_index(db, "chat_tag_archive_top")),
+              sql_archived_tag_ssv(include_subchats, use_top_index(db, "chat_tag_archive_top"), many=tag_changes.length() > 0),
               [
-                sql::SqlParam::Text(b.address), sql::SqlParam::Text(t),
+                sql::SqlParam::Text(b.address), sql::SqlParam::Text(archive_tag_arg(tag_changes, b.address, t)),
                 sql::SqlParam::Int(if project.is_some() { 1 } else { 0 }), sql::SqlParam::Text(project.unwrap_or("")),
                 sql::SqlParam::Text(""), sql::SqlParam::Text(""), sql::SqlParam::Text(""),
                 sql::SqlParam::Int(wide),
@@ -973,7 +1005,7 @@ pub fn project_archive(
   if !include_subchats && days_out.length() == 0 && errors.length() == 0 && !loading {
     for b in read {
       let all_n = match if filtered {
-        archive_filtered_available_of(db, b.address, project, tag, restoring_of, include_subchats=true)
+        archive_filtered_available_of(db, b.address, project, tag, restoring_of, include_subchats=true, tag_changes~)
       } else {
         archive_available_of(db, b.address, counts, restoring_of)
       } {
@@ -981,7 +1013,7 @@ pub fn project_archive(
         sql::SqlResult::Ok(n) => n
       }
       let top_n = match if filtered {
-        archive_filtered_available_of(db, b.address, project, tag, restoring_of, include_subchats=false)
+        archive_filtered_available_of(db, b.address, project, tag, restoring_of, include_subchats=false, tag_changes~)
       } else {
         archive_top_available_of(db, b.address, filters_cache, restoring_of)
       } {
@@ -1024,7 +1056,7 @@ pub fn project_archive(
     ("total", base_codec::json_int(total)),
     ("more", base_codec::json_bool(shown_n < total)),
   ]
-  match archive_filters_ssv(db, read, filters_cache, include_subchats=include_subchats) {
+  match archive_filters_ssv(db, read, filters_cache, include_subchats~, tag_changes~, restoring_of~) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(fs) => {
       for f in fs {
@@ -1070,10 +1102,10 @@ fn archive_restoring(keys : (Array[Int], Array[String]), id : String, thread : O
 /// How many of station `address`'s archived chats of the page's filter (`project`, `tag`) are shown: counted by its
 /// index (`stationArchivedProjectCount`, `stationArchivedTagCount`), less those of it on their way out of the archive
 /// from here.
-fn archive_filtered_available_of(db : sql::Sql, address : String, project : Option[String], tag : Option[String], restoring_of : (String) -> (Array[Int], Array[String]), include_subchats : Bool = false) -> sql::SqlResult[Int] {
+fn archive_filtered_available_of(db : sql::Sql, address : String, project : Option[String], tag : Option[String], restoring_of : (String) -> (Array[Int], Array[String]), include_subchats : Bool = false, tag_changes : Array[TagChange] = []) -> sql::SqlResult[Int] {
   let res = match tag {
-    Some(t) => archive_count(db, sql_archived_tag_count_ssv(include_subchats, use_top_index(db, "chat_tag_archive_top")), [
-      sql::SqlParam::Text(address), sql::SqlParam::Text(t), sql::SqlParam::Int(if project.is_some() { 1 } else { 0 }),
+    Some(t) => archive_count(db, sql_archived_tag_count_ssv(include_subchats, use_top_index(db, "chat_tag_archive_top"), many=tag_changes.length() > 0), [
+      sql::SqlParam::Text(address), sql::SqlParam::Text(archive_tag_arg(tag_changes, address, t)), sql::SqlParam::Int(if project.is_some() { 1 } else { 0 }),
       sql::SqlParam::Text(project.unwrap_or("")), sql::SqlParam::Text(""), sql::SqlParam::Text(""),
     ])
     None => archive_count(db, sql_archived_project_count_ssv(include_subchats, use_top_index(db, "chat_station_archive_project_top")), [sql::SqlParam::Text(address), sql::SqlParam::Text(project.unwrap_or("")), sql::SqlParam::Text(""), sql::SqlParam::Text("")])
@@ -1082,7 +1114,7 @@ fn archive_filtered_available_of(db : sql::Sql, address : String, project : Opti
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(n) => n
   }
-  let going = match archive_restoring_count(db, address, restoring_of(address), project=project, tag=tag, include_subchats=include_subchats) {
+  let going = match archive_restoring_count(db, address, restoring_of(address), project=project, tag=tag, include_subchats~, tag_changes~) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(n) => n
   }
@@ -1091,35 +1123,47 @@ fn archive_filtered_available_of(db : sql::Sql, address : String, project : Opti
 
 /// How many of a station's archived rows here are on their way out of it from here: read by their keys (the primary
 /// key, `chat_thread`, `chat_session`), each counted once; of the page's filter alone where it has one (`project`, `tag`).
-fn archive_restoring_count(db : sql::Sql, station : String, keys : (Array[Int], Array[String]), project? : Option[String], tag? : Option[String], include_subchats : Bool = false) -> sql::SqlResult[Int] {
+fn archive_restoring_count(db : sql::Sql, station : String, keys : (Array[Int], Array[String]), project? : Option[String], tag? : Option[String], include_subchats : Bool = false, tag_changes : Array[TagChange] = [], leaving : Option[(Map[String, Int], Map[String, Int])] = None) -> sql::SqlResult[Int] {
   let project = project.unwrap_or(None)
   let tag = tag.unwrap_or(None)
   let (threads, sessions) = keys
   let led_of = if include_subchats { "" } else { " AND coalesce(led, 0) = 0" }
   // (of the filter: its project (`?3` 1, `?4`) and tag (`?5`), as `stationArchivedProject` / `Tag` read it)
   let of = if project.is_some() || tag.is_some() {
-    " AND (?3 = 0 OR coalesce(project, '') = ?4) AND (?5 = '' OR id IN (SELECT g.id FROM chat_tag AS g WHERE g.tag = ?5 AND g.archived = 1 AND g.station = ?1))"
+    " AND (?3 = 0 OR coalesce(project, '') = ?4) AND (?5 = '' OR id IN (SELECT g.id FROM chat_tag AS g WHERE " + archive_tag_match(tag_changes.length() > 0, "?5") + " AND g.archived = 1 AND g.station = ?1))"
   } else {
     ""
   }
+  let cols = if leaving.is_some() { "SELECT id, project, json_extract(json, '$.tags') FROM chat" } else { "SELECT id FROM chat" }
   let reads : Array[(String, sql::SqlParam)] = []
   for t in threads {
-    reads.push(("SELECT id FROM chat INDEXED BY chat_thread WHERE station = ? AND thread = ? AND archived = 1 AND archived_mark = 1" + led_of, sql::SqlParam::Int(t)))
+    reads.push((cols + " INDEXED BY chat_thread WHERE station = ? AND thread = ? AND archived = 1 AND archived_mark = 1" + led_of, sql::SqlParam::Int(t)))
   }
   for k in sessions {
-    reads.push(("SELECT id FROM chat WHERE station = ? AND archived = 1 AND id = ? AND archived_mark = 1" + led_of, sql::SqlParam::Text(k)))
-    reads.push(("SELECT id FROM chat WHERE station = ? AND session = ? AND archived = 1 AND archived_mark = 1" + led_of, sql::SqlParam::Text(k)))
+    reads.push((cols + " WHERE station = ? AND archived = 1 AND id = ? AND archived_mark = 1" + led_of, sql::SqlParam::Text(k)))
+    reads.push((cols + " WHERE station = ? AND session = ? AND archived = 1 AND archived_mark = 1" + led_of, sql::SqlParam::Text(k)))
   }
   let seen : Array[String] = []
   for read in reads {
     let params = if of.length() > 0 {
-      [sql::SqlParam::Text(station), read.1, sql::SqlParam::Int(if project.is_some() { 1 } else { 0 }), sql::SqlParam::Text(project.unwrap_or("")), sql::SqlParam::Text(tag.unwrap_or(""))]
+      [sql::SqlParam::Text(station), read.1, sql::SqlParam::Int(if project.is_some() { 1 } else { 0 }), sql::SqlParam::Text(project.unwrap_or("")), sql::SqlParam::Text(match tag { Some(t) => archive_tag_arg(tag_changes, station, t); None => "" })]
     } else {
       [sql::SqlParam::Text(station), read.1]
     }
     match db.query_each(read.0 + of, params, fn(r : sql::SqlRow) -> Bool {
       let id = r.col_text(0)
-      if !seen.contains(id) { seen.push(id) }
+      if !seen.contains(id) {
+        seen.push(id)
+        if leaving is Some((projects, tags)) {
+          let project = r.col_opt_text(1).unwrap_or("")
+          projects.set(project, projects.get(project).unwrap_or(0) + 1)
+          if parse_json_or_null(r.col_opt_text(2).unwrap_or("[]")) is base_codec::Json::Arr(items) {
+            for item in items {
+              if item is base_codec::Json::Str(t) { tags.set(t, tags.get(t).unwrap_or(0) + 1) }
+            }
+          }
+        }
+      }
       true
     }) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -1139,6 +1183,7 @@ fn archive_found_rows(
   project : Option[String] = None,
   tag : Option[String] = None,
   include_subchats : Bool = false,
+  tag_changes : Array[TagChange] = [],
 ) -> sql::SqlResult[Array[ArchivedRow]] {
   if hits.length() == 0 {
     return sql::SqlResult::Ok(window)
@@ -1169,7 +1214,7 @@ fn archive_found_rows(
   "json_type(c.json, '$.archived.alone') IS 'true', c.ord, json_type(c.json, '$.opened[0]') IS NOT NULL FROM json_each(?2) AS k CROSS JOIN chat AS c "
   let filter_clause = (if include_subchats { "" } else { " AND coalesce(c.led, 0) = 0" }) +
   " AND (?3 = 0 OR coalesce(c.project, '') = ?4)" +
-  " AND (?5 = '' OR EXISTS (SELECT 1 FROM chat_tag AS g WHERE g.tag = ?5 AND g.archived = 1 AND g.station = c.station AND g.id = c.id))"
+  " AND (?5 = '' OR EXISTS (SELECT 1 FROM chat_tag AS g WHERE " + archive_tag_match(tag_changes.length() > 0, "?5") + " AND g.archived = 1 AND g.station = c.station AND g.id = c.id))"
   let reads : Array[(String, Array[base_codec::Json])] = [
     (cols + "WHERE c.station = ?1 AND c.archived = 1 AND c.id = k.value AND c.archived_mark = 1" + filter_clause, miss_ids),
     (cols + "INDEXED BY chat_thread WHERE c.station = ?1 AND c.thread = k.value AND c.archived = 1 AND c.archived_mark = 1" + filter_clause, miss_threads),
@@ -1186,7 +1231,7 @@ fn archive_found_rows(
         sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(read.1))),
         sql::SqlParam::Int(if project.is_some() { 1 } else { 0 }),
         sql::SqlParam::Text(project.unwrap_or("")),
-        sql::SqlParam::Text(tag.unwrap_or("")),
+        sql::SqlParam::Text(match tag { Some(t) => archive_tag_arg(tag_changes, station, t); None => "" }),
       ],
     ) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)

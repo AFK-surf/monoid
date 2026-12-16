@@ -414,7 +414,8 @@ fn ClientCore::evaluate_fleet_topic(self : ClientCore, id : Int64, topic : proto
     let b = briefs[i]
     let st = b.address
     let st_ok = allowed.contains(st)
-    let running = if st_ok && b.online { self.rows_memo.fleet_running(self.db, st) } else { 0 }
+    let mut running = if st_ok && b.online { self.rows_memo.fleet_running(self.db, st) } else { 0 }
+    let deleted : Map[String, Bool] = Map::new()
     let mut had_today = false
     let archived_days : Array[(Int64, Int)] = []
     if st_ok {
@@ -422,12 +423,31 @@ fn ClientCore::evaluate_fleet_topic(self : ClientCore, id : Int64, topic : proto
       had_today = self.rows_memo.fleet_active_today(self.db, st, active_from, today_to)
       let arch_from = if synthetic_clock { 1L } else { today_from - 8L * 86400000L }
       let off_ms = offset.to_int64() * 60000L
+      // Keep the shared fleet memo authoritative. Subtract just the rows still present beneath pending deletions.
+      let removed : Map[Int64, Int] = Map::new()
+      for ov in self.local_outbox.overlays_at.values(st) {
+        if !is_delete_overlay(ov) { continue }
+        let _ = self.db.query_each("SELECT id, archived, archived_at, state, archived_mark FROM chat WHERE station = ?1 AND (id = ?2 OR session = ?2 OR thread = ?3)", [sql::SqlParam::Text(st), sql::SqlParam::Text(ov.resolved_session.unwrap_or(ov.chat_id)), sql::SqlParam::Int(ov.resolved_thread.unwrap_or(-1))], fn(r : sql::SqlRow) -> Bool {
+          let cid = r.col_text(0)
+          if !deleted.contains(cid) {
+            deleted.set(cid, true)
+            if r.col_int(1) == 1 {
+              if r.col_int(4) == 1 && r.col_opt_int64(2) is Some(at) && at >= arch_from {
+                let day = (at + off_ms) / 86400000L
+                removed.set(day, removed.get(day).unwrap_or(0) + 1)
+              }
+            } else if running > 0 && r.col_opt_text(3) == Some("run") { running -= 1 }
+          }
+          true
+        })
+      }
       if self.archive_rows_confirmed(st) {
         for day in self.rows_memo.fleet_archived_days(self.db, st, off_ms, arch_from) {
           let (day_idx, cnt) = day
           let raw_at = day_idx * 86400000L - off_ms + 43200000L
           let eff_at = if synthetic_clock && raw_at < 946684800000L { now_ms } else { raw_at }
-          archived_days.push((eff_at, cnt))
+          let shown = cnt - removed.get(day_idx).unwrap_or(0)
+          if shown > 0 { archived_days.push((eff_at, shown)) }
         }
       }
     }
@@ -455,10 +475,10 @@ fn ClientCore::evaluate_fleet_topic(self : ClientCore, id : Int64, topic : proto
       online: b.online,
       today: had_today,
       running_count: running,
-      is_running: fn(cid : String) -> Bool { running > 0 && self.rows_memo.fleet_member(self.db, st, cid) },
+      is_running: fn(cid : String) -> Bool { running > 0 && !deleted.contains(cid) && self.rows_memo.fleet_member(self.db, st, cid) },
       chat_of: fn(sess : String) -> Option[String] {
         match job_chats.of(st, sess) {
-          Some((cid, _, _, _, _)) => Some(cid)
+          Some((cid, _, _, _, _)) => if deleted.contains(cid) { None } else { Some(cid) }
           None => None
         }
       },

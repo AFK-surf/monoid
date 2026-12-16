@@ -95,7 +95,7 @@ line test/web-boot.test.ts,test/web-client-error.test.ts,test/web-deltas-script.
 line web/build-assets.ts,web/public/sw.js,web/src/app/boot.ts,web/src/app/link-handoff.ts,web/src/core/worker.ts,web/src/sw.js (?:https?://[\w.-]+|\$\{[\w.]+\}|web-art|/web|^|[\s"'`(=\[])/mbui(?=/|\.html\b|["'`\s]|$)    # the same
 line cloud/src/web-assets.ts,scripts/changelog.ts \^?\\/mbui\\/    # the same, in a regular expression
 line pion/app/android/app/src/main/baseline-prof.txt (?:HSPL|L)?dev/mbui/    # the Android app's Java package, as the baseline profile names its classes
-line pion/app/scripts/ios-product-test.sh,pion/app/scripts/ios.sh,pion/app/scripts/testflight-sign-test.sh,pion/app/scripts/testflight.sh \bMBUI\.app\b|\$APPDIR/mbui\b    # the iOS app's bundle directory and executable, which crash reports and installed apps are named after
+line pion/app/scripts/ios-product-test.sh,pion/app/scripts/ios.sh,pion/app/scripts/testflight-sign-test.sh,pion/app/scripts/testflight-sign.sh,pion/app/scripts/testflight.sh \bMBUI\.app\b|\$APPDIR/mbui\b    # the iOS app's bundle directory and executable, which crash reports and installed apps are named after
 line scripts/changelog.ts \bapps\\/mbui\b    # changelog parts of commits from before, read by the paths they touched
 line cloud/test/pack-web.test.ts "mbui/    # files of the web app's build directory, as tests lay it out
 line .github/workflows/preview.yml,cloud/src/index.ts,cloud/src/releases.ts,cloud/test/beta.test.ts \b(android|mac|win|linux|win-arm64|linux-arm64|arm64)-mbui\b    # the preview channel's download links and release channel names
@@ -169,7 +169,6 @@ path pion/app/android/delta/dev/mbui/**    # the delta repacker's class, which i
 line pion/app/e2e/traces/*.trace still\.fail\smbui|来自\smbui|/apps/mbui/out/    # recorded flows: the device name the app said, the chat text typed and seen, where a run of before kept its files
 line pion/app/packages/sfkept/src/00_init_order.pion 第一条来自\smbui\s的消息\s064618|新对话来自\smbui\s084656|~/mbui/src/ui/list\.mbt|\brelease\.mbui\b    # kept core answers the replays and fixtures read, keyed by the text the recorded flows typed, a recorded tool call's path and an attached widget
 line pion/app/packages/sfreplay_flows/src/new_chat_test.pion,pion/app/packages/sfreplay_flows/src/send_text_test.pion 来自\smbui    # the text the recorded flows typed
-line pion/ui/packages/sf_assets_data/src/math_glyphs.pion QTlKTmbUipsV4    # a base64 glyph outline, where the letters fall by chance
 
 # This guard
 

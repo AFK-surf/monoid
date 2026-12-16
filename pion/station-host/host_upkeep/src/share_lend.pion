@@ -278,7 +278,7 @@ pub let HOST_LOGIN_EXPIRED_PREFIX : String = "the host's login has expired: "
 // What a borrower says of a host that answered that its login runs out soon and cannot be renewed now (index.ts
 // `notRenewedThere`, FB-146): the host online, so never that it may be offline.
 // A borrower's words come in the station's language; a failure said in any of the five is known as that failure.
-pub let SAID_LANGS : Array[station_ops::Lang] = [
+pub let SAID_LANGS : ImmArray[station_ops::Lang] = [
   station_ops::Lang::Zh, station_ops::Lang::ZhTw, station_ops::Lang::En, station_ops::Lang::Ja, station_ops::Lang::Ko,
 ]
 
@@ -378,7 +378,7 @@ fn Sharing::borrow_lend(
     match self.pool_link_of(host, id=share, as_ws=ws) {
       Some((host_ws, pick_as)) => {
         let fields : Array[(String,base_codec::Json)] = [("method",base_codec::json_str("share.lend")),("id",base_codec::json_str(share)),
-          ("caps", MODEL_POLICY_CAPS), ("policyFingerprint", base_codec::json_str(policy_fingerprint(p)))]
+          ("caps", model_policy_caps()), ("policyFingerprint", base_codec::json_str(policy_fingerprint(p)))]
         if rejected != "" { fields.push(("rejected",base_codec::json_str(rejected))) }
         let request = self.pool_decorate_request(base_codec::json_obj(fields), pick_as)
         self.ask(host,Some(host_ws),request,LendUp(id,host,share,self.lending.gens.get(share).unwrap_or(0),rejected != "",to))
@@ -419,7 +419,7 @@ fn Sharing::borrow_lend(
     return
   }
   let fields : Array[(String,base_codec::Json)] = [("method",base_codec::json_str("share.lend")),("id",base_codec::json_str(share)),
-    ("caps", MODEL_POLICY_CAPS), ("policyFingerprint", base_codec::json_str(policy_fingerprint(p)))]
+    ("caps", model_policy_caps()), ("policyFingerprint", base_codec::json_str(policy_fingerprint(p)))]
   if rejected != "" { fields.push(("rejected",base_codec::json_str(rejected))) }
   let request = base_codec::json_obj(fields)
   self.ask(host,Some(at),request,LendUp(id,host,share,self.lending.gens.get(share).unwrap_or(0),rejected != "",to))

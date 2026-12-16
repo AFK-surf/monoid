@@ -223,6 +223,35 @@ fn perf_physical_write_gate(
     ("updates", base_codec::json_int(summary_updates)),
   ])
 
+  // Job changes must leave the snapshot and its overflow pages alone.
+  // Evict clean pages so a hidden read of the snapshot costs at least
+  // its overflow chain, even if no statement writes to that table.
+  let _ = db.exec("PRAGMA shrink_memory")
+  let before_jobs = db.table_generation("session_detail")
+  ps.reset_meter()
+  for i in 1..=summary_updates {
+    let data = base_codec::json_stringify(base_codec::json_obj([
+      ("id", base_codec::json_str("busy")),
+      ("session", base_codec::json_str("s-big")),
+      ("state", base_codec::json_str("running")),
+      ("name", base_codec::json_str(i.to_string())),
+    ]))
+    match ev.apply_sse_batch([wire::Event::{ id: None, name: "job", data }]) {
+      sql::SqlResult::Err(e) => { ps.close(); return Err(e.to_string()) }
+      _ => ()
+    }
+    let _ = db.flush_soon()
+  }
+  let jobs_meter = base_codec::json_obj([
+    ("writes", perf_meter_obj(ps)),
+    ("misses", base_codec::json_int64(ps.cache_misses())),
+  ])
+  if before_jobs != db.table_generation("session_detail") || ps.dirty_pages() > 5L * summary_updates.to_int64() ||
+  ps.cache_misses() > 24L || ps.commits() != summary_updates.to_int64() || store::session_jobs(db, station, "s-big").unwrap_or([]).length() != 1 {
+    ps.close()
+    return Err("session job writes exceeded their budget or lost a job " + base_codec::json_stringify(jobs_meter))
+  }
+
   // ── C. Batch sync real COMMIT coalescing (50 entries in one burst) ──
   let _ = ev.put_threads_listed([base_codec::json_obj([
     ("id", base_codec::json_int(88)),
@@ -278,6 +307,7 @@ fn perf_physical_write_gate(
       ("thread", replay_thread),
     ])),
     ("sessionDetailSplit", split_summary),
+    ("sessionJobUpdates", jobs_meter),
     ("burstCommit", burst),
   ]))
 }

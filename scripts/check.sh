@@ -804,7 +804,7 @@ if part ts; then
   fi
   # A formula's glyphs (math_font_gen.pion, MathJax's TeX font as the core lays it out) are each an outline the UIs hold
   # (pion/client-core/scripts/gen-math-font.mjs --check), or the app draws the formula as its source.
-  if touches '^pion/ui/packages/sf_assets_data/src/math_glyphs\.pion$|^pion/client-core/scripts/gen-math-font\.mjs$|^pion/client-core/packages/views/src/math_font_gen\.pion$'; then
+  if touches '^pion/ui/packages/sf_assets_data/src/math_glyphs\.(pion|gz)$|^pion/client-core/scripts/gen-math-font\.mjs$|^pion/client-core/packages/views/src/math_font_gen\.pion$'; then
     step "pion client core math font: every glyph an outline the UIs hold" node pion/client-core/scripts/gen-math-font.mjs --check
   fi
   # The workspace core_gate pc-scale grows is the real-size one (pion/client-core/scripts/gen-pc-scale-fixture.mjs, of

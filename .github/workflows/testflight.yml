@@ -164,6 +164,7 @@ jobs:
             rustup target add aarch64-apple-ios
           fi
       - name: Validate identity and profiles, build, sign, validate and upload
+        id: upload
         env:
           IOS_TEAM_ID: ${{ vars.IOS_TEAM_ID }}
           IOS_APP_GROUP: ${{ vars[matrix.product == 'monoid' && 'MONOID_IOS_APP_GROUP' || 'IOS_APP_GROUP'] }}
@@ -193,6 +194,17 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_EXTERNAL: ${{ inputs.external }}
+      # Keep the accepted build's symbols even if dispatching distribution failed.
+      - name: Archive TestFlight symbols
+        continue-on-error: true
+        if: "!cancelled() && steps.upload.outcome == 'success'"
+        uses: actions/upload-artifact@v7
+        with:
+          name: testflight-symbols-${{ matrix.product }}-${{ inputs.version }}-${{ inputs.build }}
+          path: ${{ runner.temp }}/testflight-symbols/*.syms.gz
+          if-no-files-found: error
+          retention-days: 30
+          compression-level: 0
       - name: Clean temporary signing material (also on failure/cancellation)
         if: always()
         shell: bash

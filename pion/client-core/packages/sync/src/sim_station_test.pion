@@ -1400,6 +1400,13 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
     for proj in counts.keys() {
       rows.push(base_codec::json_arr([base_codec::json_str(proj), base_codec::json_int(counts.get(proj).unwrap_or(0))]))
     }
+  } else if stmt == "SELECT 1 FROM chat_tag WHERE station = ?1 AND tag = ?2 LIMIT 1" {
+    for key in self.chat_order {
+      if self.chats.get(key) is Some(c) && c.station == p_str(p, 0) && tags_of(base_codec::json_get(sim_shared_json(c.json), "tags")).contains(p_str(p, 1)) {
+        rows.push(base_codec::json_arr([base_codec::json_int(1)]))
+        break
+      }
+    }
   } else if stmt == "SELECT count(*) FROM chat WHERE station = ? AND archived = 1 AND archived_mark = 1" {
     // (`archive`'s count of a station's archived rows)
     let st = p_str(p, 0)
@@ -3620,8 +3627,10 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
     self.chat_order.clear()
     for k in kept { self.chat_order.push(k) }
   } else if stmt.starts_with("SELECT ord, unread, mine, pinned_at, running, tone, asks, desk, json") {
-    if stmt == "SELECT ord, unread, mine, pinned_at, running, tone, asks, desk, json, NULL" + count_columns(views::CountRead::Window(false)) + chat_target_columns + " FROM chat c WHERE station = ? AND archived = ? AND id = ?" {
-      let key = p_str(p, 0) + ":" + p_int(p, 1).to_string() + ":" + p_str(p, 2)
+    let prefix = "SELECT ord, unread, mine, pinned_at, running, tone, asks, desk, json, NULL" + count_columns(views::CountRead::Window(false)) + chat_target_columns + " FROM chat c WHERE station = ? AND archived = "
+    let active = stmt == prefix + "0 AND id = ?"
+    if active || stmt == prefix + "? AND id = ?" {
+      let key = if active { p_str(p, 0) + ":0:" + p_str(p, 1) } else { p_str(p, 0) + ":" + p_int(p, 1).to_string() + ":" + p_str(p, 2) }
       match self.chats.get(key) {
         Some(c) => {
           let cols = match self.chat_columns.get(key) {

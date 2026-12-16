@@ -389,8 +389,12 @@ pub fn register(routes : host_http::Routes, box : host_runtime::Mailbox[Request]
     routes.get("/admin-api/events",host_http::Route::Hijack(fn(req : host_http::Request) -> host_http::HijackDecision {
       let query = req.query
       let last_id = req.head.header("last-event-id")
-      host_http::HijackDecision::Accept(fn(hw : World, fd : Int, _initial : Bytes, tok : host_runtime::CancelToken) -> Unit {
-        serve_local_events_fd(hw, box, query, last_id, fd, tok)
+      host_http::HijackDecision::Accept(fn(workers : Scope, conn : host_http::HijackConn) -> Unit {
+        spawn(workers, fn() -> Unit {
+          conn.serve(fn(hw : World, fd : Int, _initial : Bytes, tok : host_runtime::CancelToken) -> Unit {
+            serve_local_events_fd(hw, box, query, last_id, fd, tok)
+          })
+        })
       })
     }))
     if data != "" {

@@ -153,7 +153,7 @@ fn ClientCore::picker_archive_filters(self : ClientCore, params : base_codec::Js
       read.push(b)
     }
   }
-  match views::project_archive_filters(self.db, read, filters_cache=Some(self.rows_memo.archive_filters), query=q, limit=limit, offset=offset, lang=self.lang, version=version, include_subchats=include_subchats) {
+  match views::project_archive_filters(self.db, read, tag_changes=self.tag_changes(ws_scope), restoring_of=fn(st) { self.local_outbox.restoring_keys(st) }, filters_cache=Some(self.rows_memo.archive_filters), query=q, limit=limit, offset=offset, lang=self.lang, version=version, include_subchats~) {
     sql::SqlResult::Ok(j) => Ok(j)
     sql::SqlResult::Err(e) => Err(protocol::CoreError::{ code: "sql_error", message: e.to_string() })
   }

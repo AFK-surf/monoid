@@ -706,6 +706,8 @@ export const STATION_SHAPES: Record<string, Shape> = {
     ["why", "String", { said: true, doc: "Why it cannot be chosen now and what makes it one, in words (offline, too old, moving off\nthere); none: it can." }],
   ]),
   MoveNow: struct([
+    ["paused", opt("bool")], // The current file transfer is paused.
+    ["held", opt("bool")], // The sender holds the chat for the final switch.
     ["module", "String"],
     ["item", "String"],
     ["line", "String", { said: true, doc: "Its module, its label and how far it is, in a line." }],
@@ -736,6 +738,7 @@ export const STATION_SHAPES: Record<string, Shape> = {
     ["more", "bool", { doc: "Its list goes on past them (a larger `limit` asks more)." }],
   ]),
   MoveItem: struct([
+    ["paused", opt("bool")], // The current file transfer is paused.
     ["id", "String"],
     ["label", "String", { said: true }],
     ["state", "String", { doc: "here | moving | there | failed | stopped | cannot" }],

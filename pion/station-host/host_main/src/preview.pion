@@ -393,8 +393,13 @@ fn register_preview(w : World, routes : host_http::Routes, data : String, local_
       let cl = req.head.content_length().unwrap_or(0L)
       let chunked = req.head.is_chunked()
       let lang = preview_request_lang(req.head.header("stillfail-lang").unwrap_or(""), req.head.header("accept-language").unwrap_or(""))
-      host_http::HijackDecision::Accept(fn(hw : World, fd : Int, leftover : Bytes, stop : host_runtime::CancelToken) -> Unit {
-        proxy_one(hw, fd, leftover, stop, data, port, upstream_path, method, hdrs, cl, chunked, lang)
+      let headers = hdrs.to_imm()
+      host_http::HijackDecision::Accept(fn(workers : Scope, conn : host_http::HijackConn) -> Unit {
+        spawn(workers, fn() -> Unit {
+          conn.serve(fn(hw : World, fd : Int, leftover : Bytes, stop : host_runtime::CancelToken) -> Unit {
+            proxy_one(hw, fd, leftover, stop, data, port, upstream_path, method, headers.to_array(), cl, chunked, lang)
+          })
+        })
       })
     }))
   }

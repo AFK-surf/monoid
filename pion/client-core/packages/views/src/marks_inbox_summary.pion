@@ -145,7 +145,7 @@ fn MarksSummaryProbe::row(self : MarksSummaryProbe, st_addr : String, row : Mark
   let st_active = memo.active_outbox_by_station.get(st_addr).unwrap_or(memo.empty_active_outbox)
   let st_sent_in = memo.sent_in_by_station.get(st_addr).unwrap_or(memo.empty_sent_in)
   let st_reach = memo.active_reach_by_station.get(st_addr).unwrap_or(memo.empty_reach)
-  let (unsent_opt, has_active_outbox, settled, is_fg) = marks_row_inputs(row, st_unsent, st_active, st_sent_in, changing, self.fails_gone, st_reach)
+  let (unsent_opt, has_active_outbox, settled, is_fg) = marks_row_inputs(self.memo, row, st_unsent, st_active, st_sent_in, changing, self.fails_gone, st_reach)
   let (tone_opt, failure_opt) = row_effective_tone(row, unsent_opt.is_some(), has_active_outbox, settled, is_fg)
   let tone = match tone_opt {
     Some(t) => t

@@ -208,168 +208,13 @@ pub fn start_live_connects(
   group_bridge : Option[GroupBridge] = None,
   group_shell : Option[GroupShellTransport] = None,
 ) -> Unit {
-  let running : Map[String, Worker] = Map::new()
-  let paused : Map[String, Bool] = Map::new()
-  let comma = CommaRun::{bridge:comma_bridge,host:comma_host,stop:stop}
-  run_connects(w, s, data, handle, inbound, on_change, running, paused, Some(comma))
-  match comma_bridge {
-    Some(bridge) => {
-      let sup_h = handle.clone()
-      let sup_b = bridge.clone()
-      let sup_hi = comma_host.unwrap_or(CommaHostInfo::default())
-      spawn(s, fn() -> Unit {
-        let mut seen_ver = sup_b.reconcile_ver.load()
-        let mut cfg_err_backoff = 100L
-        let mut cfg_err_logged = false
-        scope(w, fn(inner : Scope) -> Unit {
-          while !host_runtime::cancelled(stop) {
-            let cur_ver = sup_b.reconcile_ver.load()
-            if cur_ver != seen_ver {
-              let latest = match read_connects_config_path_strict(data) {
-                Ok(xs) => {
-                  cfg_err_backoff = 100L
-                  cfg_err_logged = false
-                  xs
-                }
-                Err(e) => {
-                  if !cfg_err_logged {
-                    io_eprintln(w, "comma supervisor: config.json unreadable; retrying: " + e)
-                    cfg_err_logged = true
-                  }
-                  // timer: backoff on persistent unreadable config.json
-                  sleep_cancellable(w, stop, cfg_err_backoff)
-                  cfg_err_backoff = if cfg_err_backoff * 2L <= 5000L { cfg_err_backoff * 2L } else { 5000L }
-                  continue
-                }
-              }
-              seen_ver = cur_ver
-              for c in latest {
-                if c.kind == "comma" && !c.enabled {
-                  // P2-1: disabling a connect clears its 401/403 signature so re-enabling later can retry.
-                  sup_b.clear_auth_failed(c.id)
-                  continue
-                }
-                if c.kind == "comma" && c.enabled && c.comma_server != "" && c.comma_token != "" {
-                  let sig = comma_scope_signature(data, c)
-                  // P1-1: never spin-respawn a connect whose exact config signature failed with 401/403.
-                  if sup_b.is_auth_failed(c.id, sig) { continue }
-                  sup_b.clear_auth_failed(c.id)
-                  sup_h.register_channel(c.id, connects_proto::ConnectKind::Comma, c.enabled, c.comma_token, c.comma_server)
-                  if !sup_b.has_worker(c.id) {
-                    let wh = sup_h.clone()
-                    let wb = sup_b.clone()
-                    let whi = sup_hi
-                    let wc = c
-                    spawn(inner, fn() -> Unit {
-                      run_comma_worker(w, data, move wc, move whi, move wh, move wb, on_change, stop)
-                    })
-                  }
-                }
-              }
-            }
-            sleep_cancellable(w, stop, 100L)
-          }
-        })
-      })
-    }
-    None => ()
-  }
-  match (group_bridge, group_shell) {
-    (Some(gbridge), Some(gshell)) => {
-      let sup_h = handle.clone()
-      let sup_gb = gbridge.clone()
-      let sup_gs = gshell.clone()
-      spawn(s, fn() -> Unit {
-        // Start with seen_ver = -1 so initial connects are reconciled immediately on startup,
-        // and track per-connect `(enabled, sig)` so unchanged connects keep their live state (P2-1).
-        let mut seen_ver = -1
-        let mut cfg_err_backoff = 100L
-        let mut cfg_err_logged = false
-        let seen_state : Map[String, String] = Map::new()
-        scope(w, fn(inner : Scope) -> Unit {
-          while !host_runtime::cancelled(stop) {
-            let cur_ver = sup_gb.reconcile_ver.load()
-            if cur_ver != seen_ver {
-              let latest = match read_connects_config_path_strict(data) {
-                Ok(xs) => {
-                  cfg_err_backoff = 100L
-                  cfg_err_logged = false
-                  xs
-                }
-                Err(e) => {
-                  if !cfg_err_logged {
-                    io_eprintln(w, "group supervisor: config.json unreadable; retrying: " + e)
-                    cfg_err_logged = true
-                  }
-                  // timer: backoff on persistent unreadable config.json
-                  sleep_cancellable(w, stop, cfg_err_backoff)
-                  cfg_err_backoff = if cfg_err_backoff * 2L <= 5000L { cfg_err_backoff * 2L } else { 5000L }
-                  continue
-                }
-              }
-              seen_ver = cur_ver
-              let present : Map[String, Bool] = Map::new()
-              for c in latest {
-                if c.kind != "group" { continue }
-                present.set(c.id, true)
-                let sig = group_scope_signature(data, c)
-                let state_key = (if c.enabled { "1:" } else { "0:" }) + sig
-                let changed = seen_state.get(c.id) != Some(state_key)
-                if !c.enabled {
-                  if changed {
-                    sup_gb.clear_auth_failed(c.id)
-                    sup_gb.disconnect_worker(c.id, "connect disabled")
-                    sup_h.register_channel(c.id, connects_proto::ConnectKind::Group, false, c.group_key, c.group_server)
-                    seen_state.set(c.id, state_key)
-                  }
-                  continue
-                }
-                if !group_has_credentials(c) {
-                  if changed {
-                    sup_h.register_channel(c.id, connects_proto::ConnectKind::Group, true, "", c.group_server)
-                    seen_state.set(c.id, state_key)
-                  }
-                  continue
-                }
-                if sup_gb.is_auth_failed(c.id, sig) {
-                  if changed { seen_state.set(c.id, state_key) }
-                  continue
-                }
-                if changed {
-                  sup_gb.clear_auth_failed(c.id)
-                  let _ = sup_gb.begin_disconnect(c.id)
-                  sup_h.register_group_status(c)
-                  seen_state.set(c.id, state_key)
-                }
-                if !sup_gb.has_worker(c.id) {
-                  let wh = sup_h.clone()
-                  let wb = sup_gb.clone()
-                  let wtr = sup_gs.clone()
-                  let wc = c
-                  spawn(inner, fn() -> Unit {
-                    run_group_worker(w, data, move wc, move wh, move wb, move wtr, on_change, stop)
-                  })
-                }
-              }
-              for old_id in seen_state.keys() {
-                if present.get(old_id).is_none() {
-                  sup_gb.clear_auth_failed(old_id)
-                  sup_gb.disconnect_worker(old_id, "connect removed")
-                  sup_h.unregister_channel(old_id)
-                  let _ = seen_state.remove(old_id)
-                }
-              }
-            }
-            sleep_cancellable(w, stop, 100L)
-          }
-        })
-      })
-    }
-    _ => ()
-  }
+  let started : Channel[Bool] = Channel::new(1)
   spawn(s, fn() -> Unit {
-    let kept = move running
-    let held = move paused
+    let kept : Map[String, Worker] = Map::new()
+    let held : Map[String, Bool] = Map::new()
+    let comma = CommaRun::{bridge:comma_bridge,host:comma_host,stop:stop}
+    run_connects(w, s, data, handle, inbound, on_change, kept, held, Some(comma))
+    let _ = started.send(true)
     // (config.json read again: one gone from it or whose identity/config changed stopped and restarted; those paused stay so)
     let reload = fn(wait_removed : Bool) -> Bool {
       let mut all_stopped = true
@@ -487,6 +332,162 @@ pub fn start_live_connects(
       }
     }
   })
+  let _ = started.recv()
+  match comma_bridge {
+    Some(bridge) => {
+      let sup_h = handle.clone()
+      let sup_b = bridge.clone()
+      let sup_hi = comma_host.unwrap_or(CommaHostInfo::default())
+      spawn(s, fn() -> Unit {
+        let mut seen_ver = sup_b.reconcile_ver.load()
+        let mut cfg_err_backoff = 100L
+        let mut cfg_err_logged = false
+        scope(w, fn(inner : Scope) -> Unit {
+          while !host_runtime::cancelled(stop) {
+            let cur_ver = sup_b.reconcile_ver.load()
+            if cur_ver != seen_ver {
+              let latest = match read_connects_config_path_strict(data) {
+                Ok(xs) => {
+                  cfg_err_backoff = 100L
+                  cfg_err_logged = false
+                  xs
+                }
+                Err(e) => {
+                  if !cfg_err_logged {
+                    io_eprintln(w, "comma supervisor: config.json unreadable; retrying: " + e)
+                    cfg_err_logged = true
+                  }
+                  // timer: backoff on persistent unreadable config.json
+                  sleep_cancellable(w, stop, cfg_err_backoff)
+                  cfg_err_backoff = if cfg_err_backoff * 2L <= 5000L { cfg_err_backoff * 2L } else { 5000L }
+                  continue
+                }
+              }
+              seen_ver = cur_ver
+              for c in latest {
+                if c.kind == "comma" && !c.enabled {
+                  // P2-1: disabling a connect clears its 401/403 signature so re-enabling later can retry.
+                  sup_b.clear_auth_failed(c.id)
+                  continue
+                }
+                if c.kind == "comma" && c.enabled && c.comma_server != "" && c.comma_token != "" {
+                  let sig = comma_scope_signature(data, c)
+                  // P1-1: never spin-respawn a connect whose exact config signature failed with 401/403.
+                  if sup_b.is_auth_failed(c.id, sig) { continue }
+                  sup_b.clear_auth_failed(c.id)
+                  sup_h.register_channel(c.id, connects_proto::ConnectKind::Comma, c.enabled, c.comma_token, c.comma_server)
+                  if !sup_b.has_worker(c.id) {
+                    let wh = sup_h.clone()
+                    let wb = sup_b.clone()
+                    let whi = sup_hi
+                    let wc = c.snapshot()
+                    spawn(inner, fn() -> Unit {
+                      run_comma_worker(w, data, wc.local(), move whi, move wh, move wb, on_change, stop)
+                    })
+                  }
+                }
+              }
+            }
+            sleep_cancellable(w, stop, 100L)
+          }
+        })
+      })
+    }
+    None => ()
+  }
+  match (group_bridge, group_shell) {
+    (Some(gbridge), Some(gshell)) => {
+      let sup_h = handle.clone()
+      let sup_gb = gbridge.clone()
+      let sup_gs = gshell.clone()
+      spawn(s, fn() -> Unit {
+        // Start with seen_ver = -1 so initial connects are reconciled immediately on startup,
+        // and track per-connect `(enabled, sig)` so unchanged connects keep their live state (P2-1).
+        let mut seen_ver = -1
+        let mut cfg_err_backoff = 100L
+        let mut cfg_err_logged = false
+        let seen_state : Map[String, String] = Map::new()
+        scope(w, fn(inner : Scope) -> Unit {
+          while !host_runtime::cancelled(stop) {
+            let cur_ver = sup_gb.reconcile_ver.load()
+            if cur_ver != seen_ver {
+              let latest = match read_connects_config_path_strict(data) {
+                Ok(xs) => {
+                  cfg_err_backoff = 100L
+                  cfg_err_logged = false
+                  xs
+                }
+                Err(e) => {
+                  if !cfg_err_logged {
+                    io_eprintln(w, "group supervisor: config.json unreadable; retrying: " + e)
+                    cfg_err_logged = true
+                  }
+                  // timer: backoff on persistent unreadable config.json
+                  sleep_cancellable(w, stop, cfg_err_backoff)
+                  cfg_err_backoff = if cfg_err_backoff * 2L <= 5000L { cfg_err_backoff * 2L } else { 5000L }
+                  continue
+                }
+              }
+              seen_ver = cur_ver
+              let present : Map[String, Bool] = Map::new()
+              for c in latest {
+                if c.kind != "group" { continue }
+                present.set(c.id, true)
+                let sig = group_scope_signature(data, c)
+                let state_key = (if c.enabled { "1:" } else { "0:" }) + sig
+                let changed = seen_state.get(c.id) != Some(state_key)
+                if !c.enabled {
+                  if changed {
+                    sup_gb.clear_auth_failed(c.id)
+                    sup_gb.disconnect_worker(c.id, "connect disabled")
+                    sup_h.register_channel(c.id, connects_proto::ConnectKind::Group, false, c.group_key, c.group_server)
+                    seen_state.set(c.id, state_key)
+                  }
+                  continue
+                }
+                if !group_has_credentials(c) {
+                  if changed {
+                    sup_h.register_channel(c.id, connects_proto::ConnectKind::Group, true, "", c.group_server)
+                    seen_state.set(c.id, state_key)
+                  }
+                  continue
+                }
+                if sup_gb.is_auth_failed(c.id, sig) {
+                  if changed { seen_state.set(c.id, state_key) }
+                  continue
+                }
+                if changed {
+                  sup_gb.clear_auth_failed(c.id)
+                  let _ = sup_gb.begin_disconnect(c.id)
+                  sup_h.register_group_status(c)
+                  seen_state.set(c.id, state_key)
+                }
+                if !sup_gb.has_worker(c.id) {
+                  let wh = sup_h.clone()
+                  let wb = sup_gb.clone()
+                  let wtr = sup_gs.clone()
+                  let wc = c.snapshot()
+                  spawn(inner, fn() -> Unit {
+                    run_group_worker(w, data, wc.local(), move wh, move wb, move wtr, on_change, stop)
+                  })
+                }
+              }
+              for old_id in seen_state.keys() {
+                if present.get(old_id).is_none() {
+                  sup_gb.clear_auth_failed(old_id)
+                  sup_gb.disconnect_worker(old_id, "connect removed")
+                  sup_h.unregister_channel(old_id)
+                  let _ = seen_state.remove(old_id)
+                }
+              }
+            }
+            sleep_cancellable(w, stop, 100L)
+          }
+        })
+      })
+    }
+    _ => ()
+  }
 }
 
 // A connect's worker: what stops it, where its end is told, and its config fingerprint for change detection.
@@ -624,16 +625,16 @@ fn run_connects(
     match ended {
       Some(done) => {
         let h = handle.clone()
-        let c = cfg
+        let c = cfg.snapshot()
         spawn(s, fn() -> Unit {
           if slack {
-            run_slack_worker(w, s, data, move c, move h, inbound, on_change, own)
+            run_slack_worker(w, s, data, c.local(), move h, inbound, on_change, own)
           } else if weixin {
-            run_weixin_worker(w, data, move c, move h, inbound, on_change, own)
+            run_weixin_worker(w, data, c.local(), move h, inbound, on_change, own)
           } else if telegram {
-            run_telegram_worker(w, data, move c, move h, inbound, on_change, own)
+            run_telegram_worker(w, data, c.local(), move h, inbound, on_change, own)
           } else {
-            run_feishu_worker(w, data, move c, move h, inbound, on_change, own)
+            run_feishu_worker(w, data, c.local(), move h, inbound, on_change, own)
           }
           let _ = done.send(true)
         })
@@ -646,12 +647,12 @@ fn run_connects(
         Some(run) => match run.bridge {
           Some(bridge) => {
             let h = handle.clone()
-            let c = cfg
+            let c = cfg.snapshot()
             let b = bridge.clone()
             let hi = run.host.unwrap_or(CommaHostInfo::default())
             let stop = run.stop
             spawn(s, fn() -> Unit {
-              run_comma_worker(w, data, move c, move hi, move h, move b, on_change, stop)
+              run_comma_worker(w, data, c.local(), move hi, move h, move b, on_change, stop)
             })
           }
           None => ()

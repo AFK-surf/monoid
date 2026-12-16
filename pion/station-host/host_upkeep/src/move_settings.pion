@@ -50,7 +50,7 @@ pub fn move_setting_put(w : World, data : String, peer : String, request : base_
 // neither, so asked again it is put again; one whose record could not be kept is taken out of `config.json` again.
 fn setting_put(w : World, data : String, peer : String, request : base_codec::Json, lang : Words) -> Result[base_codec::Json, String] {
   let key = jstr(request, "key")
-  if !MOVED_SETTINGS.contains(key) { return Err("not a setting that moves") }
+  if !base_codec::string_in(MOVED_SETTINGS, key) { return Err("not a setting that moves") }
   let ok = base_codec::json_obj([("ok", base_codec::json_bool(true))])
   let former = settings_former(w, data)
   if base_codec::json_obj_get(former, key).is_some() { return Ok(ok) }
@@ -108,7 +108,7 @@ pub fn move_setting_back(w : World, data : String, request : base_codec::Json) -
 // (`config.json` first: its record let go only once what it names is out, so asked again it is taken out again)
 fn setting_back(w : World, data : String, request : base_codec::Json) -> Result[base_codec::Json, String] {
   let key = jstr(request, "key")
-  if !MOVED_SETTINGS.contains(key) { return Err("not a setting that moves") }
+  if !base_codec::string_in(MOVED_SETTINGS, key) { return Err("not a setting that moves") }
   let ok = base_codec::json_obj([("ok", base_codec::json_bool(true))])
   let former = settings_former(w, data)
   let f = match base_codec::json_obj_get(former, key) { Some(f) => f; None => return Ok(ok) }

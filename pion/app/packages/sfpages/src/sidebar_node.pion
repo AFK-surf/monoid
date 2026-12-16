@@ -1300,7 +1300,7 @@ fn chats_pane_node(v : view::View, lane : view::View, src : sfbase::Source, id :
       .Flow | .Active => on_toggle_collapse(gk)
     }
   }
-  v.scrolls_window(scroll, keys, est_by=step, est_of=fn(k) {
+  v.scrolls_window(scroll, keys, follows_top=fn() { arc && drop_follows_top(v, days) }, est_by=step, est_of=fn(k) {
     if k.starts_with("end/") { Some(end_room()) } else if arc && ui::pointing() is .Finger && k.starts_with("fempty/project:") && folders_writable(src, id) {
       Some(folder_head_touch_least + (if frame.at == .Whole { folder_kid_foot_whole } else { folder_kid_foot }))
     } else {

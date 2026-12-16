@@ -325,3 +325,39 @@ test "sse omissions: a proposal resolved is told once as changed, on the actor a
   tc_must(soe_count(told2, "chat-changed") == 1 && soe_count(told2, "thread") == 0, "the actor tells it once")
   db.close()
 }
+
+test "sse omissions: worker closes and edits reach the stream, shared list and copies row once" {
+  let root = ds_tmp("worker-told")
+  let st = ds_open_station("station-A", root + "/a", [1L], 0L, 1L)
+  let ev = st.remoting.events
+  let seen : Array[base_codec::Json] = []
+  ev.on_rows = soe_sink(seen)
+  ev.shared.reading = true
+  for id in [5, 6] {
+    let entries = if id == 5 { [] } else { [base_codec::json_obj([("kind", base_codec::json_str("edit"))])] }
+    let since = ev.log.at()
+    thread_told(Some(st.requests), id.to_int64(), entries, closed=Some(7L))
+    match st.requests.try_recv() {
+      Ok(Some(Request::Told(name, data, to, key))) => apply_told_event(st.remoting, st.admin, None, name, data, to, key)
+      _ => panic("missing worker event")
+    }
+    let events = ev.log.after(since)
+    // store_told sends the same serialized batch to admin and copies.
+    match st.admin.try_recv() {
+      Ok(Some(batch)) => tc_must(batch.name == "changes" && batch.data.contains("\"closed\":7"), batch.data)
+      _ => panic("missing changes batch")
+    }
+    let expected = if id == 5 { "chat-changed" } else { "thread" }
+    tc_must(events.length() == 1 && events[0].text.contains("event: " + expected + "\n"), expected)
+    tc_must(ev.shared.pending_thread_set.contains(id.to_int64()), "shared refresh")
+    tc_must(seen.length() == id - 4 && base_codec::json_stringify(prop(seen[id - 5], "closed")) == "7", "one Comma index nudge with closed")
+  }
+  let since = ev.log.at()
+  apply_told_event(st.remoting, st.admin, None, "vault-request", "{\"id\":\"r1\"}", "{\"workspace\":\"ws\"}", "r1")
+  let direct = ev.log.after(since)
+  tc_must(direct.length() == 1 && direct[0].text.contains("event: vault-request\ndata: {\"id\":\"r1\"}"), "direct event retained")
+  tc_must(seen.length() == 2 && !st.admin.waiting(), "direct event makes no store change")
+  ev.shared.reading = false
+  st.close()
+  ds_rm_rf(root)
+}

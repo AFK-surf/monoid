@@ -153,6 +153,10 @@ pub fn cloud_home_gen(path : String) -> Int64 {
   match station_snapshot(StationFile::Cloud, path) { Ok(s) => s.home_gen; Err(_) => 0L }
 }
 
+pub fn home_workspace_gen(data : String) -> Int64 {
+  station_cloud::merged_home_gen(data, cloud_home_gen(station_cloud::state_path(data)))
+}
+
 pub fn config_snapshot(data : String) -> Result[StationSnapshot, station_sys::StrictReadErr] {
   station_snapshot(StationFile::Config, data + "/config.json")
 }

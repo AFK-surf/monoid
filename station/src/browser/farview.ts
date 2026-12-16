@@ -32,7 +32,9 @@ import { createHash } from "node:crypto";
 import { access, mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { connect } from "node:net";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { Clock, Effect } from "effect";
+import { hookNode, shellQuote } from "../agents/repo-rules.ts";
 import { liveClock, wall } from "../ops/fibers.ts";
 import { endGroup, groupAlive, startTimeOf } from "../ops/group.ts";
 import { log } from "../ops/log.ts";
@@ -861,6 +863,11 @@ export class FarviewTabs {
   }
 }
 
+const FARVIEW_BROWSER_RUN = fileURLToPath(
+  import.meta.url.endsWith(".ts") ? new URL("../../assets/agents/browser-run.mjs", import.meta.url) : new URL("./browser-run.mjs", import.meta.url),
+);
+const FARVIEW_BROWSER_NODE = hookNode(FARVIEW_BROWSER_RUN);
+
 /// What the `browser` tool tells an agent of its chat's Farview: its tabs, each with the port it is driven on.
 export function farviewHowTo(config: FarviewConfig, tabs: FarviewTab[]): string {
   const first = tabs[0];
@@ -869,6 +876,7 @@ export function farviewHowTo(config: FarviewConfig, tabs: FarviewTab[]): string 
     "This chat's browser runs: Farview (a browser whose pages run on this station and draw on people's devices).",
     `Its tabs (\`browser\` action tabs lists them again):`,
     ...tabs.map((t) => `- ${t.id}${t.title ? ` ${JSON.stringify(t.title)}` : ""} ${t.url || FIRST_PAGE} — agent port ${t.agent}`),
+    `Fast Code-Act CLI (recommended, batch steps in one shell call): \`${shellQuote(FARVIEW_BROWSER_NODE)} ${shellQuote(FARVIEW_BROWSER_RUN)} --farview ${shellQuote(config.agent)} --port ${first?.agent ?? 0} <<'JS' ... JS\`.`,
     `Drive a tab with: \`${run(first?.agent ?? 0)} <step>...\` (that tab's agent port) — each step prints what the page says after it (its address, title and an outline of its content).`,
     "Steps: `look`, `go:<address>`, `click:<selector>`, `fill:<selector>=<words>`, `submit:<selector>`, `key:<key>` or `key:<key>@<selector>`, `back`, `forward`, `reload`, `wait:<ms>`, `shot:<file.png>`, `eval:<js>` (its result as JSON).",
     "Files: `upload:<selector>=<file>[,<file>...]` gives a file input those files of this machine, as if a person chose them (the page sees them chosen: its input and change events, input.files, a form's upload). What a page downloads is saved, not shown, in its tab's own `downloads/` directory; the step `downloads` lists each file saved there, its name, size and path.",

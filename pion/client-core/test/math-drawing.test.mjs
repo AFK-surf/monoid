@@ -1,5 +1,5 @@
 // A formula's drawing (`views`' `math_drawing.pion`, through `core_gate`'s `math.drawing`) end to end: every glyph an
-// outline the UIs hold (`pion/ui/packages/sf_assets_data/src/math_glyphs.pion`, the table `sf`'s `math_inline` reads:
+// outline the UIs hold (`pion/ui/packages/sf_assets_data/src/math_glyphs.gz`, the table `sf`'s `math_inline` reads:
 // one it lacks draws the whole formula as its source), each outline (`client/math/font.json`, the same outlines) drawn
 // upright and inside the drawing.
 import assert from "node:assert/strict";
@@ -42,9 +42,8 @@ const FORMULAS = [
 
 // The UIs' outline table: a u32 count, the ids sorted, then their offsets (`sf`'s `assets.pion` `math_outline`).
 function uiOutlineIds() {
-  const pion = fs.readFileSync(path.join(repoRoot, "pion/ui/packages/sf_assets_data/src/math_glyphs.pion"), "utf8");
-  const packed = [...pion.matchAll(/sb\.write_string\("([A-Za-z0-9+/=]*)"\)/g)].map((m) => m[1]).join("");
-  const table = gunzipSync(Buffer.from(packed, "base64"));
+  const glyphs = path.join(repoRoot, "pion/ui/packages/sf_assets_data/src/math_glyphs.gz");
+  const table = gunzipSync(fs.readFileSync(glyphs));
   const ids = new Set();
   for (let i = 0, n = table.readUInt32LE(0); i < n; i++) ids.add(table.readUInt32LE(4 + 4 * i));
   return ids;
@@ -78,7 +77,7 @@ test("every formula is drawn, each glyph an outline the UIs hold, upright and in
     assert.ok(d.width > 0 && d.height > 0 && d.baseline >= 0 && d.baseline <= d.height, `${source}: size`);
     assert.ok(d.draw.length > 0 || d.text.length > 0, `${source}: nothing drawn`);
     for (const [id, sx, sy, x, y] of d.draw) {
-      assert.ok(held.has(parseInt(id, 16)), `${source}: glyph ${id} is no outline of math_glyphs.pion`);
+      assert.ok(held.has(parseInt(id, 16)), `${source}: glyph ${id} is no outline of math_glyphs.gz`);
       assert.ok(outlines[id], `${source}: glyph ${id} is not in client/math/font.json`);
       assert.ok(sx > 0 && sy < 0, `${source}: ${id} not upright (${sx}, ${sy})`);
       const e = extentOf(outlines[id]);

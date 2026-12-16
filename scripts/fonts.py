@@ -15,7 +15,6 @@ Prints the catalogue's files (sizes and hashes) to put in fonts_files.pion. --pu
 (cloud/'s, logged in); --previews only the previews (the pages' words changed: each is named by its hash, the
 rest stays). A face's files never change once put: a new version of it is a new <version>."""
 import concurrent.futures
-import base64
 import gzip
 import hashlib
 import io
@@ -245,7 +244,7 @@ SHARE_LATIN = list(range(0x20, 0x7F)) + list(range(0xA0, 0x180)) + [0x2013, 0x20
 # 文楷's though under 0x2E80: … as the card's words say it, as Chinese does (「……」, its dots in the middle), not EB
 # Garamond's on the line
 SHARE_FROM_CJK = "…"
-SHARE_OUT = ROOT / "pion/app/packages/sfapp_assets_native/src/share_face.pion"
+SHARE_OUT = ROOT / "pion/app/packages/sfapp_assets_native/src"
 # Looks whose words the app does not carry a face for (千恋＊万花's, pion/app's sfpages share_senren): the face with
 # their characters too is put on still.fail's site beside their pictures (SHARE_SITE/face-<weight>.gz, the drawing's
 # number as share_senren's senren_drawn), had as the card is drawn in one of them (sfbase's share_face_whole)
@@ -316,16 +315,7 @@ def share_one(weight: int, latin_url: str, cjk_url: str, site: bool) -> bytes:
 
 
 def share() -> None:
-    """Writes SHARE_OUT: each weight's file, gzipped, base64 in 16 KB strings (pionc formats and compiles them quickly),
-    what it decodes to said above it (pion/app/scripts/assets checks it); and the site's, each gzipped in SHARE_SITE."""
-    lines = [
-        "// The share card's face: EB Garamond's Latin (grown to stand as tall as 霞鹜文楷's) and 霞鹜文楷's characters of the",
-        "// card's words, one file a weight (SIL Open Font License, both). Made by scripts/fonts.py --share (do not edit: make",
-        "// it again when the card's words change; a character not here is drawn in the system's face).",
-        "",
-        'import "base64"',
-        "",
-    ]
+    """Write the app and site fonts separately. The app embeds the same gzip files it serves on the web."""
     for weight, latin_url, cjk_url in SHARE_FACE:
         site = gzip.compress(share_one(weight, latin_url, cjk_url, True), 9, mtime=0)
         (SHARE_SITE / f"face-{weight}.gz").write_bytes(site)
@@ -333,12 +323,7 @@ def share() -> None:
         data = share_one(weight, latin_url, cjk_url, False)
         gz = gzip.compress(data, 9, mtime=0)
         print(f"share {weight}: {len(data)} bytes, {len(gz)} gzipped, sha256 {hashlib.sha256(data).hexdigest()}", file=sys.stderr)
-        b64 = base64.b64encode(gz).decode()
-        lines += [f"// Decoded length: {len(gz)} bytes | SHA-256: {hashlib.sha256(gz).hexdigest()}",
-                  f"pub fn share_{weight}_gz() -> Bytes {{", "  let sb = StringBuilder::new()"]
-        lines += [f'  sb.write_string("{b64[i:i + 16384]}")' for i in range(0, len(b64), 16384)]
-        lines += ["  match base64::decode(sb.to_string()) {", "    Ok(b) => b", '    Err(_) => "".to_bytes()', "  }", "}", ""]
-    SHARE_OUT.write_text("\n".join(lines))
+        (SHARE_OUT / f"share_{weight}.gz").write_bytes(gz)
 
 
 def put() -> None:

@@ -94,7 +94,7 @@ test "Chat rows share status only within the same station and session" {
   if w.changed_now() || reads.v != 0 { panic("unread woke status") }
   cv.set(sfbase::ChatView::{ ..initial, offline: true })
   if w.read(status) != (true, false, false) { panic("offline") }
-  cv.set(sfbase::ChatView::{ ..initial, archived: true, projects: true, moving: Some(sfbase::ChatMoving::{ to: "other", text: "", held: false, detail: "", progress: None }) })
+  cv.set(sfbase::ChatView::{ ..initial, archived: true, projects: true, moving: Some(sfbase::ChatMoving::{ can_move: false, can_pause: false, paused: false, stopping: false, to: "other", text: "", held: false, detail: "", progress: None }) })
   if w.read(status) != (false, true, true) || !(row.projects)() { panic("move") }
   for other in [MessageNodeHere::{ ..here, station: "other" }, MessageNodeHere::{ ..here, session: "other" }] {
     let local = chat_row_view(v, other)
@@ -104,6 +104,7 @@ test "Chat rows share status only within the same station and session" {
   if w.read(status) != (false, false, false) { panic("status did not reset") }
   let key = sfbase::chat_move_key(body_ref.station, body_ref.session)
   sfbase::acting.doing.put(key, true)
+  if !w.changed_now() { panic("pending move did not wake status") }
   if w.read(status) != (false, false, true) { panic("pending move did not reach the row") }
   sfbase::acting.doing.remove(key)
   if w.read(status) != (false, false, false) { panic("row still moving after the request ended") }

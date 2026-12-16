@@ -884,13 +884,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 owner.inbox_changed = true
                 match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
               }
-              Some(Told(name, data_json, to_json, key)) => {
-                let said = match base_codec::json_parse(data_json) { Ok(v) => v; Err(_) => base_codec::json_obj([]) }
-                let to = match base_codec::json_parse(to_json) { Ok(v) => v; Err(_) => base_codec::json_obj([]) }
-                // Card workers and title changes send a thread event directly through thread_told.
-                if name == "thread" { comma_bridge.nudge_rows([comma_thread_row(prop(said, "id"))]) }
-                remoting.events.tell(name, said, to, if key == "" { None } else { Some(key) })
-              }
+              Some(Told(name, data_json, to_json, key)) => apply_told_event(remoting, admin, copies, name, data_json, to_json, key)
               Some(MachineProfileFinish(runtime, list_json, done)) => {
                 let r = admin_post_machine_profile_finish(w, db, data, runtime, list_json, connects, owner, admin, events, Some(remoting.events), Some(profile_logins), machine_logins, pending=Some(profiles.pending_overviews))
                 if r.status == 200 { profiles.after_machine_made(w,"machine-" + runtime) }
@@ -1510,6 +1504,10 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       // (each was ended before the handover was written but those handed over; one begun since is ended now)
       finish_remaining_active_stopping(w,engine,db,owner,left_turns)
       let _ = host_upkeep::stop_step(w, "sessions hand over and close", settled)
+      // (every turn is settled and told: the hooks tying the owner, the profiles door and remoting together go;
+      // remoting's own, its events' rows and usage counts, went as it closed)
+      unwire_failover_profile_hooks(owner, profiles)
+      owner.clear_hooks()
     })
     for key in owner.active.keys() { match owner.active.get(key) { Some(r) => r.input.release(w); None => () } }
     for id in owner.accounts.keys() { owner.accounts[id].box.release(w) }
@@ -1734,4 +1732,19 @@ fn actor_handle_ended_with(
     match (w_opt, s_opt) { (Some(w), Some(s)) => { let _ = name_untitled_after(w, s, engine, db, owner, key, turn, run.thread_id, run.trigger_ts) }; _ => () }
   }
   false
+}
+
+fn apply_told_event(
+  remoting : Remoting,
+  admin : host_runtime::Mailbox[host_http::Publication],
+  copies : Option[host_upkeep::CopiesHandle],
+  name : String, data_json : String, to_json : String, key : String,
+) -> Unit {
+  let said = match base_codec::json_parse(data_json) { Ok(v) => v; Err(_) => base_codec::json_obj([]) }
+  if name == "thread" {
+    remoting.store_told([told_thread_row(said)], admin, copies)
+  } else {
+    let to = match base_codec::json_parse(to_json) { Ok(v) => v; Err(_) => base_codec::json_obj([]) }
+    remoting.events.tell(name, said, to, if key == "" { None } else { Some(key) })
+  }
 }

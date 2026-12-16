@@ -184,6 +184,7 @@ typedef struct stq_stmt_slot {
     sqlite3_stmt *ptr; // atomic (relaxed), written under g_table_lock
     uint32_t gen; // atomic (relaxed), written under g_table_lock
     int64_t db; // atomic (relaxed), written under g_table_lock: the connection's handle it was prepared on
+    uint32_t ddl; // atomic (relaxed), written under g_table_lock: it may change the schema (`stq_sql_ddl`)
     STQ_OWNER_FIELD
 } stq_stmt_slot_t;
 
@@ -234,9 +235,16 @@ static int64_t g_dbs_used = 0, g_dbs_peak = 0, g_stmts_used = 0, g_stmts_peak = 
 // too), as its holder thread last read it (`stq_refresh_db_mem`); any thread sums them with no lock
 // (`stq_db_memory_used`), never calling into a connection it does not hold. The slot's ticks pace those reads on
 // statements run (the first and every `STQ_DB_MEM_EVERY`th), its holder's alone; the most summed, raised as summed.
+// Its schema's bytes are read again only where they may have changed: SQLite counts them by walking every table,
+// index and trigger as if freeing it, which costs as much as all the statements between two reads on a store with
+// many triggers. A statement on this connection that may change its schema (`stq_sql_ddl`) marks them stale; another
+// connection's change is read at the latest every `STQ_DB_SCHEMA_EVERY`th paced read.
 #define STQ_DB_MEM_EVERY 64u
+#define STQ_DB_SCHEMA_EVERY 64u
 static int64_t g_db_mem_bytes[STQ_MAX_DBS];
 static uint32_t g_db_mem_ticks[STQ_MAX_DBS];
+static int64_t g_db_schema_bytes[STQ_MAX_DBS];
+static uint32_t g_db_schema_stale[STQ_MAX_DBS];
 static int64_t g_db_mem_peak_bytes = 0;
 
 static int64_t encode_handle(uint32_t slot, uint32_t gen) {
@@ -296,12 +304,18 @@ static sqlite3_stmt *lookup_stmt(int64_t h) {
     return STQ_LOAD(g_stmts[slot].ptr);
 }
 
-// What `db` (in `slot`, held by the calling thread) holds now, kept for `stq_db_memory_used`.
-static void stq_refresh_db_mem(int32_t slot, sqlite3 *db) {
-    static const int ops[3] = {STQ_DBSTATUS_CACHE_USED, STQ_DBSTATUS_SCHEMA_USED, STQ_DBSTATUS_STMT_USED};
-    int64_t sum = 0;
-    for (int i = 0; i < 3; i++) {
-        int cur = 0, hi = 0;
+// What `db` (in `slot`, held by the calling thread) holds now, kept for `stq_db_memory_used`: its schema's bytes
+// read again where `schema` is set or they were marked stale, else as last read.
+static void stq_refresh_db_mem(int32_t slot, sqlite3 *db, int schema) {
+    int cur = 0, hi = 0;
+    if (schema || STQ_LOAD(g_db_schema_stale[slot]) != 0u) {
+        STQ_STORE(g_db_schema_stale[slot], 0u);
+        int64_t n = sqlite3_db_status(db, STQ_DBSTATUS_SCHEMA_USED, &cur, &hi, 0) == 0 && cur > 0 ? cur : 0;
+        STQ_STORE(g_db_schema_bytes[slot], n);
+    }
+    int64_t sum = STQ_LOAD(g_db_schema_bytes[slot]);
+    static const int ops[2] = {STQ_DBSTATUS_CACHE_USED, STQ_DBSTATUS_STMT_USED};
+    for (int i = 0; i < 2; i++) {
         if (sqlite3_db_status(db, ops[i], &cur, &hi, 0) == 0 && cur > 0) {
             sum += cur;
         }
@@ -310,13 +324,47 @@ static void stq_refresh_db_mem(int32_t slot, sqlite3 *db) {
 }
 
 // A statement run on `db` (in `slot`, the calling thread's): its bytes read again on the first and every
-// `STQ_DB_MEM_EVERY`th, so a hot loop pays the walk of its schema and statements once in that many.
-static void stq_tick_db_mem(int32_t slot, sqlite3 *db) {
+// `STQ_DB_MEM_EVERY`th, so a hot loop pays the walk of its statements once in that many (its schema's: above, marked
+// stale where `ddl` says the statement may have changed it).
+static void stq_tick_db_mem(int32_t slot, sqlite3 *db, int ddl) {
+    if (ddl) {
+        STQ_STORE(g_db_schema_stale[slot], 1u);
+    }
     uint32_t t = STQ_LOAD(g_db_mem_ticks[slot]);
     STQ_STORE(g_db_mem_ticks[slot], t + 1u);
     if (t % STQ_DB_MEM_EVERY == 0u) {
-        stq_refresh_db_mem(slot, db);
+        stq_refresh_db_mem(slot, db, (t / STQ_DB_MEM_EVERY) % STQ_DB_SCHEMA_EVERY == 0u);
     }
+}
+
+// Whether `sql` may change a connection's schema: a statement of it (its first word, after blanks and comments, at
+// its head or after a `;`) begins CREATE, DROP, ALTER, ATTACH, DETACH or VACUUM. A `;` inside a literal or a
+// trigger's body may only mark more than it must, which costs a read and never a stale count.
+static int stq_sql_ddl(const char *sql, int64_t len) {
+    static const char *const words[6] = {"CREATE", "DROP", "ALTER", "ATTACH", "DETACH", "VACUUM"};
+    int64_t i = 0;
+    while (i < len) {
+        char c = sql[i];
+        if (c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v' || c == ';' || c == '(') {
+            i++;
+        } else if (c == '-' && i + 1 < len && sql[i + 1] == '-') {
+            while (i < len && sql[i] != '\n') i++;
+        } else if (c == '/' && i + 1 < len && sql[i + 1] == '*') {
+            i += 2;
+            while (i + 1 < len && !(sql[i] == '*' && sql[i + 1] == '/')) i++;
+            i += 2;
+        } else {
+            for (int w = 0; w < 6; w++) {
+                int64_t n = (int64_t)strlen(words[w]), k = 0;
+                while (k < n && i + k < len && (sql[i + k] & ~0x20) == words[w][k]) k++;
+                if (k == n) {
+                    return 1;
+                }
+            }
+            while (i < len && sql[i] != ';') i++;
+        }
+    }
+    return 0;
 }
 
 static void *copy_bytes(const void *src, int n, int64_t *out_len) {
@@ -832,7 +880,7 @@ int64_t stq_meter_note(int64_t stmt_h, int64_t db_h, int32_t idx, int64_t us, in
     int cur = 0, hi = 0;
     sqlite3_db_status(db, STQ_DBSTATUS_CACHE_MISS, &cur, &hi, 0);
     meter_count(meter_of((int32_t)ds), idx, steps, fullscan, sorts, autoindex, cur < 0 ? 0 : cur, us, ended_us, preempted);
-    stq_tick_db_mem((int32_t)ds, db);
+    stq_tick_db_mem((int32_t)ds, db, 0);
     return steps;
 }
 
@@ -850,7 +898,7 @@ int32_t stq_meter_note_exec(int64_t db_h, int32_t idx, int64_t steps, int64_t us
     int cur = 0, hi = 0;
     sqlite3_db_status(db, STQ_DBSTATUS_CACHE_MISS, &cur, &hi, 0);
     meter_count(meter_of(slot), idx, steps, 0, 0, 0, cur < 0 ? 0 : cur, us, ended_us, preempted);
-    stq_tick_db_mem(slot, db);
+    stq_tick_db_mem(slot, db, 0);
     return 0;
 }
 
@@ -1220,7 +1268,7 @@ int32_t stq_db_release_memory(int64_t db_h) {
     int32_t rc = (int32_t)sqlite3_db_release_memory(db);
 #endif
     // (what was let go of shown at once, not at the next statement read)
-    stq_refresh_db_mem(slot_of(db_h), db);
+    stq_refresh_db_mem(slot_of(db_h), db, 1);
     return rc;
 }
 
@@ -1247,6 +1295,7 @@ int64_t stq_open(const char *path, int32_t flags, int32_t busy_timeout_ms) {
             STQ_STORE(g_dbs[i].ptr, db);
             STQ_STORE(g_dbs[i].gen, gen);
             STQ_STORE(g_db_mem_ticks[i], 0u);
+            STQ_STORE(g_db_schema_stale[i], 0u);
             handle = encode_handle(i, gen);
             if (++g_dbs_used > g_dbs_peak) g_dbs_peak = g_dbs_used;
             break;
@@ -1257,7 +1306,7 @@ int64_t stq_open(const char *path, int32_t flags, int32_t busy_timeout_ms) {
     if (handle <= 0) {
         sqlite3_close_v2(db);
     } else {
-        stq_refresh_db_mem(slot_of(handle), db);
+        stq_refresh_db_mem(slot_of(handle), db, 1);
     }
     return handle;
 }
@@ -1291,6 +1340,7 @@ int32_t stq_close(int64_t db_h) {
         STQ_STORE(g_dbs[slot].ptr, (sqlite3 *)NULL);
         STQ_STORE(g_dbs[slot].busy_timeout_ms, 0);
         STQ_STORE(g_db_mem_bytes[slot], (int64_t)0);
+        STQ_STORE(g_db_schema_bytes[slot], (int64_t)0);
         memset(&g_budgets[slot], 0, sizeof g_budgets[slot]);
         g_dbs_used--;
     }
@@ -1319,7 +1369,7 @@ int32_t stq_exec(int64_t db_h, const char *sql) {
         return STQ_SQLITE_MISUSE;
     }
     int32_t rc = (int32_t)sqlite3_exec(db, sql, NULL, NULL, NULL);
-    stq_tick_db_mem(slot_of(db_h), db);
+    stq_tick_db_mem(slot_of(db_h), db, stq_sql_ddl(sql, (int64_t)strlen(sql)));
     return rc;
 }
 
@@ -1435,6 +1485,8 @@ int64_t stq_prepare(int64_t db_h, const char *sql, int32_t sql_len, int32_t *out
         return 0;
     }
 
+    // (a length below 0 reads to the terminating NUL, as SQLite does)
+    uint32_t ddl = (uint32_t)stq_sql_ddl(sql, sql_len >= 0 ? (int64_t)sql_len : (int64_t)strlen(sql));
     int64_t handle = 0;
     stq_lock(&g_table_lock);
     for (uint32_t i = 0; i < STQ_MAX_STMTS; i++) {
@@ -1442,6 +1494,7 @@ int64_t stq_prepare(int64_t db_h, const char *sql, int32_t sql_len, int32_t *out
             uint32_t gen = bump_gen(STQ_LOAD(g_stmts[i].gen));
             STQ_OWNER_SET(g_stmts[i]);
             STQ_STORE(g_stmts[i].db, db_h);
+            STQ_STORE(g_stmts[i].ddl, ddl);
             STQ_STORE(g_stmts[i].ptr, stmt);
             STQ_STORE(g_stmts[i].gen, gen);
             handle = encode_handle(i, gen);
@@ -1514,7 +1567,7 @@ int32_t stq_step(int64_t stmt_h) {
         int64_t db_h = STQ_LOAD(g_stmts[slot].db);
         sqlite3 *db = lookup_db(db_h, NULL);
         if (db != NULL) {
-            stq_tick_db_mem(slot_of(db_h), db);
+            stq_tick_db_mem(slot_of(db_h), db, STQ_LOAD(g_stmts[slot].ddl) != 0u);
         }
     }
     return rc;

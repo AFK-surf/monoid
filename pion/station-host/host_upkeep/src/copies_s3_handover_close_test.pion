@@ -47,3 +47,30 @@ test "S3 cold close still waits for the worker's drain and leaves its sync runni
   debug_assert(!host_runtime::cancelled(token), "a drained worker's sync is not cancelled")
   let _ = remove_tree_under_root(parent, data)
 }
+
+fn s3hc_sampled() -> Option[S3Backup] {
+  UPLOAD_SAMPLER.with_lock(fn(kept) { if kept.length() > 0 { Some(kept[0]) } else { None } })
+}
+
+fn s3hc_sample(s3 : S3Backup) -> Unit {
+  UPLOAD_SAMPLER.with_lock(fn(kept) { kept.clear(); kept.push(s3) })
+}
+
+test "S3 close lets the process-wide sampler go of the worker it closed, never of a newer one" {
+  let (parent, data) = rw3_tmp("s3-close-sampler")
+  let older = s3hc_backup(data)
+  let newer = s3hc_backup(data)
+  s3hc_sample(newer)
+  // (an older worker closed after a newer one started leaves the newer one sampled)
+  older.close(handover=true)
+  match s3hc_sampled() { Some(b) => debug_assert(physical_equal(b,newer),"the newer worker stays sampled"); None => panic("the newer worker was let go") }
+  newer.close(handover=true)
+  debug_assert(s3hc_sampled() is None,"a closed worker at a handover is no longer sampled")
+  let cold = s3hc_backup(data)
+  s3hc_sample(cold)
+  cold.drained.close()
+  cold.close()
+  debug_assert(s3hc_sampled() is None,"a closed worker at a cold stop is no longer sampled")
+  debug_assert(upload_rtts().length() == 0,"no round trips are sampled once it closed")
+  let _ = remove_tree_under_root(parent, data)
+}

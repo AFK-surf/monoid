@@ -74,7 +74,7 @@ export type Progress = { done: number; total: number; unit: string };
 /// dropped and it stays there, once that station is heard from).
 /// `lentTo`, of one here: the station it is usable on too, lent for what moved there (a login shared with it, this
 /// station its host).
-export type ItemState = { state: State; error?: string; progress?: Progress; waitsFor?: Waits; at?: string; waits?: "turn" | "station"; from?: string; lentTo?: string };
+export type ItemState = { state: State; paused?: true; error?: string; progress?: Progress; waitsFor?: Waits; at?: string; waits?: "turn" | "station"; from?: string; lentTo?: string };
 /// How an item arrives: stopped, waiting for `stoppedFor` (the station it arrives at keeps it stopped).
 /// `history`, `askHistory`: as the move's `Selection` says them (scheduler.ts), for the chats module alone.
 export type Arrive = { stoppedFor?: Waits; history?: "with" | "without"; askHistory?: boolean };
@@ -129,6 +129,18 @@ export interface Module {
   /// Whether the item is on this station now, from what the module keeps (none: its state says `here` or `failed`):
   /// what lets go, as the station starts, what was stopped waiting for it (scheduler `settleStopped`).
   isHere?(item: Item): boolean;
+  /// Whether the first file pass for this item can still pause.
+  canPause?(key: string): boolean;
+  /// Pause this transfer at the next request boundary and record who asked.
+  pauseFiles?(key: string, by: string | null): boolean;
+  /// Whether this item is waiting for its file transfer to resume.
+  paused?(key: string): boolean;
+  /// Wake the paused file transfer for this item.
+  resumeFiles?(key: string): boolean;
+  /// Whether the final switch has started to acquire the chat hold.
+  switching?(key: string): boolean;
+  /// Whether the sender has acquired the hold for the final pass.
+  movingHeld?(key: string): boolean;
   /// The turn was asked to stop (scheduler `stopTurn`): the item under way gives up where it is not yet past its point
   /// of no return (undone as a failure there is), else completes. None: what is under way completes.
   abandon?(by?: string | null): void;

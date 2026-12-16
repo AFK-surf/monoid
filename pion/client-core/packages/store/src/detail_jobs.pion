@@ -1,0 +1,67 @@
+import "base_codec"
+import "sql"
+
+let JOBS_JOIN : String = " LEFT JOIN session_detail_jobs sdj ON sdj.station=s.station AND sdj.key=s.key"
+let JOBS_INSERT : String = "INSERT OR REPLACE INTO session_detail_jobs (station, key, jobs) VALUES (?, ?, ?)"
+let JOBS_LOOKUP : String = "SELECT jobs FROM session_detail_jobs WHERE station=?1 AND key=?2"
+let DETAIL_LOOKUP : String = "SELECT COALESCE(sd.detail, s.detail) FROM session s LEFT JOIN session_detail sd ON sd.station=s.station AND sd.key=s.key WHERE s.station=?1 AND s.key=?2"
+
+// The subquery yields one row even on a miss. OFFSET prevents flattening,
+// so SQLite probes the jobs key once and skips the detail cursor on a hit.
+let JOBS_PATCH_READ : String = "SELECT s.detail IS NOT NULL, COALESCE(s.detail, (" + DETAIL_LOOKUP + ")) FROM (SELECT (" + JOBS_LOOKUP + ") AS detail LIMIT 1 OFFSET 0) s"
+
+fn jobs_params(st : String, key : String, text : String) -> Array[sql::SqlParam] {
+  [sql::SqlParam::Text(st), sql::SqlParam::Text(key), sql::SqlParam::Text(text)]
+}
+
+fn detail_with_jobs(r : sql::SqlRow, i : Int, j : Int, split : Bool) -> Option[base_codec::Json] {
+  let raw = parsed_opt(r.col_opt_text(i))
+  if split {
+    match (raw, parsed_opt(r.col_opt_text(j))) {
+      (Some(base_codec::Json::Obj(fs)), Some(base_codec::Json::Arr(xs))) =>
+      base_codec::json_obj_set(fs, "jobs", base_codec::json_arr(xs))
+      _ => ()
+    }
+  }
+  raw
+}
+
+// Both generations only increase. A change to either invalidates the
+// jobs projection. The rest of the detail uses its own generation alone.
+fn jobs_generation(db : sql::Sql) -> Int64 {
+  db.table_generation("session_detail") + db.table_generation("session_detail_jobs")
+}
+
+fn patch_split_jobs(b : sql::Burst, st : String, key : String, change : (Array[base_codec::Json]) -> Array[base_codec::Json]) -> sql::SqlResult[Bool] {
+  let sg = b.db.table_generation("session")
+  let dg = b.db.table_generation("session_detail")
+  let (hit, raw) = match row_typed(b.db, JOBS_PATCH_READ, tr_params_typed(st, key), fn(r : sql::SqlRow) -> (Bool, Option[String]) {
+    (r.col_int(0) == 1, r.col_opt_text(1))
+  }) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(row) => row.unwrap_or((false, None))
+  }
+  let value = if hit { parsed_opt(raw) } else {
+    match base_codec::json_parse_fields(raw.unwrap_or(""), ["jobs"]) {
+      Some(d) => base_codec::json_get(d, "jobs")
+      None => None
+    }
+  }
+  let jobs = match value {
+    Some(base_codec::Json::Arr(xs)) => xs
+    _ => {
+      if !hit { session_detail_no_jobs_note(b.db, sg, dg, st, key) }
+      return sql::SqlResult::Ok(false)
+    }
+  }
+  let current = if hit { raw.unwrap_or("") } else { base_codec::json_stringify(base_codec::json_arr(jobs)) }
+  let next = base_codec::json_stringify(base_codec::json_arr(change(jobs)))
+  if current == next { return sql::SqlResult::Ok(false) }
+  let stmt = if hit { "UPDATE session_detail_jobs SET jobs=?3 WHERE station=?1 AND key=?2" } else { JOBS_INSERT }
+  match b.run_typed(stmt, params=jobs_params(st, key, next)) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(true)
+  }
+}
+
+let DETAIL_MANY_JOBS : String = "SELECT s.key, COALESCE(sd.detail, s.detail), s.summary, sdj.jobs FROM json_each(?1) AS k CROSS JOIN session AS s LEFT JOIN session_detail AS sd ON sd.station = s.station AND sd.key = s.key" + JOBS_JOIN + " WHERE s.station = ?2 AND s.key = k.value"

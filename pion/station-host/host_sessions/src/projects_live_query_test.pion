@@ -216,6 +216,7 @@ test "projects-live-query: one seek of the live sessions answers as the threads 
   debug_assert(plan.contains("SEARCH t USING INTEGER PRIMARY KEY"),"threads by key: " + plan)
   debug_assert(plan.contains("SEARCH handed_over USING") && plan.contains("INDEX"),"handed_over by key: " + plan)
   debug_assert(!plan.contains("SCAN t") && !plan.contains("SCAN threads") && !plan.contains("threads_project"),"no scan of threads: " + plan)
+  debug_assert(!plan.contains("TEMP B-TREE"),"no temporary B-tree: " + plan)
 
   plq_check_all(db,"edge cases",ws)
   let (projects,tags) = match owned_live_project_and_tag_counts(db,ws,ws) { Ok(v) => v; Err(e) => panic(e.message) }
@@ -243,7 +244,7 @@ test "projects-live-query: one seek of the live sessions answers as the threads 
     let _ = plq_rows(db,plq_old_tags_sql(200),ws)
   })
   let new_steps = plq_steps(db,fn() -> Unit {
-    let _ = owned_live_project_and_tag_counts(db,ws,ws)
+    let _ = owned_live_project_and_tag_counts_uncached(db,ws,ws)
   })
   debug_assert(new_steps > 0 && new_steps * 20 < old_steps,"new read under a twentieth of the old: old " + old_steps.to_string() + ", new " + new_steps.to_string())
 
