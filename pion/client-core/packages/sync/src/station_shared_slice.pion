@@ -1,0 +1,208 @@
+// A large shared delta keeps the scheduler lane until its last savepoint.
+// The account's other work, including live events, can run between savepoints.
+import "base_codec"
+import "effect"
+import "sql"
+
+let SHARED_DELTA_SLICE_ROWS : Int = 16
+
+struct SharedDeltaSlice {
+  rows : Array[base_codec::Json]
+  gone : Array[String]
+  viewer : SharedViewer
+  key : String
+  cap_gen : Int64
+  epoch : Int64
+  cred : Int64
+  link : Int
+  admitted : Int64
+  account : Int64
+  fence : String
+  read_gen : Int64
+  dirty : Int
+  tag : Option[(String, String)]
+  archive : Option[Int]
+  losses : Int64
+  touched : Map[String, Bool]
+  affected : Array[String]
+  mut count : Int
+  events : Array[String]
+  queued : Map[String, Bool]
+  done : (effect::Exit[Int]) -> Unit
+}
+
+fn StationEvents::touch_shared_slice(self : StationEvents, id : String) -> Unit {
+  if !self.woke.shared_slice_applying {
+    if let Some(ids) = self.woke.shared_slice_touched { ids.set(id, true) }
+  }
+}
+
+fn StationEvents::cancel_shared_slice(self : StationEvents) -> Unit {
+  self.woke.shared_slice_gen += 1L
+  if let Some(ids) = self.woke.shared_slice_touched {
+    if let Some(box) = self.woke.archive_outbox {
+      if let Some(slices) = box.shared_slices {
+        if let Some(current) = slices.get(self.station) {
+          if physical_equal(current, ids) { slices.remove(self.station) }
+        }
+        if slices.length() == 0 { box.shared_slices = None }
+      }
+    }
+  }
+  self.woke.shared_slice_touched = None
+  self.woke.shared_slice_applying = false
+}
+
+fn SyncScheduler::shared_slice_error(self : SyncScheduler, s : SharedDeltaSlice) -> Option[String] {
+  let ev = self.events
+  if self.transport_epoch != s.epoch || ev.stopped { return Some("transport_epoch_changed") }
+  if self.current_cred_epoch() != s.cred { return Some("cred_epoch_changed") }
+  if self.current_auth_gen() != s.cap_gen { return Some("auth_stale") }
+  if !self.is_admitted_for_commit(s.link, s.admitted, s.account) { return Some("admitted_cred_epoch_stale") }
+  if ev.shared_list_read_gen != s.read_gen || self.shared_read_fence() != s.fence ||
+  ev.marks_pending || ev.db.soon_rollback_count() != s.losses { return Some("shared_read_epoch_changed") }
+  match ev.shared_viewer {
+    Some(v) if v.me == s.viewer.me && v.hidden_known == s.viewer.hidden_known &&
+    v.muted_known == s.viewer.muted_known && str_arrays_equal_cc(v.selves, s.viewer.selves) => None
+    _ => Some("shared_read_epoch_changed")
+  }
+}
+
+fn SyncScheduler::start_shared_slice(self : SyncScheduler, s : SharedDeltaSlice) -> Unit {
+  if let Some(msg) = self.shared_slice_error(s) {
+    (s.done)(effect::Exit::Failed(effect::EffectError::Custom(msg)))
+    return
+  }
+  let ev = self.events
+  ev.cancel_shared_slice()
+  ev.woke.shared_slice_touched = Some(s.touched)
+  if let Some(box) = ev.woke.archive_outbox {
+    let slices = match box.shared_slices {
+      Some(m) => m
+      None => {
+        let m : Map[String, Map[String, Bool]] = Map::new()
+        box.shared_slices = Some(m)
+        m
+      }
+    }
+    slices.set(ev.station, s.touched)
+  }
+  self.shared_slice_k(s, ev.woke.shared_slice_gen, 0)
+}
+
+fn StationEvents::abort_shared_slice(self : StationEvents, s : SharedDeltaSlice, gen : Int64, ex : effect::Exit[Int]) -> Unit {
+  if gen == self.woke.shared_slice_gen { self.cancel_shared_slice() }
+  if !self.stopped && s.affected.length() > 0 {
+    self.rows_told_clear()
+    self.publish_changed_rows(s.affected, false)
+  }
+  (s.done)(ex)
+}
+
+fn SyncScheduler::shared_slice_k(self : SyncScheduler, s : SharedDeltaSlice, gen : Int64, start : Int) -> Unit {
+  let ev = self.events
+  if start > 0 {
+    let error = if gen != ev.woke.shared_slice_gen { Some("shared_read_epoch_changed") } else { self.shared_slice_error(s) }
+    if let Some(msg) = error {
+      ev.abort_shared_slice(s, gen, effect::Exit::Failed(effect::EffectError::Custom(msg)))
+      return
+    }
+  }
+  let rows : Array[base_codec::Json] = []
+  let gone : Array[String] = []
+  let total = s.gone.length() + s.rows.length()
+  let mut end = start
+  while end < total && gone.length() + rows.length() < SHARED_DELTA_SLICE_ROWS {
+    if end < s.gone.length() {
+      let id = s.gone[end]
+      if s.touched.get(id).is_none() && ev.shared_events.get(id).is_none() { gone.push(id) }
+    } else {
+      let row = s.rows[end - s.gone.length()]
+      let id = j_str(row, "id")
+      if s.touched.get(id).is_none() && ev.shared_events.get(id).is_none() { rows.push(row) }
+    }
+    end += 1
+  }
+  // A live write after the first slice already landed and was told. Only the
+  // earlier, deferred events still need replay. Bound that tail as well.
+  let concurrent : Map[String, Option[base_codec::Json]] = Map::new()
+  let mut last = false
+  if end >= total {
+    let ids = s.events
+    // During a read this map only grows or replaces a value. Recheck after
+    // every yield, including yields in the replay itself.
+    if ev.shared_events.length() != ids.length() {
+      for id in ev.shared_events.keys() {
+        if s.queued.get(id).is_none() {
+          ids.push(id)
+          s.queued.set(id, true)
+        }
+      }
+    }
+    while end - total < ids.length() && gone.length() + rows.length() + concurrent.length() < SHARED_DELTA_SLICE_ROWS {
+      let id = ids[end - total]
+      if s.touched.get(id).is_none() {
+        if let Some(row) = ev.shared_events.get(id) { concurrent.set(id, row) }
+      }
+      end += 1
+    }
+    last = end - total == ids.length()
+  }
+  let affected : Array[String] = []
+  ev.rows_told_clear()
+  ev.woke.shared_slice_applying = true
+  let result = ev.mirror_in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    // A partial baseline must not keep a validator across a flush or restart.
+    if start == 0 {
+      if ev.drop_shared_tag_in_burst(b) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+    }
+    let n = match ev.apply_shared_delta_in_burst(b, rows, gone, s.viewer, affected, concurrent=Some(concurrent)) {
+      sql::SqlResult::Ok(count) => count
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    }
+    if last {
+      let tag = if ev.woke.shared_dirty_gen == s.dirty && ev.shared_events.length() == 0 && s.touched.length() == 0 { s.tag } else { None }
+      if write_sync_tag_in_burst(b, ev.station, "shared", tag) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+      if ev.put_shared_meta(b, s.viewer) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+    }
+    sql::SqlResult::Ok(n)
+  })
+  ev.woke.shared_slice_applying = false
+  match result {
+    sql::SqlResult::Err(e) => {
+      ev.burst_rolled_back()
+      ev.rows_told_clear()
+      ev.abort_shared_slice(s, gen, effect::Exit::Failed(effect::EffectError::Custom(e.to_string())))
+      return
+    }
+    sql::SqlResult::Ok(n) => {
+      ev.burst_committed()
+      s.count += n
+      for id in affected { s.affected.push(id) }
+    }
+  }
+  if last {
+    ev.cancel_shared_slice()
+    ev.shared_refetch = false
+    ev.staged_shared = None
+    ev.shared_events.clear()
+    ev.clear_staged_delta()
+    ev.publish_changed_rows(s.affected, false)
+    ev.read_committed(OverlayDomain::Shared, s.archive)
+    self.pending_refresh.remove(s.key)
+    self.completed_order.push("snapshot")
+    self.notify_resource_confirmed("chats:" + self.station, s.cap_gen, s.link, s.admitted, s.account)
+    (s.done)(effect::Exit::Succeeded(s.count))
+    return
+  }
+  // Cache observers must see this exact write interval before a different
+  // burst borrows rows_told. The frame still gets one RowsCommitted.
+  ev.take_rows_told(false)
+  effect::pause_k(fn(ex : effect::Exit[Unit]) -> Unit {
+    match ex {
+      effect::Exit::Succeeded(_) => self.shared_slice_k(s, gen, end)
+      effect::Exit::Interrupted => ev.abort_shared_slice(s, gen, effect::Exit::Interrupted)
+      effect::Exit::Failed(e) => ev.abort_shared_slice(s, gen, effect::Exit::Failed(e))
+    }
+  })
+}

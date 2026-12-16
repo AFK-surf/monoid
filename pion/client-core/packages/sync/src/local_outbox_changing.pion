@@ -880,6 +880,15 @@ pub fn LocalOutbox::apply_op(
     }
     sql::SqlResult::Ok(_) => ()
   }
+  if let Some(slices) = self.shared_slices {
+    if let Some(ids) = slices.get(st) {
+      ids.set(chat_id, true)
+      if let Some(session) = res_sess { ids.set(session, true) }
+      if let Some(th) = res_th {
+        if store::get_chat_id_by_thread(self.db, st, th) is sql::SqlResult::Ok(Some(cid)) { ids.set(cid, true) }
+      }
+    }
+  }
   self.tell_change(ov)
   (self.on_overlay_changed)(st)
   // (archived while its station is not reached: held for it, asked as its link comes up: local_outbox_held.pion)
