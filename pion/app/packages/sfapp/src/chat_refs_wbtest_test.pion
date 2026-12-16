@@ -900,7 +900,7 @@ test "station mention search leaves @station available as a chat title query" {
 }
 
 ///|
-test "station mention draws its station icon at the prefix through edits and draft restore" {
+test "station mention draws its station icon inline at the prefix through edits and draft restore" {
   let calls : Array[Made] = []
   let t = station_ref_tester(calls, "")
   t.tap_text("发消息")
@@ -911,21 +911,16 @@ test "station mention draws its station icon at the prefix through edits and dra
   let field = collections::opt_unwrap(collections::ordered_map_get_mapkey(sfbase::writings, key)).field
   let check = fn(at : Int) {
     t.run_for(ui::move_most_ms)
-    let lines = collections::opt_unwrap(field.lines())
-    let tree = collections::opt_unwrap(ui::view_tree())
-    let (x, y) = lines.place(at)
-    let icons = collections::arr_filter(tree.drawn(), fn(d) {
-      tree.drawn_name(d.id) == "sf/pic/glyph/laptop" && d.y >= lines.room.1 && d.y < lines.room.1 + lines.room.3
-    })
-    if icons.length() != 1 || (icons[0].x - x).abs() > 1.0 || (icons[0].y + icons[0].h / 2.0 - y - lines.line_h() / 2.0).abs() > 1.0 {
-      panic("expected Maple's laptop at its #")
+    let marks = sfbase::refs_inlines_by(key)(field.text())
+    if marks.length() != 1 || marks[0].from != at || marks[0].to != at + 1 || marks[0].runs.length() != 1 || marks[0].runs[0].drawing != sf::station_glyph_drawing("laptop") {
+      panic("expected Maple's inline laptop drawing at offset " + at.to_string())
     }
   }
   check(3)
   let saved = sfbase::refs_serialized(key, field)
   field.pick(0, 0)
   t.compose("han")
-  check(6)
+  check(3)
   t.compose("")
   t.type_text("🌙\n")
   check(6)
@@ -957,8 +952,8 @@ test "station mention and chat mention in one draft keep separate links" {
   let field = collections::opt_unwrap(collections::ordered_map_get_mapkey(sfbase::writings, key)).field
   let marks = sfbase::refs_inlines_by(key)(field.text())
   let stations = sfbase::refs_station_spans(key, field)
-  if marks.length() != 1 || marks[0].from != 7 || stations.length() != 1 || stations[0].1 != 0 {
-    panic("expected a station icon at # and chat marks only at @")
+  if marks.length() != 2 || marks[0].from != 0 || marks[0].runs[0].drawing != sf::station_glyph_drawing("laptop") || marks[1].from != 7 || stations.length() != 1 || stations[0].1 != 0 {
+    panic("expected Maple's station icon at # and chat marks at @")
   }
   let saved = sfbase::refs_serialized(key, field)
   if !saved.starts_with("[Maple](") || !saved.contains("/w/ws1/s/st2) [首页的列表改成按天分组](") || !saved.contains("/chats/") {

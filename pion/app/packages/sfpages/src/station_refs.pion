@@ -4,7 +4,6 @@ import "settings"
 import "sf"
 import "sfbase"
 import "signals"
-import "ui"
 import "utf16"
 import "view"
 
@@ -64,7 +63,7 @@ fn station_ref_move(src : sfbase::Source, r : sfbase::ChatRef, address : String)
 
 fn station_ref_row(row : view::View, src : sfbase::Source, r : sfbase::ChatRef, w : sfbase::Writing, station : () -> Option[sfbase::Station]) -> Unit {
   let address = fn() { collections::opt_map(station(), fn(s) { s.address }).unwrap_or("") }
-  sfbase::station_mark_at_node(row, address, fn() { collections::opt_map(station(), fn(s) { s.emoji }).unwrap_or("") }, fn() { collections::opt_map(station(), fn(s) { s.icon }).unwrap_or("") }, sfbase::StationMarkAt::Inline, loc="src/sfpages/station_refs.pion@stillfail")
+  sfbase::station_mark_at_node(row, address, fn() { collections::opt_map(station(), fn(s) { s.emoji }).unwrap_or("") }, fn() { collections::opt_map(station(), fn(s) { s.icon }).unwrap_or("") }, sfbase::StationMarkAt::Row, loc="src/sfpages/station_refs.pion@stillfail")
   sf::words_node(row, fn() { collections::opt_map(station(), fn(s) { s.name }).unwrap_or("") }, fn() { ref_title }, loc="src/sfpages/station_refs.pion@stillfail")
   .grow(.Is(1.0), loc="src/sfpages/station_refs.pion@stillfail")
   .shrink(.Is(1.0), loc="src/sfpages/station_refs.pion@stillfail")
@@ -95,48 +94,4 @@ fn station_ref_row(row : view::View, src : sfbase::Source, r : sfbase::ChatRef, 
       None => ()
     }
   }, loc="src/sfpages/station_refs.pion@stillfail")
-}
-
-// Field paints its own text. Use the positions it just drew, including wrapping,
-// scrolling and any uncommitted input. The field keeps the # for editing and copy.
-fn station_ref_marks(typed : view::View, src : sfbase::Source, workspace : String, w : sfbase::Writing) -> () -> Unit {
-  let spans = signals::computed(fn(_) { sfbase::refs_station_spans(w.key, w.field) }, loc="src/sfpages/station_refs.pion@stillfail")
-  let marks : signals::Signal[Array[(Int, String, Double, Double)]] = signals::signal([], same=fn(a, b) { a == b })
-  let side = sfbase::station_mark_side(.Inline)
-  typed.show(fn() { !marks.get().is_empty() }, fn(layer) {
-    let stations = signals::computed(fn(_) { sfbase::station_marks(src, workspace) }, loc="src/sfpages/station_refs.pion@stillfail")
-    layer.over(.Is(true), edges=(Some(0.0), Some(0.0), Some(0.0), Some(0.0)), loc="src/sfpages/station_refs.pion@stillfail")
-    .clips(.Is(true), loc="src/sfpages/station_refs.pion@stillfail")
-    .presses(.Is(false)) |> ignore
-    layer.each(fn() { marks.get() }, fn(item) { item.0 }, fn(m, row) {
-      m.over(.Is(true), edges=(Some(0.0), Some(0.0), None, None), loc="src/sfpages/station_refs.pion@stillfail")
-      .drawn_off(.By(fn() { (row.get().2, row.get().3) }), loc="src/sfpages/station_refs.pion@stillfail") |> ignore
-      let address = fn() { row.get().1 }
-      let mark = signals::computed(fn(_) { sfbase::station_mark_in(stations.get(), address()) }, loc="src/sfpages/station_refs.pion@stillfail")
-      sfbase::station_mark_at_node(m, address, fn() { mark.get().0 }, fn() { mark.get().1 }, .Inline, words=fn() { sf::theme().p.accent }, loc="src/sfpages/station_refs.pion@stillfail")
-    }, at_once=true, loc="src/sfpages/station_refs.pion@stillfail")
-  }, at_once=true, loc="src/sfpages/station_refs.pion@stillfail")
-  fn() {
-    if spans.get().is_empty() && marks.get().is_empty() { return }
-    ui::after_drawn_frame(fn() {
-      guard typed.alive() else { return }
-      guard !spans.get().is_empty() && w.field.lines() is Some(lines) && lines.scale > 0.0 else {
-        marks.set([])
-        return
-      }
-      let extra = utf16::len(lines.text) - utf16::len(w.field.text())
-      let caret = w.field.selection().1
-      let height = lines.line_h() / lines.scale
-      let icons : Array[(Int, String, Double, Double)] = []
-      for sp in spans.get() {
-        let at = sp.1 + if sp.1 >= caret { extra } else { 0 }
-        let (x, y) = lines.place(at)
-        if y >= lines.room.1 + lines.room.3 || y + lines.line_h() <= lines.room.1 { continue }
-        let left = (x - lines.room.0) / lines.scale
-        let top = (y - lines.room.1) / lines.scale + (height - side) / 2.0
-        icons.push((sp.0, sp.2, left, top))
-      }
-      marks.set(icons)
-    })
-  }
 }

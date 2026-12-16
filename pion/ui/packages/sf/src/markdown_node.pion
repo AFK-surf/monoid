@@ -65,7 +65,7 @@ pub fn MdTypography::default() -> MdTypography {
 /// piece of one block: View::scrolls_window's `reused`), which block it is read through it, the same nodes.
 /// The node.
 
-pub fn markdown_node(parent : view::View, text : () -> String, tree? : () -> Option[codec::Json], size? : () -> Double, line? : () -> Double, apart? : Bool, ink? : () -> Int64, document? : Bool, bleed? : () -> Double, bleed_end? : () -> Double, copy? : Bool, code_keys? : Bool, fit_tables? : Bool, paths? : Bool, found? : () -> Array[String], found_at? : () -> Option[Int], lit? : () -> (String, Int64), on_link? : (String) -> Unit, on_link_hold? : Option[(String, (Double, Double, Double, Double)) -> Unit], on_link_shown? : (view::View, Array[(String, String, Int)]) -> Unit, link_cards? : (TipLayer, (LinkOf) -> Option[LinkCard]), one_line? : Bool, one_line_by? : () -> Bool, chat_title? : (String) -> Option[String], chat_agents? : (String) -> Array[(String, String)], code? : (String) -> Option[(view::View, () -> String) -> Unit], files? : (String) -> Option[PlacedNode], screens? : ScreensNode, piece? : Option[MdPiece], piece_by? : () -> Option[MdPiece], across_of? : (Int) -> view::Scroll, tracks_of? : (Int) -> Option[view::TracksKept], text_face? : () -> Option[Int], code_face? : () -> Option[Int], typography? : () -> MdTypography, serif? : () -> Bool, nodes? : () -> Array[codec::Json], loc~ : String = "") -> view::View {
+pub fn markdown_node(parent : view::View, text : () -> String, tree? : () -> Option[codec::Json], size? : () -> Double, line? : () -> Double, apart? : Bool, ink? : () -> Int64, document? : Bool, bleed? : () -> Double, bleed_end? : () -> Double, copy? : Bool, code_keys? : Bool, fit_tables? : Bool, paths? : Bool, found? : () -> Array[String], found_at? : () -> Option[Int], lit? : () -> (String, Int64), on_link? : (String) -> Unit, on_link_hold? : Option[(String, (Double, Double, Double, Double)) -> Unit], on_link_shown? : (view::View, Array[(String, String, Int)]) -> Unit, link_cards? : (TipLayer, (LinkOf) -> Option[LinkCard]), one_line? : Bool, one_line_by? : () -> Bool, chat_title? : (String) -> Option[String], chat_agents? : (String) -> Array[(String, String)], station_mark? : (String) -> (String, String, Bool), code? : (String) -> Option[(view::View, () -> String) -> Unit], files? : (String) -> Option[PlacedNode], screens? : ScreensNode, piece? : Option[MdPiece], piece_by? : () -> Option[MdPiece], across_of? : (Int) -> view::Scroll, tracks_of? : (Int) -> Option[view::TracksKept], text_face? : () -> Option[Int], code_face? : () -> Option[Int], typography? : () -> MdTypography, serif? : () -> Bool, nodes? : () -> Array[codec::Json], loc~ : String = "") -> view::View {
   let tree = match tree { Some(x) => x, None => fn() { Option::None } }
   let size = match size { Some(x) => x, None => fn() { 0.0 } }
   let line = match line { Some(x) => x, None => fn() { 0.0 } }
@@ -86,6 +86,7 @@ pub fn markdown_node(parent : view::View, text : () -> String, tree? : () -> Opt
   let one_line = match one_line { Some(x) => x, None => false }
   let chat_title = match chat_title { Some(x) => x, None => fn(_) { Option::None } }
   let chat_agents = match chat_agents { Some(x) => x, None => fn(_) { [] } }
+  let station_mark = match station_mark { Some(x) => x, None => fn(_) { ("", "", false) } }
   let code = match code { Some(x) => x, None => fn(_) { Option::None } }
   let piece = match piece { Some(x) => x, None => Option::None }
   let across_of = match across_of { Some(x) => x, None => fn(_) { view::Scroll::across() } }
@@ -145,6 +146,7 @@ pub fn markdown_node(parent : view::View, text : () -> String, tree? : () -> Opt
       link_cards: link_cards,
       chat_title: chat_title,
       chat_agents: chat_agents,
+      station_mark: station_mark,
       code: code,
       files: files.unwrap_or(fn(_) { Option::None }),
       places: files is Some(_),
@@ -441,6 +443,7 @@ struct MdNode {
   link_cards : Option[(TipLayer, (LinkOf) -> Option[LinkCard])]
   chat_title : (String) -> Option[String]
   chat_agents : (String) -> Array[(String, String)]
+  station_mark : (String) -> (String, String, Bool)
   code : (String) -> Option[(view::View, () -> String) -> Unit]
   files : (String) -> Option[PlacedNode]
   places : Bool
@@ -1133,12 +1136,18 @@ fn md_rich_runs(md : MdNode, now : Array[MdInline], weight : Int, block_ink : Op
       agents.set(href, of)
     }
   }
+  let stations : collections::OrderedMap[String, (String, String, Bool)] = collections::ordered_map_new()
+  let st_linked = []
+  station_links(now, st_linked)
+  for st in st_linked {
+    stations.set(st, (md.station_mark)(st))
+  }
   let out = []
   let ink = match block_ink {
     Some(c) => c
     Option::None => (md.ink)()
   }
-  runs_of(now, out, weight >= 600, false, false, "", theme().p.accent_text, emph_ink_for(ink), titles, services, md.paths, agents=agents)
+  runs_of(now, out, weight >= 600, false, false, "", theme().p.accent_text, emph_ink_for(ink), titles, services, md.paths, agents=agents, stations=stations)
   out
 }
 
@@ -2381,7 +2390,7 @@ pub let md_prewarm_most : Int = 24
 /// What every block md_piece_prewarm_specs lays out ahead is drawn with: markdown_node's MdNode for words of `size`
 /// (0: the theme's body) in `typography`, its paths chips where `paths` (a message an agent said), nothing found, no
 /// link a card, no file placed. Chat links use the supplied titles and agent marks.
-fn md_prewarm_node(size : Double, typography : MdTypography, paths : Bool, chat_title? : (String) -> Option[String], chat_agents? : (String) -> Array[(String, String)]) -> MdNode {
+fn md_prewarm_node(size : Double, typography : MdTypography, paths : Bool, chat_title? : (String) -> Option[String], chat_agents? : (String) -> Array[(String, String)], station_mark? : (String) -> (String, String, Bool)) -> MdNode {
   let base = if size > 0.0 { size } else { theme().t.body }
   let ps = typography.prose_scale
   let sz = if ps == 1.0 { base } else { base * ps }
@@ -2408,6 +2417,7 @@ fn md_prewarm_node(size : Double, typography : MdTypography, paths : Bool, chat_
     link_cards: Option::None,
     chat_title: chat_title.unwrap_or(fn(_) { Option::None }),
     chat_agents: chat_agents.unwrap_or(fn(_) { [] }),
+    station_mark: station_mark.unwrap_or(fn(_) { ("", "", false) }),
     code: fn(_) { Option::None },
     files: fn(_) { Option::None },
     places: false,
@@ -2429,7 +2439,7 @@ fn md_prewarm_node(size : Double, typography : MdTypography, paths : Bool, chat_
 /// 0, md_rich_runs with nothing told of its links): no image (placed beside its words, or alone), no lone link (a
 /// screen's card, a file placed), no bare link to a screen or a service (read as its title). Chat links need the
 /// metadata used by the visible message.
-fn md_prewarm_words_alone(xs : Array[MdInline], allow_chats~ : Bool = false) -> Bool {
+fn md_prewarm_words_alone(xs : Array[MdInline], allow_chats~ : Bool = false, allow_stations~ : Bool = false) -> Bool {
   let mut parts = 0
   let mut lone_link = false
   for x in xs {
@@ -2452,7 +2462,9 @@ fn md_prewarm_words_alone(xs : Array[MdInline], allow_chats~ : Bool = false) -> 
   // (a link to a chat, bare or not: led by its agents' marks, which only the message knows)
   let chats : Array[String] = []
   if !allow_chats { chat_links(xs, chats) }
-  screens.is_empty() && services.is_empty() && chats.is_empty()
+  let stations : Array[String] = []
+  if !allow_stations { station_links(xs, stations) }
+  screens.is_empty() && services.is_empty() && chats.is_empty() && stations.is_empty()
 }
 
 ///|
@@ -2489,14 +2501,15 @@ fn md_add_ox(ox : Option[Double], dx : Double) -> Option[Double] {
 /// words' face (View::words_face_said); a block of code whose language `code_drawn` says is drawn another way
 /// (markdown_node's `code`) left out. Math, images and lone links' cards are not given: laid out as they come, as ever.
 /// Read untracked, nothing made, kept or followed: called anywhere, a box made or none.
-pub fn md_piece_prewarm_specs(text : String, tree : Option[codec::Json], max_w~ : Double, size~ : Double = 0.0, typography? : MdTypography, scale~ : Double = 1.0, face~ : Int = 0, paths~ : Bool = false, chat_title? : (String) -> Option[String], chat_agents? : (String) -> Array[(String, String)], from~ : Int = 0, upto~ : Int = 1 << 30, rows~ : Option[(Int, Int)] = Option::None, code_drawn? : (String) -> Bool, most~ : Int = md_prewarm_most, origin_x? : Double) -> Array[ui::RichPrewarmSpec] {
+pub fn md_piece_prewarm_specs(text : String, tree : Option[codec::Json], max_w~ : Double, size~ : Double = 0.0, typography? : MdTypography, scale~ : Double = 1.0, face~ : Int = 0, paths~ : Bool = false, chat_title? : (String) -> Option[String], chat_agents? : (String) -> Array[(String, String)], station_mark? : (String) -> (String, String, Bool), from~ : Int = 0, upto~ : Int = 1 << 30, rows~ : Option[(Int, Int)] = Option::None, code_drawn? : (String) -> Bool, most~ : Int = md_prewarm_most, origin_x? : Double) -> Array[ui::RichPrewarmSpec] {
   let typography = typography.unwrap_or(md_typography_default)
   let code_drawn = code_drawn.unwrap_or(fn(_) { false })
   let out : Array[ui::RichPrewarmSpec] = []
   guard text != "" && tree is Some(_) && max_w > 0.0 && most > 0 else { return out }
   signals::untracked(fn() {
     let allow_chats = chat_title is Some(_) || chat_agents is Some(_)
-    let md = md_prewarm_node(size, typography, paths, chat_title?=chat_title, chat_agents?=chat_agents)
+    let allow_stations = station_mark is Some(_)
+    let md = md_prewarm_node(size, typography, paths, chat_title?=chat_title, chat_agents?=chat_agents, station_mark?=station_mark)
     let blocks = blocks_of(text, tree)
     // (a paragraph's words in `xs` as `md` reads them (a quote's in its muted ink), `size` and `weight`, `w` wide, as
     // md_words_node sets them)
@@ -2575,7 +2588,7 @@ pub fn md_piece_prewarm_specs(text : String, tree : Option[codec::Json], max_w~ 
     }
     let end = if upto < blocks.length() { upto } else { blocks.length() }
     for let mut i = if from > 0 { from } else { 0 }; i < end && !full(); i = i + 1 {
-      md_prewarm_block(md, allow_chats, blocks[i], max_w, rows, scale, origin_x, full, words, code, table, fn(x) { out.push(x) })
+      md_prewarm_block(md, allow_chats, allow_stations, blocks[i], max_w, rows, scale, origin_x, full, words, code, table, fn(x) { out.push(x) })
     }
   })
   out
@@ -2588,7 +2601,7 @@ pub fn md_piece_prewarm_specs(text : String, tree : Option[codec::Json], max_w~ 
 /// one's and md_marker_gap at the node's size of words `scale`) and a task's box's room (task_room), a list in them a
 /// level deeper, an ordered list's numbers too (md_plain_look's); a table's cells (`table`). Of a quote's blocks, a list's
 /// items or a table's rows only `items` (from, up to, not) where it is a piece of them; nothing once `full`.
-fn md_prewarm_block(md : MdNode, allow_chats : Bool, b : MdBlock, w : Double, items : Option[(Int, Int)], scale : Double, ox : Option[Double], full : () -> Bool, words : (MdNode, Array[MdInline], Double, Int, Double, Option[Double]) -> Unit, code : (String, String, Option[String], Option[Double]) -> Unit, table : (MdNode, MdTable, Option[(Int, Int)]) -> Unit, put : (ui::RichPrewarmSpec) -> Unit) -> Unit {
+fn md_prewarm_block(md : MdNode, allow_chats : Bool, allow_stations : Bool, b : MdBlock, w : Double, items : Option[(Int, Int)], scale : Double, ox : Option[Double], full : () -> Bool, words : (MdNode, Array[MdInline], Double, Int, Double, Option[Double]) -> Unit, code : (String, String, Option[String], Option[Double]) -> Unit, table : (MdNode, MdTable, Option[(Int, Int)]) -> Unit, put : (ui::RichPrewarmSpec) -> Unit) -> Unit {
   guard w > 0.0 && !full() else { return }
   let s = (md.size)()
   let within = fn(i : Int) {
@@ -2598,10 +2611,10 @@ fn md_prewarm_block(md : MdNode, allow_chats : Bool, b : MdBlock, w : Double, it
     }
   }
   match b {
-    .Paragraph(xs) => if md_prewarm_words_alone(xs, allow_chats~) { words(md, xs, s, 0, w, ox) }
+    .Paragraph(xs) => if md_prewarm_words_alone(xs, allow_chats~, allow_stations~) { words(md, xs, s, 0, w, ox) }
     MdBlock::Heading(level, xs) => {
       let em = if level == 5 { 0.83 } else if level == 6 { 0.67 } else { 1.0 }
-      if md_prewarm_words_alone(xs, allow_chats~) { words(md, xs, s * em, 700, w, ox) }
+      if md_prewarm_words_alone(xs, allow_chats~, allow_stations~) { words(md, xs, s * em, 700, w, ox) }
     }
     .CodeBlock(lang, source, colours) => code(lang, source, colours, ox)
     MdBlock::Table(t) => table(md, t, items)
@@ -2613,7 +2626,7 @@ fn md_prewarm_block(md : MdNode, allow_chats : Bool, b : MdBlock, w : Double, it
           break
         }
         if within(i) {
-          md_prewarm_block(quoted, allow_chats, x, qw, Option::None, scale, md_add_ox(ox, md_quote_bar + md_quote_in), full, words, code, table, put)
+          md_prewarm_block(quoted, allow_chats, allow_stations, x, qw, Option::None, scale, md_add_ox(ox, md_quote_bar + md_quote_in), full, words, code, table, put)
         }
       }
     }
@@ -2638,7 +2651,7 @@ fn md_prewarm_block(md : MdNode, allow_chats : Bool, b : MdBlock, w : Double, it
         }
         let indent = marker_w + (if l.has_task && it.task is Some(_) { ui::sp_at(scale, task_room) } else { 0.0 })
         for x in it.blocks {
-          md_prewarm_block(md, allow_chats, x, w - indent, Option::None, scale, md_add_ox(ox, indent), full, words, code, table, put)
+          md_prewarm_block(md, allow_chats, allow_stations, x, w - indent, Option::None, scale, md_add_ox(ox, indent), full, words, code, table, put)
         }
       }
     }

@@ -2165,11 +2165,8 @@ fn composer_field_node(words : view::View, src : sfbase::Source, r : sfbase::Cha
       regrow(h1 - h0)
     }
   }
-  let place_marks = signals::ref_new(fn() { () })
-  let typed = ui::field(words, w.field, placeholder_by=hint, font_size=wl.size, line=wl.line, size_by=fn() { wl_now().size }, line_by=fn() { wl_now().line }, trim=true, max_lines_by=live_max_lines, words=true, paste_limit_by=fn() { if no_files() || w.starting.get() { 0 } else { sfbase::paste_threshold_now(src) } }, look=sfbase::refs_look_by(w.key, fn() { sf::theme().p.accent }, station_icons=true), colors_by=fn() {
+  let typed = ui::field(words, w.field, placeholder_by=hint, font_size=wl.size, line=wl.line, size_by=fn() { wl_now().size }, line_by=fn() { wl_now().line }, trim=true, max_lines_by=live_max_lines, words=true, paste_limit_by=fn() { if no_files() || w.starting.get() { 0 } else { sfbase::paste_threshold_now(src) } }, look=sfbase::refs_look_by(w.key, fn() { sf::theme().p.accent }), colors_by=fn() {
     let p = sf::theme().p
-    // The field reads its colors as it paints, including when only the scroll position changes.
-    (place_marks.v)()
     // (its caret away while what was sent from it leaves it: composer_box_node's `away`)
     (p.text, sf::alpha(p.subtle, hint_in()), if away() { sf::alpha(p.accent, 0.0) } else { p.accent })
   }, edit=fn(e) {
@@ -2282,7 +2279,6 @@ fn composer_field_node(words : view::View, src : sfbase::Source, r : sfbase::Cha
       sync_height()
     }
   }, at_start=false)
-  place_marks.v = station_ref_marks(typed, src, settings::workspace_of(r.station), w)
   typed.grow(.Is(1.0), loc="src/sfpages/composer_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/composer_node.pion@stillfail") |> ignore
   // (a chat's: ↑ from its first line what the viewer said before, ↓ from its last what they said after, Esc the draft
   // again (composer_recall.mbt); each passing the key on where it does not step, the field's own then)

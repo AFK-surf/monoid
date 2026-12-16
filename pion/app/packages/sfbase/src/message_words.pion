@@ -27,8 +27,8 @@ pub fn ref_mention_at_color(accent : Int64) -> Int64 {
 }
 
 ///|
-/// Single definition of a mention's `WordsSet` form for the composer editor (`@` lighter, title in `accent`).
-pub fn ref_mention_sets(from : Int, to : Int, accent : Int64, icon~ : Bool = false) -> Array[ui::WordsSet] {
+/// Single definition of a mention's `WordsSet` form for the composer editor (`@`/`#` lighter when drawn as fallback, title in `accent`).
+pub fn ref_mention_sets(from : Int, to : Int, accent : Int64) -> Array[ui::WordsSet] {
   if to <= from {
     return []
   }
@@ -38,8 +38,7 @@ pub fn ref_mention_sets(from : Int, to : Int, accent : Int64, icon~ : Bool = fal
       to: from + 1,
       weight: 0,
       style: 0,
-      // Keep the advance and caret stops of # under the station icon.
-      color: if icon { 0xFFFFFF00L } else { ref_mention_at_color(accent) },
+      color: ref_mention_at_color(accent),
       ground: 0L,
       strike: false,
       leads: false,
@@ -61,10 +60,10 @@ pub fn ref_mention_sets(from : Int, to : Int, accent : Int64, icon~ : Bool = fal
 }
 
 ///|
-/// Single definition of a mention's `text::Run` form for message bubbles: the marks of who made its chat's agents'
-/// models (`agents`, one of each maker, as a chat list's row has them: the first three, `+N` for the rest; the still.fail
-/// mark where it has none known) then its title, all in `accent`; on a primary bubble on a capsule of their own.
-pub fn ref_mention_runs(out : Array[text::Run], title : String, link : String, accent : Int64, agents? : Array[(String, String)], bold? : Bool, italic? : Bool, strike? : Bool, on_primary? : Bool) -> Unit {
+/// Single definition of a mention's `text::Run` form for message bubbles: chat links lead with the marks of who made
+/// their agents' models (`agents`), station links lead with their device icon (`station_mark`: emoji, icon, is_this_machine),
+/// then the title in `accent`; on a primary bubble on a capsule of their own.
+pub fn ref_mention_runs(out : Array[text::Run], title : String, link : String, accent : Int64, agents? : Array[(String, String)], station_mark? : (String, String, Bool), bold? : Bool, italic? : Bool, strike? : Bool, on_primary? : Bool) -> Unit {
   let bold = bold.unwrap_or(false)
   let italic = italic.unwrap_or(false)
   let strike = strike.unwrap_or(false)
@@ -75,10 +74,18 @@ pub fn ref_mention_runs(out : Array[text::Run], title : String, link : String, a
     (0L, Option::None)
   }
   let s = if on_primary { 14.0 / 15.0 } else { 1.0 }
-  // Station links keep their hash in sent messages. Only chat links have agent marks.
-  let station = words::station_of_ref(link, origin=cloud_origin()).is_some()
-  let marked = !station && (link != "" || !on_primary)
-  if !marked || !sf::mention_lead_runs(out, link, accent, agents.unwrap_or([]), bold=bold && !on_primary, strike=strike, scale=s, bg=bg, ground=ground, on_primary=on_primary) {
+  let station_addr = words::station_of_ref(link, origin=cloud_origin())
+  let station = station_addr.is_some()
+  let led = match station_addr {
+    Some(address) => {
+      let (emoji, icon, is_this) = station_mark.unwrap_or(("", "", address != "" && address == this_machine()))
+      sf::station_lead_runs(out, link, accent, emoji, icon, is_this, bold=bold && !on_primary, italic=italic, strike=strike, scale=s, bg=bg, ground=ground, on_primary=on_primary)
+    }
+    Option::None =>
+    (link != "" || !on_primary) &&
+    sf::mention_lead_runs(out, link, accent, agents.unwrap_or([]), bold=bold && !on_primary, strike=strike, scale=s, bg=bg, ground=ground, on_primary=on_primary)
+  }
+  if !led {
     let prefix = if station { "#" } else { "@" }
     if on_primary {
       out.push(text::span(prefix + title, link=link, weight=if bold { 700 } else { 500 }, scale=s, color=accent, bg=bg, ground=ground, italic=italic, strike=strike))
@@ -155,7 +162,7 @@ pub fn serialized_words_runs(serialized : String) -> codec::Json {
 /// address a link; each set as the core says they marked it (`b` bold, `i` slanted, `s` struck through, `code` code in
 /// its line, `pre` a block of code: the code face alone, its lines as written; `li` where the marks of a list's
 /// items start in it, the rest of each one's line wrapped to where its mark ends).
-pub fn words_runs(parts : Array[codec::Json], accent : Int64, chat_title? : (String) -> Option[String], chat_agents? : (String) -> Array[(String, String)], service_inline? : (sf::LinkTo) -> Option[sf::ServiceInline], on_primary? : Bool) -> Array[text::Run] {
+pub fn words_runs(parts : Array[codec::Json], accent : Int64, chat_title? : (String) -> Option[String], chat_agents? : (String) -> Array[(String, String)], station_mark? : (String) -> (String, String, Bool), service_inline? : (sf::LinkTo) -> Option[sf::ServiceInline], on_primary? : Bool) -> Array[text::Run] {
   let chat_title = match chat_title { Some(x) => x, None => fn(_) { Option::None } }
   let chat_agents = match chat_agents { Some(x) => x, None => fn(_) { [] } }
   let service_inline = match service_inline { Some(x) => x, None => fn(_) { Option::None } }
@@ -189,7 +196,11 @@ pub fn words_runs(parts : Array[codec::Json], accent : Int64, chat_title? : (Str
     match settings::field(Some(p), "ref") {
       Some(codec::Json::True) => {
         let title = if words == link { chat_title(link).unwrap_or(link) } else { words }
-        ref_mention_runs(out, title, link, accent, bold=bold, italic=italic, strike=strike, on_primary=on_primary, agents=chat_agents(link))
+        let st_mark = match (station_mark, words::station_of_ref(link, origin=cloud_origin())) {
+          (Some(f), Some(addr)) => Some(f(addr))
+          _ => Option::None
+        }
+        ref_mention_runs(out, title, link, accent, bold=bold, italic=italic, strike=strike, on_primary=on_primary, agents=chat_agents(link), station_mark?=st_mark)
       }
       _ => {
         // (the marks of a list's items in it, each from where `li` says up to and with its space: runs that lead
@@ -229,14 +240,14 @@ pub fn words_runs(parts : Array[codec::Json], accent : Int64, chat_title? : (Str
 /// What a person wrote as every place draws it, in a message, on its way there: the core's runs of it (`runs`, words_runs),
 /// else the words as they are. Nothing makes up runs the core did not give: a row without them draws its words as
 /// written in a test as on a device (a fixture's rows carry them as the core's do).
-pub fn person_runs(words : String, runs : Option[codec::Json], accent : Int64, chat_title? : (String) -> Option[String], chat_agents? : (String) -> Array[(String, String)], service_inline? : (sf::LinkTo) -> Option[sf::ServiceInline], on_primary? : Bool) -> Array[text::Run] {
+pub fn person_runs(words : String, runs : Option[codec::Json], accent : Int64, chat_title? : (String) -> Option[String], chat_agents? : (String) -> Array[(String, String)], station_mark? : (String) -> (String, String, Bool), service_inline? : (sf::LinkTo) -> Option[sf::ServiceInline], on_primary? : Bool) -> Array[text::Run] {
   let chat_title = match chat_title { Some(v) => v, None => fn(_) { Option::None } }
   let service_inline = match service_inline { Some(v) => v, None => fn(_) { Option::None } }
   let on_primary = match on_primary { Some(v) => v, None => false }
 
   let chat_agents = match chat_agents { Some(v) => v, None => fn(_) { [] } }
   match runs {
-    Some(codec::Json::Array(parts)) => words_runs(parts, accent, chat_title=chat_title, chat_agents=chat_agents, service_inline=service_inline, on_primary=on_primary)
+    Some(codec::Json::Array(parts)) => words_runs(parts, accent, chat_title=chat_title, chat_agents=chat_agents, station_mark?=station_mark, service_inline=service_inline, on_primary=on_primary)
     _ => [text::plain(words)]
   }
 }

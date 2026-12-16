@@ -352,11 +352,11 @@ fn refs_styles_mapped(f : RefField, text : String, spans : Array[ui::AtomicSpan]
 /// refs_inlines_by), copy serialization (`Field::on_copy`), and closed-menu cleanup to draft `key`'s field. Its marks
 /// read the rows of the chats its references name through `src` (refs_live_agents): followed only while the field
 /// draws them, let go of with it as it leaves the screen (its draft kept) or the reference goes. Zero parser RPCs.
-pub fn refs_follow(src : Source, key : String, input : ui::Field, station_icons~ : Bool = false) -> Unit {
+pub fn refs_follow(src : Source, key : String, input : ui::Field) -> Unit {
   let f = ref_field(key)
   f.input = Some(input)
   f.src = Some(src)
-  input.sets(refs_sets_by(key, fn() { sf::alpha(sf::theme().p.subtle, mark_ink_share) }, station_icons~))
+  input.sets(refs_sets_by(key, fn() { sf::alpha(sf::theme().p.subtle, mark_ink_share) }))
   input.inlines(refs_inlines_by(key))
   input.on_copy(fn(selected, rel_spans) {
     words::serialize_mentions(refs_shown_of(f, selected, rel_spans))
@@ -882,7 +882,7 @@ fn refs_line_may_be_item(words : String, end : Int) -> Bool {
 /// How draft `key`'s field sets its words as they are written (`Field::sets`):
 /// Markdown styles computed on serialized form and mapped back to editor offsets (skipping mention interiors), merged
 /// with mention styles from the single definition (`ref_mention_sets`).
-pub fn refs_sets_by(key : String, mark_ink : () -> Int64, accent? : () -> Int64, station_icons~ : Bool = false) -> (String) -> Array[ui::WordsSet] {
+pub fn refs_sets_by(key : String, mark_ink : () -> Int64, accent? : () -> Int64) -> (String) -> Array[ui::WordsSet] {
   let accent = match accent { Some(a) => a, Option::None => fn() { sf::theme().p.accent } }
   let made : signals::Ref[Option[(String, Array[ui::AtomicSpan], Int64, Int64, Array[ui::WordsSet])]] = signals::ref_new(Option::None)
   fn(s) {
@@ -925,8 +925,7 @@ pub fn refs_sets_by(key : String, mark_ink : () -> Int64, accent? : () -> Int64,
           set.push(styles[i])
           i += 1
         }
-        let icon = station_icons && ref_station_address(f, sp).is_some()
-        for ms in ref_mention_sets(sp.start, sp.end, acc, icon~) {
+        for ms in ref_mention_sets(sp.start, sp.end, acc) {
           set.push(ms)
         }
       }
@@ -957,12 +956,12 @@ pub fn refs_station_spans(key : String, input : ui::Field) -> Array[(Int, Int, S
 }
 
 ///|
-/// What draft `key`'s field draws in place of each reference's `@` (its first unit) in the words it shows (`s`), as
-/// ui::Field::inlines asks: the marks of who made its chat's agents' models in `accent` (sf::mention_lead_runs,
-/// refs_agents_of: one a maker, the first three then `+N`, the still.fail mark where none is known), held to its title
-/// as a message's mention leads with them; none for a reference where the host drew no mark (its `@` kept, as
-/// ref_mention_sets colours it), nor for an `@` being typed (no reference yet). Read as it is (its spans, what is known
-/// of their agents), so the field lays itself out again as either changes.
+/// What draft `key`'s field draws in place of each reference's `@` or `#` (its first unit) in the words it shows (`s`),
+/// as ui::Field::inlines asks: chat links lead with the marks of who made their agents' models (`sf::mention_lead_runs`),
+/// station links lead with their station device icon (`sf::station_lead_runs`), held to the title as message bubbles
+/// draw them; none where the host drew no mark (the `@`/`#` kept as ref_mention_sets colours it), nor for a bare `@`/`#`
+/// being typed. Read as it is (its spans, what is known of their agents/stations), so the field lays itself out again as
+/// either changes.
 pub fn refs_inlines_by(key : String, accent? : () -> Int64) -> (String) -> Array[ui::WordsInline] {
   let accent = match accent { Some(a) => a, Option::None => fn() { sf::theme().p.accent } }
   fn(s) {
@@ -979,11 +978,27 @@ pub fn refs_inlines_by(key : String, accent? : () -> Int64) -> (String) -> Array
     let out : Array[ui::WordsInline] = []
     let len = utf16::len(s)
     for sp in spans {
-      guard sp.start >= 0 && sp.end > sp.start && sp.end <= len && utf16::code_unit_at(s, sp.start).to_int() == 64 else { continue }
+      guard sp.start >= 0 && sp.end > sp.start && sp.end <= len else { continue }
+      let prefix = utf16::code_unit_at(s, sp.start).to_int()
+      guard prefix == 64 || prefix == 35 else { continue }
       match collections::ordered_map_get_mapkey(f.span_links, sp.id) {
         Some(link) => {
           let runs : Array[text::Run] = []
-          if sf::mention_lead_runs(runs, "", acc, refs_agents_of(key, link)) {
+          let ok = if prefix == 35 {
+            match words::station_of_ref(link, origin=cloud_origin()) {
+              Some(address) => {
+                let (emoji, icon, is_this) = match f.src {
+                  Some(src) => station_mark_for(src, address)
+                  Option::None => ("", "", address != "" && address == this_machine())
+                }
+                sf::station_lead_runs(runs, "", acc, emoji, icon, is_this)
+              }
+              Option::None => false
+            }
+          } else {
+            sf::mention_lead_runs(runs, "", acc, refs_agents_of(key, link))
+          }
+          if ok {
             out.push(ui::WordsInline::{ from: sp.start, to: sp.start + 1, runs, hold_after: true })
           }
         }
@@ -1001,8 +1016,8 @@ pub fn refs_look(key : String, accent : Int64) -> (String) -> (String, Array[(In
 }
 
 ///|
-/// Display list bullets and reserve one full-width character for a station icon. Both keep UTF-16 offsets.
-pub fn refs_look_by(key : String, _accent : () -> Int64, station_icons~ : Bool = false) -> (String) -> (String, Array[(Int, Int, Int64)]) {
+/// List-item bullet visual rewrite only (`-` / `*` -> `•`). Keeps UTF-16 offsets.
+pub fn refs_look_by(key : String, _accent : () -> Int64) -> (String) -> (String, Array[(Int, Int, Int64)]) {
   fn(s) {
     let f = ref_field(key)
     let spans = match f.input {
@@ -1027,19 +1042,7 @@ pub fn refs_look_by(key : String, _accent : () -> Int64, station_icons~ : Bool =
     } else {
       s
     }
-    if !station_icons || spans.is_empty() { return (shown, []) }
-    let sb = StringBuilder()
-    let mut done = 0
-    for sp in spans {
-      if sp.start >= done && sp.end <= utf16::len(shown) && ref_station_address(f, sp).is_some() {
-        sb.write_string(utf16::clamped_view(shown, start=done, end=sp.start))
-        sb.write_char('\u{FF03}')
-        done = sp.start + 1
-      }
-    }
-    if done == 0 { return (shown, []) }
-    sb.write_string(utf16::clamped_view(shown, start=done))
-    (sb.to_string(), [])
+    (shown, [])
   }
 }
 

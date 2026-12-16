@@ -1038,6 +1038,7 @@ test "Markdown cell conversion keeps one text run and follows changes to styles 
     link_cards: None,
     chat_title: fn(_) { Some(title.get()) },
     chat_agents: fn(_) { [] },
+    station_mark: fn(_) { ("", "", false) },
     code: fn(_) { None },
     files: fn(_) { Some(PlacedNode::{ draw: fn(_) { }, image: Some((0.5, fn(_, _) { })) }) },
     places: true,
@@ -1330,13 +1331,15 @@ test "Markdown 25-block quote single-frame entry cost drops sharply with slicing
 }
 
 ///|
-test "Markdown station mention keeps the # and link without an external arrow" {
+test "Markdown station mention leads with its device icon and link without an external arrow" {
   let href = "https://app.example.com/w/ws1/s/st1"
   let runs : Array[text::Run] = []
   let to = LinkTo::{ ..no_link_to, station: "ws1/st1" }
-  runs_of([MdInline::Link(href, [MdInline::Text("Maple")], to)], runs, false, false, false, "", 0L, 0L, collections::ordered_map_new(), collections::ordered_map_new(), false)
-  if collections::arr_map(runs, fn(r) { r.text }) != ["#", "Maple"] { panic("expected a station mention") }
+  runs_of([MdInline::Link(href, [MdInline::Text("Maple")], to)], runs, false, false, false, "", 0x2563EBFFL, 0L, collections::ordered_map_new(), collections::ordered_map_new(), false)
+  if runs.length() != 2 || runs[0].drawing.is_none() || runs[0].text != "" || runs[1].text != "Maple" {
+    panic("expected a station device icon before its name")
+  }
   for run in runs {
-    if run.link != href || run.drawing.is_some() { panic("unexpected station link or drawing") }
+    if run.link != href { panic("unexpected station link") }
   }
 }
