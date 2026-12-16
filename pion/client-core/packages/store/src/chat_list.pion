@@ -761,7 +761,7 @@ pub fn get_workspace(db : sql::Sql, id : String) -> sql::SqlResult[Option[Worksp
 
 fn station_doc_written(db : sql::Sql, address : String, kind : String, before_gen : Int64) -> Unit {
   if kind != "overview" { station_brief_cache_preserved(db, before_gen) }
-  if kind != "usage" { station_usage_cache_preserved(db, before_gen) }
+  if kind != "usage" && kind != "usage_summary" { station_usage_cache_preserved(db, before_gen) }
   if kind != "memory\nlastSeen" { station_last_seen_cache_preserved(db, before_gen) }
   if kind == "overview" { station_overview_row_written(db, address, before_gen) } else { station_overview_row_preserved(db, before_gen) }
 }
@@ -871,7 +871,7 @@ pub fn delete_workspace_station_docs(db : sql::Sql, ws : Option[String], kind : 
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => {
       if kind != "overview" { station_brief_cache_preserved(db, before_gen) }
-      if kind != "usage" { station_usage_cache_preserved(db, before_gen) }
+      if kind != "usage" && kind != "usage_summary" { station_usage_cache_preserved(db, before_gen) }
       if kind != "memory\nlastSeen" { station_last_seen_cache_preserved(db, before_gen) }
       if kind != "overview" { station_overview_row_preserved(db, before_gen) }
       sql::SqlResult::Ok(())

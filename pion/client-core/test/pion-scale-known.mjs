@@ -25,9 +25,6 @@ export const KNOWN_TEN = {
   "profile | stations | * | perOutSteps": 417,
   "profile | stations | 41bdb986ac5e58ef | stepsPerG": 417,
   "tags | stations | a8d3780a0d8bd51c | calls": 50,
-  "usage | stations | * | perOutSteps": 215,
-  "usage | stations | 13fc0b7b76050789 | stepsPerG": 98,
-  "usage | stations | c14fb781a9157e72 | stepsPerG": 117,
 };
 
 export const GROWS_RUN = {
@@ -43,9 +40,7 @@ export const FULLSCAN = {};
 /// What each statement the tables name is (its fingerprint; `*` a whole way's), and who mends it.
 export const WHY = {
   "*":
-    "The journey's steps for each byte it sends grow with the chats or stations: led by 50dada2a314aba94 (the chat list's counts read over every chat of each station), not a defect of its own. Ten times: chats, chats mine, chats grouped (the counts read once a station: perOutCalls 108, 108, 109), modelCache/h6, usage (its statements' steps grow with the stations named), profile, under the bars at three times or judged on the other side of G_EDGE. Mender: the database performance line.",
-  "13fc0b7b76050789":
-    "Each named station's usage rollup (usage_rollup, address IN json_each): a run's steps grow with the workspace's stations (26 → 98 at ten times), under STEP_FREE at three. Mender: the database performance line.",
+    "The journey's steps for each byte it sends grow with the chats or stations: led by 50dada2a314aba94 (the chat list's counts read over every chat of each station), not a defect of its own. Ten times: chats, chats mine, chats grouped (the counts read once a station: perOutCalls 108, 108, 109), modelCache/h6, profile, under the bars at three times or judged on the other side of G_EDGE. Mender: the database performance line.",
   "183936e5fd467a1b":
     "Whether a station's overview is readable as fitted (station_fit). otherPresets at fifty stations reads one station's fit again, which it does not at five: the stations' answer it lists them by (overview_fit.pion `choose_stations_answer`, cc_choose.pion `choose_rows`) keeps each station's row by its `row_versions`, and one of fifty moved after it was kept (inferred from the source, not traced); once, not growing past it. Mender: the Pion core line.",
   "ecdcf16cd4c9ccef":
@@ -60,8 +55,6 @@ export const WHY = {
     "Run once a station or a row more as the data grows (chat). Mender: the database performance line, ordering it by what core.held shows in use.",
   "6249c7111fcf4c8b":
     "Per-station brief and kept profile row read for fleet (`kept_stations_for_profiles`, the workspace's key range by `station_kind_addr_confirmed`, the brief kept beside each overview, the meta and revision kept before each row's text, the profiles' part asked only where none is kept), linear in station count only (no per-profile json_each). Mender: the database performance line, ordering it by what core.held shows in use.",
-  "c14fb781a9157e72":
-    "Which of the stations named are kept (station by kind, address IN json_each): a run's steps grow with the workspace's stations (27 → 117 at ten times), under STEP_FREE at three. Mender: the database performance line.",
   "a8d3780a0d8bd51c":
     "Read the kept tag counts once per authorized station. Calls grow with the number of stations in the workspace. Mender: the database performance line.",
   "eace2cbe49ab9fcc":
