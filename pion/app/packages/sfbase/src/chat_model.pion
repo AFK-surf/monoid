@@ -1016,6 +1016,10 @@ pub struct MoveProgress {
 
 #derive(Eq)
 pub struct ChatMoving {
+  pub can_move : Bool
+  pub can_pause : Bool
+  pub paused : Bool
+  pub stopping : Bool
   pub to : String
   pub text : String
   pub held : Bool
@@ -1042,7 +1046,7 @@ pub fn chat_moving_of(m : Option[codec::Json]) -> Option[ChatMoving] {
     }
     _ => Option::None
   }
-  Some(ChatMoving::{ to: settings::text(m, "to"), text: settings::text(m, "text"), held: settings::flag(m, "held"), detail: settings::text(m, "detail"), progress })
+  Some(ChatMoving::{ can_move: settings::flag(m, "canMove"), can_pause: settings::flag(m, "canPause"), paused: settings::flag(m, "paused"), stopping: settings::flag(m, "stopping"), to: settings::text(m, "to"), text: settings::text(m, "text"), held: settings::flag(m, "held"), detail: settings::text(m, "detail"), progress })
 }
 
 ///|

@@ -1,0 +1,136 @@
+import "base_codec"
+import "host_http"
+import "host_upkeep"
+
+// The sender is the only receiver. Each pause gets a fresh channel so an immediate
+// second pause cannot consume a wake intended for the previous one.
+fn MovingChat::resume_files(self : MovingChat) -> Unit {
+  if self.paused {
+    self.paused = false
+    self.paused_by = ""
+    self.wake.close()
+  }
+}
+
+fn MoveHandle::wake_paused(self : MoveHandle) -> Unit {
+  self.shown.chats.with_lock(fn(m) {
+    for id in m.keys() { match m.get(id) { Some(c) => c.resume_files(); None => () } }
+  })
+}
+
+fn MoveHandle::file_control(self : MoveHandle, ws : String, by : String, pause : Bool) -> String {
+  let why = self.shown.chats.with_lock(fn(m) {
+    let active = self.state.with_lock(fn(s) { s.get("busy") == Some("true") && s.get("turn_ws") == Some(ws) })
+    let mut why = if pause { "station.move.cannotPause" } else { "station.move.notPaused" }
+    if !active { why = "station.move.notRunning" }
+    else if self.stopping() || self.usage_stop.load() != 0 { why = "station.move.why.stopping" }
+    else {
+      let moving = self.get("moving")
+      let moving_id = field(moving,"id")
+      if field(moving,"module") != "chats" || field(moving,"ws") != ws || moving_id == "" { return why }
+      for id in m.keys() {
+        let c = match m.get(id) { Some(c) => c; None => continue }
+        if c.ws != ws || c.asked || !c.sessions.contains(moving_id) { continue }
+        if c.held || c.switching {
+          if pause { why = "station.move.pauseFinalSwitch" }
+          continue
+        }
+        if pause {
+          if !c.paused {
+            c.wake = Channel::new(1)
+            c.paused = true
+            c.paused_by = by
+          }
+          why = ""
+        } else if c.paused {
+          c.resume_files()
+          why = ""
+        }
+        break
+      }
+    }
+    why
+  })
+  if why == "" { self.shown.tell() }
+  why
+}
+
+// Test and close admission to pause in the same critical section, before hold_all.
+fn MoveHandle::pause_check(self : MoveHandle, id : String, lang : host_upkeep::Words, final_pass : Bool) -> Result[Unit,String] {
+  while true {
+    let wait = self.shown.chats.with_lock(fn(m) {
+      let mut wait : Option[Channel[Bool]] = None
+      match m.get(id) {
+        Some(c) if c.paused => wait = Some(c.wake)
+        Some(c) if final_pass => c.switching = true
+        _ => ()
+      }
+      wait
+    })
+    if self.stopping() || self.usage_stop.load() != 0 { return Err(move_words(lang,"station.move.why.stopping",[])) }
+    match wait {
+      Some(ch) => { let _ = ch.recv() }
+      None => break
+    }
+  }
+  Ok(())
+}
+
+fn MoveHandle::moving_flags(self : MoveHandle, item : base_codec::Json) -> base_codec::Json {
+  if !(item is Obj(_)) { return item }
+  let mut out = item
+  if self.stopping() { out = with_key(out,"stopping",base_codec::json_bool(true)) }
+  if field(item,"module") == "chats" {
+    let flags = self.shown.chats.with_lock(fn(m) {
+      let mut flags = (false,false,0L,0L,"")
+      for id in m.keys() {
+        match m.get(id) {
+          Some(c) if c.ws == field(item,"ws") && c.sessions.contains(field(item,"id")) && !c.asked => flags = (c.paused,c.held,c.done,c.total,c.stage)
+          _ => ()
+        }
+      }
+      flags
+    })
+    if flags.3 > 0L && sending_stage(flags.4) {
+      out = with_key(out,"progress",base_codec::json_obj([("done",base_codec::json_int64(flags.2)),("total",base_codec::json_int64(flags.3)),("unit",base_codec::json_str("bytes"))]))
+    }
+    if flags.0 { out = with_key(out,"paused",base_codec::json_bool(true)) }
+    if flags.1 { out = with_key(out,"held",base_codec::json_bool(true)) }
+  }
+  out
+}
+
+fn MoveHandle::pause_turn(self : MoveHandle, ws : String, by : String) -> String { self.file_control(ws,by,true) }
+fn MoveHandle::resume_turn(self : MoveHandle, ws : String) -> String { self.file_control(ws,"",false) }
+
+fn MoveHandle::pause_later(self : MoveHandle, ws : String, by : String, done : host_http::Pending) -> Unit {
+  if !self.asks.send(MoveAsk::Pause(true,ws,by,done)) { let _ = done.send(move_error(503,"station is stopping")) }
+}
+
+fn MoveHandle::resume_later(self : MoveHandle, ws : String, by : String, done : host_http::Pending) -> Unit {
+  if !self.asks.send(MoveAsk::Pause(false,ws,by,done)) { let _ = done.send(move_error(503,"station is stopping")) }
+}
+
+fn paused_result(paused : Bool) -> base_codec::Json {
+  base_codec::json_obj([("ok",base_codec::json_bool(true)),("paused",base_codec::json_bool(paused))])
+}
+
+fn MoveHandle::pause_reply(self : MoveHandle, lang : host_upkeep::Words, ws : String, by : String) -> host_http::Reply {
+  let why = self.pause_turn(ws,by)
+  if why == "" { move_reply(200,paused_result(true)) } else { move_error(409,move_words(lang,why,[])) }
+}
+
+fn MoveHandle::resume_reply(self : MoveHandle, lang : host_upkeep::Words, ws : String) -> host_http::Reply {
+  let why = self.resume_turn(ws)
+  if why == "" { move_reply(200,paused_result(false)) } else { move_error(409,move_words(lang,why,[])) }
+}
+
+fn MoveHandle::pause_tool(self : MoveHandle, lang : host_upkeep::Words, ws : String, by : String) -> Result[String,String] {
+  let why = self.pause_turn(ws,by)
+  if why == "" { Ok(base_codec::json_stringify(paused_result(true))) } else { Err(move_words(lang,why,[])) }
+}
+
+fn MoveHandle::resume_tool(self : MoveHandle, lang : host_upkeep::Words, ws : String) -> Result[String,String] {
+  let why = self.resume_turn(ws)
+  if why == "" { Ok(base_codec::json_stringify(paused_result(false))) } else { Err(move_words(lang,why,[])) }
+}

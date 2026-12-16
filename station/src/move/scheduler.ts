@@ -136,6 +136,38 @@ export class Scheduler {
     await this.#turn;
   }
 
+  #workspace: string | null = null;
+
+  paused(): boolean {
+    const p = this.#current;
+    return p !== null && this.#modules.get(p.module)?.paused?.(p.id) === true;
+  }
+
+  movingHeld(): boolean {
+    const p = this.#current;
+    return p !== null && this.#modules.get(p.module)?.movingHeld?.(p.id) === true;
+  }
+
+  pauseTurn(ws: string | null, by: string | null) {
+    if (!ws || ws !== this.#workspace) return "station.move.notRunning" as const;
+    if (this.stopping()) return "station.move.why.stopping" as const;
+    const p = this.#current;
+    if (this.movingHeld() || (p && this.#modules.get(p.module)?.switching?.(p.id))) return "station.move.pauseFinalSwitch" as const;
+    if (!p || !this.#modules.get(p.module)?.pauseFiles?.(p.id, by)) return "station.move.cannotPause" as const;
+    this.#d.changed?.();
+    this.#d.overviewChanged?.();
+    return null;
+  }
+
+  resumeTurn(ws: string | null) {
+    if (!ws || ws !== this.#workspace) return "station.move.notRunning" as const;
+    const p = this.#current;
+    if (!p || !this.#modules.get(p.module)?.resumeFiles?.(p.id)) return "station.move.notPaused" as const;
+    this.#d.changed?.();
+    this.#d.overviewChanged?.();
+    return null;
+  }
+
   /// The turn under way asked to stop by `by` (a person's email, an agent's chat's key): nothing further of it starts, the
   /// item under way gives up where it can (`abandon`). False: none is under way.
   stopTurn(by: string | null): boolean {
@@ -338,7 +370,7 @@ export class Scheduler {
   /// Item `x` of the turn's plan as it stands now: what the plan said of it, but its state, the module's and the
   /// stopped set's now.
   #now(x: Planned): Planned {
-    const { state: _s, error: _e, progress: _p, waitsFor: _w, at: _a, waits: _ws, from: _f, lentTo: _l, ...item } = x;
+    const { state: _s, error: _e, paused: _paused, progress: _p, waitsFor: _w, at: _a, waits: _ws, from: _f, lentTo: _l, ...item } = x;
     const { at, ...st } = this.#stateOf(item);
     return { ...item, ...st, ...(at !== undefined && at !== this.#held?.to ? { at } : {}), wouldStop: x.wouldStop };
   }
@@ -446,6 +478,7 @@ export class Scheduler {
     const prepared = how === "move" && asked?.module === "chats" ? this.#d.preparing?.(ws, station, asked.id) : undefined;
     let letGo: (() => void) | null = null;
     const run = this.#turn.then(async () => {
+      this.#workspace = ws;
       // Clear any previous failure card for this chat as soon as a retry turn starts (before refusal/plan/withNeeds).
       // Notify only overview (never `changed` / `move` SSE) while `#current` is still null.
       if (asked?.module === "chats") {
@@ -491,6 +524,7 @@ export class Scheduler {
       (letGo as (() => void) | null)?.();
       this.#asked--;
       prepared?.();
+      this.#workspace = null;
       this.#stopping = null;
       this.#current = null;
       this.#bringing = new Set();

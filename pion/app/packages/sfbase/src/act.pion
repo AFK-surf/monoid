@@ -407,7 +407,7 @@ fn chat_moves_revoke(matches : (String, String) -> Bool) -> Unit {
 pub fn chat_move_shown(station : String, session : String, actual : Option[ChatMoving]) -> Option[ChatMoving] {
   if actual is Some(_) { return actual }
   guard acting.moves.get(chat_move_key(station, session)) is Some(a) else { return None }
-  Some(ChatMoving::{ to: a.name, text: "", detail: sf::t("web-main.chat.moveRequesting"), held: false, progress: None })
+  Some(ChatMoving::{ can_move: false, can_pause: false, paused: false, stopping: false, to: a.name, text: "", detail: sf::t("web-main.chat.moveRequesting"), held: false, progress: None })
 }
 
 ///|

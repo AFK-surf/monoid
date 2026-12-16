@@ -309,7 +309,7 @@ fn differs(lang : Words, sent : base_codec::Json, there : base_codec::Json) -> O
 // one with a file's bytes after it): answers whether it went; an error says, in the station's words, why it goes on
 // here. A first pass with the chat working sends and places its files, so that the second, held, sends only what
 // changed since (handover.ts `handOver`: its pause does not grow with its room).
-pub fn hand_over(w : World, o : HandOut, hooks : HandoverHooks, ask0 : (base_codec::Json,Option[String]) -> Result[base_codec::Json,String], ask_file0 : (base_codec::Json,station_sys::ReadOnlyFile) -> Result[base_codec::Json,String], routes : Option[(HandOut, sql_db::Db) -> Result[Unit,String]] = None, kept_sends : Option[(Map[Int64, Int64]) -> Result[Array[base_codec::Json], String]] = None, hold_all : Option[(Array[String]) -> Result[Unit, String]] = None, told : Option[HandoverTold] = None) -> Result[Unit,String] {
+pub fn hand_over(w : World, o : HandOut, hooks : HandoverHooks, ask0 : (base_codec::Json,Option[String]) -> Result[base_codec::Json,String], ask_file0 : (base_codec::Json,station_sys::ReadOnlyFile) -> Result[base_codec::Json,String], routes : Option[(HandOut, sql_db::Db) -> Result[Unit,String]] = None, kept_sends : Option[(Map[Int64, Int64]) -> Result[Array[base_codec::Json], String]] = None, hold_all : Option[(Array[String]) -> Result[Unit, String]] = None, pause_check : Option[(Bool) -> Result[Unit,String]] = None, told : Option[HandoverTold] = None) -> Result[Unit,String] {
   let tell = fn(stage : String) -> Unit { match told { Some(t) => (t.stage)(stage,0L,0L); None => () } }
   let ours = fn(req : base_codec::Json) -> base_codec::Json {
     let fields : Array[(String,base_codec::Json)] = match req { Obj(f) => { let c : Array[(String,base_codec::Json)] = []; for x in f { c.push(x) }; c }; _ => [] }
@@ -361,10 +361,25 @@ pub fn hand_over(w : World, o : HandOut, hooks : HandoverHooks, ask0 : (base_cod
       ("runtimeSessions",if o.no_history { base_codec::json_arr([]) } else { match runtime_sessions_of(db,o.keys) { Ok(r) => r; Err(e) => return undo(e,false) } }),
     ]),None) { Ok(b) => b; Err(e) => return undo(e,true) }
     // (the first pass, the chat working: what changes meanwhile is left for the second)
-    let first = match send_files(w,o.data,o.id,o.ws,o.keys,begun,o.lang,o.to_name,false,ask,ask_file,history=!o.no_history,told=told) { Ok(c) => c; Err(e) => return undo(e,true) }
+    // Both individual and packed sends (including retries) pass through these two RPCs.
+    // Never gate undo, or a stopped transfer would wait for its own drop.
+    let gate = fn(last : Bool) -> Result[Unit,String] {
+      match pause_check { Some(check) => check(last); None => Ok(()) }
+    }
+    let first_ask = fn(req : base_codec::Json, bytes : Option[String]) -> Result[base_codec::Json,String] {
+      gate(false)?
+      ask(req,bytes)
+    }
+    let first_file = fn(req : base_codec::Json, file : station_sys::ReadOnlyFile) -> Result[base_codec::Json,String] {
+      match gate(false) { Err(e) => { let _ = file.close(); return Err(e) }; Ok(_) => () }
+      ask_file(req,file)
+    }
+    let first = match send_files(w,o.data,o.id,o.ws,o.keys,begun,o.lang,o.to_name,false,first_ask,first_file,history=!o.no_history,told=told) { Ok(c) => c; Err(e) => return undo(e,true) }
+    match gate(false) { Err(e) => return undo(e,true); Ok(_) => () }
     tell("place")
     match ask(base_codec::json_obj([("method",base_codec::json_str("handover.place")),("carry",base_codec::json_str(first)),("held",base_codec::json_bool(false))]),None) { Err(e) => return undo(e,true); Ok(_) => () }
     // Held: not in a turn, none starting; its files again, what changed since the first pass.
+    match gate(true) { Err(e) => return undo(e,true); Ok(_) => () }
     match hold_all {
       Some(ha) => {
         match ha(o.keys) { Ok(_) => (); Err(e) => return undo(e, true) }

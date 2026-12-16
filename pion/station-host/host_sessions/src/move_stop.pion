@@ -14,6 +14,7 @@ pub fn MoveHandle::stop_turn(self : MoveHandle, ws : String, by : String) -> Boo
     busy
   })
   if busy {
+    self.wake_paused()
     self.cancel_turn_wait()
     // (the chats said moving say it stops: told now)
     self.shown.tell()
@@ -32,6 +33,7 @@ fn MoveHandle::stopping(self : MoveHandle) -> Bool {
 
 // Releases the current turn slot (for Asked(req) or failed turn dispatch), clearing "moving", "stopping", "turn_ws", and "busy".
 fn MoveHandle::release_turn(self : MoveHandle) -> Unit {
+  self.wake_paused()
   self.shown.forget_asked("")
   self.state.with_lock(fn(m) {
     m.set("moving",base_codec::json_stringify(base_codec::json_null()))

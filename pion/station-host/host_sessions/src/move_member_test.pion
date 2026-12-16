@@ -117,7 +117,7 @@ test "move-member: only the actual batch chat, its agents and jobs are read-only
     moving_answer(inbox,1L)
   }
   debug_assert(owner.interrupted.contains("agent"),"batch untouched")
-  for route in [("GET",path),("PUT",path + "/read"),("POST","/move/stop"),("POST","/vault/grants"),("POST",path + "/selection-intent")] {
+  for route in [("GET",path),("PUT",path + "/read"),("POST","/move/stop"),("POST","/move/pause"),("POST","/move/resume"),("POST","/vault/grants"),("POST",path + "/selection-intent")] {
     let a = match admit_member_write(db,owner,move_ask(inbox,2L,route.1,method=route.0)) { Some(a) => a; None => panic(route.1) }
     a.answer(200,"application/json","{}")
     let _ = move_answer(inbox,2L,200)

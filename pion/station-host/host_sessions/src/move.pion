@@ -37,6 +37,7 @@ pub enum MoveAsk {
   RetireTool(String,String,String,String,host_http::Pending)
   // POST /move/stop: workspace and who asked.
   Stop(String,String,host_http::Pending)
+  Pause(Bool,String,String,host_http::Pending)
   // Confirmed `station_move { action: "move", to, all: true }` card: ws, to_id, to_name, session, viewer, wait.
   ConfirmWhole(String,String,String,String,String,Bool)
 }
@@ -198,6 +199,7 @@ pub fn MoveHandle::stop(self : MoveHandle) -> Unit {
   self.sizes.set_quiet(true)
   self.sizes_wake.close()
   self.usage_stop.store(1)
+  self.wake_paused()
   self.usage_wake.close()
   self.rosters.close()
   self.logins.stop()
@@ -411,6 +413,11 @@ fn MoveHandle::front(self : MoveHandle, w : World, s : Scope, data : String, pla
       Some(MoveAsk::Takeover(ws,body,by,done)) => { let _ = done.send(self.takeover(w,s,data,plane,box,ws,body,match base_codec::json_parse(by) { Ok(j) => j; Err(_) => base_codec::json_null() })) }
       Some(MoveAsk::Drain(ws,body,done)) => { let _ = done.send(self.drain(w,data,plane,box,ws,body)) }
       Some(MoveAsk::Tool(args,session,ws,rid,done)) => self.dispatch_tool(w,s,lang,data,plane,box,session,ws,args,rid,done)
+      Some(MoveAsk::Pause(pause,ws,by,done)) => {
+        let (_,home) = here_of(plane)
+        let current = if ws == "" { home } else { ws }
+        let _ = done.send(if pause { self.pause_reply(lang,current,by) } else { self.resume_reply(lang,current) })
+      }
       Some(MoveAsk::Stop(ws,by,done)) => {
         let (_,home) = here_of(plane)
         let eff_ws = if ws == "" { home } else { ws }
@@ -546,10 +553,12 @@ fn MoveHandle::tool_in(self : MoveHandle, w : World, lang : host_upkeep::Words, 
       None => return Ok(base_codec::json_stringify(base_codec::json_obj([("underWay",base_codec::json_bool(true)),("say",base_codec::json_str("station_move " + action + " is under way: station_move status shows where each item stands, and its last says what came of it."))])))
     }
   }
+  if action == "pause" { return self.pause_tool(lang,eff_ws,session) }
+  if action == "resume" { return self.resume_tool(lang,eff_ws) }
   if action == "stop" {
     return self.stop_tool(lang,eff_ws,session)
   }
-  if action != "plan" && action != "status" { return Err("action is plan, status, move, back or stop") }
+  if action != "plan" && action != "status" { return Err("action is plan, status, move, back, pause, resume or stop") }
   if action == "plan" || to != "" {
     if to == "" { return Err("to: name the other station (station_list lists them)") }
     match station_of_loose(plane,eff_ws,to) {
@@ -574,7 +583,7 @@ fn MoveHandle::tool_in(self : MoveHandle, w : World, lang : host_upkeep::Words, 
   let db = match sql_db::Db::attach(data + "/stillfail.db",wait_ms=5000) { Ok(d) => d; Err(e) => return Err(e.message) }
   let mine = fn(j : base_codec::Json) -> base_codec::Json { if field(j,"ws") == eff_ws { j } else { base_codec::json_null() } }
   let sname = fn(id : String) -> String { match station_of(plane,eff_ws,id) { Some(p) => p.1; None => id.slice(0,12) } }
-  let moving = match mine(self.get("moving")) { Obj(fs) if self.stopping() => { let out : Array[(String,base_codec::Json)] = []; for kv in fs { out.push(kv) }; out.push(("stopping",base_codec::json_bool(true))); base_codec::json_obj(out) }; j => j }
+  let moving = self.moving_flags(mine(self.get("moving")))
   let (peer_settings,peer_settings_err) = fetch_peer_settings(w,data,plane,eff_ws,to_id)
   let (peer_accounts,peer_accounts_err) = fetch_peer_accounts(w,data,plane,here,eff_ws,to_id)
   let there_disk = room_there(lang,plane,eff_ws,to_id)
@@ -605,7 +614,7 @@ fn MoveHandle::page_of(self : MoveHandle, w : World, lang : host_upkeep::Words, 
   // (another workspace's turn is none of this viewer's: neither its chat nor who asked it)
   let mine = fn(j : base_codec::Json) -> base_codec::Json { if field(j,"ws") == ws { j } else { base_codec::json_null() } }
   // (the item under way says so while its turn stops, routes.ts `moveView`)
-  let moving = match mine(self.get("moving")) { Obj(fs) if self.stopping() => { let out : Array[(String,base_codec::Json)] = []; for kv in fs { out.push(kv) }; out.push(("stopping",base_codec::json_bool(true))); base_codec::json_obj(out) }; j => j }
+  let moving = self.moving_flags(mine(self.get("moving")))
   match self.page_from_held(ws, to, read, moving, mine(self.get("last:" + ws))) {
     Some(reply) => return reply
     None => ()
@@ -753,7 +762,7 @@ fn MoveHandle::hand(self : MoveHandle, w : World, data : String, plane : host_me
         Ok(answer)
       },fn(req : base_codec::Json, file : station_sys::ReadOnlyFile) -> Result[base_codec::Json,String] {
         ask_station_file(lang,plane,ws,to,req,file)
-      },routes=Some(hub_handover_routes(plane)),kept_sends=Some(self.kept_sends_fn()),hold_all=ha,told=Some(self.told_for(o.id)))
+      },routes=Some(hub_handover_routes(plane)),kept_sends=Some(self.kept_sends_fn()),hold_all=ha,pause_check=Some(fn(final_pass : Bool) -> Result[Unit,String] { self.pause_check(o.id,lang,final_pass) }),told=Some(self.told_for(o.id)))
     },
     stopped_for=stopped_for, no_history=no_history, keys_override=keys_override,
   )
