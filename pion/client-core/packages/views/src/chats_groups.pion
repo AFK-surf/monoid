@@ -1022,6 +1022,8 @@ fn read_grouped_window_rows(
   pg : GroupPaging,
   window_limit : Int,
   cands : Array[(store::ChatWindowRow, Bool)],
+  old : Option[GroupWindow],
+  next : GroupWindow,
 ) -> sql::SqlResult[Unit] {
   let manual_take_of : Map[String, Int] = Map::new()
   let (active_buckets, take_active_of, stopped_buckets, take_stopped_of) = group_reads_of(totals, pg, window_limit, manual_take_of~)
@@ -1030,28 +1032,10 @@ fn read_grouped_window_rows(
   // A folder cut short: its chats as put by hand first, each by its key under the list's own filters, till it has as
   // many as it takes (one gone, not of the folder or of no station here none and counted none); its priority rows, then
   // the newest of its stopped rows, fill only what is left, so what was put first is never pushed past it.
-  for key in manual_take_of.keys() {
-    let take = manual_take_of.get(key).unwrap_or(0)
-    let project = key.slice(8, key.length())
-    let manual = pg.manual_of(key)
-    for i in 0..<manual.length() {
-      if taken.get(key).unwrap_or(0) >= take { break }
-      let k = manual[i]
-      let mut cut = -1
-      for c in 0..<k.length() { if k.code_unit_at(c) == 47 { cut = c } }
-      if cut <= 0 { continue }
-      let station = k.slice(0, cut)
-      let id = k.slice(cut + 1, k.length())
-      if !wq.stations.contains(station) || seen_active.contains(memo_key(station, id)) { continue }
-      match store::query_chat_manual_row(db, wq, store_filter, station, id, project) {
-        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-        sql::SqlResult::Ok(Some(r)) => {
-          seen_active.set(memo_key(r.station, r.id), true)
-          taken.set(key, taken.get(key).unwrap_or(0) + 1)
-          cands.push((r, false))
-        }
-        sql::SqlResult::Ok(None) => ()
-      }
+  if manual_take_of.length() > 0 {
+    match manual_candidates(db, wq, store_filter, pg, manual_take_of, old, next, seen_active, taken, cands) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      _ => ()
     }
   }
   // (one statement: the groups whole in the window to the most any takes, the one it cuts apart to its own take; a
@@ -1061,14 +1045,18 @@ fn read_grouped_window_rows(
   let mut tail_key = ""
   let mut tail_take = 0
   for bucket in active_buckets {
-    if bucket.0 < 0 {
-      if !manual_full(manual_take_of, taken, bucket.1[0]) {
-        tail_key = bucket.1[0]
-        tail_take = 0 - bucket.0
+    for key in bucket.1 {
+      if manual_full(manual_take_of, taken, key) { continue }
+      let need = take_active_of.get(key).unwrap_or(0)
+      let most = manual_take_of.get(key).unwrap_or(need)
+      if replay_group(key, need, most, old, next.active, true, seen_active, taken, cands) { continue }
+      if bucket.0 < 0 {
+        tail_key = key
+        tail_take = need
+      } else {
+        if need > cap { cap = need }
+        keys.push(key)
       }
-    } else {
-      cap = bucket.0
-      for k in bucket.1 { if !manual_full(manual_take_of, taken, k) { keys.push(k) } }
     }
   }
   let group_of = fn(k : String) -> Option[String] { if k == "unclassified" { Some("") } else { Some(k.slice(8, k.length())) } }
@@ -1089,15 +1077,9 @@ fn read_grouped_window_rows(
               Some(p) => "project:" + p
             }
           }
-          let n = taken.get(gkey).unwrap_or(0)
-          // (a folder put in order by hand: its priority rows only to what it takes, after those put first)
-          let most = match manual_take_of.get(gkey) { Some(t) => t; None => take_active_of.get(gkey).unwrap_or(0) }
-          if n >= most { continue }
-          let rk = memo_key(r.station, r.id)
-          if seen_active.contains(rk) { continue }
-          seen_active.set(rk, true)
-          taken.set(gkey, n + 1)
-          cands.push((r, false))
+          let need = take_active_of.get(gkey).unwrap_or(0)
+          if next.active.get(gkey) is Some(prefix) && prefix.rows.length() < need { prefix.rows.push(r) }
+          take_group_row(gkey, r, manual_take_of.get(gkey).unwrap_or(need), seen_active, taken, cands)
         }
       }
     }
@@ -1108,6 +1090,7 @@ fn read_grouped_window_rows(
     for k in keys {
       // (nor of its newest)
       if manual_take_of.get(k).is_some() && taken.get(k).unwrap_or(0) >= take_stopped_of.get(k).unwrap_or(0) { continue }
+      if replay_group(k, cap, cap, old, next.stopped, false, seen_active, taken, cands) { continue }
       if k == "unclassified" {
         groups.push(None)
         groups.push(Some(""))
@@ -1122,18 +1105,13 @@ fn read_grouped_window_rows(
         for pair in rs {
           let (r, at) = pair
           if at < 0 || at >= groups.length() { continue }
-          let rk = memo_key(r.station, r.id)
-          if seen_active.contains(rk) { continue }
           let gkey = match groups[at] {
             None => "unclassified"
             Some("") => "unclassified"
             Some(p) => "project:" + p
           }
-          let n = taken.get(gkey).unwrap_or(0)
-          if n >= take_stopped_of.get(gkey).unwrap_or(0) { continue }
-          seen_active.set(rk, true)
-          taken.set(gkey, n + 1)
-          cands.push((r, false))
+          if next.stopped.get(gkey) is Some(prefix) && prefix.rows.length() < cap { prefix.rows.push(r) }
+          take_group_row(gkey, r, cap, seen_active, taken, cands)
         }
       }
     }

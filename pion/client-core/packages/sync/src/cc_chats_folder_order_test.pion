@@ -1,6 +1,6 @@
 // A folder's chats in their manual order (`project.reorder`'s, the workspace's `choice:folderOrder`), 1:1 with the folder-order tests of
 // `client/core-ts/test/chats-group-paging.test.ts`: those put by hand first as put, those put in none after by thread,
-// never moved by what happens in them; a folder cut short reads what was put first by its key (`sql_chat_manual_row`);
+// never moved by what happens in them; a folder cut short reads what was put first by its key (`sql_chat_manual_rows`);
 // a chat asked under a client key keeps its place; the list is made again as its own workspace's order changes alone.
 
 import "base_codec"
@@ -8,6 +8,7 @@ import "effect"
 import "present"
 import "sqlite_shell"
 import "views"
+import "store"
 
 fn fo_ids(v : base_codec::Json, key : String) -> Array[String] {
   let out : Array[String] = []
@@ -100,7 +101,7 @@ test "a folder cut short shows what was put first by hand, an old stopped chat t
   gp_must(fo_ids(v, "project:alpha").join(",") == "a19,a0,a1,a2,a3,a4,a5,a6", "a19, stopped and old, first as put, in what alpha takes: " + fo_ids(v, "project:alpha").join(","))
   let mut keyed = 0
   for i in from..<shell.ran.length() {
-    if shell.ran[i].contains("AND c.id = ?2 AND c.project = ?10") { keyed += 1 }
+    if (shell.ran[i] == store::sql_chat_manual_rows()) { keyed += 1 }
   }
   gp_must(keyed > 0, "read by its key")
 }
@@ -116,7 +117,7 @@ test "a folder shown whole, or a list put in no order, reads none by its key" {
     let _ = core.handle_wire("{\"id\":3,\"subscribe\":{\"topic\":\"chats\",\"scope\":\"" + OPS_WS + "\",\"groupBy\":\"project\"}}")
     let v = gp_value(core, 4, "")
     for i in from..<shell.ran.length() {
-      gp_must(!shell.ran[i].contains("AND c.id = ?2 AND c.project = ?10"), "no key read: " + shell.ran[i])
+      gp_must(!(shell.ran[i] == store::sql_chat_manual_rows()), "no key read: " + shell.ran[i])
     }
     if put { gp_must(fo_ids(v, "project:gamma").join(",") == "g6,g5,g4,g3,g2,g1,g0", "as put: " + fo_ids(v, "project:gamma").join(",")) }
   }
@@ -211,9 +212,9 @@ test "a folder grown past its chats put by hand counts only those still in it, a
   gp_must(ids == "e0,e1,e14,e13,e12,e11", "e0 and e1 as put, then the newest four: " + ids)
   let mut keyed = 0
   for i in from..<shell.ran.length() {
-    if shell.ran[i].contains("AND c.id = ?2 AND c.project = ?10") { keyed += 1 }
+    if (shell.ran[i] == store::sql_chat_manual_rows()) { keyed += 1 }
   }
-  gp_must(keyed == 4, "each put by hand read by its key once: " + keyed.to_string())
+  gp_must(keyed == 1, "four keys in one batch: " + keyed.to_string())
 }
 
 test "a folder its chats put by hand fill reads none of its newest" {
@@ -259,4 +260,22 @@ test "a folder's chat put first by hand, stopped, stays first though more of its
   let _ = gp_window(core, 6, "", 30, group=("project:hot", 13))
   let whole = fo_ids(gp_value(core, 7, ""), "project:hot")
   gp_must(whole.length() == 13 && whole[0] == "h-old", "whole: " + whole.join(","))
+}
+
+test "manual batches continue past a block of missing keys and preserve folder order" {
+  let (core, shell) = ok_core(effect::Runtime::new(), fo_folder("e", "delta", 100))
+  let ids : Array[String] = []
+  for i in 0..<store::MANUAL_BATCH { ids.push("missing-" + i.to_string()) }
+  for i in 0..<70 { ids.push("e" + i.to_string()) }
+  fo_order(core, 50, OPS_WS, "delta", ids)
+  let at = shell.ran.length()
+  fo_grouped(core, 90, "project:delta", 70)
+  let got = fo_ids(gp_value(core, 4, ""), "project:delta")
+  gp_must(got.length() == 70 && got[0] == "e0" && got[69] == "e69", "valid keys across batches")
+  let mut queries = 0
+  for i in at..<shell.ran.length() {
+    if shell.ran[i] == store::sql_chat_manual_rows() { queries += 1 }
+  }
+  gp_must(queries == 3, "64 absent, 64 live and 6 live: " + queries.to_string())
+  shell.dispose()
 }

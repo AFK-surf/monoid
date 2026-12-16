@@ -428,6 +428,7 @@ pub fn OverviewCache::clear_entries(self : OverviewCache) -> Unit {
   self.station_rows.kept_by_ws.clear()
   self.station_rows.choose_row_parts.clear()
   self.station_rows.chat_parts.clear()
+  self.station_rows.chat_parts_absent.clear()
   self.station_rows.last_seen_kept.clear()
   self.station_rows.last_seen_db_id = -1
   self.station_rows.last_seen_gen = -1L
@@ -459,6 +460,7 @@ pub fn OverviewCache::drop_station(self : OverviewCache, station : String, bump_
   self.full_shown.remove(station)
   self.drop_borrow(station)
   self.station_rows.chat_parts.remove(station)
+  self.station_rows.chat_parts_absent.remove(station)
   // (its row made again only when a row-visible part moved: `cc_station_rows_memo.pion`)
   if bump_row {
     self.row_versions.set(station, self.row_versions.get(station).unwrap_or(0L) + 1L)
@@ -491,6 +493,7 @@ pub fn OverviewCache::drop_stations(self : OverviewCache, owns : (String) -> Boo
   self.station_rows.kept_by_ws.clear()
   self.station_rows.choose_row_parts.clear()
   self.station_rows.chat_parts.clear()
+  self.station_rows.chat_parts_absent.clear()
   self.station_rows.last_seen_kept.clear()
   self.station_rows.last_seen_db_id = -1
   self.station_rows.last_seen_gen = -1L

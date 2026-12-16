@@ -902,6 +902,10 @@ pub fn query_chat_window_groups_active(
 /// the same text.
 pub fn sql_chat_manual_row() -> String {
   "SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord FROM chat AS c WHERE c.station = ?1 AND c.archived = 0 AND c.id = ?2 AND c.project = ?10" +
+  manual_filters()
+}
+
+fn manual_filters() -> String {
   " AND coalesce(c.led, 0) = 0 AND (?3 = 0 OR c.mine = 1) AND (?4 = 2 OR coalesce(c.hidden, 0) = ?4) AND (?5 = 0 OR c.watched = 1) AND (?6 = 0 OR c.unread = 1)" +
   " AND (?7 = '' OR EXISTS (SELECT 1 FROM chat_tag AS t WHERE t.tag = ?7 AND t.archived = 0 AND t.station = c.station AND t.id = c.id))" +
   " AND (?8 = '' OR c.thread IS NULL OR instr(?8, char(1) || c.station || char(2) || c.thread || char(1)) = 0)" +
