@@ -64,7 +64,7 @@ pub let SHARES_OF_SQL : String = "SELECT * FROM chat_shares WHERE session IN (SE
 
 pub let OPENERS_OF_SQL : String = "SELECT o.child, o.parent_station, o.parent, o.opener_title, o.led, p.title AS parent_title FROM opened_chats o LEFT JOIN sessions p ON o.parent_station = '' AND p.key = o.parent WHERE o.child_station = '' AND o.child IN (SELECT value FROM json_each(?))"
 
-pub let OPENED_OF_SQL : String = "SELECT o.parent, o.child_station, o.child, o.title, c.title AS child_title, o.led, o.state, c.archived_at AS child_archived FROM opened_chats o LEFT JOIN sessions c ON o.child_station = '' AND c.key = o.child WHERE o.parent_station = '' AND (o.child_station <> '' OR c.key IS NOT NULL) AND o.parent IN (SELECT value FROM json_each(?)) ORDER BY o.created_at, o.rowid"
+pub let OPENED_OF_SQL : String = "SELECT o.parent, o.child_station, o.child, o.title, c.title AS child_title, o.led, o.state, c.archived_at AS child_archived, o.created_at, o.rowid FROM json_each(?) j CROSS JOIN opened_chats o ON o.parent_station = '' AND o.parent = j.value LEFT JOIN sessions c ON o.child_station = '' AND c.key = o.child WHERE o.child_station <> '' OR c.key IS NOT NULL"
 
 pub let SHOWN_SESSIONS_SQL : String = "SELECT * FROM sessions INDEXED BY sessions_live WHERE archived_at IS NULL ORDER BY last_active_at DESC"
 

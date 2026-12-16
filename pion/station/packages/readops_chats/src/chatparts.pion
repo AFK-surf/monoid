@@ -2107,8 +2107,13 @@ pub fn openers_opened_ordered(
   let list : Array[base_codec::Json] = match ids {
     Some(arr) => {
       let js : Array[base_codec::Json] = []
-      for i in 0..<arr.length() {
-        js.push(base_codec::json_str(arr[i]))
+      // json_each drives the join. Keep the set semantics of IN.
+      let seen : Map[String, Bool] = Map::new()
+      for key in arr {
+        if !seen.contains(key) {
+          seen.set(key, true)
+          js.push(base_codec::json_str(key))
+        }
       }
       [readops_core::ids_json(js)]
     }
@@ -2118,7 +2123,7 @@ pub fn openers_opened_ordered(
     Some(_) => true
     None => false
   }
-  let base_opened = "SELECT o.parent, o.child_station, o.child, o.title, c.title AS child_title, o.led, o.state, c.archived_at AS child_archived FROM opened_chats o LEFT JOIN sessions c ON o.child_station = '' AND c.key = o.child"
+  let base_opened = "SELECT o.parent, o.child_station, o.child, o.title, c.title AS child_title, o.led, o.state, c.archived_at AS child_archived, o.created_at, o.rowid FROM opened_chats o LEFT JOIN sessions c ON o.child_station = '' AND c.key = o.child"
   let station_of = fn(v : base_codec::Json) -> base_codec::Json {
     if base_codec::json_eq(v, base_codec::json_str("")) {
       base_codec::json_null()
@@ -2129,50 +2134,49 @@ pub fn openers_opened_ordered(
   let od_sql = if has_ids {
     readops_core::OPENED_OF_SQL
   } else {
-    base_opened + " WHERE o.parent_station = '' AND (o.child_station <> '' OR c.key IS NOT NULL) ORDER BY o.created_at, o.rowid"
+    base_opened + " WHERE o.parent_station = '' AND (o.child_station <> '' OR c.key IS NOT NULL)"
   }
-  match db.all(od_sql, list) {
-    Ok(rows) => {
-      for i in 0..<rows.length() {
-        let r = rows[i]
-        let led = match readops_core::field(r, "led") {
-          base_codec::Json::Num(n, _) => n == 1.0
-          _ => false
-        }
-        let state = readops_core::field(r, "state")
-        let child_arch_null = match readops_core::field(r, "child_archived") {
-          base_codec::Json::Null => true
-          _ => false
-        }
-        let active = led &&
-        child_arch_null &&
-        !base_codec::json_eq(state, base_codec::json_str("all_done")) &&
-        !base_codec::json_eq(state, base_codec::json_str("stopped"))
-        let asks = active &&
-        (base_codec::json_eq(state, base_codec::json_str("need_human")) ||
-          base_codec::json_eq(state, base_codec::json_str("failed")))
-        let item = opened_named(
-          station_of(readops_core::field(r, "child_station")),
-          readops_core::field(r, "child"),
-          readops_core::or_else(readops_core::field(r, "title"), readops_core::field(r, "child_title")),
-          led=led,
-          active=active,
-          asks=asks,
-        )
-        let key = readops_core::js_text(readops_core::field(r, "parent"))
-        match opened_idx.get(key) {
-          Some(idx) => {
-            let (_, arr) = opened[idx]
-            arr.push(item)
-          }
-          None => {
-            opened_idx.set(key, opened.length())
-            opened.push((key, [item]))
-          }
-        }
+  let rows : Array[(base_codec::Json, Int64, String, base_codec::Json)] = []
+  match db.each_row(od_sql, list, fn(cur : sql_db::RowCursor) -> Unit {
+    let led = cur.is_one(5)
+    let state = cur.json(6)
+    let active = led && cur.is_null(7) &&
+    !base_codec::json_eq(state, base_codec::json_str("all_done")) &&
+    !base_codec::json_eq(state, base_codec::json_str("stopped"))
+    let asks = active &&
+    (base_codec::json_eq(state, base_codec::json_str("need_human")) ||
+      base_codec::json_eq(state, base_codec::json_str("failed")))
+    let item = opened_named(
+      station_of(cur.json(1)),
+      cur.json(2),
+      readops_core::or_else(cur.json(3), cur.json(4)),
+      led=led,
+      active=active,
+      asks=asks,
+    )
+    rows.push((cur.json(8), cur.raw_i64(9), readops_core::js_text(cur.json(0)), item))
+  }) {
+    Ok(_) => ()
+    Err(_) => return Ok((openers, opened))
+  }
+  // The first child also sets the parent's position in the JSON object.
+  let ordered = if rows.length() > 1 {
+    readops_core::stable_sort(rows, fn(a, b) -> Int {
+      readops_core::time_row_cmp(a.0, a.1, b.0, b.1)
+    })
+  } else { rows }
+  for r in ordered {
+    let (_, _, key, item) = r
+    match opened_idx.get(key) {
+      Some(idx) => {
+        let (_, arr) = opened[idx]
+        arr.push(item)
+      }
+      None => {
+        opened_idx.set(key, opened.length())
+        opened.push((key, [item]))
       }
     }
-    Err(_) => ()
   }
   Ok((openers, opened))
 }
