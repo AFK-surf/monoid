@@ -201,7 +201,7 @@ fn ClientCore::composer_stage_due(self : ClientCore, key : String, st : String, 
     }
   }
   if waiting {
-    let _ = self.composers.changed(key, s, count=true)
+    let _ = self.composers.changed(key, s, count=true, edited=false)
     self.composer_told([key])
   }
 }

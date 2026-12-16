@@ -1152,7 +1152,7 @@ pub fn ClientCore::composer_retry(self : ClientCore, key : String, id : String) 
   if !failed {
     return Some(s.version)
   }
-  let v = self.composers.changed(key, s, count=true)
+  let v = self.composers.changed(key, s, count=true, edited=false)
   match source {
     Some(b) => {
       let _ = self.composer_upload(station, id, name, b)

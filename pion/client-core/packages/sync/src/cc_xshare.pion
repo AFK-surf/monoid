@@ -1418,37 +1418,17 @@ fn ClientCore::call_chat_outside_refs(self : ClientCore, id : Int64, params : ba
   Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([("chats", base_codec::json_arr(chats))]), None))
 }
 
-/// `chat.outsideShare {station, text, serialized?, draftKey?, draftId?, contentRev?}`: those of them the viewer may
+/// `chat.outsideShare {station, text, serialized?}`: those of them the viewer may
 /// share, shared with the workspace it is written in (its station trusted first), all at once (`{shared}`); one failing
-/// fails it, answered as it fails. When `draftKey` with `draftId`/`contentRev` is supplied, verifies the draft's
-/// identity and content revision before starting any share side effect.
+/// fails it, answered as it fails.
 fn ClientCore::call_chat_outside_share(self : ClientCore, id : Int64, params : base_codec::Json) -> Option[protocol::CoreEvent] {
   let p = match read_params(self.lang, params, [
     param("station", ParamKind::Str, ParamMode::Req),
     param("text", ParamKind::Str, ParamMode::Req),
     param("serialized", ParamKind::Bool, ParamMode::Opt),
-    param("draftKey", ParamKind::Str, ParamMode::Opt),
-    param("draftId", ParamKind::Str, ParamMode::Opt),
-    param("contentRev", ParamKind::U32, ParamMode::Opt),
   ]) {
     Ok(p) => p
     Err(e) => return Some(protocol::CoreEvent::Err(id, e))
-  }
-  match param_opt_str(p, "draftKey") {
-    Some(dk) => {
-      let exp_id = param_opt_str(p, "draftId")
-      let exp_rev = match base_codec::json_get(params, "contentRev") {
-        Some(base_codec::Json::Num(n, _)) => Some(n.to_int())
-        _ => None
-      }
-      if exp_id.is_some() || exp_rev.is_some() {
-        match self.composers.check_revision(dk, expected_draft_id=exp_id, expected_content_rev=exp_rev) {
-          Ok(_) => ()
-          Err(e) => return Some(protocol::CoreEvent::Err(id, e))
-        }
-      }
-    }
-    None => ()
   }
   let serialized = match base_codec::json_get(params, "serialized") {
     Some(base_codec::Json::Bool(true)) => true

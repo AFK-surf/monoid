@@ -2166,7 +2166,7 @@ fn board_dispatch(own : BoardOwn, ws : String, d : sfbase::BoardDraft, from : Op
   sfbase::send_sharing(own.src, "board-dispatch:" + ws, d.station, d.title, fn(_) {
     own.start_from = collections::opt_map(from, fn(r) { (d.station + "/" + sfbase::board_key_of(d), r) })
     sfbase::board_start(own.src, ws, d)
-  }, arm_take=false, stale=stale)
+  }, stale=stale)
 }
 
 ///|

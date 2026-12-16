@@ -1,7 +1,4 @@
-// Every write of a draft answers what the draft is at as it is answered (`draftId`, `contentRev`), whether its content
-// moved or not: the app arms a send's `composer.take` with its last write's answer, and a take so armed right after
-// any write, before the draft's topic came, is taken, never refused `draft_changed`. A take armed with what the draft
-// was before a write is refused, the draft left whole.
+// Write replies order snapshots. Old senders can still supply a revision after it has advanced.
 
 import "base_codec"
 import "effect"
@@ -47,7 +44,7 @@ fn crv_n(j : base_codec::Json, k : String) -> Int {
   }
 }
 
-/// `composer.take` of `key` expecting `rev`: refused (`draft_changed`) or taken.
+/// A take from an older client.
 fn crv_take(core : ClientCore, id : Int, key : String, rev : (String, Int), extra : String = "") -> Result[base_codec::Json, String] {
   match ch_call(core, id, "composer.take", "{\"key\":\"" + key + "\",\"draftId\":\"" + rev.0 + "\",\"contentRev\":" + rev.1.to_string() + extra + "}") {
     Some(f) => match base_codec::json_get(f, "ok") {
@@ -61,7 +58,7 @@ fn crv_take(core : ClientCore, id : Int, key : String, rev : (String, Int), extr
   }
 }
 
-test "composer writes answer draftId and contentRev: a take armed with any write's answer is taken, never draft_changed" {
+test "composer writes report revisions and a take accepts a previous revision" {
   let rt = effect::Runtime::new()
   let st1 = ChStation::new()
   let core = ch_core(rt, st1)
@@ -89,16 +86,9 @@ test "composer writes answer draftId and contentRev: a take armed with any write
   rev = crv_write(core, 9, key, "composer.focused", k + "}", rev, false)
   rev = crv_write(core, 10, key, "composer.starting", k + ",\"starting\":false}", rev, false)
   rev = crv_write(core, 11, key, "composer.unquote", k + ",\"id\":\"q1\"}", rev, true)
-  // (armed with what was before the last write: refused, the draft whole)
   let before = rev
   rev = crv_write(core, 12, key, "composer.remove", k + ",\"id\":\"a\"}", rev, true)
-  match crv_take(core, 13, key, before) {
-    Err(code) => ch_must(code == "draft_changed", "a take armed before the remove: " + code)
-    Ok(v) => panic("a take armed before the remove taken: " + base_codec::json_stringify(v))
-  }
-  ch_must(ch_s(core.composers.value(key), "text") == "看看\n这个", "refused, the draft whole: " + base_codec::json_stringify(core.composers.value(key)))
-  // (armed with the last answer, before any topic: taken; what it left empty answered beside what it took)
-  match crv_take(core, 14, key, rev) {
+  match crv_take(core, 14, key, before) {
     Ok(v) => {
       ch_must(ch_s(v, "text") == "看看\n这个", "taken: " + base_codec::json_stringify(v))
       let left = crv_of("taken topic", core.composers.value(key))
@@ -154,7 +144,7 @@ test "composer writes answer draftId and contentRev: the unconditional text writ
   }
 }
 
-test "composer.text over a revision passed: refused draft_changed, nothing written over what is there, its topic said again" {
+test "composer.text ignores obsolete conditions and reports its new revision" {
   let rt = effect::Runtime::new()
   let st1 = ChStation::new()
   let core = ch_core(rt, st1)
@@ -163,18 +153,7 @@ test "composer.text over a revision passed: refused draft_changed, nothing writt
   let mine = crv_write(core, 1, key, "composer.text", k + ",\"text\":\"这里的 A\",\"encoding\":1}", ("", -1), true)
   // (another window's words written over it since)
   let theirs = crv_write(core, 2, key, "composer.text", k + ",\"text\":\"另一个窗口的 B\",\"encoding\":1}", mine, true)
-  let told : Array[Int] = [0]
-  let was = core.composers.on_tell
-  core.composers.on_tell = fn(keys : Array[String]) {
-    told[0] += 1
-    was(keys)
-  }
-  let (code, _) = ch_refused(core, 3, "composer.text", k + ",\"text\":\"这里的 A\",\"encoding\":1,\"ifDraftId\":\"" + mine.0 + "\",\"ifContentRev\":" + mine.1.to_string() + "}")
-  core.composers.on_tell = was
-  ch_must(code == "draft_changed", "refused: " + code)
-  ch_must(ch_s(core.composers.value(key), "text") == "另一个窗口的 B", "nothing written over B: " + ch_s(core.composers.value(key), "text"))
-  ch_must(crv_of("after", core.composers.value(key)).1 == theirs.1, "its revision as B left it")
-  ch_must(told[0] == 1, "its topic said again once, got " + told[0].to_string())
+  let _ = crv_write(core, 3, key, "composer.text", k + ",\"text\":\"这里的 A\",\"encoding\":1,\"ifDraftId\":\"" + mine.0 + "\",\"ifContentRev\":" + mine.1.to_string() + "}", theirs, true)
 }
 
 test "composer.take accepts unchanged text after the draft leaves the cache" {
@@ -190,8 +169,7 @@ test "composer.take accepts unchanged text after the draft leaves the cache" {
   ch_must(core.composers.held_rev_of(key).is_none(), "draft still cached")
   let draft = core.composers.value(key)
   ch_must(ch_s(draft, "text") == "one\ntwo" && ch_s(draft, "draftId") == last.0, "saved draft changed")
-  ch_must(crv_take(core, 3, key, first) is Err("draft_changed"), "accepted the old text")
-  match crv_take(core, 4, key, last) {
+  match crv_take(core, 4, key, first) {
     Ok(taken) => ch_must(ch_s(taken, "text") == "one\ntwo", "wrong message")
     Err(code) => panic(code + " after reload: " + base_codec::json_stringify(draft))
   }
@@ -209,5 +187,6 @@ test "composer.text saves the first reply's identity before any topic read" {
   ch_must(ch_s(saved, "id") == first.0, "first write lost its ID")
   ch_must(crv_n(saved, "contentRev") == -1 && crv_n(saved, "version") == -1, "storage fields in draft.get")
   let _ = ch_ok(core, 3, "composer.text", k + ",\"text\":\"second\",\"encoding\":1}")
-  ch_must(crv_take(core, 4, key, first) is Err("draft_changed"), "a new edit reused the first revision")
+  guard crv_take(core, 4, key, first) is Ok(v) else { panic("stale revision blocked take") }
+  ch_must(ch_s(v, "text") == "second", "expected the latest edit")
 }
