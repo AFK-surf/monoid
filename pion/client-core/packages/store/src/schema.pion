@@ -1002,10 +1002,15 @@ pub fn open_account_db(sh : shell::Shell, name : String, slack_read : Option[(In
         for r in rows {
           let idx_name = sql::col_text(r, 0)
           names.set(idx_name, true)
+          if idx_name == "chat_marks" && sql::col_text(r, 1) == "match" { db.verified_tables.set(idx_name, true) }
           if idx_name == THREAD_LISTED_ID_NAME { thread_listed_id_seen(db) }
           if idx_name == SESSION_LISTED_KEY_NAME { session_listed_key_seen(db) }
         }
-        if connect_ready(names) { db.verified_tables.set(SESSION_CONNECT_ACTIVE, true) }
+        if marks_row_ready(names) { db.verified_tables.set(CHAT_MARKS_ROW, true) }
+        if connect_ready(names) {
+          db.verified_tables.set(SESSION_CONNECT_ACTIVE, true)
+          db.verified_tables.set("session_connect_running", true)
+        }
       }
       sql::SqlResult::Err(_) => ()
     }

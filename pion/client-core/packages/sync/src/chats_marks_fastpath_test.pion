@@ -6,7 +6,7 @@ import "store"
 
 fn cm_state(core : ClientCore) -> String {
   let out : Array[String] = []
-  for table in ["chat", "thread", "shared_sidecar", "shared_mark", "shared_meta", "list", "chat_counts", "chat_tag", "chat_agent", "chat_find", "chat_opened_named"] {
+  for table in ["chat", "thread", "shared_sidecar", "shared_mark", "shared_meta", "list", "chat_counts", "chat_tag", "chat_agent", "chat_find", "chat_opened_named", "chat_marks_row"] {
     for row in pcb_ok(core.db.all("SELECT * FROM " + table)) {
       out.push(table + base_codec::json_stringify(base_codec::json_arr(row)))
     }

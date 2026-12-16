@@ -422,7 +422,7 @@ fn maint_log_index_in(db : sql::Sql, name : String) -> sql::SqlResult[Unit] {
   if name == THREAD_LISTED_ID_NAME {
     return db.exec_index(THREAD_LISTED_ID)
   }
-  if name == SESSION_CONNECT_ACTIVE { return db.exec(connect_install(true)) }
+  if name == SESSION_CONNECT_ACTIVE { return db.exec_index(CONNECT_INDEX) }
   if name == SESSION_LISTED_KEY_NAME {
     return db.exec_index(SESSION_LISTED_KEY)
   }
@@ -486,7 +486,7 @@ pub fn maint_log_indexes_left(db : sql::Sql) -> Array[String] {
     if !indexes.contains(THREAD_UNREAD_NAME) { out.push(THREAD_UNREAD_NAME) }
     if !indexes.contains(THREAD_LISTED_ID_NAME) { out.push(THREAD_LISTED_ID_NAME) }
   }
-  if tables.contains("session") && (!indexes.contains(SESSION_CONNECT_ACTIVE) || !db.verified_tables.contains(SESSION_CONNECT_ACTIVE)) {
+  if tables.contains("session") && !indexes.contains(SESSION_CONNECT_ACTIVE) {
     out.push(SESSION_CONNECT_ACTIVE)
   }
   if tables.contains("session") && !indexes.contains(SESSION_LISTED_KEY_NAME) {

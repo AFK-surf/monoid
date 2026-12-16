@@ -693,7 +693,7 @@ pub fn ensure_chat_indexes_later(db : sql::Sql, include : (String) -> Bool, know
     if is_empty {
       match replace_chat_index_with(db, fn(q : String) -> sql::SqlResult[Unit] { db.exec(q) }, name, stmt) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-        _ => db.indexes_later.remove(name)
+        _ => chat_index_built(db, name)
       }
     } else {
       db.indexes_later.set(name, true)
@@ -705,7 +705,7 @@ pub fn ensure_chat_indexes_later(db : sql::Sql, include : (String) -> Bool, know
 // Only a completed index build makes a deferred window plan available.
 fn chat_index_built(db : sql::Sql, name : String) -> Unit {
   db.indexes_later.remove(name)
-  if name == "chat_visible" { db.verified_tables.set(name, true) }
+  if name == "chat_visible" || name == "chat_marks" { db.verified_tables.set(name, true) }
 }
 
 /// One of what an open left to later made (schema.ts `ensureChatLater`), from slot `from` on: the indexes of

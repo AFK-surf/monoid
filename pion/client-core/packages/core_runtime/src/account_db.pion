@@ -305,6 +305,7 @@ fn open_checked_account_db(sh : shell::Shell, db_name : String) -> Result[(sql::
   let marks_sql = objects.get("chat_marks").unwrap_or("")
   if recent.contains("WHERE archived = 0") && objects.get("chat_client").is_some() &&
   marks_sql.contains("coalesce(led, 0) = 0") && !objects.get("chat_marked").is_some() {
+    acct.db.verified_tables.set("chat_marks", true)
     return Ok((acct.db, false))
   }
   // Ensure derived `chat` columns (`hidden`, `led`, `watched`) and covering `chat_recent` index exist.

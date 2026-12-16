@@ -1,0 +1,105 @@
+// Only the fields the inbox reads. A change to the projection needs a fresh table or a purge.
+import "sql"
+import "base_codec"
+
+pub let CHAT_MARKS_ROW : String = "chat_marks_row"
+pub let MARKS_ROW_PENDING_MOST : Int = 1024
+let MARKS_ROW_KEYS : Array[String] = ["id", "session", "thread", "origin", "title", "named", "autoTitle", "archived", "opener", "mine", "unread", "muted", "lastActiveAt", "agents", "card", "decision", "need", "last", "creator", "state", "unsent"]
+
+fn marks_row_ready(names : Map[String, Bool]) -> Bool {
+  names.contains(CHAT_MARKS_ROW) && names.contains("chat_marks_row_drop_ins") && names.contains("chat_marks_row_drop_upd") && names.contains("chat_marks_row_drop_del")
+}
+
+pub fn sql_ensure_chat_marks_row() -> String {
+  // REPLACE can remove a marked row without firing a delete trigger.
+  "CREATE TABLE IF NOT EXISTS chat_marks_row (station TEXT NOT NULL, id TEXT NOT NULL, last_active INTEGER NOT NULL, unread INTEGER, json TEXT NOT NULL, PRIMARY KEY (station, id)) WITHOUT ROWID;" +
+  "DELETE FROM chat_marks_row;" +
+  "CREATE TRIGGER IF NOT EXISTS chat_marks_row_drop_ins AFTER INSERT ON chat WHEN NEW.archived = 0 BEGIN DELETE FROM chat_marks_row WHERE station = NEW.station AND id = NEW.id; END;" +
+  "CREATE TRIGGER IF NOT EXISTS chat_marks_row_drop_upd AFTER UPDATE OF station, archived, id, last_active, unread, tone, asks, led, json ON chat " +
+  "WHEN (OLD.archived = 0 AND (OLD.tone IS NOT NULL OR OLD.asks = 1)) OR (NEW.archived = 0 AND (NEW.tone IS NOT NULL OR NEW.asks = 1)) BEGIN " +
+  "DELETE FROM chat_marks_row WHERE station = OLD.station AND id = OLD.id; " +
+  "DELETE FROM chat_marks_row WHERE (NEW.station IS NOT OLD.station OR NEW.id IS NOT OLD.id) AND station = NEW.station AND id = NEW.id; END;" +
+  "CREATE TRIGGER IF NOT EXISTS chat_marks_row_drop_del AFTER DELETE ON chat WHEN OLD.archived = 0 AND (OLD.tone IS NOT NULL OR OLD.asks = 1) BEGIN DELETE FROM chat_marks_row WHERE station = OLD.station AND id = OLD.id; END;"
+}
+
+fn ensure_chat_marks_row(db : sql::Sql) -> Unit {
+  let made = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] { b.exec(sql_ensure_chat_marks_row()) })
+  if made is sql::SqlResult::Ok(_) { db.verified_tables.set(CHAT_MARKS_ROW, true) }
+}
+
+pub fn chat_marks_slim_json(raw_json : String) -> String {
+  match base_codec::json_parse(raw_json) {
+    base_codec::JsonParseResult::Ok(base_codec::Json::Obj(fs)) => {
+      let kept : Array[(String, base_codec::Json)] = []
+      for f in fs {
+        if MARKS_ROW_KEYS.contains(f.0) { kept.push(f) }
+      }
+      base_codec::json_stringify(base_codec::Json::Obj(kept))
+    }
+    _ => raw_json
+  }
+}
+
+fn sql_chat_marks_row_put() -> String {
+  "INSERT OR REPLACE INTO chat_marks_row (station, id, last_active, unread, json) SELECT ?1, ?2, ?3, ?4, ?5 WHERE EXISTS (SELECT 1 FROM chat WHERE station = ?1 AND archived = 0 AND id = ?2 AND coalesce(led, 0) = 0 AND (tone IS NOT NULL OR asks = 1))"
+}
+
+// Hold only one snapshot. A write or rollback makes all queued fills obsolete.
+pub struct MarksRowPending {
+  mut db : Option[sql::Sql]
+  mut gen : Int64
+  mut losses : Int64
+  mut fills : Array[Array[sql::SqlParam]]
+  seen : Map[String, Bool]
+}
+
+pub fn MarksRowPending::new() -> MarksRowPending {
+  MarksRowPending::{ db: None, gen: -1L, losses: -1L, fills: [], seen: Map::new() }
+}
+
+pub fn MarksRowPending::clear(self : MarksRowPending) -> Unit {
+  self.fills = []
+  self.seen.clear()
+  self.db = None
+}
+
+fn MarksRowPending::current(self : MarksRowPending, db : sql::Sql) -> Bool {
+  match self.db {
+    Some(d) => physical_equal(db, d) && self.gen == db.table_generation("chat") && self.losses == db.soon_rollback_count()
+    None => false
+  }
+}
+
+pub fn MarksRowPending::hold(self : MarksRowPending, db : sql::Sql, station : String, id : String, at : Int64, unread : Option[Int64], slim : String) -> Unit {
+  if db.is_read_only() { return }
+  if !self.current(db) {
+    self.clear()
+    self.db = Some(db)
+    self.gen = db.table_generation("chat")
+    self.losses = db.soon_rollback_count()
+  }
+  if self.fills.length() >= MARKS_ROW_PENDING_MOST { return }
+  let k = station.length().to_string() + ":" + station + id
+  if self.seen.contains(k) { return }
+  self.seen.set(k, true)
+  self.fills.push([sql::SqlParam::Text(station), sql::SqlParam::Text(id), sql::SqlParam::Int64(at),
+    match unread { Some(v) => sql::SqlParam::Int64(v); None => sql::SqlParam::Null }, sql::SqlParam::Text(slim)])
+}
+
+pub fn MarksRowPending::flush(self : MarksRowPending, db : sql::Sql) -> sql::SqlResult[Int] {
+  if self.fills.length() == 0 { return sql::SqlResult::Ok(0) }
+  let valid = !db.is_closed() && !db.is_read_only() && db.verified_tables.contains(CHAT_MARKS_ROW) && self.current(db)
+  let fills = self.fills
+  self.clear()
+  if !valid { return sql::SqlResult::Ok(0) }
+  return sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    let mut n = 0
+    for row in fills {
+      match b.run_typed(sql_chat_marks_row_put(), row) {
+        sql::SqlResult::Ok(c) => n += c
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      }
+    }
+    sql::SqlResult::Ok(n)
+  })
+}
