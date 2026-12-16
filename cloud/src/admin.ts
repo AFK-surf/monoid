@@ -88,6 +88,8 @@ const RE_ACCOUNTS_SUB = /^\/v1\/admin\/accounts\/[^/]+$/;
  * written as nine), one workspace's. */
 export const RE_USER_ITEM = /^\/v1\/admin\/users\/([^/]{1,2400})$/;
 export const RE_WS_ITEM = /^\/v1\/admin\/workspaces\/([A-Za-z0-9_-]{1,64})$/;
+/** One enterprise org's item in the console (`org_<ulid>`). */
+export const RE_ORG_ITEM = /^\/v1\/admin\/orgs\/(org_[0-9A-HJKMNP-TV-Z]{26})$/;
 const RELAY_ADMIN_CALLS = new Set(["list", "put", "remove", "mesh-remove", "mesh-token", "token", "token/revoke"]);
 
 /**
@@ -95,6 +97,12 @@ const RELAY_ADMIN_CALLS = new Set(["list", "put", "remove", "mesh-remove", "mesh
  * Returns `null` for any unmapped route so callers fail closed with 403 `insufficient_scope`.
  */
 export function adminRouteScope(method: string, path: string): AdminRouteScope | null {
+  // Enterprise orgs (org-api.ts orgAdminApi): read with `read`, made and changed with `workspaces:admin`.
+  if (path === "/v1/admin/orgs" || RE_ORG_ITEM.test(path)) {
+    if (method === "GET") return { required: "read", allow: ["read"] };
+    if (method === "POST" || method === "PATCH") return { required: "workspaces:admin", allow: ["workspaces:admin"] };
+    return null;
+  }
   if (method === "GET") {
     if (path === "/v1/admin/me") return { required: "read", allow: ADMIN_KEY_SCOPES };
     if (
@@ -191,6 +199,8 @@ export function redactAuditTarget(action: string, target: string): string {
 
 /** Normalizes `/v1/admin/*` paths to route templates so denial logs never record invite codes or other dynamic params. */
 export function adminRouteTemplate(path: string): string {
+  if (path === "/v1/admin/orgs") return path;
+  if (RE_ORG_ITEM.test(path)) return "/v1/admin/orgs/:id";
   if (
     path === "/v1/admin/me" ||
     path === "/v1/admin/users" ||

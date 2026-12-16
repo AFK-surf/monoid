@@ -179,6 +179,7 @@ export class DirectoryAdmin {
   auditName(ref: string): string {
     const [kind, id] = [ref.slice(0, ref.indexOf(":")), ref.slice(ref.indexOf(":") + 1)];
     if (kind === "user") return (this.#db.one("SELECT email FROM users WHERE sub = ?", id)?.email as string | undefined) ?? id;
+    if (kind === "org") return (this.#db.one("SELECT name FROM orgs WHERE id = ?", id)?.name as string | undefined) ?? id;
     if (kind === "workspace") return (this.#db.one("SELECT name FROM workspaces WHERE id = ?", id)?.name as string | undefined) ?? id;
     if (kind === "feedback") {
       const n = this.#db.one("SELECT number FROM feedback WHERE id = ?", id)?.number;
@@ -322,10 +323,10 @@ export class DirectoryAdmin {
   }
 
   /** The operator removes a workspace as its owner would; one made for a company may have no owner signed in yet. */
-  async adminDeleteWorkspace(id: string): Promise<void> {
+  async adminDeleteWorkspace(id: string, actor: string): Promise<void> {
     if (!this.#db.one("SELECT 1 AS x FROM workspaces WHERE id = ?", id)) fail(404, "workspace_not_found");
     // (the operator's delete goes past serverless stations: directory/l4es.ts managedGuard)
-    this.#host.removeWorkspace(id, true);
+    this.#host.removeWorkspace(id, true, actor);
     await this.#host.delivered();
   }
 
@@ -462,14 +463,15 @@ export class DirectoryAdmin {
     // As workspaceCaps has it, in the same reads.
     const steps = allReferralSteps(this.#db, ids === null ? null : this.#db.rows(`SELECT DISTINCT created_by FROM workspaces w${w.sql}`, ...w.args).map((r) => r.created_by as string));
     const caps = (w: Row) => {
+      if (w.org) return workspaceCapsOf(w, null, { max_seats: w.pool_seats as number, max_stations: w.pool_stations as number, max_rigs: w.pool_rigs as number });
       if (w.sub === null) return workspaceCapsOf(w, null);
       const admin = isAdmin(this.#db.env, w.email as string, w.sub as string);
       const standard = !admin && standardOf(w.admitted, Boolean(w.member));
       return workspaceCapsOf(w, capsOf(admin, !admin && Boolean(w.beta), standard, steps.get(w.sub as string) ?? 0));
     };
-    return this.#db.rows(`SELECT w.id, w.name, w.created_at, w.max_members, w.max_stations, w.hub_enabled, u.sub, u.email, u.name AS user_name, ${SHOWN_PICTURE} AS picture, u.admitted, u.beta,
+    return this.#db.rows(`SELECT w.id, w.name, w.created_at, w.org, o.max_seats AS pool_seats, o.max_stations AS pool_stations, o.max_rigs AS pool_rigs, w.max_members, w.max_stations, w.hub_enabled, u.sub, u.email, u.name AS user_name, ${SHOWN_PICTURE} AS picture, u.admitted, u.beta,
       EXISTS (SELECT 1 FROM members m WHERE m.sub = u.sub) AS member FROM workspaces w
-      LEFT JOIN users u ON u.sub = w.created_by${w.sql} ORDER BY w.created_at DESC, w.id`, ...w.args).map((w) => ({
+      LEFT JOIN orgs o ON o.id = w.org LEFT JOIN users u ON u.sub = w.created_by${w.sql} ORDER BY w.created_at DESC, w.id`, ...w.args).map((w) => ({
       id: w.id as string,
       name: w.name as string,
       created_at: w.created_at as number,

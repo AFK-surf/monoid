@@ -17,6 +17,7 @@ import { NOTES_HEADER, noted } from "../src/tracing";
 import type { Env } from "../src/env";
 import type { MailMessage } from "../src/mail";
 export { LoginLimiter };
+export { OrgAudit } from "../src/index";
 
 /** Calls to an object that fail as Cloudflare's do when it moved the object, or says it is overloaded. */
 class Losing {
