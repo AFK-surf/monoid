@@ -1,5 +1,5 @@
 #!/bin/sh
-# Build and sign the app's Mac build with the existing Developer ID and notary profile. The app's core installs its
+# Build and sign mbui's Mac app with the existing Developer ID and notary profile. The app's core installs its
 # own dependencies when it needs to build bytecode; the website's root packages are not part of this release.
 #   sh .github/release-desktop.sh [--product monoid] [--stable] [--out DIR]
 # --product monoid: monoid's Mac app (scripts/release.sh --product), for monoid's bucket.
@@ -25,7 +25,7 @@ trap 'rm -rf "$dir"' EXIT
 unset UNSIGNED
 export RELEASE_DIR="$dir/releases"
 # The signing helper removes its secrets from the child's environment. release.sh checks the signed archive's
-# identifier, team and build before making either the app's own or the older Electron updater's feed. Already inside it
+# identifier, team and build before making either the mbui or the older Electron updater's feed. Already inside it
 # (MAC_SIGN_IDENTITY set, as beta.sh mac takes it: pipeline.yml's desktop signs still.fail's and monoid's beside each
 # other in one keychain), signed there: not opened again, nor its lock waited for.
 sign="python3 .github/mac_signing.py run --"
