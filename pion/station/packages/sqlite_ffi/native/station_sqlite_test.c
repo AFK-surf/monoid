@@ -7,6 +7,7 @@
 #include "station_sqlite.h"
 
 #include <pthread.h>
+#include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -53,6 +54,16 @@ typedef struct sqlite3_stmt sqlite3_stmt;
 
 // The connection the mock opened last.
 static sqlite3 *g_last_opened;
+
+int sqlite3_config(int op, ...) {
+    REQUIRE(op == 9); // SQLITE_CONFIG_MEMSTATUS
+    va_list args;
+    va_start(args, op);
+    int enabled = va_arg(args, int);
+    va_end(args);
+    REQUIRE(enabled == 0);
+    return 0;
+}
 
 int sqlite3_open_v2(const char *filename, sqlite3 **db, int flags, const char *vfs) {
     (void)vfs;
@@ -858,6 +869,7 @@ static void test_borrowed_columns(void) {
 }
 
 int main(void) {
+    REQUIRE(stq_disable_memstatus() == 0);
     test_borrowed_columns();
     test_db_memory();
     test_release_memory();

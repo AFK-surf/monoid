@@ -15,6 +15,7 @@ extern "C" {
 // only. Each SQLite connection handle and its prepared statement handles must be used
 // serially by a single owner thread (matching SQLITE_OPEN_NO_MUTEX).
 
+int32_t stq_disable_memstatus(void);
 int64_t stq_open(const char *path, int32_t flags, int32_t busy_timeout_ms);
 int32_t stq_close(int64_t db);
 int64_t stq_table_use(int32_t what);

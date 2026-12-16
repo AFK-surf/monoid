@@ -1,5 +1,6 @@
 import "base_codec"
 import "sql_db"
+import "sqlite_ffi"
 import "station_jobs"
 import "station_store"
 import "station_sys"
@@ -125,6 +126,7 @@ fn parse_shard_spec(spec : String) -> Result[(Int, Int), String] {
 }
 
 pub fn main(w : World) -> Int {
+  rig_assert(sqlite_ffi::disable_memstatus() == 0, "configure SQLite before the first open")
   // (every rig's fresh store after the first of a `now_ms` given what the steps made of it: station_store fresh_schema.pion)
   let _ = station_store::keep_fresh_schemas_in_tests()
   let args = world_args(w)

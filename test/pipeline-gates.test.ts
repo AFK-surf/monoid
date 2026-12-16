@@ -755,8 +755,9 @@ test("pion-station-main: station-host-sessions and station-host-upkeep run every
     ["host_upkeep contract", /pionc build pion\/station-host\/host_upkeep\/tests\/contract /],
     ["host_upkeep integration", /node pion\/station-host\/host_upkeep\/tests\/integration\.mjs /],
     ["replica_heap_bounded", /node pion\/station-host\/host_upkeep\/tests\/replica_heap_bounded\.mjs /],
-    ["vault rebox", /pionc run pion\/station-host\/host_vault\/tests -- "\$rebox_db" rebox/],
-    ["vault feature6", /pionc run pion\/station-host\/host_vault\/tests -- "\$f6_dir" feature6/],
+    ["vault build", /pionc build pion\/station-host\/host_vault\/tests -o "\$vault_bin"/],
+    ["vault rebox", /"\$vault_bin" "\$rebox_db" rebox/],
+    ["vault feature6", /"\$vault_bin" "\$f6_dir" feature6/],
     ["runtime", /pionc run pion\/station-host\/tests\/runtime /],
     ["streams", /pionc run pion\/station-host\/tests\/streams /],
     ["plugins", /pionc run pion\/station-host\/host_plugins\/tests /],
@@ -774,7 +775,7 @@ test("pion-station-main: station-host-sessions and station-host-upkeep run every
   }
   // station-host-upkeep compiles two things at once at most beside its host_upkeep unit tests' (four cores): the
   // host_upkeep contract and the vault, runtime, streams, plugins, devices and mesh contracts are station-host-sessions'.
-  for (const re of [/pionc build pion\/station-host\/host_upkeep\/tests\/contract /, /pionc run pion\/station-host\/host_vault\/tests /,
+  for (const re of [/pionc build pion\/station-host\/host_upkeep\/tests\/contract /, /pionc build pion\/station-host\/host_vault\/tests /,
     /pionc run pion\/station-host\/tests\/runtime /, /pionc run pion\/station-host\/tests\/streams /, /pionc run pion\/station-host\/host_plugins\/tests /,
     /pionc run pion\/station-host\/host_devices\/tests\/integration /, /pionc run pion\/station-host\/host_mesh\/integration -- --presence-tools/]) {
     assert.ok(count(sessions, re) > 0, `${re} in station-host-sessions`);

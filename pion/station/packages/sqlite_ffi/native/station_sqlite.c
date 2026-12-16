@@ -118,6 +118,7 @@ extern int sqlite3_db_status(sqlite3 *db, int op, int *cur, int *hiwtr, int rese
 #ifndef STQ_USE_SF_SQLITE3
 // (an app's shell exports none of these: `stq_memory_*` sum the connections' own there (`stq_db_memory_used`), and a
 // release runs `PRAGMA shrink_memory`)
+extern int sqlite3_config(int, ...);
 extern int64_t sqlite3_memory_used(void);
 extern int64_t sqlite3_memory_highwater(int resetFlag);
 extern int sqlite3_db_release_memory(sqlite3 *db);
@@ -1176,6 +1177,16 @@ int64_t stq_db_memory_highwater(int32_t reset) {
         __atomic_store_n(&g_db_mem_peak_bytes, now, __ATOMIC_RELAXED);
     }
     return peak;
+}
+
+// SQLite takes a global lock to count allocations across connections.
+int32_t stq_disable_memstatus(void) {
+#ifdef STQ_USE_SF_SQLITE3
+    return STQ_SQLITE_MISUSE;
+#else
+    enum { SQLITE_CONFIG_MEMSTATUS = 9 };
+    return sqlite3_config(SQLITE_CONFIG_MEMSTATUS, 0);
+#endif
 }
 
 int64_t stq_memory_used(void) {
