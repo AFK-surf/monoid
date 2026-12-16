@@ -21,6 +21,7 @@
   "workers_dev": false,
   "routes": [
     { "pattern": "app.still.fail/v1/*", "zone_name": "still.fail" },
+    { "pattern": "org.still.fail/v1/*", "zone_name": "still.fail" },
     { "pattern": "admin.still.fail/v1/*", "zone_name": "still.fail" },
     { "pattern": "app.still.fail/healthz*", "zone_name": "still.fail" },
     { "pattern": "app.still.fail/install.sh*", "zone_name": "still.fail" },
@@ -52,6 +53,7 @@
   "vars": {
     "PUBLIC_ORIGIN": "https://app.still.fail",
     "PUBLIC_ORIGIN_ALIASES": "https://ember.3720.org",
+    "ORG_ORIGIN": "https://org.still.fail",
     "ADMIN_ORIGIN": "https://admin.still.fail",
     "ADMIN_ORIGIN_ALIASES": "https://admin.ember.3720.org",
     // The web app's test channel (stillfail-web-beta); removing it turns the channel off (its calls answer 421).

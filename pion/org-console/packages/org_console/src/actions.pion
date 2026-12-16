@@ -1,0 +1,159 @@
+import "codec"
+
+fn has(xs : Array[String], key : String) -> Bool {
+  for x in xs { if x == key { return true } }
+  false
+}
+
+fn toggle(xs : Array[String], key : String) -> Array[String] {
+  let out : Array[String] = []
+  for x in xs { if x != key { out.push(x) } }
+  if out.length() == xs.length() { out.push(key) }
+  out
+}
+
+fn write(a : App, method : String, path : String, body : String) -> Unit {
+  if a.busy || str(a.info, "role") == "auditor" { return }
+  let args = [("method", q(method)), ("path", q("/v1/orgs/" + a.org + path))]
+  if body != "" { args.push(("body", body)) }
+  ask(a, "api", args, fn(data) {
+    close(a)
+    if str(data, "key") != "" || str(data, "install") != "" {
+      open_dialog(a, "once", data)
+    } else { load_page(a) }
+  })
+}
+
+fn binding(a : App, id : String) -> codec::Json {
+  for b in a.bindings { if str(b, "workspace") == id { return b } }
+  json("{}")
+}
+
+fn caps_of(b : codec::Json) -> Array[String] {
+  let out : Array[String] = []
+  for cap in rows(b, "caps") {
+    match cap {
+      codec::Json::String(s) => out.push(s)
+      _ => ()
+    }
+  }
+  out
+}
+
+fn change_binding(a : App, id : String, access : String, caps : Array[String]) -> Unit {
+  let out : Array[codec::Json] = []
+  for b in a.bindings { if str(b, "workspace") != id { out.push(b) } }
+  if access != "" {
+    let pairs = [("workspace", q(id)), ("access", q(access))]
+    if access == "oneway" {
+      let names : Array[String] = []
+      for cap in caps { names.push(q(cap)) }
+      pairs.push(("caps", "[" + names.join(",") + "]"))
+    }
+    out.push(json(obj(pairs)))
+  }
+  a.bindings = out
+  a.checked = false
+  draw(a)
+}
+
+fn external_count(station : codec::Json) -> Int {
+  let mut count = 0
+  for w in rows(get(station, "multi_workspace_warning"), "workspaces") {
+    if str(w, "id") == "" { count += 1 }
+  }
+  count
+}
+
+fn shared(a : App) -> Bool { str(a.item, "isolated") != "true" && a.bindings.length() + external_count(a.item) > 1 }
+
+fn valid_days(value : String) -> Bool {
+  if value == "" { return true }
+  if value.length() > 4 { return false }
+  match json(value) {
+    codec::Json::Number(n, _) => n >= 1.0 && n <= 3650.0 && n.to_int().to_string() == value
+    _ => false
+  }
+}
+
+fn allowed(a : App) -> Bool {
+  if a.busy || str(a.info, "role") == "auditor" { return false }
+  if has(["role", "offboard", "restore"], a.dialog) && str(a.item, "role") == "owner" && str(a.info, "role") != "owner" { return false }
+  if a.role == "owner" && a.dialog != "arrange" && str(a.info, "role") != "owner" { return false }
+  match a.dialog {
+    "newKey" => a.fields[0].text().trim() != "" && valid_days(a.fields[1].text().trim())
+    "add" | "arrange" => a.fields[0].text().replace(",", "").trim() != ""
+    "claim" | "restore" => a.checked
+    "matrix" => {
+      for b in a.bindings {
+        if str(b, "access") == "oneway" && caps_of(b).length() == 0 { return false }
+      }
+      !shared(a) || a.checked
+    }
+    "adoptConfirm" | "delete" | "offboard" | "release" | "revoke" | "withdraw" | "remove" => a.checked
+    "password" => a.fields[0].text().trim() != "" && a.fields[1].text() != ""
+    "role" => true
+    _ => a.fields[0].text().trim() != ""
+  }
+}
+
+fn submit(a : App) -> Unit {
+  if !allowed(a) { return }
+  let id = str(a.item, "id")
+  let sub = str(a.item, "sub")
+  let value = a.fields[0].text().trim()
+  let named = obj([("name", q(value))])
+  match a.dialog {
+    "password" => ask(a, "password", [("body", obj([("email", q(value)), ("password", q(a.fields[1].text()))]))], fn(data) { close(a); a.org = str(data, "org"); a.page = str(data, "tab"); signed(a) })
+    "create" => write(a, "POST", "/workspaces", named)
+    "adopt" => ask(a, "api", [("method", q("POST")), ("path", q("/v1/orgs/" + a.org + "/workspaces/adopt")), ("body", obj([("workspace", q(value)), ("dry_run", "true")]))], fn(data) {
+      open_dialog(a, "adoptConfirm", data)
+    })
+    "adoptConfirm" => write(a, "POST", "/workspaces/adopt", obj([("workspace", q(str(a.item, "workspace")))]))
+    "rename" => write(a, "PATCH", "/workspaces/" + id, obj([("name", q(value)), ("hub_enabled", a.flag.to_string())]))
+    "delete" => write(a, "DELETE", "/workspaces/" + id, "")
+    "join" => write(a, "POST", "/workspaces/" + id + "/join-self", obj([("reason", q(value))]))
+    "offboard" => write(a, "POST", "/members/" + sub + "/offboard", obj([("mode", q(a.mode))]))
+    "role" => write(a, "PATCH", "/members/" + sub, obj([("role", q(a.role))]))
+    "withdraw" => write(a, "DELETE", "/added/" + codec::encode_uri_component(str(a.item, "email")), "")
+    "add" | "arrange" => {
+      let emails : Array[String] = []
+      let members : Array[String] = []
+      for part in value.replace("\n", ",").split(",") {
+        let email = part.trim()
+        if email != "" {
+          emails.push(q(email))
+          members.push(obj([("email", q(email)), ("role", q(a.role))]))
+        }
+      }
+      let ws : Array[String] = []
+      for w in a.selected { ws.push(obj([("id", q(w)), ("role", q("member"))])) }
+      if a.dialog == "add" {
+        write(a, "POST", "/members", obj([("emails", "[" + emails.join(",") + "]"), ("role", q(a.role)), ("workspaces", "[" + ws.join(",") + "]")]))
+      } else {
+        write(a, "PUT", "/workspaces/" + id + "/members", obj([("members", "[" + members.join(",") + "]")]))
+      }
+    }
+    "remove" => write(a, "DELETE", "/workspaces/" + id + "/members/" + sub, "")
+    "restore" => write(a, "PATCH", "/members/" + sub, obj([("status", q("active"))]))
+    "claim" => write(a, "POST", "/stations/" + id + "/claim", "{}")
+    "stationDetails" => write(a, "PATCH", "/stations/" + id, obj([("name", q(value)), ("isolated", a.flag.to_string())]))
+    "newKey" => {
+      let days = a.fields[1].text().trim()
+      write(a, "POST", "/provision-keys", if days == "" { named } else { obj([("name", q(value)), ("days", days)]) })
+    }
+    "revoke" => write(a, "DELETE", "/provision-keys/" + id, "")
+    "enroll" => {
+      let data = [("name", q(value)), ("lang", q(a.lang))]
+      if a.option != "" { data.push(("workspace", q(a.option))) }
+      write(a, "POST", "/stations/enrollments", obj(data))
+    }
+    "matrix" => {
+      let entries : Array[String] = []
+      for b in a.bindings { entries.push(b.stringify()) }
+      write(a, "PUT", "/stations/" + id + "/bindings", obj([("bindings", "[" + entries.join(",") + "]")]))
+    }
+    "release" => write(a, "DELETE", "/stations/" + id, "")
+    _ => ()
+  }
+}

@@ -5,6 +5,8 @@ on:
     branches: [main]
     paths:
       - "pion/ui/**"
+      - "pion/org-console/**"
+      - "website/assets/fonts/inter-latin.woff2"
       - "pion/app/**"
       # (the Wasm VM the app runs mini-programs on: sfbase's path dependency)
       - "pion/client-core/**"
@@ -282,6 +284,8 @@ jobs:
           # scripts/native.ts: test_ci_plan_pion_ui.py reads the native shell's inputs the live contract links
           sparse-checkout: |
             .github
+            pion/org-console
+            client/i18n/catalog
             pion/ui
             pion/app
             pion/client-core
@@ -504,6 +508,13 @@ jobs:
           restore-keys: |
             pion-ui-git-v8-
 
+      - name: Check the organization console and exercise its native views
+        run: |
+          python3 pion/org-console/scripts/words.py --check
+          "$PIONC" fmt --check pion/org-console
+          "$PIONC" check --json pion/org-console
+          "$PIONC" test --release --json pion/org-console
+
       - name: Fetch Pion git dependencies, check formatting & core app calls
         id: git-prune
         run: |
@@ -561,7 +572,7 @@ jobs:
           # here, in a step every ui_check run runs, not a step of its own a cache hit would skip)
           if [ "$GITHUB_REF" = refs/heads/main ] || [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
             if [ "${{ steps.git-cache.outputs.cache-hit }}" != "true" ]; then
-              if python3 pion/app/scripts/prune_pion_git_cache.py --cache-dir ~/.cache/pion/git pion/ui/pion.lock pion/app/pion.lock; then
+              if python3 pion/app/scripts/prune_pion_git_cache.py --cache-dir ~/.cache/pion/git pion/ui/pion.lock pion/app/pion.lock pion/org-console/pion.lock; then
                 echo "ok=true" >> "$GITHUB_OUTPUT"
               else
                 echo "::warning title=pion-ui-git cache prune failed::skipping pion-ui-git-v8 cache save (see prune_pion_git_cache.py output)"
@@ -939,6 +950,8 @@ jobs:
         with:
           sparse-checkout: |
             .github
+            pion/org-console
+            website/assets/fonts
             pion/ui
             pion/app
             pion/client-core
@@ -1061,6 +1074,11 @@ jobs:
           key: pion-ui-cas-web-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock', 'pion/client-core/pion.lock') }}
           restore-keys: |
             pion-ui-cas-web-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-
+
+      - name: Build and exercise the organization console in Wasm
+        run: |
+          bash pion/org-console/scripts/build-web.sh
+          node pion/org-console/scripts/test-org-web.mjs dist/cloud-org
 
       - name: Build the stillfail_web wasm32 bundle and run test-stillfail-web.mjs
         id: build

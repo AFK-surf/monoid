@@ -1,0 +1,31 @@
+import "view"
+
+fn sample(page : String, dark : Bool) -> App {
+  let a = app(fn(_) { () })
+  a.dark = dark
+  a.demo_mode = true
+  a.product = "still.fail"
+  a.org = "org_8f3a0000000000000000002c9e"
+  a.page = page
+  a.info = json("{\"name\":\"Acme Robotics\",\"role\":\"owner\",\"used\":{\"seats\":32,\"workspaces\":2,\"stations\":1},\"max\":{\"seats\":48,\"workspaces\":12,\"stations\":20},\"multi_workspace_warnings\":1,\"allow_member_create_ws\":true,\"allow_external_xshare\":false,\"allow_byod_station\":false,\"allow_guests\":true,\"hub_default\":true}")
+  a.spaces = [json("{\"id\":\"ws1\",\"name\":\"Design studio\",\"members\":12,\"stations\":1,\"hub_enabled\":true,\"owners\":[{\"email\":\"lin@example.com\"}]}"), json("{\"id\":\"ws2\",\"name\":\"Engineering\",\"members\":24,\"stations\":1,\"hub_enabled\":true,\"owners\":[{\"email\":\"chen@example.com\"}]}")]
+  a.members = [json("{\"name\":\"Lin\",\"sub\":\"lin\",\"email\":\"lin@example.com\",\"role\":\"owner\",\"status\":\"active\",\"workspaces\":[{\"id\":\"ws1\",\"name\":\"Design studio\",\"role\":\"owner\"}]}"), json("{\"name\":\"Chen\",\"sub\":\"chen\",\"email\":\"chen@example.com\",\"role\":\"member\",\"status\":\"active\",\"workspaces\":[{\"id\":\"ws2\",\"name\":\"Engineering\",\"role\":\"member\"}]}")]
+  a.stations = [json("{\"id\":\"afc348000000000000005cef\",\"name\":\"acme-dev-01\",\"version\":\"1.0.2\",\"org_capable\":true,\"last_seen\":1797421000,\"bindings\":[{\"workspace\":\"ws1\",\"workspace_name\":\"Design studio\",\"access\":\"full\"},{\"workspace\":\"ws2\",\"workspace_name\":\"Engineering\",\"access\":\"full\"}],\"multi_workspace_warning\":{\"shared_count\":2,\"workspaces\":[{\"id\":\"ws1\"},{\"id\":\"ws2\"}]}}")]
+  a.keys = [json("{\"id\":\"key1\",\"name\":\"Engineering fleet\",\"prefix\":\"sfopk_demo\"}")]
+  for kind in ["station.bindings_set", "workspace.create", "member.add"] {
+    a.events.push(json("{\"action\":\"org." + kind + "\",\"actor_email\":\"lin@example.com\",\"target_label\":\"Engineering\",\"created_at\":1797421000}"))
+  }
+  a
+}
+
+pub fn demo(root : view::View, page : String, dark : Bool, lang~ : String = "en") -> Unit {
+  let a = sample(page, dark)
+  a.lang = lang
+  if page == "bind" { a.page = "stations"; open_dialog(a, "matrix", a.stations[0]) }
+  if page == "offboard" { a.page = "members"; open_dialog(a, "offboard", a.members[1]) }
+  render(root, a)
+}
+
+pub fn binding_script() -> String {
+  "wait 500\ntapxy 75 307\nwait 700\ntap 工作区访问权限\nwait 800\ntap =单向授权\nwait 800\ntap TCP 端口转发\nwait 800\ntap 我已了解共用此机的风险\nwait 900\ntap 取消\nwait 600\nexit"
+}

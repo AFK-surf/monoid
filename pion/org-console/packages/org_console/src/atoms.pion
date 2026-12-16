@@ -1,0 +1,153 @@
+import "codec"
+import "ui_svg"
+import "motion"
+import "time"
+import "ui"
+import "view"
+
+struct Palette {
+  canvas : Int64
+  panel : Int64
+  dialog : Int64
+  rule : Int64
+  ink : Int64
+  sub : Int64
+  weak : Int64
+  amber : Int64
+  wash : Int64
+}
+
+let brand : Int64 = 0xE8521AFFL
+let danger : Int64 = 0xDC2626FFL
+
+fn palette(a : App) -> Palette {
+  if a.dark {
+    Palette::{canvas: 0x111114FFL, panel: 0x18181CFFL, dialog: 0x202026FFL, rule: 0xFFFFFF17L, ink: 0xF4F4F6FFL, sub: 0xA1A1AAFFL, weak: 0x71717AFFL, amber: 0xF8BB73FFL, wash: 0x36291EFFL}
+  } else {
+    Palette::{canvas: 0xF7F6F3FFL, panel: 0xFFFFFFFFL, dialog: 0xFFFFFFFFL, rule: 0x11111414L, ink: 0x111114FFL, sub: 0x6B6B73FFL, weak: 0x9E9EA8FFL, amber: 0xB45309FFL, wash: 0xFEF7ECFFL}
+  }
+}
+
+fn height(a : App) -> Double { if a.narrow { 44.0 } else { 32.0 } }
+
+fn text(n : view::View, s : String, color : Int64, size~ : Double = 14.0, weight~ : Int = 400) -> Unit {
+  n.box(fn(t) {
+    t.words(s, ink=color, look=view::WordsLook::of(size, weight=weight, wrap=true, tabular=Some(true))).min_width(0.0)
+  })
+}
+
+fn line(n : view::View, a : App, body : (view::View) -> Unit) -> Unit {
+  n.box(fn(r) {
+    r.gap(10.0).rigid()
+    if !a.narrow { r.row(true).lines_up(view::Along::Middle) }
+    body(r)
+  })
+}
+
+fn compact(n : view::View, body : (view::View) -> Unit) -> Unit {
+  n.box(fn(r) {
+    r.row(true).lines_up(view::Along::Middle).gap(6.0).rigid()
+    body(r)
+  })
+}
+
+fn panel(n : view::View, a : App, body : (view::View) -> Unit) -> Unit {
+  let c = palette(a)
+  n.box(fn(p) {
+    p.rigid().ground(c.panel).radius(10.0).border(c.rule, 1.0).pad(if a.narrow { 14.0 } else { 22.0 }).gap(14.0)
+    body(p)
+  })
+}
+
+fn btn(n : view::View, a : App, label : String, press : () -> Unit, primary~ : Bool = false, risk~ : Bool = false, enabled~ : Bool = true, active~ : Bool = false, left~ : Bool = false, always~ : Bool = false) -> Unit {
+  let c = palette(a)
+  let live = enabled && (!a.writing || always)
+  n.box(fn(b) {
+    b.rigid().min_height(height(a)).pad_xy(10.0, 5.0).radius(6.0).center()
+    .says(view::said(view::Role::Button, label=label, disabled=!live))
+    .ground(fn() {
+      if !live { c.rule } else if primary { if risk { danger } else { c.ink } }
+      else if active || b.pointed() { c.rule } else { 0L }
+    })
+    if !left && !primary && !active { b.border(c.rule, 0.5) }
+    if left { b.lines_up(view::Along::Start).pad_xy(0.0, 5.0) }
+    if live { b.cursor(view::Cursor::Hand).on_press(fn() { if !a.writing || always { press() } }) }
+    text(b, label, if !live { c.weak } else if primary { if risk { 0xFFFFFFFFL } else { c.panel } } else if risk { danger } else { c.ink }, weight=500)
+  })
+}
+
+fn input(n : view::View, a : App, field : ui::Field, label : String, secret~ : Bool = false, multi~ : Bool = false) -> Unit {
+  let c = palette(a)
+  n.box(fn(b) {
+    b.min_height(height(a)).radius(6.0).border(c.rule, 1.0).pad_xy(10.0, 7.0).lies_along(view::Lies::Middle)
+    ui::field(b, field, placeholder=label, label=label, secret=secret, font_size=14.0, line=20.0, color=c.ink, placeholder_color=c.sub, caret_color=c.ink, max_lines=if multi { 4 } else { 1 }, min_lines=if multi { 2 } else { 1 }, enter_sends=!multi)
+  })
+}
+
+fn check(n : view::View, a : App, label : String, on : Bool, press : () -> Unit) -> Unit {
+  let c = palette(a)
+  n.box(fn(b) {
+    b.rigid().row(true).lines_up(view::Along::Middle).gap(10.0).min_height(height(a))
+    .says(view::said(view::Role::Checkbox, label=label, disabled=a.busy, check=if on { view::Check::On } else { view::Check::Off }))
+    if !a.busy { b.cursor(view::Cursor::Hand).on_press(press) }
+    b.box(fn(square) {
+      square.fixed(16.0, 16.0).radius(4.0).border(c.weak, 1.0).center()
+      if on { square.box(fn(mark) { mark.fixed(10.0, 10.0).radius(2.0).ground(c.ink) }) }
+    })
+    b.box(fn(label_box) { label_box.fill(); text(label_box, label, c.ink) })
+  })
+}
+
+fn warning(n : view::View, a : App, s : String) -> Unit {
+  let c = palette(a)
+  n.box(fn(b) { b.ground(c.wash).radius(6.0).pad(12.0); text(b, s, c.amber) })
+}
+
+fn rule(n : view::View, a : App) -> Unit {
+  n.box(fn(b) { b.height(0.5).ground(palette(a).rule).rigid() })
+}
+
+fn spacer(n : view::View, a : App) -> Unit {
+  if !a.narrow { n.box(fn(space) { space.fill() }) }
+}
+
+fn mark(n : view::View, d : String, color : Int64, size : Double) -> Unit {
+  ui_svg::svg_node(n, view::Live::of_value("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><path fill=\"black\" fill-rule=\"evenodd\" d=\"" + d + "\"/></svg>"), size=size, tint=view::Live::of_value(color))
+}
+
+fn timestamp(v : codec::Json, key : String) -> String {
+  match get(v, key) {
+    codec::Json::Number(x, _) => match time::Timestamp::from_second(x.to_int64()) {
+      Ok(t) => t.to_rfc3339().slice(0, 16).replace("T", " ") + " UTC"
+      Err(_) => "—"
+    }
+    _ => "—"
+  }
+}
+
+fn policy_switch(r : view::View, a : App, key : String) -> Unit {
+  let c = palette(a)
+  let on = str(a.info, key) == "true"
+  let live = str(a.info, "role") == "owner" && !a.busy
+  let target = if on { 16.0 } else { 0.0 }
+  r.box(fn(b) {
+    b.fixed(44.0, height(a)).center().says(view::said(view::Role::Switch, label=tr(a, key), disabled=!live, check=if on { view::Check::On } else { view::Check::Off }))
+    if live {
+      b.cursor(view::Cursor::Hand).on_press(fn() {
+        a.changed = key
+        write(a, "PATCH", "", obj([(key, (!on).to_string())]))
+      })
+    }
+    b.box(fn(track) {
+      track.fixed(38.0, 22.0).radius(11.0).pad(3.0).ground(if on { if live { c.ink } else { c.weak } } else { c.rule })
+      track.box(fn(knob) {
+        let x = motion::NodeWay::new(target)
+        if a.changed == key && !a.busy && a.error == "" && !a.reduce {
+          x.go_from(knob, 16.0 - target, target, motion::spring(ratio=0.86, stiffness=520.0))
+          a.changed = ""
+        }
+        knob.fixed(16.0, 16.0).radius(8.0).ground(if on { c.panel } else { c.sub }).offset(fn() { (x.shown(knob), 0.0) })
+      })
+    })
+  })
+}

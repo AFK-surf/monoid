@@ -91,6 +91,13 @@ def workflow_triggers_for(path: str, patterns: list[str]) -> bool:
 
 
 class PlanPionUiTest(unittest.TestCase):
+    def test_org_console_checks_both_hosts(self):
+        for path in ("pion/org-console/packages/org_console/src/app.pion", "pion/org-console/web/index.html",
+                     "client/i18n/catalog/zh/org.json", "website/assets/fonts/inter-latin.woff2"):
+            for event in ("pull_request", "merge_group", "push"):
+                planned = plan_paths([path], event=event)
+                self.assertTrue(planned["ui_check"] and planned["web_build"], (path, event))
+
     def test_force_all(self) -> None:
         self.assertEqual(plan_paths([], force_all=True), {k: True for k in ALL_KEYS})
 

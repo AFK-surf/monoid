@@ -1,0 +1,243 @@
+import "codec"
+import "view"
+
+fn action(n : view::View, a : App, key : String, item : codec::Json, risk~ : Bool = false) -> Unit {
+  btn(n, a, tr(a, key), fn() { open_dialog(a, key, item) }, risk=risk, primary=has(["create","add","enroll","newKey"], key), enabled=!a.busy)
+}
+
+fn overview(n : view::View, a : App) -> Unit {
+  let c = palette(a)
+  panel(n, a, fn(p) {
+    let columns = if a.narrow { [["seats", "workspaces"], ["stations", "shared"]] } else { [["seats", "workspaces", "stations", "shared"]] }
+    for keys in columns {
+      p.box(fn(r) {
+        r.row(true).gap(10.0)
+        for key in keys {
+          if key != "seats" && !a.narrow { r.box(fn(divider) { divider.fixed(0.5, 42.0).ground(c.rule) }) }
+          r.box(fn(cell) {
+            cell.gap(6.0)
+            cell.fill()
+            if !a.narrow { cell.pad_xy(12.0, 0.0) }
+            text(cell, tr(a, key), c.sub, size=12.0)
+            if key == "shared" {
+              let count = str(a.info, "multi_workspace_warnings")
+              text(cell, (if count == "" { "0" } else { count }) + "  →", if count == "" || count == "0" { c.ink } else { c.amber }, size=22.0, weight=500)
+              cell.cursor(view::Cursor::Hand).says(view::said(view::Role::Button, label=tr(a, "review"))).on_press(fn() { go(a, "stations", warnings=true) })
+            } else {
+              text(cell, str(get(a.info, "used"), key) + " / " + str(get(a.info, "max"), key), c.ink, size=22.0, weight=500)
+            }
+          })
+        }
+      })
+    }
+  })
+  panel(n, a, fn(p) {
+    text(p, tr(a, "policy"), c.ink, size=16.0, weight=500)
+    p.gap(7.0)
+    for key in policies {
+      if key != policies[0] { rule(p, a) }
+      p.box(fn(r) {
+        r.row(true).gap(10.0).lines_up(view::Along::Middle)
+        r.box(fn(label) { label.fill(); text(label, tr(a, key), c.ink) })
+        policy_switch(r, a, key)
+      })
+    }
+  })
+  panel(n, a, fn(p) {
+    compact(p, fn(r) {
+      text(r, tr(a, "recent"), c.ink, size=16.0, weight=500)
+      r.box(fn(space) { space.fill() })
+      btn(r, a, tr(a, "allEvents"), fn() { go(a, "audit") })
+    })
+    events(p, a)
+  })
+}
+
+fn workspaces(n : view::View, a : App) -> Unit {
+  let c = palette(a)
+  line(n, a, fn(r) {
+    action(r, a, "create", a.info)
+    action(r, a, "adopt", a.info)
+  })
+  for w in a.spaces {
+    panel(n, a, fn(p) {
+      line(p, a, fn(r) {
+        if !a.narrow { r.lines_up_baseline(true) }
+        text(r, str(w, "name"), c.ink, size=16.0, weight=500)
+        identity(r, a, str(w, "id"))
+        spacer(r, a)
+        for key in ["members", "stations"] { text(r, tr(a, key) + "  " + str(w, key), c.sub) }
+        text(r, "Hub  " + tr(a, if str(w, "hub_enabled") == "true" { "on" } else { "off" }), c.sub)
+      })
+      for owner in rows(w, "owners") { text(p, tr(a, "owner") + "  " + str(owner, "email"), c.sub) }
+      line(p, a, fn(r) {
+        spacer(r, a)
+        for key in ["rename", "arrange", "join", "delete"] { action(r, a, key, w, risk=key == "delete") }
+      })
+    })
+  }
+}
+
+fn members(n : view::View, a : App) -> Unit {
+  let c = palette(a)
+  line(n, a, fn(r) {
+    text(r, tr(a, "orgMembers"), c.sub)
+    spacer(r, a)
+    action(r, a, "add", a.info)
+  })
+  for m in a.members {
+    panel(n, a, fn(p) {
+      line(p, a, fn(r) {
+        text(r, str(m, "email"), c.ink, weight=500)
+        text(r, tr(a, str(m, "role")), c.sub)
+        text(r, tr(a, str(m, "status")), c.sub)
+        spacer(r, a)
+        if str(m, "sub") == "" { action(r, a, "withdraw", m, risk=true) } else if str(m,"role") != "owner" || str(a.info,"role") == "owner" {
+          if str(m,"status") == "suspended" { action(r, a, "restore", m) }
+          action(r, a, "role", m)
+          action(r, a, "offboard", m, risk=true)
+        }
+      })
+      for w in rows(m, "workspaces") {
+        rule(p, a)
+        line(p, a, fn(r) {
+          text(r, str(w, "name") + "  " + tr(a, str(w, "role")), c.sub)
+          spacer(r, a)
+          if str(m, "sub") != "" {
+            action(r, a, "remove", json(obj([("id", q(str(w, "id"))), ("name", q(str(w, "name"))), ("email", q(str(m, "email"))), ("sub", q(str(m, "sub")))])), risk=true)
+          }
+        })
+      }
+    })
+  }
+}
+
+fn stations(n : view::View, a : App) -> Unit {
+  let c = palette(a)
+  let mut count = 0
+  for s in a.stations { if str(get(s, "multi_workspace_warning"), "shared_count") != "" { count += 1 } }
+  if count > 0 { warning(n, a, tr(a, "shared") + "   " + count.to_string()) }
+  compact(n, fn(r) {
+    if a.narrow { r.wrap_on(line_gap=6.0) }
+    btn(r, a, tr(a, if a.warnings { "all" } else { "warningOnly" }), fn() { a.warnings = !a.warnings; draw(a) })
+    spacer(r, a)
+    action(r, a, "enroll", a.info)
+  })
+  if !a.warnings && a.unclaimed.length() > 0 {
+    panel(n,a,fn(p) {
+      text(p,tr(a,"unclaimed"),c.ink,size=16.0,weight=500)
+      for s in a.unclaimed {
+        line(p,a,fn(r) {
+          text(r,str(s,"name"),c.ink)
+          identity(r,a,str(s,"id"))
+          spacer(r,a)
+          action(r,a,"claim",s)
+        })
+      }
+    })
+  }
+  for s in a.stations {
+    let warned = str(get(s, "multi_workspace_warning"), "shared_count") != ""
+    if !a.warnings || warned {
+      panel(n, a, fn(p) {
+        line(p, a, fn(r) {
+          if !a.narrow { r.lines_up_baseline(true) }
+          text(r, str(s, "name"), c.ink, size=16.0, weight=500)
+          identity(r, a, str(s, "id"))
+          text(r, tr(a, "version") + "  " + str(s, "version") + "  " + timestamp(s, "last_seen"), c.sub, size=12.0)
+          if str(s,"isolated") == "true" { text(r,tr(a,"isolated"),c.sub) }
+        })
+        compact(p, fn(r) {
+          if a.narrow { r.wrap_on(line_gap=6.0) }
+          spacer(r, a)
+          action(r, a, "matrix", s)
+          action(r, a, "stationDetails", s)
+          action(r, a, "release", s, risk=true)
+        })
+        let names : Array[String] = []
+        for b in rows(s, "bindings") {
+          names.push(str(b, "workspace_name"))
+          let labels : Array[String] = []
+          for cap in caps_of(b) { labels.push(tr(a, cap)) }
+          rule(p, a)
+          line(p, a, fn(r) {
+            r.box(fn(cell) { if !a.narrow { cell.width(200.0) }; text(cell, str(b, "workspace_name"), c.ink) })
+            text(r, tr(a, str(b, "access")), c.sub)
+            if labels.length() > 0 { text(r, labels.join(", "), c.sub, size=12.0) }
+          })
+        }
+        if names.length() == 0 { text(p, tr(a, "noBindings"), c.sub) }
+        if warned {
+          warning(p, a, tr(a, "risk") + "  " + names.join(", ") + external_label(a,s))
+        }
+      })
+    }
+  }
+  panel(n, a, fn(p) {
+    line(p, a, fn(r) {
+      text(r, tr(a, "keys"), c.ink, size=16.0, weight=500)
+      spacer(r, a)
+      action(r, a, "newKey", a.info)
+    })
+    for k in a.keys {
+      rule(p, a)
+      line(p, a, fn(r) {
+        text(r, str(k, "name"), c.ink)
+        mono(r, a, str(k, "prefix") + "…")
+        spacer(r, a)
+        if str(k, "revoked_at") == "" { action(r, a, "revoke", k, risk=true) }
+        else { text(r, tr(a, "revoked"), c.sub) }
+      })
+    }
+  })
+}
+
+fn events(n : view::View, a : App) -> Unit {
+  let c = palette(a)
+  if !a.busy && a.events.length() == 0 { text(n, tr(a, "empty"), c.sub) }
+  for i in 0..<a.events.length() {
+    let e = a.events[i]
+    if i > 0 { rule(n, a) }
+    let key = "action." + str(e, "action")
+    let title = tr(a, key)
+    line(n, a, fn(r) {
+      r.box(fn(b) {
+        if !a.narrow { b.fill() }
+        btn(b, a, if title == key { tr(a, "action") } else { title }, fn() { open_dialog(a, "events", e) }, left=true)
+      })
+      for field in ["actor_email", "target_label"] {
+        r.box(fn(b) { if !a.narrow { b.fill() }; text(b, str(e, field), if field == "actor_email" { c.sub } else { c.ink }) })
+      }
+      mono(r, a, timestamp(e, "created_at"))
+    })
+  }
+}
+
+fn audit_filters(n : view::View, a : App) -> Unit {
+  panel(n, a, fn(p) {
+    line(p, a, fn(r) {
+      let keys = ["action", "actor", "from", "to"]
+      for i in 0..<4 {
+        r.box(fn(b) { if !a.narrow { b.fill() }; input(b, a, a.filter[i], tr(a, keys[i]) + (if i >= 2 { "  YYYY-MM-DD" } else { "" })) })
+      }
+    })
+    line(p, a, fn(r) {
+      btn(r, a, tr(a, "filter"), fn() { audit(a, false, "") }, primary=true)
+      for kind in ["csv", "jsonl"] {
+        btn(r, a, tr(a, "export") + " " + (if kind == "csv" { "CSV" } else { "JSONL" }), fn() { audit(a, false, kind) })
+      }
+    })
+  })
+}
+
+fn audit_page(n : view::View, a : App) -> Unit {
+  panel(n, a, fn(p) {
+    events(p, a)
+    if a.cursor != "" { btn(p, a, tr(a, "more"), fn() { audit(a, true, "") }) }
+  })
+}
+
+fn external_label(a : App, s : codec::Json) -> String {
+  let count = external_count(s)
+  if count > 0 { "    " + tr(a,"external") + "  " + count.to_string() } else { "" }
+}

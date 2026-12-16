@@ -50,6 +50,8 @@ decide() {
   # cloud/src/admin-web.ts with what it imports. Not the app's host (src/app, src/core: only types of the core reach
   # it), the web's own pages, the native shell or the browser's iroh)
   if has_but '^(web/|client/)' '^(web/(src/(core|app|pages|annotate|viz)/|src/main\.tsx$|(app|index)\.html$|public/mbui/)|client/(shell|iroh-wasm|math|fixtures)/|client/Cargo\.(toml|lock)$)' || has '^(shared/whitespace\.ts$|package\.json$|pnpm-lock\.yaml$|cloud/(deploy\.py|build-static\.ts|wrangler\.admin\.jsonc|src/(web|web-assets|compat|guests|hsts|admin-web)\.ts)$)'; then static+=(admin); fi
+  # The organization console has its own Pion workspace. Film and tests never ship.
+  if has_but '^pion/org-console/(packages/|scripts/|web/|pion\.(toml|lock)$)' '(_test\.pion$|^pion/org-console/packages/org_console_film/|\.md$)' || has '^(website/assets/fonts/inter-latin\.woff2$|pion/ui/packages/sf_assets_data/src/font_assets\.pion$|client/i18n/(brand\.ts|catalog/[^/]+/org\.json)$|pion/app/TOOLCHAIN(_SEED)?$|package\.json$|pnpm-lock\.yaml$|cloud/(deploy\.py|build-static\.ts|wrangler\.org\.jsonc|src/(web|web-assets|compat|guests|hsts|admin-web|org-web)\.ts)$)'; then static+=(org); fi
   # (the preview host, cloud/src/preview.ts's files written by cloud/build-static.ts: its words (cloud/src/i18n.ts, the
   # client's common and cloud catalogs, the brand), its socket's script, and web/src/annotate bundled into it by vite
   # with what the lockfiles pin)
@@ -61,7 +63,7 @@ decide() {
   web_beta=false
   case " ${static[*]-} " in *" web-beta "*) web_beta=true ;; esac
   api=false
-  if has_but '^cloud/(src/|wrangler\.jsonc$|package\.json$|deploy\.py$)' '^cloud/src/(relay|relay-worker|preview|admin-web)\.ts$'; then api=true; fi
+  if has_but '^cloud/(src/|wrangler\.jsonc$|package\.json$|deploy\.py$)' '^cloud/src/(relay|relay-worker|preview|admin-web|org-web)\.ts$'; then api=true; fi
   # (and what cloud/src takes from outside cloud/: the lock's rules through shared/lock.ts, how the station keeps
   # a lock's forks, the client's words and limits; none of them deployed it, so a change to the rules alone reached no
   # cloud, 2026-11-05)

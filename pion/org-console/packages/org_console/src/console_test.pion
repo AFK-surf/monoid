@@ -1,0 +1,319 @@
+import "ui"
+import "view"
+
+test "five pages fit both screens and themes" {
+  for narrow in [false, true] {
+    for dark in [false, true] {
+      for page in pages {
+        let t = ui::Tester::tree(fn(root) { demo(root, page, dark) }, w=if narrow { 390.0 } else { 1440.0 }, h=if narrow { 844.0 } else { 900.0 }, dark=dark)
+        if !t.find(word("en", page)).is_some() { panic("missing " + page) }
+        t.assert_ui_craft(label=page)
+        t.dispose()
+      }
+    }
+  }
+}
+
+test "switching organizations invalidates pending responses" {
+  let a = app(fn(_) { () })
+  choose(a, "org-a", "members")
+  let old = a.seq
+  choose(a, "org-b", "stations")
+  receive(a, obj([("id", old.to_string()), ("status", "200"), ("data", obj([("role", q("owner"))]))]))
+  if !a.busy || a.org != "org-b" || str(a.info, "role") != "" { panic("stale organization response") }
+  receive(a, obj([("id", a.seq.to_string()), ("status", "429"), ("data", "{}")]))
+  if a.busy || a.error == "" { panic("request failed silently") }
+}
+
+test "all policy writes wait for the server and recover from a refusal" {
+  for key in policies {
+    let requests : Array[String] = []
+    let a = app(fn(raw) { requests.push(raw) })
+    a.info = json(obj([("role", q("owner")), (key, "false")]))
+    write(a, "PATCH", "", obj([(key, "true")]))
+    if !a.busy || str(get(json(requests[0]), "body"), key) != "true" { panic(key) }
+    receive(a, obj([("id", a.seq.to_string()), ("status", "403"), ("data", "{}")]))
+    if a.busy || a.error == "" || str(a.info, key) != "false" { panic("rollback " + key) }
+  }
+}
+
+test "real controls open a binding and require renewed consent after capability changes" {
+  let a = sample("overview", false)
+  let t = ui::Tester::tree(fn(root) { render(root, a) }, w=1440.0, h=900.0)
+  t.click(view::Role::Button, label="Stations")
+  t.frame(ms=16.0)
+  t.click(view::Role::Button, label="Workspace access")
+  t.frame(ms=250.0)
+  if allowed(a) { panic("shared host was accepted") }
+  t.click(view::Role::Checkbox, label=tr(a, "accept"))
+  t.frame(ms=250.0)
+  if !allowed(a) { panic("consent ignored") }
+  change_binding(a, "ws2", "oneway", ["tasks"])
+  if allowed(a) { panic("stale consent") }
+  a.checked = true
+  change_binding(a, "ws2", "oneway", [])
+  a.checked = true
+  if allowed(a) { panic("missing caps") }
+  t.dispose()
+}
+
+test "offboarding requires confirmation and emergency access needs a reason" {
+  let a = sample("members", false)
+  open_dialog(a, "offboard", a.members[1])
+  if allowed(a) { panic("missing offboarding confirmation") }
+  a.checked = true
+  if !allowed(a) { panic("cannot confirm") }
+  open_dialog(a, "join", a.spaces[0])
+  a.fields[0].set("   ")
+  if allowed(a) { panic("blank reason") }
+  a.fields[0].set("Restore service")
+  if !allowed(a) { panic("valid reason") }
+}
+
+test "audit next page and exports carry the filters but only pages carry the cursor" {
+  let sent : Array[String] = []
+  let a = app(fn(s) { sent.push(s) })
+  a.filter[0].set("org.member.add")
+  audit(a, false, "")
+  receive(a, obj([("id", a.seq.to_string()), ("status", "200"), ("data", obj([("next_cursor", q("42.x"))]))]))
+  a.filter[0].set("org.member.update")
+  a.filter[2].set("unfinished")
+  audit(a, true, "")
+  if sent.length() != 2 { panic("draft date blocked pagination") }
+  let page = get(json(sent[1]), "query")
+  if str(page, "cursor") != "42.x" || str(page, "action") != "org.member.add" { panic("cursor used draft filters") }
+  a.filter[2].set("")
+  a.filter[0].set("org.member.add")
+  for kind in ["csv", "jsonl"] {
+    audit(a, false, kind)
+    let query = get(json(sent[sent.length() - 1]), "query")
+    if str(query, "cursor") != "" || str(query, "format") != kind || str(query, "action") != "org.member.add" { panic("export selection") }
+  }
+}
+
+test "Chinese proof layouts including both modal gates" {
+  for page in ["login", "overview", "workspaces", "members", "offboard", "stations", "bind", "audit"] {
+    for narrow in [false, true] {
+      let t = ui::Tester::tree(fn(root) { demo(root, page, false, lang="zh") }, w=if narrow { 390.0 } else { 1440.0 }, h=if narrow { 844.0 } else { 900.0 })
+      t.frame(ms=250.0)
+      t.assert_ui_craft(label=page)
+      t.dispose()
+    }
+  }
+}
+
+test "film follows the actual Chinese binding controls and dismisses without a write" {
+  let a = sample("overview", false)
+  a.lang = "zh"
+  let t = ui::Tester::tree(fn(root) { render(root, a) }, w=1440.0, h=900.0)
+  let mut seen = false
+  let logs = t.drive(binding_script(), each=fn(_) {
+    if a.checked && a.dialog == "matrix" {
+      for b in a.bindings {
+        if str(b, "access") == "oneway" && has(caps_of(b), "forward") { seen = true }
+      }
+    }
+  })
+  if !seen || a.page != "stations" || a.dialog != "" || a.busy { panic(logs.join("\n")) }
+  t.dispose()
+}
+
+test "organization role and access models remain separate" {
+  let sent : Array[String] = []
+  let a = app(fn(s) { sent.push(s) })
+  a.org = "org_demo"
+  a.info = json("{\"role\":\"auditor\"}")
+  write(a, "PATCH", "", "{}")
+  if sent.length() != 0 { panic("auditor wrote") }
+  a.info = json("{\"role\":\"owner\"}")
+  open_dialog(a, "matrix", json("{\"id\":\"station\",\"bindings\":[{\"access\":\"full\",\"workspace\":\"ws1\"}]}"))
+  change_binding(a, "ws2", "oneway", ["tasks", "devices"])
+  submit(a)
+  if sent.length() != 0 { panic("shared without consent") }
+  a.checked = true
+  submit(a)
+  let bindings = rows(get(json(sent[0]), "body"), "bindings")
+  if str(bindings[0], "access") != "full" || str(bindings[1], "access") != "oneway" || caps_of(bindings[1]).length() != 2 { panic("invalid binding body") }
+}
+
+test "adoption previews risks before sending a write" {
+  let sent : Array[String] = []
+  let a = app(fn(s) { sent.push(s) })
+  a.org = "org_demo"
+  open_dialog(a, "adopt", json("{}"))
+  a.fields[0].set("ws")
+  submit(a)
+  if str(get(json(sent[0]), "body"), "dry_run") != "true" { panic("missing preview") }
+  receive(a, obj([("id", a.seq.to_string()), ("status", "200"), ("data", obj([("workspace", q("ws"))]))]))
+  if allowed(a) { panic("missing preview confirmation") }
+  a.checked = true
+  submit(a)
+  if str(get(json(sent[1]), "body"), "workspace") != "ws" || str(get(json(sent[1]), "body"), "dry_run") != "" { panic("not adopted") }
+}
+
+test "OAuth leaves password available and exits ignore a stale logout" {
+  let a = sample("login", false)
+  a.product = "monoid"
+  let t = ui::Tester::tree(fn(root) { render(root, a) }, w=1440.0, h=900.0)
+  t.click(view::Role::Button, label=tr(a, "signin"))
+  t.frame(ms=100.0)
+  if a.busy || !t.find("monoid").is_some() { panic("OAuth locked the landing page") }
+  t.click(view::Role::Button,label=tr(a,"password"))
+  t.frame(ms=250.0)
+  if a.dialog != "password" { panic("password unavailable") }
+  t.key(ui::key_escape)
+  t.frame(ms=250.0)
+  if a.dialog != "" { panic("Escape did not dismiss") }
+  logout(a)
+  receive(a, "{\"status\":401}")
+  if a.error != "" || a.busy { panic("stale logout") }
+  t.dispose()
+}
+
+test "a read and clipboard operations cannot overwrite each other or block dismissal" {
+  let a=sample("stations",false)
+  let t=ui::Tester::tree(fn(root) { render(root,a) },w=1440.0,h=900.0)
+  open_dialog(a,"events",a.events[0])
+  ask(a,"api",[],fn(_) { () })
+  copy_value(a,"fixture")
+  receive(a,obj([("id",q("copy"+a.copy_id.to_string())),("status","200")]))
+  if a.feedback!=tr(a,"copied") || !a.busy || a.writing { panic("copy replaced read") }
+  copy_value(a,"fixture")
+  receive(a,obj([("id",q("copy"+a.copy_id.to_string())),("status","0")]))
+  if a.feedback!=tr(a,"manual") { panic("missing manual copy") }
+  t.frame(ms=250.0)
+  t.tap(4.0,4.0)
+  t.frame(ms=250.0)
+  if a.dialog!="" { panic("backdrop did not dismiss") }
+  logout(a)
+  if a.busy || a.page!="login" { panic("logout blocked") }
+  t.dispose()
+}
+
+test "admin arranges owners without changing organization owners, fields keep focus" {
+  let a=sample("members",false)
+  a.info=json("{\"role\":\"admin\"}")
+  open_dialog(a,"offboard",a.members[0])
+  a.checked=true
+  if allowed(a) { panic("admin offboarding owner") }
+  open_dialog(a,"arrange",a.spaces[0])
+  a.fields[0].set(", ,\n,")
+  if allowed(a) { panic("empty batch") }
+  a.fields[0].set("lin@example.com\nchen@example.com")
+  let t=ui::Tester::tree(fn(root) { render(root,a) },w=1440.0,h=900.0)
+  a.fields[0].focus()
+  t.frame(ms=250.0)
+  if !a.fields[0].focused() { panic("missing initial focus") }
+  t.click(view::Role::Button,label=tr(a,"owner"))
+  t.frame(ms=250.0)
+  if !a.fields[0].focused() || a.role!="owner" || !allowed(a) { panic("role change lost focus or access") }
+  t.dispose()
+  a.info=json("{\"role\":\"auditor\"}")
+  open_dialog(a,"adopt",a.info)
+  a.fields[0].set("ws")
+  if allowed(a) { panic("auditor can preview") }
+}
+
+test "station filters and audit pagination preserve the scroll viewport" {
+  for page in ["stations","audit"] {
+    let a=sample(page,false)
+    for i in 0..<22 {
+      a.events.push(a.events[0])
+      a.stations.push(a.stations[0])
+    }
+    let t=ui::Tester::tree(fn(root) { render(root,a) },w=1440.0,h=900.0)
+    t.frame(ms=250.0)
+    a.scroll.put(120.0)
+    t.frame(ms=250.0)
+    let top=a.scroll.drawn_now()
+    if top<100.0 { panic("scroll setup") }
+    if page=="stations" {
+      a.warnings=true
+      draw(a)
+    } else {
+      a.cursor="cursor"
+      audit(a,true,"")
+      t.frame(ms=250.0)
+      receive(a,obj([("id",a.seq.to_string()),("status","200"),("data","{\"events\":[{}]}")]))
+    }
+    t.frame(ms=250.0)
+    if a.scroll.drawn_now()!=top { panic(page+" lost scroll") }
+    t.dispose()
+  }
+}
+
+test "station, member and workspace writes use the directory payloads" {
+  for kind in ["claim","stationDetails","rename","offboard","restore","newKey","enroll","add","arrange"] {
+    let sent : Array[String] = []
+    let a = app(fn(raw) { sent.push(raw) })
+    a.org = "org"
+    a.info = json("{\"role\":\"owner\"}")
+    open_dialog(a,kind,json("{\"name\":\"Design\",\"id\":\"id\",\"sub\":\"sub\",\"hub_enabled\":true}"))
+    if kind == "rename" || kind == "stationDetails" {
+      if a.fields[0].text() != "Design" || a.flag != (kind == "rename") { panic("wrong prefill") }
+      a.flag = !a.flag
+    } else { a.fields[0].set("lin@example.com\nchen@example.com") }
+    if kind=="newKey" {
+      for bad in ["0","3651","1.5","-1","1e2"] {
+        a.fields[1].set(bad)
+        if allowed(a) { panic("bad expiry "+bad) }
+      }
+      a.fields[1].set("30")
+    }
+    a.checked = true
+    a.mode = "suspend"
+    a.option = "ws"
+    submit(a)
+    if !a.writing || sent.length()!=1 { panic("missing "+kind) }
+    go(a,"stations")
+    if a.page=="stations" || !a.writing { panic("write lost") }
+    let cmd=json(sent[0])
+    let data=get(cmd,"body")
+    let ok=match kind {
+      "claim" => str(cmd,"path")=="/v1/orgs/org/stations/id/claim" && str(cmd,"method")=="POST"
+      "stationDetails" => str(cmd,"method")=="PATCH" && str(data,"isolated")=="true"
+      "rename" => str(data,"hub_enabled")=="false"
+      "offboard" => str(data,"mode")=="suspend"
+      "restore" => str(data,"status")=="active"
+      "newKey" => str(data,"days")=="30"
+      "enroll" => str(data,"workspace")=="ws"
+      "add" => rows(data,"emails").length()==2
+      _ => rows(data,"members").length()==2
+    }
+    if !ok { panic(kind) }
+  }
+}
+
+test "one-time command picker displays and copies all four distinct values" {
+  let sent : Array[String] = []
+  let a=app(fn(raw){ sent.push(raw) })
+  a.page="stations"
+  a.org="org"
+  a.info=json("{\"role\":\"admin\"}")
+  open_dialog(a,"once",json("{\"install\":\"mac-linux-example\",\"installWindows\":\"windows-example\",\"installDocker\":\"docker-example\",\"command\":\"cli-example\"}"))
+  let t=ui::Tester::tree(fn(root){ render(root,a) },w=1440.0,h=900.0)
+  for pair in [(tr(a,"install"),"mac-linux-example"),("Windows PowerShell","windows-example"),(tr(a,"installDocker"),"docker-example"),("CLI","cli-example")] {
+    t.click(view::Role::Button,label=pair.0)
+    t.frame(ms=250.0)
+    if !t.find(pair.1).is_some() { panic("command not visible") }
+    t.click(view::Role::Button,label=tr(a,"copy"))
+    t.frame(ms=250.0)
+    if str(json(sent[sent.length()-1]),"body")!=pair.1 { panic("wrong command copied") }
+  }
+  t.dispose()
+}
+
+test "unclaimed inventory opens claim, isolation excludes sharing, external names stay hidden" {
+  let a=sample("stations",false)
+  a.unclaimed=[json("{\"id\":\"station\",\"name\":\"Acme spare\"}")]
+  let t=ui::Tester::tree(fn(root){render(root,a)},w=1440.0,h=900.0)
+  t.click(view::Role::Button,label=tr(a,"claim"))
+  t.frame(ms=250.0)
+  if a.dialog!="claim" || allowed(a) { panic("claim confirmation") }
+  open_dialog(a,"matrix",json("{\"isolated\":true,\"bindings\":[{},{}]}"))
+  if shared(a) || !allowed(a) || external_label(a,a.item)!="" { panic("isolated warning") }
+  open_dialog(a,"matrix",json("{\"bindings\":[{}],\"multi_workspace_warning\":{\"workspaces\":[{\"name\":\"private external\"}]}}"))
+  t.frame(ms=250.0)
+  if !shared(a) || allowed(a) || external_count(a.item)!=1 || t.find("private external").is_some() { panic("external count") }
+  t.dispose()
+}

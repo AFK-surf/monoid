@@ -256,8 +256,14 @@ _WEB_BUILD_PR_DIRECT_EXACT = frozenset({
 })
 
 
+def _org_input(p: str) -> bool:
+    return (p.startswith("pion/org-console/") or p == "website/assets/fonts/inter-latin.woff2"
+            or p == "pion/ui/packages/sf_assets_data/src/font_assets.pion"
+            or bool(re.fullmatch(r"client/i18n/catalog/[^/]+/org\.json", p)))
+
+
 def _is_web_build_pr_direct(p: str) -> bool:
-    return p in _WEB_BUILD_PR_DIRECT_EXACT or p.startswith((
+    return _org_input(p) or p in _WEB_BUILD_PR_DIRECT_EXACT or p.startswith((
         "pion/app/packages/stillfail_web/",
         "pion/app/web/",
         "pion/ui/packages/sf_assets_web/",
@@ -544,6 +550,10 @@ def plan_paths(paths: list[str], force_all: bool = False, main: bool = False, ev
 
         if p in ALL_TRIGGER_EXACT:
             return {k: True for k in ALL_KEYS}
+
+        if _org_input(p):
+            out["ui_check"] = True
+            out["web_build"] = True
 
         app_pkg = _app_package_name(p)
         handled_narrow = False

@@ -9,7 +9,8 @@
   "packageManager": "pnpm@10.33.0",
   "scripts": {
     "build": "node scripts/native.ts iroh-pkg",
-    "build:cloud": "node scripts/native.ts iroh-pkg && vp build --config web/vite.config.ts --mode cloud && vp build --config web/vite.config.ts --mode cloud-admin && node cloud/build-static.ts",
+    "build:org": "bash pion/org-console/scripts/build-web.sh",
+    "build:cloud": "node scripts/native.ts iroh-pkg && vp build --config web/vite.config.ts --mode cloud && vp build --config web/vite.config.ts --mode cloud-admin && pnpm run build:org && node cloud/build-static.ts",
     "dev:web": "vp dev --config web/vite.config.ts --mode cloud",
     "build:site": "node website/build.mjs --site still.fail --out dist/site",
     "build:site-beta": "node website/build.mjs --site youdid.wtf --out dist/site-beta",

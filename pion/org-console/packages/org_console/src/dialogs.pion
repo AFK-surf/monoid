@@ -1,0 +1,207 @@
+import "codec"
+import "hostapi"
+import "motion"
+import "ui"
+import "view"
+
+fn matrix(n : view::View, a : App) -> Unit {
+  let c = palette(a)
+  if str(a.item, "org_capable") != "true" { warning(n, a, tr(a, "upgrade")) }
+  for w in a.spaces {
+    let id = str(w, "id")
+    let b = binding(a, id)
+    let access = str(b, "access")
+    text(n, str(w, "name"), c.ink, weight=500)
+    compact(n, fn(r) {
+      for mode in ["", "full", "oneway"] {
+        r.box(fn(segment) { segment.fill(); btn(segment, a, tr(a, if mode == "" { "unbound" } else { mode }), fn() {
+          change_binding(a, id, mode, if access == "oneway" { caps_of(b) } else { ["tasks"] })
+        }, active=access == mode, enabled=mode != "oneway" || str(a.item, "org_capable") == "true") })
+      }
+    })
+    if access == "oneway" {
+      let caps = caps_of(b)
+      for key in ["tasks", "devices", "forward"] {
+        check(n, a, tr(a, key), has(caps, key), fn() { change_binding(a, id, access, toggle(caps, key)) })
+      }
+    }
+  }
+  if external_count(a.item) > 0 { text(n,external_label(a,a.item).trim(),c.sub) }
+  text(n,tr(a,"boundary"),c.sub,size=12.0)
+  if shared(a) {
+    warning(n, a, tr(a, "risk"))
+    check(n, a, tr(a, "accept"), a.checked, fn() { a.checked = !a.checked; draw(a) })
+  }
+}
+
+fn mono(n : view::View, a : App, s : String) -> Unit {
+  n.box(fn(t) {
+    t.words(s, ink=palette(a).sub, look=view::WordsLook::of(12.0, wrap=true)).words_face(Some(hostapi::face_code))
+  })
+}
+
+fn form(n : view::View, a : App) -> Unit {
+  let c = palette(a)
+  let key = a.dialog
+  let label = str(a.item, "name")
+  if label != "" && key != "org" && key != "menu" { text(n, label, c.sub) }
+  if str(a.item, "email") != "" { text(n, str(a.item, "email"), c.ink) }
+  match key {
+    "password" => {
+      input(n,a,a.fields[0],tr(a,"email"))
+      input(n,a,a.fields[1],tr(a,"password"),secret=true)
+    }
+    "create" | "adopt" | "rename" | "stationDetails" | "join" | "newKey" | "enroll" => {
+      if key == "join" { text(n,tr(a,"notify"),c.sub) }
+      if key == "adopt" || key == "create" { text(n,tr(a,"managed"),c.sub) }
+      let field = match key { "join" => "reason", "adopt" => "wsId", _ => "name" }
+      input(n,a,a.fields[0],tr(a,field))
+      if key == "newKey" {
+        input(n,a,a.fields[1],tr(a,"days"))
+        n.pick(fn() { valid_days(a.fields[1].text().trim()) },fn(slot,ok) { if !ok { warning(slot,a,tr(a,"dayRange")) } })
+      }
+    }
+    "add" | "arrange" => input(n,a,a.fields[0],tr(a,"emails"),multi=true)
+    _ => ()
+  }
+  n.pick(fn() { a.redraw.get() },fn(slot,_) {
+    slot.gap(10.0)
+    choices(slot,a)
+    if a.feedback != "" { text(slot,a.feedback,c.sub) }
+    if a.error != "" { warning(slot,a,a.error) }
+  })
+}
+
+fn choices(n : view::View, a : App) -> Unit {
+  let c = palette(a)
+  let key = a.dialog
+  match key {
+    "menu" => nav(n, a)
+    "org" => {
+      for o in a.orgs {
+        btn(n, a, str(o, "name"), fn() { choose(a, str(o, "id"), "overview") }, active=str(o, "id") == a.org)
+      }
+    }
+    "lang" => {
+      for pair in [("en", "English"), ("zh", "简体中文"), ("zh-TW", "繁體中文"), ("ja", "日本語"), ("ko", "한국어")] {
+        btn(n, a, pair.1, fn() { a.lang = pair.0; close(a); route(a); draw(a) }, active=pair.0 == a.lang)
+      }
+    }
+    "password" | "create" | "adopt" | "newKey" | "join" => ()
+    "rename" | "stationDetails" => {
+      if key == "stationDetails" { text(n,tr(a,"isolationNote"),c.sub) }
+      check(n,a,tr(a,if key=="rename" { "hub" } else { "isolate" }),a.flag,fn(){ a.flag = !a.flag; draw(a) })
+    }
+    "enroll" => {
+      btn(n,a,tr(a,"inventory"),fn(){ a.option = ""; draw(a) }, active=a.option=="")
+      for w in a.spaces {
+        let id=str(w,"id")
+        btn(n,a,str(w,"name"),fn(){ a.option=id; draw(a) }, active=a.option==id)
+      }
+    }
+    "matrix" => matrix(n, a)
+    "events" => {
+      for key in ["actor_email","target_label"] { text(n,str(a.item,key),c.ink) }
+      mono(n,a,timestamp(a.item,"created_at"))
+      mono(n, a, str(a.item, "action"))
+      mono(n, a, str(a.item, "detail"))
+    }
+    "once" => {
+      warning(n, a, tr(a, "once"))
+      if str(a.item, "key") != "" {
+        mono(n, a, str(a.item, "key"))
+        copy_button(n, a, str(a.item, "key"), tr(a, "copy"))
+      } else {
+        compact(n,fn(r) { r.wrap_on(line_gap=6.0)
+          for key in ["install","installWindows","installDocker","command"] {
+            btn(r,a,if key == "command" { "CLI" } else if key == "installWindows" { "Windows PowerShell" } else { tr(a,key) },fn(){ a.option=key; a.feedback=""; draw(a) },active=a.option==key)
+          }
+        })
+        let command = str(a.item,a.option)
+        mono(n,a,command)
+        if command != "" { copy_button(n,a,command,tr(a,"copy")) }
+      }
+    }
+    "role" | "add" | "arrange" => {
+      line(n, a, fn(r) {
+        for role in roles {
+          if (role != "auditor" || key != "arrange") && (role != "owner" || key == "arrange" || str(a.info, "role") == "owner") {
+            btn(r, a, tr(a, role), fn() { a.role = role; draw(a) }, active=a.role == role)
+          }
+        }
+      })
+      if key == "add" {
+        text(n, tr(a, "assign"), c.sub)
+        for w in a.spaces {
+          let id = str(w, "id")
+          check(n, a, str(w, "name"), has(a.selected, id), fn() { a.selected = toggle(a.selected, id); draw(a) })
+        }
+      }
+    }
+    _ => {
+      if key == "adoptConfirm" {
+        text(n, tr(a, "managed"), c.sub)
+        identity(n, a, str(a.item, "workspace"))
+        text(n, tr(a, "guests") + "  " + rows(a.item, "guests").length().to_string(), c.ink)
+        let count = rows(a.item, "shared_stations").length()
+        if count > 0 { warning(n, a, tr(a, "risk") + "  " + count.to_string()) }
+      }
+      if key == "claim" { warning(n,a,tr(a,"claimNote")) }
+      if key == "offboard" {
+        compact(n,fn(r) { r.wrap_on(line_gap=6.0)
+          for mode in ["remove","suspend"] {
+            btn(r,a,tr(a,if mode == "remove" { "purge" } else { "suspend" }),fn(){ a.mode=mode; a.checked=false; draw(a) },active=a.mode==mode)
+          }
+        })
+        warning(n, a, tr(a, "retain"))
+        if rows(a.item,"workspaces").length()>0 { text(n,tr(a,"lose"),c.sub) }
+        for w in rows(a.item, "workspaces") { text(n, str(w, "name"), c.ink) }
+      }
+      if key == "release" { warning(n, a, tr(a, "releaseNote")) }
+      check(n, a, tr(a, if key == "offboard" { "verify" } else { "confirm" }), a.checked, fn() {
+        a.checked = !a.checked
+        draw(a)
+      })
+    }
+  }
+}
+
+fn dialog(n : view::View, a : App) -> Unit {
+  let c = palette(a)
+  let key = a.dialog
+  let read_only = has(["org", "lang", "menu", "events", "once"], key)
+  let risky = has(["delete", "offboard", "release", "revoke", "withdraw", "remove"], key)
+  let dismiss = fn() -> Unit {
+    if a.writing { return }
+    close(a)
+    if key == "once" { load_page(a) }
+    draw(a)
+  }
+  n.over(true, edges=(Some(0.0), Some(0.0), Some(0.0), Some(0.0))).over_all(true).modal(true).ground(0x11111466L).center()
+  .takes_back(dismiss).on_key_first(fn(k) { if k.code == ui::key_escape { dismiss(); true } else { false } })
+  n.says(view::said(view::Role::Dialog, label=tr(a,key))).on_press(dismiss)
+  n.box(fn(p) {
+    p.on_press(fn() { () }).width(if a.narrow { 358.0 } else { 540.0 })
+    .max_height(fn() { Some(n.window_h() - 32.0) }).max_width(fn() { Some(n.window_w() - 32.0) })
+    .ground(c.dialog).radius(14.0).pad(22.0).gap(16.0)
+    if !a.reduce && a.animate {
+      a.animate = false
+      let fade = motion::NodeWay::new(0.0)
+      fade.go_ms(p, 1.0, 150.0)
+      p.group_alpha(fn() { fade.shown(p) })
+    }
+    let title = if key == "lang" || key == "menu" { "title" } else if key == "once" { "copy" } else { key }
+    text(p, tr(a, title), c.ink, size=22.0, weight=500)
+    ui::scroll_box(p, fn(area) { area.gap(10.0); form(area, a) },fill=false).max_height(fn() { Some(n.window_h() - 202.0) })
+    p.pick(fn() { a.redraw.get() }, fn(row,_) {
+      row.row(true).gap(10.0).lies_along(view::Lies::End)
+      btn(row,a,tr(a,if read_only { "close" } else { "cancel" }),dismiss,enabled=!a.writing)
+      if !read_only {
+        row.pick(fn() { allowed(a) }, fn(slot, ready) {
+          let label = if a.writing { "saving" } else if a.busy { "loading" } else if risky { key } else if key == "password" { "signin" } else if key == "adopt" { "preview" } else { "save" }
+          btn(slot, a, tr(a, label), fn() { submit(a) }, enabled=ready, primary=true, risk=risky)
+        })
+      }
+    })
+  })
+}
