@@ -1990,7 +1990,11 @@ export class AgyDriver extends AcpDriver<AgySession> {
 
   protected async ready(session: AgySession, options: OpenOptions, probe: boolean) {
     // Its backend not reached as it started: no model it would take (AGY_CATALOG_RETRY_MS). The opening's catch ends it.
-    if (session.availableModels.length === 0) throw new AgyNoCatalog();
+    if (session.availableModels.length === 0) {
+      const dialed = await session.tellUnopened();
+      if (dialed !== null) throw new AgyUnreached(dialed);
+      throw new AgyNoCatalog();
+    }
     // Consumer subscriptions: startup ListExperiments failed even though models recovered (`agy` omits MCP tools until
     // Mendel recovers ~60 s later). Retry through AGY_CATALOG_RETRY_MS; if retries exhaust with models loaded, open
     // anyway and rely on `toolsUnheard` at turn end rather than hard-failing.
@@ -2206,6 +2210,11 @@ export class AgySession extends AcpSession {
     return this.#unopened;
   }
   #unopened: Promise<string | null> | null = null;
+
+  /// Reads and logs `--log-file`'s last error lines once before the state directory is removed (cached/idempotent).
+  tellUnopened(): Promise<string | null> {
+    return this.#tellUnopened();
+  }
 
   /// Restores the per-process state directory discovered during crash recovery before `adopted()` reads it.
   setStateDir(dir: string) {
@@ -2494,10 +2503,12 @@ export class AgySession extends AcpSession {
   }
 
   opened(result: Json, resumed = false) {
-    this.#opened = true;
-    this.#unwatchOpening();
-    super.opened(result, resumed);
     this.availableModels = agyModels(result);
+    if (this.availableModels.length > 0) {
+      this.#opened = true;
+      this.#unwatchOpening();
+    }
+    super.opened(result, resumed);
     this.plan = agySessionPlan(result) ?? this.plan;
     const current = result?.models?.currentModelId;
     if (typeof current === "string" && current !== "") {
