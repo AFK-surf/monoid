@@ -819,6 +819,11 @@ if part ts; then
   if touches '^client/i18n/catalog/|^web/src/viz/(viz\.css|bridge\.js|components\.js)$|^design/icons/|^pion/app/assets/preview/page\.js$|^pion/(app|ui)/packages/[^/]+/src/[^/]+\.pion$|^pion/app/scripts/gen-carried\.mjs$|^pion/app/ios/share/'; then
     step "the app's words from client/i18n/catalog and the web's files it carries" node pion/app/scripts/gen-carried.mjs --check
   fi
+  # monoid's app icons: what each platform takes of them made of the masters as made.json says
+  # (pion/app/scripts/app-icons.py: written again by it, on a Mac with Pillow and cwebp)
+  if touches '^pion/app/assets/app-icons/|^pion/app/scripts/app-icons\.py$|^pion/app/android/app/src/app-icons/|^pion/app/windows/app-icons/|^web/public/app-icons/|^web/src/app/app-icon-ids\.ts$|^pion/app/packages/sfapp_assets_native/src/app_icon_thumbs\.pion$'; then
+    step "monoid's app icons made of their masters" python3 pion/app/scripts/app-icons.py --check
+  fi
   if [ $tests_ran = 0 ] && touches '^pion/app/scripts/gen-carried\.mjs$|^test/gen-carried\.test\.ts$'; then
     step "the app's words and carried files: what fails and what is written" node --test test/gen-carried.test.ts
   fi

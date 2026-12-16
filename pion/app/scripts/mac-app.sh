@@ -322,6 +322,26 @@ plistlib.dump({"CFBundleIdentifier": id + ".shipit", "CFBundleExecutable": "Squi
   cp "$ICON.icns" "$APPDIR/Contents/Resources/AppIcon.icns"
   cp "$ICON.assets/Assets.car" "$APPDIR/Contents/Resources/Assets.car"
 fi
+# monoid's app icons a person may pick (外观 › 应用图标, stillfail_app_icon_apple.m), in monoid's apps alone, built or
+# made of another's: each master (assets/app-icons, as icons.json lists them) a 512-pixel JPEG in
+# Contents/Resources/AppIcons, made once for each version of the masters; the host draws each on macOS's grid itself
+rm -rf "$APPDIR/Contents/Resources/AppIcons"
+case $VARIANT in
+  monoid | monoid-beta)
+    ICONS_DIR=$A/assets/app-icons
+    ICONS=$OUT/AppIcons-$(cat "$ICONS_DIR/icons.json" "$ICONS_DIR"/*.webp | shasum -a 256 | cut -c1-12)
+    if [ ! -f "$ICONS/done" ]; then
+      rm -rf "$ICONS" && mkdir -p "$ICONS"
+      for id in $(python3 -c 'import json, sys; print(" ".join(json.load(open(sys.argv[1]))["icons"]))' "$ICONS_DIR/icons.json"); do
+        sips -s format jpeg -s formatOptions 90 -Z 512 "$ICONS_DIR/$id.webp" --out "$ICONS/$id.jpg" > /dev/null ||
+          { echo "mac-app.sh: the app icon $id could not be made of $ICONS_DIR/$id.webp" >&2; exit 1; }
+      done
+      touch "$ICONS/done"
+    fi
+    mkdir -p "$APPDIR/Contents/Resources/AppIcons"
+    cp "$ICONS"/*.jpg "$APPDIR/Contents/Resources/AppIcons/"
+    ;;
+esac
 # the oldest macOS the program runs on, as it was linked: the one asked for
 # (awk reads otool's output to its end: one that stopped at the first minos left otool writing into a closed pipe,
 # which pipefail took for a failure now and then: main 199e1d03 and 40c02d09's desktop, 41408771483, 2026-11-02)

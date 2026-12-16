@@ -376,6 +376,11 @@ static const char *stillfail_host_data_dir(void) {
 #endif
 }
 
+#if defined(_WIN32)
+/* `stillfail_app_icon_win.c`: the app's icon chosen given each window as it shows. */
+extern void stillfail_host_app_icon_win_init(void);
+#endif
+
 #if defined(__GNUC__) || defined(__clang__)
 /* Run before `main()` (single-threaded, before any `pion_pkg_*_init_consts()` or `host::install()`):
  * carry the environment's old names to their new ones (`env_renamed.h`), then populate default `STILLFAIL_LOCALE` /
@@ -474,6 +479,7 @@ void pion_stillfail_host_attach(void) {
     pion_stillfail_set_tell_fn(pion_sf_win_tell);
     pion_stillfail_set_detail_fn(pion_sf_win_detail);
     stillfail_host_station_win_init();
+    stillfail_host_app_icon_win_init();
 #elif defined(__ANDROID__)
     pion_stillfail_set_tell_fn(pion_sf_android_tell);
     pion_stillfail_set_detail_fn(pion_sf_android_detail);

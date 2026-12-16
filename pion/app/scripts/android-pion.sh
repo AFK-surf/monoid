@@ -224,6 +224,36 @@ man = man.replace(/^(\s*)<activity\b([^>]*?)android:name="\.([A-Za-z0-9_$]+)"([^
 man = man.replace(/(<(?:application|activity|service|receiver|provider)\b[^>]*?android:name=")\.([A-Za-z0-9_$]+)"/g,
   (m, head, name) => `${head}${whole(name)}"`);
 if (/android:name="\.[A-Za-z]/.test(man)) throw new Error("android-pion.sh: a component of the manifest is not named whole");
+// monoid's APKs: its app icons a person may pick (外观 › 应用图标, dev.mbui.AppIcons), each a launcher entry of its own
+// (dev.mbui.AppIcon<id>, an alias of the app's activity, off at first, its icon app/src/app-icons/res's), as
+// assets/app-icons/icons.json lists them. The default entry keeps its name (dev.mbui.MainActivity: shortcuts to it
+// stay), holding the launcher's filter alone, so it can be turned off as another is chosen; its other filters (links,
+// sign-in's way back) go on dev.mbui.MainActivityLinks, which nothing turns off.
+if ((process.env.VARIANT || "").startsWith("monoid")) {
+  const icons = JSON.parse(fs.readFileSync(path.join(android, "../assets/app-icons/icons.json"), "utf8")).icons;
+  const head = '<activity-alias android:name="dev.mbui.MainActivity" android:targetActivity="dev.invar.MainActivity" android:exported="true">';
+  const at = man.indexOf(head);
+  if (at < 0) throw new Error("android-pion.sh: no dev.mbui.MainActivity alias to give monoid's icons beside");
+  const end = man.indexOf("</activity-alias>", at) + "</activity-alias>".length;
+  const sp = man.slice(man.lastIndexOf("\n", at) + 1, at);
+  const body = man.slice(at + head.length, end - "</activity-alias>".length);
+  const filters = body.match(/^\s*<intent-filter[\s\S]*?<\/intent-filter>\n?/gm) || [];
+  const launcher = filters.filter(f => f.includes("android.intent.category.LAUNCHER"));
+  const rest = filters.filter(f => !f.includes("android.intent.category.LAUNCHER"));
+  if (launcher.length !== 1 || rest.length === 0) throw new Error("android-pion.sh: dev.mbui.MainActivity's launcher filter not found alone");
+  for (const id of icons) {
+    if (!/^[0-9A-Za-z]{1,8}$/.test(id)) throw new Error(`android-pion.sh: icons.json's ${id} is not an icon's id`);
+    if (!fs.existsSync(path.join(android, `app/src/app-icons/res/mipmap-anydpi/app_icon_${id}.xml`)))
+      throw new Error(`android-pion.sh: no app_icon_${id} (pion/app/scripts/app-icons.py)`);
+    if (!fs.existsSync(path.join(android, `app/src/app-icons/res/drawable-xxxhdpi/app_icon_${id}_art.webp`)))
+      throw new Error(`android-pion.sh: no app_icon_${id}_art (pion/app/scripts/app-icons.py)`);
+  }
+  const alias = (name, extra, fs_) => `${sp}<activity-alias android:name="${name}" android:targetActivity="dev.invar.MainActivity" android:exported="true"${extra}>\n` + fs_.join("") + `${sp}</activity-alias>`;
+  man = man.slice(0, at) + head + "\n" + launcher.join("") + `${sp}</activity-alias>\n` +
+    alias("dev.mbui.MainActivityLinks", "", rest) + "\n" +
+    icons.map(id => alias(`dev.mbui.AppIcon${id}`, ` android:enabled="false" android:icon="@mipmap/app_icon_${id}"`, launcher)).join("\n") +
+    man.slice(end);
+}
 for (const n of ["dev.mbui.StillfailApp", "dev.invar.MainActivity", "dev.mbui.MainActivity"])
   if (!man.includes(`"${n}"`)) throw new Error(`android-pion.sh: the manifest has no ${n}`);
 fs.writeFileSync(path.join(out, "AndroidManifest.xml"), man);

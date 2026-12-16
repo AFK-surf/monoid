@@ -3,8 +3,10 @@
 // `app_icon` channel as a native host does. Offered on monoid's hosts alone (client/i18n/brand.ts): what changes is this
 // tab's icon only (`way: "tab"`), both of app.html's `rel="icon"` links (the PNG and the SVG) pointed at the icon's
 // 64 px PNG (web/public/app-icons, pion/app/scripts/app-icons.py's) and back to what they were for the default; the
-// home screen's icon (`apple-touch-icon`, the manifest's) is never touched. Kept in this browser's storage alone, put
-// on again as the page loads (`appIconAtLoad`, before the app is drawn).
+// home screen's icon (`apple-touch-icon`, the manifest's) is never touched. Kept in this browser's storage alone: a
+// tab reads it once as it loads and puts it on (`appIconAtLoad`, before the app is drawn), and from then on says what
+// it shows itself, changed only by its own `set`, so a change in one tab leaves the others as they are (the words say
+// this tab's icon alone) and a tab opened or loaded again later takes the last one chosen.
 import { productOf } from "../../../client/i18n/brand.ts";
 import { APP_ICON_IDS } from "./app-icon-ids.ts";
 const KEY = "monoid.appIcon";
@@ -40,18 +42,27 @@ const browserPage = (): Page => ({
 
 export class AppIcon {
   private kept: Kept[] | null = null;
+  /// What this tab shows ("" the default): what was kept as it loaded, then what its own changes made it.
+  private shown: string;
 
-  constructor(private readonly post: Post, private readonly page: Page = browserPage()) {}
+  private readonly post: Post;
+  private readonly page: Page;
+
+  constructor(post: Post, page: Page = browserPage()) {
+    this.post = post;
+    this.page = page;
+    const id = this.page.get() ?? "";
+    this.shown = APP_ICON_IDS.includes(id) ? id : "";
+  }
 
   /// Whether this host offers icons: monoid's alone.
   offered(): boolean {
     return productOf(this.page.host).id === "monoid";
   }
 
-  /// The icon kept ("" the default, or one this build does not know).
+  /// The icon this tab shows ("" the default).
   current(): string {
-    const id = this.page.get() ?? "";
-    return APP_ICON_IDS.includes(id) ? id : "";
+    return this.shown;
   }
 
   /// `appIcon.state`: what the app is offered ("" none).
@@ -98,6 +109,7 @@ export class AppIcon {
       this.post("app_icon", JSON.stringify({ current: before, error: "storage" }));
       return;
     }
+    this.shown = id;
     this.show(id);
     this.post("app_icon", JSON.stringify({ current: id }));
   }
