@@ -286,6 +286,11 @@ pub fn StationEvents::heard_needs_refresh(self : StationEvents) -> Bool {
   self.cursor.busy() || self.cursor.has_owed()
 }
 
+/// Whether `list` is currently owed from the latest reading afresh.
+pub fn StationEvents::heard_owes(self : StationEvents, list : String) -> Bool {
+  self.cursor.owes(list)
+}
+
 /// Why a stream come back resumed reads the viewer's marks again, as the stream-opened hook decides it
 /// (`cc_station_hooks.pion`): the first of its cursor taken up from a core before (`restored`), no viewer the marks
 /// written down are known for (`no_viewer`), a whole read of them owed (`pending`); none where it reads none.
@@ -322,6 +327,7 @@ pub fn StationEvents::heard_reading(self : StationEvents) -> Int {
   self.heard_pending_commit = false
   self.cursor.reading()
   self.cursor.restored = false
+  self.handoff.restored_shared_pending = false
   let _ = store::heard_forget(self.db, self.workspace, self.heard_address())
   let epoch = self.cursor.epoch()
   let left : Map[String, Bool] = Map::new()
@@ -351,6 +357,9 @@ fn StationEvents::heard_shared_snapshot(self : StationEvents, epoch : Int, ok : 
 }
 
 pub fn StationEvents::heard_list_read(self : StationEvents, list : String, epoch : Int, ok : Bool) -> Unit {
+  if list == "chats" && ok {
+    self.handoff.restored_shared_pending = false
+  }
   self.heard_sync_soon_losses()
   match self.heard_readings.get(epoch) {
     Some(left) => if left.get(list).is_some() {

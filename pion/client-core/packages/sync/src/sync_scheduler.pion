@@ -1066,7 +1066,7 @@ pub fn SyncScheduler::fetch_snapshot_k(
                     effect::Exit::Interrupted => fk(effect::Exit::Interrupted)
                     effect::Exit::Failed(e) => {
                       if is_transient_station_transport_error(e) {
-                        retry_or_fail(e)
+                        retry_or_fail(effect::EffectError::IoError("shared list: " + effect_error_text(e)))
                       } else {
                         fk(effect::Exit::Failed(e))
                       }
@@ -1082,7 +1082,7 @@ pub fn SyncScheduler::fetch_snapshot_k(
                       } else if reply.status == 413 {
                         fetch_whole()
                       } else if reply.status >= 500 {
-                        retry_or_fail(effect::EffectError::IoError("snapshot status " + reply.status.to_string()))
+                        retry_or_fail(effect::EffectError::IoError("shared list: snapshot status " + reply.status.to_string()))
                       } else if reply.status < 200 || reply.status >= 300 {
                         // 403, non-"no route" 404, 400 NEVER degrade to GET /chats?shared=1
                         fk(effect::Exit::Failed(effect::EffectError::Custom("snapshot status " + reply.status.to_string())))
@@ -1228,7 +1228,7 @@ pub fn SyncScheduler::fetch_snapshot_k(
                     } else if reply.status == 404 {
                       run_post_or_whole()
                     } else if reply.status >= 500 {
-                      fk(effect::Exit::Failed(effect::EffectError::IoError("shared check status " + reply.status.to_string())))
+                      fk(effect::Exit::Failed(effect::EffectError::IoError("shared list: shared check status " + reply.status.to_string())))
                     } else if reply.status < 200 || reply.status >= 300 {
                       fk(effect::Exit::Failed(effect::EffectError::Custom("shared check status " + reply.status.to_string())))
                     } else {

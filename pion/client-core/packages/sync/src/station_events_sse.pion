@@ -678,6 +678,9 @@ fn StationEvents::apply_one_sse_event_untimed(
     missed_flag[0] = true
     return sql::SqlResult::Ok(1)
   }
+  if ev_name == "made" && j_opt_str(payload, "session").is_none() && j_opt_u64(payload, "thread").is_none() && j_opt_u64(payload, "id").is_none() {
+    return sql::SqlResult::Ok(1)
+  }
   if ev_name == "chat-changed" || ev_name == "chat-mark" || ev_name == "said" || ev_name == "made" {
     self.woke.marks_dirty_gen += 1
     if ev_name == "chat-changed" {
