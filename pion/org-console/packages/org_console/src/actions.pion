@@ -24,7 +24,7 @@ fn write(a : App, method : String, path : String, body : String) -> Unit {
     } else {
       if has(["delete","release","offboard","withdraw","revoke"],change) { a.detail = ""; a.record = json("{}") }
       a.feedback = tr(a,"saved")
-      if a.page=="audit" && a.tab=="policies" { api(a,"",fn(v){ a.info=v }) } else { load_page(a) }
+      reload_current(a)
     }
   })
 }

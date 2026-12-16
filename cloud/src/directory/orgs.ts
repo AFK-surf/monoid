@@ -686,12 +686,21 @@ export class DirectoryOrgs {
     if ((current.role === "owner" || role === "owner") && mine !== "owner") fail(403, "forbidden");
     const losesOwner = current.role === "owner" && current.status === "active" && ((role !== undefined && role !== "owner") || status === "suspended");
     if (losesOwner) this.#keepAnOwner(id);
+    const revoked: string[] = [];
     this.#db.ctx.storage.transactionSync(() => {
       if (role !== undefined) this.#db.run("UPDATE org_members SET role = ? WHERE org = ? AND sub = ?", role, id, target);
       if (status !== undefined) this.#db.run("UPDATE org_members SET status = ? WHERE org = ? AND sub = ?", status, id, target);
+      if (status === "suspended" && current.status !== "suspended") {
+        for (const m of this.#db.rows("SELECT m.workspace FROM members m JOIN workspaces w ON w.id = m.workspace WHERE w.org = ? AND m.sub = ?", id, target)) {
+          const ws = m.workspace as string;
+          this.#host.revoke(ws, "sub", target);
+          revoked.push(ws);
+        }
+      }
       if (status === "active" && current.status === "suspended" && orgSeats(this.#db, id) > (row.max_seats as number)) fail(429, "org_seats_full");
       this.#audit(id, sub, "org.member.update", { kind: "member", id: target, label: (this.#db.one("SELECT email FROM users WHERE sub = ?", target)?.email as string | undefined) ?? target }, { ...(role !== undefined ? { role, was: current.role } : {}), ...(status !== undefined ? { status } : {}) });
     });
+    for (const ws of revoked) this.#host.changed(ws, true, [target], null, "all");
     this.#host.tell([target], { type: "org", id, lists: ["overview"] });
     this.#told(id, "members");
     return this.#memberView(id, target);

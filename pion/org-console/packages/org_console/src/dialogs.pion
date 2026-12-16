@@ -191,6 +191,7 @@ fn choices(n : view::View, a : App) -> Unit {
           mono(slot, a, command)
           if command != "" { copy_button(slot, a, command, tr(a, "copy")) }
         })
+        text(n,tr(a,"pionEngineHint"),c.text_secondary)
       }
     }
     "role" | "add" | "arrange" => {

@@ -159,3 +159,43 @@ test("a suspended seat cannot be restored past the pool and a pending guest must
     await h.close();
   }
 });
+
+test("PATCH suspension revokes existing credentials in each org workspace and tells connected stations", async () => {
+  const h = await harness();
+  try {
+    const { org, sub, olga, adam } = await orgSetUp(h);
+    const a = await orgWorkspace(olga, org, "A");
+    const b = await orgWorkspace(adam, org, "B");
+    await json(adam("POST", "/v1/workspaces", { name: "Personal" }));
+    assert.equal((await olga("POST", `/v1/workspaces/${a}/members`, { emails: ["adam@example.test"] })).status, 200);
+    const key = await stationKey();
+    const { token } = await json(olga("POST", `/v1/orgs/${org}/stations/enrollments`, { name: "desk", workspace: a }));
+    assert.equal((await enroll(h, key, token)).status, 200);
+    const ts = h.now();
+    const response = await h.fetch("/v1/stations/connect", { headers: {
+      upgrade: "websocket", "x-stillfail-station": key.id, "x-stillfail-ts": String(ts),
+      "x-stillfail-signature": await key.sign(`stillfail-station-connect-v1:${h.origin}:${key.id}:${ts}`),
+    } });
+    assert.equal(response.status, 101);
+    const ws = response.webSocket!;
+    const frames: any[] = [];
+    ws.addEventListener("message", (event) => {
+      if (event.data !== "pong") frames.push(JSON.parse(event.data as string));
+    });
+    ws.accept();
+    await h.heard(ws);
+    const suspend = () => olga("PATCH", `/v1/orgs/${org}/members/${sub.adam}`, { status: "suspended" });
+    assert.equal((await suspend()).status, 200);
+    await h.settled();
+    await h.heard(ws);
+    assert.deepEqual(await rows(h, "SELECT workspace FROM revocations WHERE kind = 'sub' AND id = ? ORDER BY workspace", sub.adam), [a, b].sort().map((workspace) => ({ workspace })));
+    const revokes = () => frames.filter((f) => f.type === "revoke").map((f) => [f.workspace, f.kind, f.id]);
+    assert.deepEqual(revokes(), [[a, "sub", sub.adam]]);
+    assert.equal((await suspend()).status, 200);
+    await h.settled();
+    await h.heard(ws);
+    assert.equal(revokes().length, 1);
+  } finally {
+    await h.close();
+  }
+});

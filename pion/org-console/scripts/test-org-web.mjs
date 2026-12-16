@@ -142,8 +142,15 @@ const storage={getItem:key=>store.get(key),setItem:(k,v)=>store.set(k,v),removeI
 storage.setItem("org.account",JSON.stringify({access_token:"fixture-access",refresh_token:"fixture-refresh"}));
 const paths=[];
 const org={name:"Acme Robotics",id:"org_demo",role:"owner"};
+const sockets=[];
+class Socket {
+  constructor(url,protocols) { this.url=url; this.protocols=protocols; sockets.push(this); }
+  message(event) { this.onmessage({data:JSON.stringify(event)}); }
+  close() { this.closed=true; this.onclose(); }
+}
 const page={
-  __mbhost:globalThis.__mbhost,location:{pathname:"/",search:""},history:{replaceState(){}},
+  WebSocket:Socket,
+  __mbhost:globalThis.__mbhost,location:{origin:"https://org.example.com",pathname:"/",search:""},history:{replaceState(){}},
   navigator:{language:"en"},sessionStorage:storage,localStorage:storage,
   async fetch(url,opts) {
     if(url.startsWith("/assets/"))return new Response(readFileSync(join(bundle,url)));
@@ -182,7 +189,20 @@ assert.ok(host.faces.some(f=>f.face===3));
 assert.ok(host.faces.some(f=>f.face===1));
 host.pointer(0,78,198,0);
 host.pointer(2,78,198,0);
-await frames(10);
+await frames(5);
+assert.equal(sockets.length,1);
+const [socket]=sockets;
+assert.equal(socket.url,"wss://org.example.com/v1/events");
+assert.deepEqual(socket.protocols,["stillfail-events","stillfail-token.fixture-access"]);
+const reads=()=>paths.filter(p=>p==="/v1/orgs/org_demo/workspaces").length;
+assert.equal(reads(),1);
+socket.message({type:"org",id:"other",lists:["workspaces"]});
+socket.message({type:"org",id:org.id,lists:["members"]});
+await frames(1);
+assert.equal(reads(),1);
+socket.message({type:"org",id:org.id,lists:["workspaces"]});
+await frames(4);
+assert.equal(reads(),2);
 assert.ok(paths.includes("/v1/orgs/org_demo/workspaces"),JSON.stringify(paths));
 assert.equal(host.stops,0);
 console.log("org wasm boot, fonts, API, frame and pointer passed",host.presents,paths);
@@ -282,3 +302,35 @@ await assert.rejects(retryOAuth({op:"oauth"}),/navigation failed/);
 await retryOAuth({op:"oauth"});
 assert.equal(attempts,2);
 console.log("boot failure and OAuth retry passed");
+
+for (const end of ["logout","401","deselect"]) {
+  const saved=new Map([["org.account",JSON.stringify({access_token:"fixture",refresh_token:"fixture"})]]);
+  let timer, denied=false;
+  const notices=[];
+  const dispatch=bridge({...page,
+    sessionStorage:{getItem:k=>saved.get(k),removeItem:k=>saved.delete(k)},
+    __mbhost:{post:(topic,data)=>notices.push([topic,JSON.parse(data)])},
+    setTimeout(fn,ms){timer={fn,ms};return 1},
+    clearTimeout(){timer=undefined},
+    fetch:async()=>Response.json({},{status:denied?401:200})
+  });
+  await dispatch({op:"route",body:{org:"here",tab:"members"}});
+  const first=sockets.at(-1);
+  first.close();
+  assert.equal(timer.ms,1000);
+  await timer.fn();
+  const next=sockets.at(-1);
+  assert.notEqual(first,next);
+  next.onopen();
+  assert.equal(notices[0][1].org,"here");
+  next.message({type:"org",id:"here",lists:["audit"]});
+  assert.deepEqual(notices[1],["org",{op:"orgEvent",org:"here",lists:["audit"]}]);
+  if(end==="deselect") await dispatch({op:"route",body:{org:""}});
+  else if(end==="logout") await dispatch({op:"logout"});
+  else {denied=true;assert.equal((await dispatch(me)).status,401)}
+  assert.ok(next.closed);
+  assert.equal(timer,undefined);
+  next.message({type:"org",id:"here",lists:["members"]});
+  assert.equal(notices.length,2);
+}
+console.log("orgEvent delivery, reconnect, logout and 401 passed");

@@ -293,6 +293,8 @@ test "one-time command picker displays and copies all four distinct values" {
   a.info=json("{\"role\":\"admin\"}")
   open_dialog(a,"once",json("{\"install\":\"mac-linux-example\",\"installWindows\":\"windows-example\",\"installDocker\":\"docker-example\",\"command\":\"cli-example\"}"))
   let t=ui::Tester::tree(fn(root){ render(root,a) },w=1440.0,h=900.0)
+  if !t.find(tr(a,"pionEngineHint")).is_some() { panic("missing Pion engine instructions") }
+  t.assert_corners(label="once")
   for pair in [(tr(a,"install"),"mac-linux-example"),("Windows PowerShell","windows-example"),(tr(a,"installDocker"),"docker-example"),("CLI","cli-example")] {
     t.click(view::Role::Radio,label=pair.0)
     t.frame(ms=250.0)
@@ -811,4 +813,87 @@ test "pending member refresh follows email until a subject is assigned" {
   a.members=[json("{\"email\":\"pending@example.com\",\"sub\":\"different\"}")]
   refresh_record(a,"members")
   if a.detail!="" {panic("ignored assigned subject")}
+}
+
+test "cloud errors explain the next step and unknown codes use the status" {
+  let a = app(fn(_) { () })
+  for lang in ["zh", "zh-TW", "ja", "ko", "en"] {
+    a.lang = lang
+    for pair in [("409","locked_workspace_must_unlock_first"),("409","last_org_owner"),("409","station_outside_org"),("403","workspace_owner_required"),("403","org_guests_disabled"),("403","org_suspended"),("429","org_seats_full"),("409","unknown")] {
+      api(a, "", fn(_) { panic("unexpected success") })
+      receive(a, obj([("id",a.seq.to_string()),("status",pair.0),("data",obj([("error",q(pair.1))]))]))
+      let key = if pair.1 == "unknown" { "conflict" } else { "err." + pair.1 }
+      if a.error == key || a.error != tr(a,key) { panic(lang + key) }
+    }
+  }
+}
+
+test "org events refresh only matching idle lists and leave audit pagination and dialogs alone" {
+  let sent : Array[String] = []
+  let a = app(fn(raw) { sent.push(raw) })
+  a.org = "org"
+  a.page = "workspaces"
+  a.info = json("{\"role\":\"owner\"}")
+  let event = fn(id : String) { receive(a,obj([("op",q("orgEvent")),("org",q(id)),("lists","[\"workspaces\",\"audit\"]")])) }
+  event("other")
+  if a.busy || a.changed != "" { panic("other organization") }
+  open_dialog(a,"rename",json("{\"name\":\"draft\"}"))
+  event("org")
+  if a.busy || a.dialog != "rename" || a.changed != "workspaces" || a.fields[0].text() != "draft" { panic("interrupted edit") }
+  close(a)
+  event("org")
+  if !a.busy || str(json(sent[sent.length()-1]),"path") != "/v1/orgs/org/workspaces" { panic("list not refreshed") }
+  receive(a,obj([("id",a.seq.to_string()),("status","200"),("data","{\"workspaces\":[]}")]))
+  a.page = "audit"
+  a.cursor = "next"
+  let t = ui::Tester::tree(fn(root){ render(root,a) },w=1440.0,h=900.0)
+  event("org")
+  t.frame(ms=250.0)
+  if a.busy || a.cursor != "next" || a.changed != "audit" { panic("audit interrupted") }
+  t.assert_corners(label="audit refresh")
+  t.click(view::Role::Button,label=tr(a,"newEvents"))
+  t.frame(ms=250.0)
+  if !a.busy || a.changed != "" || str(json(sent[sent.length()-1]),"path") != "/v1/orgs/org/audit" { panic("audit refresh") }
+  t.dispose()
+}
+
+test "a save broadcast during a read coalesces into one silent reload and policies read only overview" {
+  let sent : Array[String] = []
+  let a = app(fn(raw) { sent.push(raw) })
+  a.org = "org"
+  a.page = "workspaces"
+  a.info = json("{\"role\":\"owner\"}")
+  let reply = fn(data : String) { receive(a,obj([("id",a.seq.to_string()),("status","200"),("data",data)])) }
+  let notify = fn(list : String) {
+    receive(a,obj([("op",q("orgEvent")),("org",q("org")),("lists","[" + q(list) + ",\"audit\"]")]))
+  }
+  open_dialog(a,"rename",json("{\"name\":\"draft\"}"))
+  write(a,"PATCH","/workspaces/ws","{\"name\":\"new\"}")
+  if !a.writing { panic("write not started") }
+  reply("{}")
+  if a.writing || !a.busy || a.dialog != "" { panic("expected read after save") }
+  let read = a.seq
+  notify("workspaces")
+  notify("workspaces")
+  if a.seq != read || !a.reload_pending || a.changed != "" { panic("interrupted read") }
+  reply("{\"workspaces\":[]}")
+  if a.seq != read + 1 || !a.busy || a.reload_pending || a.changed != "" { panic("expected one silent reload") }
+  reply("{\"workspaces\":[]}")
+  if a.busy || a.changed != "" { panic("redundant refresh after save") }
+
+  a.page = "audit"
+  a.tab = "policies"
+  let t = ui::Tester::tree(fn(root){ render(root,a) },w=1440.0,h=900.0)
+  notify("members")
+  if a.busy || a.changed != "" { panic("unrelated policy reload") }
+  notify("overview")
+  if !a.busy || str(json(sent[sent.length()-1]),"path") != "/v1/orgs/org" { panic("expected overview only") }
+  notify("overview")
+  if !a.reload_pending { panic("lost policy change during read") }
+  reply("{\"role\":\"owner\"}")
+  if !a.busy || str(json(sent[sent.length()-1]),"path") != "/v1/orgs/org" { panic("policy reload read audit") }
+  reply("{\"role\":\"owner\",\"allow_guests\":true}")
+  t.frame(ms=250.0)
+  if a.busy || a.changed != "" || str(a.info,"allow_guests") != "true" || t.find(tr(a,"newEvents")).is_some() { panic("unexpected audit prompt") }
+  t.dispose()
 }

@@ -78,6 +78,7 @@ struct App {
   mut narrow : Bool
   mut tight : Bool
   mut demo_mode : Bool
+  mut reload_pending : Bool
   mut changed : String
   mut animate : Bool
   mut busy : Bool
@@ -108,7 +109,7 @@ struct App {
 }
 
 fn app(send : (String) -> Unit) -> App {
-  App::{tab:"",detail:"",record:json("{}"),search:ui::Field::new(),role_filter:"",filters_open:false,dialog_generation:0,send, scroll: view::Scroll::new(), product: "", writing: false, feedback: "", copy_id: 0, unclaimed: [], mode: "suspend", option: "", flag: false, redraw: signals::signal(0), form_tick: signals::signal(0), seq: 0, lang: "en", dark: false, reduce: false, narrow: false, tight: false, demo_mode: false, changed: "", animate: false, busy: false, error: "", page: "loading", org: "", orgs: [], info: json("{}"), spaces: [], members: [], stations: [], keys: [], recent: [], events: [], cursor: "", applied_filters: [], audit_action: "", filter: inputs(), warnings: false, dialog: "", item: json("{}"), checked: false, role: "member", fields: inputs(), bindings: [], selected: [], pending: fn(_) { () }}
+  App::{tab:"",detail:"",record:json("{}"),search:ui::Field::new(),role_filter:"",filters_open:false,dialog_generation:0,send, scroll: view::Scroll::new(), product: "", writing: false, feedback: "", copy_id: 0, unclaimed: [], mode: "suspend", option: "", flag: false, redraw: signals::signal(0), form_tick: signals::signal(0), seq: 0, lang: "en", dark: false, reduce: false, narrow: false, tight: false, demo_mode: false, reload_pending: false, changed: "", animate: false, busy: false, error: "", page: "loading", org: "", orgs: [], info: json("{}"), spaces: [], members: [], stations: [], keys: [], recent: [], events: [], cursor: "", applied_filters: [], audit_action: "", filter: inputs(), warnings: false, dialog: "", item: json("{}"), checked: false, role: "member", fields: inputs(), bindings: [], selected: [], pending: fn(_) { () }}
 }
 
 fn inputs() -> Array[ui::Field] {
@@ -160,6 +161,7 @@ fn open_dialog(a : App, kind : String, item : codec::Json) -> Unit {
 fn clear_org(a : App) -> Unit {
   reset_view(a)
   a.changed = ""
+  a.reload_pending = false
   a.seq += 1
   a.pending = fn(_) { () }
   a.info = json("{}")
@@ -183,6 +185,25 @@ fn clear_org(a : App) -> Unit {
 
 fn receive(a : App, raw : String) -> Unit {
   let r = json(raw)
+  if str(r, "op") == "orgEvent" {
+    if a.org == "" || str(r, "org") != a.org { return }
+    let policy = a.page == "audit" && a.tab == "policies"
+    let events = a.page == "audit" && !policy
+    let wanted = q(if policy { "overview" } else { a.page })
+    let mut relevant = events
+    for list in rows(r, "lists") {
+      if list.stringify() == wanted { relevant = true }
+    }
+    if !relevant { return }
+    if events || a.writing || a.dialog != "" {
+      a.changed = if policy { "policies" } else { a.page }
+      draw(a)
+    } else if a.busy {
+      // Coalesce notifications until the last read in a page load completes.
+      a.reload_pending = true
+    } else { reload_current(a) }
+    return
+  }
   let id = str(r, "id")
   if id == "copy" + a.copy_id.to_string() {
     a.feedback = tr(a, if str(r, "status") == "200" { "copied" } else { "manual" })
@@ -209,15 +230,19 @@ fn receive(a : App, raw : String) -> Unit {
     a.page = "login"
     a.error = tr(a, "failed")
   } else if status != "200" && status != "201" && status != "204" {
-    a.error = tr(a, match status {
+    let code = str(data, "error")
+    let key = "err." + code
+    let message = tr(a, key)
+    a.error = if code != "" && message != key { message } else { tr(a, match status {
       "403" => "forbidden"
       "409" => "conflict"
       "429" => "limited"
       "0" | "502" | "503" | "504" => "offline"
       _ => "failed"
-    })
+    }) }
   } else {
     done(data)
+    if a.reload_pending && !a.busy && !a.writing && a.dialog == "" { reload_current(a) }
   }
   draw(a)
 }
@@ -282,6 +307,7 @@ fn audit(a : App, more : Bool, format : String) -> Unit {
   }
   if more { filters.push(("cursor", q(a.cursor))) }
   if format != "" { filters.push(("format", q(format))) }
+  if !more && format == "" { a.changed = "" }
   let suffix = if format == "" { "/audit" } else { "/audit/export" }
   ask(a, "api", [("path", q("/v1/orgs/" + a.org + suffix)), ("query", obj(filters)), ("format", q(format))], fn(data) {
     if format == "" {
@@ -309,7 +335,17 @@ fn refresh_record(a : App, kind : String) -> Unit {
   a.record = json("{}")
 }
 
+fn reload_current(a : App) -> Unit {
+  if a.page == "audit" && a.tab == "policies" {
+    a.reload_pending = false
+    if a.changed == "policies" { a.changed = "" }
+    api(a, "", fn(v) { a.info = v })
+  } else { load_page(a) }
+}
+
 fn load_page(a : App) -> Unit {
+  a.changed = ""
+  a.reload_pending = false
   if a.demo_mode { draw(a); return }
   route(a)
   match a.page {
