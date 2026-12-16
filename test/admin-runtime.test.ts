@@ -175,9 +175,13 @@ test("signing out ends the session at the cloud and forgets the account", async 
   auth.resetForTests();
   await auth.loadAccounts();
   answer = () => json({ ok: true });
+  const tab = new MemoryStorage();
+  Object.assign(globalThis, { sessionStorage: tab });
   await auth.signOut("op");
   assert.deepEqual(calls.map((c) => [c.url.replace("https://admin.example.test", ""), c.headers.authorization, c.body]), [["/v1/auth/logout", "Bearer r1", { all: false }]]);
   assert.deepEqual(stored(idb).map((a: { sub: string }) => a.sub), ["two"]);
+  assert.equal(tab.getItem("stillfail.selectAccount"), "1", "the next sign-in in this tab asks which account");
+  delete (globalThis as { sessionStorage?: unknown }).sessionStorage;
 });
 
 // ── lists read again ──────────────────────────────────────────────────────

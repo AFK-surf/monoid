@@ -9,6 +9,7 @@ import { createRoot } from "preact/compat/client";
 import { I18nRoot, lang, t, useLang } from "../i18n.ts";
 import { Illustration } from "../brand.tsx";
 import { signInFrom } from "../login/return-to.ts";
+import { signInAnother } from "../login/select-account.ts";
 import { ToastProvider } from "@stillfail/ui/toast.tsx";
 import { Button, WaitLine } from "../ui.tsx";
 import { Console } from "./console.tsx";
@@ -139,7 +140,7 @@ function NoPermission() {
       <h1>{t("web-pages.admin.noPermission.title")}</h1>
       <p>{t("web-pages.admin.noPermission.body", { emails: list.map((a) => a.email).join(t("web-pages.admin.noPermission.separator")), name: NAME })}</p>
       <Button variant="primary" busy={signOut.busy()} onClick={() => { for (const a of list) void signOut.signOut(a.sub); }}>{t("web-pages.admin.signOut")}</Button>
-      <Button variant="ghost" onClick={() => location.assign(signInHere())}>{t("web-pages.admin.switchAccount")}</Button>
+      <Button variant="ghost" onClick={() => location.assign(signInAnother(location))}>{t("web-pages.admin.switchAccount")}</Button>
     </div>
   );
 }

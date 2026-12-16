@@ -297,7 +297,11 @@ fn handle_sign_out_call(sess : RuntimeSession, id : Int64, params : base_codec::
     }
   }
   match found {
-    Some(acct) => sign_out_found(sess, id, acct)
+    Some(acct) => {
+      // (whoever signs in next picks the account, not the one the identity provider remembers: `auth_begin_asked`)
+      slot_dev(sess).select_account_next = true
+      sign_out_found(sess, id, acct)
+    }
     None => emit_reply(sess, protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
   }
 }
