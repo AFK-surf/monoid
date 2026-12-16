@@ -1009,7 +1009,23 @@ test("macos-pion-cache.yml stays in sync with pipeline.yml hosted macOS station-
 
   // A zero-match filter succeeds without linking a test binary.
   const filters = [...warmer.matchAll(/^ +warm_package (\w+) "([^"]+)"/gm)];
-  assert.deepEqual(filters.map((m) => m[1]).sort(), ["host_connects", "host_mesh", "host_sessions", "host_upkeep"]);
+  assert.deepEqual(
+    filters.map((m) => m[1]).sort(),
+    [
+      "host_connects",
+      "host_devices",
+      "host_http",
+      "host_main",
+      "host_mesh",
+      "host_native",
+      "host_passwords",
+      "host_plugins",
+      "host_runtime",
+      "host_sessions",
+      "host_upkeep",
+      "host_vault",
+    ],
+  );
   for (const [, pkg, filter] of filters) {
     const src = join(root, "pion/station-host", pkg!, "src");
     const names = readdirSync(src).filter((file) => file.endsWith(".pion")).flatMap((file) =>
