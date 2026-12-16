@@ -750,7 +750,7 @@ fn commit_group_collapse(src : Source, ws : String, next_raw : CollapseState) ->
 ///|
 pub fn group_collapsed(src : Source, ws : String, group_key : String) -> Bool {
   // (a pinned chat of the Arc sidebar's top is a group of its own with no heading: never closed)
-  if group_key.starts_with("pin:") {
+  if group_key == "unclassified" || group_key.starts_with("pin:") {
     return false
   }
   let st = collapse_state_of(src, ws)
@@ -759,6 +759,7 @@ pub fn group_collapsed(src : Source, ws : String, group_key : String) -> Bool {
 
 ///|
 pub fn toggle_group_collapsed(src : Source, ws : String, group_key : String) -> Unit {
+  if group_key == "unclassified" { return }
   let cur = signals::untracked(fn() { collapse_state_of(src, ws) })
   let next_exc : Array[String] = []
   let mut had = false
@@ -777,6 +778,7 @@ pub fn toggle_group_collapsed(src : Source, ws : String, group_key : String) -> 
 
 ///|
 pub fn set_group_collapsed(src : Source, ws : String, group_key : String, collapsed : Bool) -> Unit {
+  if group_key == "unclassified" { return }
   let cur = signals::untracked(fn() { collapse_state_of(src, ws) })
   let want_exc = cur.def != collapsed
   let had = collapse_state_has_exc(cur, group_key)
@@ -814,7 +816,7 @@ pub fn project_rows_remaining(src : Source, ws : String, ordered : Array[ChatDay
     return (extra, 0)
   }
   let st = collapse_state_of(src, ws)
-  let expanded = fn(k : String) { st.def == collapse_state_has_exc(st, k) }
+  let expanded = fn(k : String) { k == "unclassified" || k.starts_with("pin:") || st.def == collapse_state_has_exc(st, k) }
   let mut loaded = 0
   for group in raw.days {
     if expanded(group.key) {
@@ -838,6 +840,7 @@ pub fn all_groups_collapsed(src : Source, ws : String, group_keys : Array[String
     return st.def
   }
   for gk in group_keys {
+    if gk == "unclassified" || gk.starts_with("pin:") { continue }
     let exc = collapse_state_has_exc(st, gk)
     if st.def == exc {
       return false

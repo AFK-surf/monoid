@@ -69,7 +69,7 @@ test "folders: named folders above, empty ones with their hint, the unclassified
 }
 
 ///|
-test "folders: 一键整理 at the unclassified's heading on a desktop, at rest and closed alike; the folders' section offers + a folder alone" {
+test "folders: 一键整理 at the unclassified's heading on a desktop, always open; the folders' section offers + a folder alone" {
   let (t, src) = folder_desk("projects-arc")
   let org = fn() { collections::opt_unwrap(t.query(.Button, label="一键整理")).rect }
   let (ox, oy, ow, oh) = org()
@@ -81,11 +81,28 @@ test "folders: 一键整理 at the unclassified's heading on a desktop, at rest 
   if (ax + aw - (ox + ow)).abs() > 0.5 { panic("its right edge where + a folder's is: \{ax + aw} vs \{ox + ow}") }
   // (one of it: the list's bar is not there beside it)
   if t.all(.Button, label="一键整理").length() != 1 { panic("one 一键整理") }
-  // (the unclassified closed: its marks and count before it, it where it was)
-  t.click(.Button, has="未归类")
+  let stays = fn() {
+    if t.query(.Button, has="未归类") is Some(_) || sfbase::group_collapsed(src, "ws1", "unclassified") { panic("unclassified is a section") }
+    if t.find("给设置页加一个深色模式开关") is None { panic("unclassified chat hidden") }
+  }
+  stays()
+  t.tap_text("未归类")
+  t.run_for(ui::move_most_ms)
+  stays()
+  sfbase::toggle_group_collapsed(src, "ws1", "unclassified")
+  t.run_for(ui::move_most_ms)
+  stays()
+  sfbase::set_all_groups_collapsed(src, "ws1", true)
+  t.run_for(ui::move_most_ms * 2.0)
+  stays()
+  if !sfbase::group_collapsed(src, "ws1", "project:board") { panic("named folder stayed open") }
+  sfbase::toggle_group_collapsed(src, "ws1", "project:board")
+  t.run_for(ui::move_most_ms)
+  if sfbase::group_collapsed(src, "ws1", "project:board") { panic("named folder stayed closed") }
+  stays()
   t.run_for(ui::move_most_ms)
   let (cx, _, _, _) = org()
-  if (cx - ox).abs() > 0.5 { panic("closed, 一键整理 where it was: \{cx} vs \{ox}") }
+  if (cx - ox).abs() > 0.5 { panic("after collapse all, 一键整理 where it was: \{cx} vs \{ox}") }
   t.click(.Button, label="一键整理")
   t.run_for(200.0)
   if t.find("正在分析对话并生成整理方案…") is None && t.find("整理建议") is None { panic("一键整理 pressed begins a tidy-up") }
@@ -668,22 +685,57 @@ test "folders: a finger's menu puts a chat up and down among its folder's" {
   t.run_for(ui::move_most_ms)
   t.tap_text("分类")
   t.run_for(ui::move_most_ms)
-  if t.find("下移") is Some(_) { panic("the last offers no 下移") }
+  let check = fn(up_off : Bool) {
+    let up = t.get(.Button, label="上移")
+    let down = t.get(.Button, label="下移")
+    if up.disabled != up_off || down.disabled == up_off { panic("wrong reorder boundary") }
+    let (x, y, w, h) = if up_off { up.rect } else { down.rect }
+    let before = sffixture::fx_reorders.length()
+    t.tap(x + w / 2.0, y + h / 2.0)
+    t.run_for(ui::move_most_ms)
+    if sffixture::fx_reorders.length() != before { panic("disabled action reordered") }
+  }
+  check(false)
+  if folder_titles(src, "board") != [a, b] { panic("past the end") }
   t.tap_text("上移")
   t.run_for(ui::move_most_ms * 2.0)
   if !(folder_titles(src, "board") == [b, a]) { panic("up: \{folder_titles(src, "board").join(",")}") }
-  let (bx, by) = collections::opt_unwrap(t.find(b))
-  t.touch(0, bx, by)
-  t.advance(ui::long_press_ms + ui::input_step_ms)
-  t.draw()
-  t.touch(2, bx, by)
-  t.run_for(ui::move_most_ms)
-  t.tap_text("分类")
-  t.run_for(ui::move_most_ms)
-  if t.find("上移") is Some(_) { panic("the first offers no 上移") }
+  check(true)
+  if folder_titles(src, "board") != [b, a] { panic("past the start") }
   t.tap_text("下移")
   t.run_for(ui::move_most_ms * 2.0)
   if !(folder_titles(src, "board") == [a, b]) { panic("down: \{folder_titles(src, "board").join(",")}") }
+  check(false)
+}
+
+///|
+test "folders: two moves from the same sheet reach the first position" {
+  new_run()
+  let src = fixture_app("projects-arc-compact")
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/folders_wbtest_test.pion:700@stillfail")
+  t.set_frame_period(1000.0 / 60.0)
+  t.run_for(first_page_ms + ui::move_most_ms)
+  let extra = "夜里的构建又失败了"
+  let (st, th) = folder_row_of(src, extra)
+  sfbase::chat_classify(src, st, th.to_double(), project=Some(Some("board")))
+  t.run_for(ui::move_most_ms * 2.0)
+  let first = folder_titles(src, "board")
+  if first.length() != 3 { panic("need three rows") }
+  let (x, y) = collections::opt_unwrap(t.find(first[2]))
+  t.touch(0, x, y)
+  t.run_for(750.0)
+  t.touch(2, x, y)
+  t.run_for(ui::move_most_ms)
+  t.tap_text("分类")
+  t.run_for(ui::move_most_ms)
+  let rect = t.get(.Button, label="上移").rect
+  for expected in [[first[0], first[2], first[1]], [first[2], first[0], first[1]]] {
+    t.tap_text("上移")
+    t.run_for(ui::move_most_ms * 2.0)
+    if folder_titles(src, "board") != expected { panic("wrong order after repeated action") }
+    if t.get(.Button, label="上移").rect != rect { panic("repeated action moved") }
+  }
+  if !t.get(.Button, label="上移").disabled || t.get(.Button, label="下移").disabled { panic("wrong actions at top") }
 }
 
 ///|
@@ -1185,6 +1237,11 @@ test "folders: a line each shows who is in each chat at its end, but 归档 wher
           collections::arr_iter(t.drawn_instances()).any(fn(a) { a[5] == 0.0 && a[1] <= cy && cy < a[1] + a[3] && a[2] > 150.0 && a[4] == corner && a[4] < a[3] / 2.0 })
         }
         if !(audit() == []) { panic(audit().join("; ")) }
+        let (mx, my, mw, mh) = t.get(.Button, label="更多项目操作").rect
+        if mw != 24.0 || mh != 24.0 || (my + mh / 2.0 - by).abs() > 0.5 || (x + w - mx - mw - 2.0).abs() > 0.5 { panic("hover action insets") }
+        t.move_to(mx + mw / 2.0, my + mh / 2.0)
+        t.run_for(ui::move_most_ms)
+        if !collections::arr_iter(t.drawn_instances()).any(fn(a) { a[5] == 0.0 && (a[0] - mx).abs() < 0.5 && (a[1] - my).abs() < 0.5 && a[4] == corner - 2.0 }) { panic("hover button ground") }
         if !has_corner(by) { panic("folder heading corner \{c.0} comma=\{comma}") }
         if (h - 28.0).abs() > 0.1 { panic("compact height \{h}") }
         if !t.corner_faults().is_empty() { panic(t.corner_faults().join(", ")) }
@@ -1192,6 +1249,8 @@ test "folders: a line each shows who is in each chat at its end, but 归档 wher
         t.run_for(ui::move_most_ms)
         if t.query(.Button, label="归档「" + title + "」") is None { panic("归档 pointed at") }
         if !t.corner_faults().is_empty() { panic(t.corner_faults().join(", ")) }
+        let archive = t.get(.Button, label="归档「" + title + "」").rect
+        if (archive.0 - mx).abs() > 0.5 || (archive.1 - y - 2.0).abs() > 0.5 { panic("archive and more alignment") }
         if faces() { panic("归档 in its faces' place") }
         if !(audit() == []) { panic("pointed at: \{audit().join("; ")}") }
       }
@@ -1294,6 +1353,9 @@ test "folders: 固定 from a row's menu: first at the top at once, over every fo
   let (t, src) = folder_desk("projects-arc")
   let title = "给设置页加一个深色模式开关"
   if arc_place_of(src, title) >= 0 { panic("not pinned yet") }
+  // The row may be laid out just beyond the bottom edge of this window.
+  sticky_scroll_by(t, 150.0, 250.0, 120.0)
+  t.run_for(ui::move_most_ms)
   let (x, y) = collections::opt_unwrap(t.find(title))
   t.right_click(x, y)
   t.run_for(ui::move_most_ms)
@@ -1354,7 +1416,7 @@ test "folders: the top mixed by a mouse: a folder put among the pinned, a pinned
 }
 
 ///|
-test "folders: the keys at a folder's and the top's ends in the rows' end column: + a folder, 一键整理, ··· as a chat's end marks" {
+test "folders: the top keys share the end column and the hover keys follow the row corner" {
   let (t, _) = folder_desk("projects-arc")
   let mid = fn(r : (Double, Double, Double, Double)) { r.0 + r.2 / 2.0 }
   let add = mid(collections::opt_unwrap(t.query(.Button, label="新建项目")).rect)
@@ -1366,7 +1428,8 @@ test "folders: the keys at a folder's and the top's ends in the rows' end column
   // (a chat's row: its end column's middle as far in from its end as the list says)
   let (rx, _, rw, _) = t.get(.Link, label="首页的列表改成按天分组").rect
   let col = rx + rw - sf::list_end_column(.Side)
-  if (add - org).abs() > 0.5 || (more - org).abs() > 0.5 { panic("in one column: \{add} \{org} \{more}") }
+  if (more - (rx + rw - 14.0)).abs() > 0.5 { panic("hover action inset") }
+  if (add - org).abs() > 0.5 { panic("in one column: \{add} \{org} \{more}") }
   if (org - col).abs() > 0.5 { panic("the rows' end column: \{org} vs \{col}") }
 }
 
@@ -1485,4 +1548,117 @@ test "folders: desktop Arc headings scroll off both edges without docking" {
   if visible("board") || !visible("release-qa") { panic("top folder docked") }
   sticky_scroll_by(t, 150.0, 250.0, -900.0)
   if !visible("board") || visible("release-qa") { panic("bottom folder stayed docked") }
+}
+
+///|
+fn folder_compact_scene(phone~ : Bool = true, look~ : String = "comma") -> ui::Tester {
+  new_run()
+  let source : signals::Ref[Option[sfbase::Source]] = signals::ref_new(None)
+  let made = fn() {
+    match source.v {
+      Some(s) => s
+      None => {
+        let s = fixture_app("projects-arc-compact")
+        source.v = Some(s)
+        s
+      }
+    }
+  }
+  let t = ui::Tester::new(fn(cx) { view(cx, made()) }, tree=fn(root) { app_tree(made())(root) }, w=if phone { 390.0 } else { 1280.0 }, h=if phone { 844.0 } else { 800.0 }, platform=if phone { 2 } else { 0 }, scale=3.0, env=[("MBUI_LOOK", look)], loc="src/sfapp/folders_wbtest_test.pion:1568@stillfail")
+  t.set_frame_period(1000.0 / 60.0)
+  t
+}
+
+///|
+test "folders: changing menu pages at 3x keeps the sheet height steady" {
+  let t = folder_compact_scene()
+  let logs = t.drive("wait 600\nhold 700 Slack 里问的报销流程\nwait 600\ntap 分类\nwait 600\ntap 上移\nwait 700")
+  ignore(logs)
+  if !t.get(.Button, label="上移").disabled { panic("up still enabled") }
+}
+
+///|
+test "folders: a lifted chat follows the opening and closing sheet at 60 fps" {
+  let t = folder_compact_scene()
+  // The 44pt row starts at y=572. Its centre stays fixed as the card scales.
+  let rest = 594.0
+  let mut prev = rest
+  let mut high = rest
+  let mut descending = false
+  let mut frames = 0
+  let script = "wait 350\nhold 750 夜里的构建又失败了\nwait 550\ntapxy 35 147\nwait 900"
+  ignore(t.drive(script, each=fn(frame) {
+    frames = frames + 1
+    let mut y = rest
+    for r in frame.drawn_rects() {
+      if r.2 > 300.0 && r.2 <= 390.0 && r.3 > 30.0 && r.3 < 55.0 && r.1 > 330.0 && r.1 < 600.0 {
+        y = r.1 + r.3 / 2.0
+        if y < rest - 0.01 && (r.4 & 0xFFL) != 0xFFL { panic("translucent lifted row at \{y}") }
+      }
+    }
+    // The fastest closing step covers less than a third of the 160pt travel.
+    if (y - prev).abs() > 53.0 { panic("lift jumped from \{prev} to \{y}") }
+    if y > prev + 0.1 { descending = true }
+    if descending && y < prev - 0.1 { panic("lift reversed on dismiss") }
+    if y < high { high = y }
+    prev = y
+  }))
+  if frames < 150 || high > 440.0 || !descending || (prev - rest).abs() > 0.01 || sf::presented_drawn() {
+    panic("incomplete lift: \{frames} frames, top \{high}, end \{prev}")
+  }
+}
+
+///|
+test "folders: compact heading, archive and undo have concentric grounds in both themes" {
+  for look in ["comma", "default"] {
+    let t = folder_compact_scene(phone=false, look=look)
+    t.run_for(first_page_ms + ui::move_most_ms)
+    let radius = if look == "comma" { 6.0 } else { 8.0 }
+    let head = collections::opt_unwrap(collections::arr_iter(t.semantics()).find_first(fn(s) { !s.hidden && s.role is .Button && s.label.starts_with("board ") })).rect
+    let chat = t.get(.Link, label="首页的列表改成按天分组").rect
+    if (chat.1 - head.1 - head.3 - 2.0).abs() > 0.01 { panic("expected a 2pt gap: \{head.1} \{head.3} \{chat.1}") }
+    let end = chat.0 + chat.2
+    let ground = fn(y : Double, wide : Bool) {
+      for r in t.drawn_rect_corners() {
+        if (r.0 + r.2 - end + 2.0).abs() < 0.1 && (r.1 - y - 2.0).abs() < 0.1 && (r.3 - 24.0).abs() < 0.1 && (if wide { r.2 > 24.0 } else { r.2 == 24.0 }) {
+          if r.5 != (radius, radius, radius, radius) { panic("wrong \{look} corner \{r.5.0}") }
+          return
+        }
+      }
+      panic("missing \{look} ground at \{end}, \{y}")
+    }
+    for y in [head.1, chat.1] {
+      t.move_to(end - 100.0, y + 14.0)
+      t.run_for(ui::move_most_ms)
+      t.move_to(end - 14.0, y + 14.0)
+      t.run_for(ui::move_most_ms)
+      ground(y, false)
+    }
+    t.tap(end - 14.0, chat.1 + 14.0)
+    t.run_for(ui::move_most_ms)
+    ground(chat.1, true)
+    let title = collections::opt_unwrap(t.rect_of("board"))
+    let archived = collections::opt_unwrap(t.rect_of("归档"))
+    if (archived.0 - title.0).abs() > 0.5 { panic("archive text at \{archived.0}, heading at \{title.0}") }
+    // Compare the bounds of the actual icon strokes, including both paths of the folder.
+    let centre = fn(y : Double) {
+      let mut left = title.0
+      let mut right = head.0
+      for a in t.drawn_instances() {
+        if a[5] == 11.0 && a[0] >= head.0 && a[0] + a[2] <= title.0 && (a[1] + a[3] / 2.0 - y).abs() < 12.0 {
+          if a[0] < left { left = a[0] }
+          if a[0] + a[2] > right { right = a[0] + a[2] }
+        }
+      }
+      if left >= right { panic("missing mark at \{y}") }
+      (left + right) / 2.0
+    }
+    let folder = centre(head.1 + 14.0)
+    let check = centre(chat.1 + 14.0)
+    if (check - folder).abs() > 0.5 { panic("check at \{check}, folder at \{folder}") }
+    for label in ["归档", "撤销"] {
+      let (_, y) = collections::opt_unwrap(t.find(label))
+      if (y - chat.1 - 14.0).abs() > 1.0 { panic("off-centre \{label} at \{y}") }
+    }
+  }
 }

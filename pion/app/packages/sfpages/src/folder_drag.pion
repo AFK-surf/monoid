@@ -393,7 +393,7 @@ fn fdrag_held_key(key : String) -> Bool {
 /// grouped by folder): what its order by hand is said of, by sfbase's folder_chat_key_of (`station/id`).
 fn folder_items_now(src : sfbase::Source, ws : String, folder : String) -> Array[sfbase::ChatItem] {
   guard folder != "" else { return [] }
-  let (view, _) = signals::untracked(fn() { sfbase::chats_of_query(src, ws, sfbase::pane_list_query(src, ws, sfbase::filter_of(src, ws))) })
+  let (view, _) = sfbase::chats_of_query(src, ws, sfbase::pane_list_query(src, ws, sfbase::filter_of(src, ws)))
   match view {
     Some(v) if v.grouped =>
     match collections::arr_iter(v.days).find_first(fn(d) { d.group_project == Some(folder) }) {

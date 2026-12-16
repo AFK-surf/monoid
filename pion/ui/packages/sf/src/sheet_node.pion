@@ -924,11 +924,12 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
       // (stack.each creates a newly pushed page after this reaction finishes, so measure after the flush)
       schedule_float_sync(dur, false)
     })
-    // (where it stands as what is drawn is drawn, as tall as it was laid out when last drawn, for what is lifted over
+    // (where it stands as what is drawn is drawn, at its current laid-out height, for what is lifted over
     // the scrim to keep clear of: tree_sheet_place, asked as the scrim is drawn, before the sheet; not where another
     // is in its place)
     let place = fn() -> Option[(Double, Double)] {
-      let (_, own, _) = drawn.v
+      guard sheet_box.v is Some(box) else { return Option::None }
+      let own = box.placed_now().3 - reach.untracked()
       guard own > 0.0 && !signals::untracked(vanished) else { return Option::None }
       if !signals::untracked(live) {
         if !had_ime.v && signals::untracked(fn() { layer.keyboard_inset() }) > 0.0 {
@@ -1091,6 +1092,9 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
         // place at that cause: it comes to no other height under it))
         let sheet_float_drawn = fn(v : view::View, h : Double, is_ground : Bool, bleed_edge : Bool) -> view::GroundShape {
           signals::untracked(fn() {
+            // On a page change the next layout can already be measured while this frame
+            // still draws the previous box. The shape is a delta from that placed box.
+            let placed_h = v.placed_now().3
             let own = dmax(0.0, h - reach.get())
             let float_t = sheet_float_t(v)
             let fb = foot_back(layer.drawn_at(), own)
@@ -1112,7 +1116,7 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
                 } else {
                   Option::None
                 }
-                return view::GroundShape::{ dx: -bleed, dy: 0.0, dw: 2.0 * bleed, dh: dh, corners: corners }
+                return view::GroundShape::{ dx: -bleed, dy: 0.0, dw: 2.0 * bleed, dh: dh + h - placed_h, corners: corners }
               } else {
                 return view::ground_as_laid
               }
@@ -1136,7 +1140,7 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
               dx: dx,
               dy: 0.0,
               dw: -2.0 * dx,
-              dh: dh,
+              dh: dh + h - placed_h,
               corners: if bare { Some((0.0, 0.0, 0.0, 0.0)) } else { Some((top_r, top_r, bottom_br, bottom_bl)) },
             }
           })
