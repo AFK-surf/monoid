@@ -1,3 +1,4 @@
+import "comma_tokens"
 import "comma_ui"
 import "collections"
 import "signals"
@@ -336,4 +337,129 @@ test "send_button_node follows Comma ground and arrow ink when ready, hovered an
   check(0.0, 0.0)
   t.dispose()
   set_comma_look(saved)
+}
+
+///|
+test "Comma palettes keep each RGBA value and follow the shared colors" {
+  let light = comma_light_palette
+  let light_tokens = comma_tokens::light
+  if light.bg != 0xFFFFFFFFL || light.bg != light_tokens.bg_primary { panic("light.bg") }
+  if light.canvas != 0xFFFFFFFFL || light.canvas != light_tokens.bg_popup_primary { panic("light.canvas") }
+  if light.raised != 0xFFFFFFFFL || light.raised != light_tokens.bg_popup_secondary { panic("light.raised") }
+  if light.sidebar != 0xF5F5F6FFL || light.sidebar != light_tokens.bg_window { panic("light.sidebar") }
+  if light.list != 0xF5F5F6FFL || light.list != light_tokens.bg_tertiary { panic("light.list") }
+  if light.text != 0x1A1B1DFFL || light.text != light_tokens.text_primary { panic("light.text") }
+  if light.muted != 0x494C50FFL || light.muted != light_tokens.text_secondary { panic("light.muted") }
+  if light.subtle != 0x5B5E62FFL || light.subtle != light_tokens.text_tertiary { panic("light.subtle") }
+  if light.line != 0xDFE0E2FFL || light.line != light_tokens.border_primary { panic("light.line") }
+  if light.line_strong != 0xB6B8BBFFL || light.line_strong != light_tokens.border_menu_primary { panic("light.line_strong") }
+  if light.hover != 0x1A1B1D0FL { panic("light.hover") }
+  if light.selected != 0xE8E9EBFFL { panic("light.selected") }
+  if light.paper != 0xFAFAFAFFL || light.paper != light_tokens.bg_secondary { panic("light.paper") }
+  if light.accent != 0x205BFFFFL || light.accent != light_tokens.bg_brand_solid { panic("light.accent") }
+  if light.accent_text != 0x092FC0FFL || light.accent_text != light_tokens.text_brand_tertiary { panic("light.accent_text") }
+  if light.accent_bg != 0x092FC02EL { panic("light.accent_bg") }
+  if light.green != 0x079455FFL || light.green != light_tokens.text_success_primary { panic("light.green") }
+  if light.green_ink != 0x067647FFL || light.green_ink != light_tokens.utility_success_700 { panic("light.green_ink") }
+  if light.warn_ink != 0xB54708FFL || light.warn_ink != light_tokens.utility_warning_700 { panic("light.warn_ink") }
+  if light.red != 0xCE2518FFL { panic("light.red") }
+  if light.red_bg != 0xD92D202EL { panic("light.red_bg") }
+  if light.green_bg != 0x0676472EL { panic("light.green_bg") }
+  if light.blue_bg != 0x092FC02EL { panic("light.blue_bg") }
+  if light.amber_bg != 0xB547082EL { panic("light.amber_bg") }
+  if light.neutral_bg != 0x1A1B1D13L { panic("light.neutral_bg") }
+  if light.secondary_bg != 0x1A1B1D17L { panic("light.secondary_bg") }
+  if light.overlay != 0x11121466L { panic("light.overlay") }
+  if light.shadow != 0x1018281AL { panic("light.shadow") }
+  if light.primary != 0x205BFFFFL || light.primary != light_tokens.button_primary_bg { panic("light.primary") }
+  if light.primary_hover != 0x1040F2FFL || light.primary_hover != light_tokens.button_primary_bg_hover { panic("light.primary_hover") }
+  if light.on_primary != 0xFFFFFFFFL || light.on_primary != light_tokens.button_primary_fg { panic("light.on_primary") }
+  if light.card != 0xF5F5F6FFL || light.card != light_tokens.bg_tertiary { panic("light.card") }
+  if light.card2 != 0xF1F1F2FFL || light.card2 != light_tokens.bg_quaternary { panic("light.card2") }
+  if light.chip != 0xE8E9EBFFL { panic("light.chip") }
+  if light.blue != 0x3B7CFFFFL || light.blue != light_tokens.markdown_text_link { panic("light.blue") }
+  if light.code_ink != 0x1A1B1DFFL || light.code_ink != light_tokens.text_primary { panic("light.code_ink") }
+  if light.code_ground != 0xF5F5F6FFL || light.code_ground != light_tokens.bg_tertiary { panic("light.code_ground") }
+  if light.online != 0x45B164FFL { panic("light.online") }
+  let dark = comma_dark_palette
+  let dark_tokens = comma_tokens::dark
+  if dark.bg != 0x0E0F11FFL || dark.bg != dark_tokens.bg_primary { panic("dark.bg") }
+  if dark.canvas != 0x18191BFFL || dark.canvas != dark_tokens.bg_popup_primary { panic("dark.canvas") }
+  if dark.raised != 0x26282BFFL || dark.raised != dark_tokens.bg_popup_secondary { panic("dark.raised") }
+  if dark.sidebar != 0x18191BFFL || dark.sidebar != dark_tokens.bg_secondary { panic("dark.sidebar") }
+  if dark.list != 0x18191BFFL || dark.list != dark_tokens.bg_secondary { panic("dark.list") }
+  if dark.text != 0xF6F6F7FFL || dark.text != dark_tokens.text_primary { panic("dark.text") }
+  if dark.muted != 0xD0D1D3FFL || dark.muted != dark_tokens.text_secondary { panic("dark.muted") }
+  if dark.subtle != 0xA3A5A9FFL || dark.subtle != dark_tokens.text_tertiary { panic("dark.subtle") }
+  if dark.line != 0x333538FFL || dark.line != dark_tokens.border_primary { panic("dark.line") }
+  if dark.line_strong != 0x53565AFFL || dark.line_strong != dark_tokens.border_menu_primary { panic("dark.line_strong") }
+  if dark.hover != 0xFFFFFF14L { panic("dark.hover") }
+  if dark.selected != 0x26282BFFL { panic("dark.selected") }
+  if dark.paper != 0x18191BFFL || dark.paper != dark_tokens.bg_secondary { panic("dark.paper") }
+  if dark.accent != 0x3B7CFFFFL || dark.accent != dark_tokens.bg_brand_solid { panic("dark.accent") }
+  if dark.accent_text != 0x8CBFFFFFL { panic("dark.accent_text") }
+  if dark.accent_bg != 0x8CBFFF29L { panic("dark.accent_bg") }
+  if dark.green != 0x47CD89FFL || dark.green != dark_tokens.text_success_primary { panic("dark.green") }
+  if dark.green_ink != 0x47CD89FFL || dark.green_ink != dark_tokens.text_success_primary { panic("dark.green_ink") }
+  if dark.warn_ink != 0xFDB022FFL || dark.warn_ink != dark_tokens.text_warning_primary { panic("dark.warn_ink") }
+  if dark.red != 0xF97066FFL || dark.red != dark_tokens.text_error_primary { panic("dark.red") }
+  if dark.red_bg != 0xF9706629L { panic("dark.red_bg") }
+  if dark.green_bg != 0x47CD8929L { panic("dark.green_bg") }
+  if dark.blue_bg != 0x8CBFFF29L { panic("dark.blue_bg") }
+  if dark.amber_bg != 0xFDB02229L { panic("dark.amber_bg") }
+  if dark.neutral_bg != 0xF6F6F718L { panic("dark.neutral_bg") }
+  if dark.secondary_bg != 0xF6F6F71EL { panic("dark.secondary_bg") }
+  if dark.overlay != 0x00000099L { panic("dark.overlay") }
+  if dark.shadow != 0x0000007AL { panic("dark.shadow") }
+  if dark.primary != 0x205BFFFFL || dark.primary != dark_tokens.button_primary_bg { panic("dark.primary") }
+  if dark.primary_hover != 0x1040F2FFL || dark.primary_hover != dark_tokens.button_primary_bg_hover { panic("dark.primary_hover") }
+  if dark.on_primary != 0xFFFFFFFFL || dark.on_primary != dark_tokens.button_primary_fg { panic("dark.on_primary") }
+  if dark.card != 0x18191BFFL || dark.card != dark_tokens.bg_secondary { panic("dark.card") }
+  if dark.card2 != 0x26282BFFL || dark.card2 != dark_tokens.bg_tertiary { panic("dark.card2") }
+  if dark.chip != 0x333538FFL { panic("dark.chip") }
+  if dark.blue != 0x619EFFFFL || dark.blue != dark_tokens.markdown_text_link { panic("dark.blue") }
+  if dark.code_ink != 0xF6F6F7FFL || dark.code_ink != dark_tokens.text_primary { panic("dark.code_ink") }
+  if dark.code_ground != 0x18191BFFL || dark.code_ground != dark_tokens.bg_secondary { panic("dark.code_ground") }
+  if dark.online != 0x45B164FFL { panic("dark.online") }
+}
+
+///|
+test "Comma tips use the same dark ground in both themes" {
+  let previous = comma_look_now()
+  let previous_dark = dark_set.untracked()
+  set_comma_look(true)
+  for dark in [false, true] {
+    set_dark(Some(dark))
+    let expected = if dark { comma_tokens::dark.tooltip_bg } else { comma_tokens::light.tooltip_bg }
+    if theme().dark != dark || tip_ground() != expected || tip_ground() != 0x26282BFFL { panic("tooltip ground") }
+  }
+  set_dark(previous_dark)
+  set_comma_look(previous)
+}
+
+///|
+test "only Comma draws a raised corner key with a one-point edge and an outside shadow" {
+  for comma in [false, true] {
+    for dark in [false, true] {
+      let keys : Array[view::View] = []
+      let t = primitive_scene(comma, Look::Narrow, fn(root) {
+        set_dark(Some(dark))
+        keys.push(corner_pill_key_node(root, "close", fn() { "Close" }, fn() { }, side=44.0, icon_size=20.0))
+      })
+      let tree = collections::opt_unwrap(ui::view_tree())
+      let drawn = tree.drawn()
+      if comma {
+        let pill = collections::opt_unwrap(collections::arr_find_first(drawn, fn(d) { d.id == keys[0].id() }))
+        if pill.ground != theme().p.raised || pill.edge != (1.0, theme().p.line) || pill.radius != comma_control_corner { panic("corner key surface") }
+        if pill.shadow != comma_shadow_xs() || pill.shadow.0 <= 0.0 || !tree.shadow_outside_of(pill.id) { panic("corner key shadow") }
+      } else {
+        for d in drawn {
+          if d.w == 44.0 && d.h == 44.0 && (d.edge == (1.0, theme().p.line) || d.shadow == comma_shadow_xs() || d.ground == theme().p.raised) { panic("unexpected Comma surface") }
+        }
+      }
+      t.dispose()
+    }
+  }
+  set_dark(None)
+  set_comma_look(false)
 }
