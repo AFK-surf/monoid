@@ -353,6 +353,7 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest, quiet : 
       let _ = drain_and_emit(sess, whole=whole, call=call, yield_first=yield_first)
       steps.own_mark = own
     }
+    _ if sub_gives_way(req) => drain_giving_way(sess, whole=whole, call=call)
     _ => {
       let _ = drain_and_emit(sess, whole=whole, call=call, yield_first=yield_first)
     }
