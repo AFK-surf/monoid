@@ -491,6 +491,8 @@ fn chats_view_panel(src : sfbase::Source, ws : String, from : sf::Anchor, shown 
   let archive = match archive { Some(x) => x, None => Option::None }
 
   let in_archive = shown == "archive"
+  let arc_sheet = !in_archive && !in_board && ui::pointing() is .Finger && signals::untracked(fn() { sfbase::arc_sidebar_on(src) })
+  let end : Option[(view::View) -> Unit] = if arc_sheet { Some(fn(h) { arc_filter_clear(h, ws) }) } else { None }
   sf::panel_nodes(sf::t("web-main.filter.chats"), fn(pv, close) {
     let scope_now = fn() -> String {
       if in_archive {
@@ -650,6 +652,10 @@ fn chats_view_panel(src : sfbase::Source, ws : String, from : sf::Anchor, shown 
           cvp_nav_row_node(nav, "archive", fn() { sf::t("web-main.filter.archived") }, true, close)
         }, loc="src/sfpages/sidebar.pion@stillfail")
         |> ignore
+        return
+      }
+      if arc_sheet && !in_pop {
+        arc_filter_list(col, src, ws, scope_now, go, close, from, along, waiting)
         return
       }
       // Normal mode: panel root holds one page-1 ProjectListChain and one page-1 TagListChain.
@@ -958,7 +964,7 @@ fn chats_view_panel(src : sfbase::Source, ws : String, from : sf::Anchor, shown 
       |> ignore
     }, loc="src/sfpages/sidebar.pion@stillfail")
     |> ignore
-  }, from=from, w=cvp_panel_w, heads_itself=true, hugs=true, along=along)
+  }, from=from, w=cvp_panel_w, heads_itself=true, hugs=true, along=along, head_end?=end)
   filter_menu_serial.v = sf::last_presented()
   filter_menu_opened.set(filter_menu_opened.untracked() + 1)
 }
@@ -966,7 +972,7 @@ fn chats_view_panel(src : sfbase::Source, ws : String, from : sf::Anchor, shown 
 ///|
 /// Open park-safe searchable project filter picker panel (`ProjectListChain`).
 /// Shared by `chats_view_panel`'s "更多项目 >" (returns via `panel_back()`) and `active_filter_bar_node` pills (closes).
-fn open_project_filter_panel(src : sfbase::Source, ws : String, from : sf::Anchor, along? : view::Along, from_menu? : Bool, current? : () -> sfbase::ProjectFilter, choose? : (sfbase::ProjectFilter) -> Unit) -> Unit {
+fn open_project_filter_panel(src : sfbase::Source, ws : String, from : sf::Anchor, along? : view::Along, from_menu? : Bool, current? : () -> sfbase::ProjectFilter, choose? : (sfbase::ProjectFilter) -> Unit, fixed_check? : Bool) -> Unit {
   let along = match along { Some(v2) => v2, None => .End }
   // Custom pickers track their own opener rather than the sidebar menu.
   let track_sidebar = from_menu.unwrap_or(false) && choose.is_none()
@@ -1044,7 +1050,7 @@ fn open_project_filter_panel(src : sfbase::Source, ws : String, from : sf::Ancho
             }, fn(row) {
               row.row(.Is(true), loc="src/sfpages/sidebar.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/sidebar.pion@stillfail").min_height(.By(fn() { Some(sf::theme().items.least) }), loc="src/sfpages/sidebar.pion@stillfail").padding(.Is((proj_pad_x, proj_s2, proj_pad_x, proj_s2)), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
               sf::words_node(row, fn() { sf::t("web-main.projects.filter_all") }, fn() { proj_row_name }, loc="src/sfpages/sidebar.pion@stillfail").grow(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
-              row.show(fn() { cur() == sfbase::ProjectFilter::All }, fn(ck) { sf::icon_node(ck, "check", 14.0, .By(fn() { sf::theme().p.text }), loc="src/sfpages/sidebar.pion@stillfail") |> ignore }, loc="src/sfpages/sidebar.pion@stillfail")
+              filter_choice_check(row, fn() { cur() == sfbase::ProjectFilter::All }, fixed_check.unwrap_or(false))
             }, loc="src/sfpages/sidebar.pion@stillfail")
             |> ignore
           } else if k == "unclassified" {
@@ -1054,7 +1060,7 @@ fn open_project_filter_panel(src : sfbase::Source, ws : String, from : sf::Ancho
             }, fn(row) {
               row.row(.Is(true), loc="src/sfpages/sidebar.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/sidebar.pion@stillfail").min_height(.By(fn() { Some(sf::theme().items.least) }), loc="src/sfpages/sidebar.pion@stillfail").padding(.Is((proj_pad_x, proj_s2, proj_pad_x, proj_s2)), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
               sf::words_node(row, fn() { sf::t("web-main.projects.unclassified") }, fn() { proj_row_name }, loc="src/sfpages/sidebar.pion@stillfail").grow(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
-              row.show(fn() { cur() == sfbase::ProjectFilter::Unclassified }, fn(ck) { sf::icon_node(ck, "check", 14.0, .By(fn() { sf::theme().p.text }), loc="src/sfpages/sidebar.pion@stillfail") |> ignore }, loc="src/sfpages/sidebar.pion@stillfail")
+              filter_choice_check(row, fn() { cur() == sfbase::ProjectFilter::Unclassified }, fixed_check.unwrap_or(false))
             }, loc="src/sfpages/sidebar.pion@stillfail")
             |> ignore
           } else if k == "sep" {
@@ -1106,7 +1112,7 @@ fn open_project_filter_panel(src : sfbase::Source, ws : String, from : sf::Ancho
               sf::words_node(row, fn() { pname }, fn() { proj_row_name }, loc="src/sfpages/sidebar.pion@stillfail").grow(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/sidebar.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/sidebar.pion@stillfail").cuts(.Is(true), loc="src/sfpages/sidebar.pion@stillfail").allow_ellipsis(.Is(true), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
               sf::words_node(row, fn() { collections::opt_map_or(collections::arr_iter(snap().items).find_first(fn(x) { x.name == pname }), "", fn(x) { x.chat_count.to_string() }) }, fn() { proj_row_count }, loc="src/sfpages/sidebar.pion@stillfail")
               |> ignore
-              row.show(fn() { cur() == sfbase::ProjectFilter::Named(pname) }, fn(ck) { sf::icon_node(ck, "check", 14.0, .By(fn() { sf::theme().p.text }), loc="src/sfpages/sidebar.pion@stillfail") |> ignore }, loc="src/sfpages/sidebar.pion@stillfail")
+              filter_choice_check(row, fn() { cur() == sfbase::ProjectFilter::Named(pname) }, fixed_check.unwrap_or(false))
             }, loc="src/sfpages/sidebar.pion@stillfail")
             |> ignore
           }
@@ -1125,7 +1131,7 @@ fn open_project_filter_panel(src : sfbase::Source, ws : String, from : sf::Ancho
 ///|
 /// Open park-safe searchable tag filter picker panel (`TagListChain`).
 /// Shared by `chats_view_panel`'s "更多标签 >" (returns via `panel_back()`) and `active_filter_bar_node` pills (closes).
-fn open_tag_filter_panel(src : sfbase::Source, ws : String, from : sf::Anchor, along? : view::Along, from_menu? : Bool) -> Unit {
+fn open_tag_filter_panel(src : sfbase::Source, ws : String, from : sf::Anchor, along? : view::Along, from_menu? : Bool, fixed_check? : Bool) -> Unit {
   let along = match along { Some(v2) => v2, None => .End }
   let from_menu = match from_menu { Some(v2) => v2, None => false }
 
@@ -1202,7 +1208,7 @@ fn open_tag_filter_panel(src : sfbase::Source, ws : String, from : sf::Anchor, a
             }, fn(row) {
               row.row(.Is(true), loc="src/sfpages/sidebar.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/sidebar.pion@stillfail").min_height(.By(fn() { Some(sf::theme().items.least) }), loc="src/sfpages/sidebar.pion@stillfail").padding(.Is((proj_pad_x, proj_s2, proj_pad_x, proj_s2)), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
               sf::words_node(row, fn() { sf::t("web-main.projects.filter_all") }, fn() { proj_row_name }, loc="src/sfpages/sidebar.pion@stillfail").grow(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
-              row.show(fn() { cur() is Option::None }, fn(ck) { sf::icon_node(ck, "check", 14.0, .By(fn() { sf::theme().p.text }), loc="src/sfpages/sidebar.pion@stillfail") |> ignore }, loc="src/sfpages/sidebar.pion@stillfail")
+              filter_choice_check(row, fn() { cur() is Option::None }, fixed_check.unwrap_or(false))
             }, loc="src/sfpages/sidebar.pion@stillfail")
             |> ignore
           } else if k == "sep" {
@@ -1261,7 +1267,7 @@ fn open_tag_filter_panel(src : sfbase::Source, ws : String, from : sf::Anchor, a
               sf::words_node(row, fn() { "#" + tname }, fn() { proj_row_name }, loc="src/sfpages/sidebar.pion@stillfail").grow(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/sidebar.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/sidebar.pion@stillfail").cuts(.Is(true), loc="src/sfpages/sidebar.pion@stillfail").allow_ellipsis(.Is(true), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
               sf::words_node(row, fn() { collections::opt_map_or(collections::arr_iter(snap().items).find_first(fn(x) { x.tag == tname }), "", fn(x) { x.chat_count.to_string() }) }, fn() { proj_row_count }, loc="src/sfpages/sidebar.pion@stillfail")
               |> ignore
-              row.show(fn() { cur() == Some(tname) }, fn(ck) { sf::icon_node(ck, "check", 14.0, .By(fn() { sf::theme().p.text }), loc="src/sfpages/sidebar.pion@stillfail") |> ignore }, loc="src/sfpages/sidebar.pion@stillfail")
+              filter_choice_check(row, fn() { cur() == Some(tname) }, fixed_check.unwrap_or(false))
             }, loc="src/sfpages/sidebar.pion@stillfail")
             |> ignore
           }
@@ -1386,5 +1392,23 @@ pub fn board_filter_go(src : sfbase::Source, w : sfbase::Workspace, f : String, 
     }
     "archive" => archive()
     _ => ()
+  }
+}
+
+///|
+/// On the touch sheet a picker stays visible as it slides back. Reserve the
+/// check column so the count and name stay still throughout the transition.
+fn filter_choice_check(row : view::View, picked : () -> Bool, fixed : Bool) -> Unit {
+  if fixed {
+    row.box(fn(slot) {
+      slot.width(.Is(Some(14.0))).height(.Is(Some(14.0))) |> ignore
+      slot.show(at_once=true, picked, fn(mark) {
+        sf::icon_node(mark, "check", 14.0, .By(fn() { sf::theme().p.text }), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
+      })
+    }, loc="src/sfpages/sidebar.pion@stillfail") |> ignore
+  } else {
+    row.show(picked, fn(ck) {
+      sf::icon_node(ck, "check", 14.0, .By(fn() { sf::theme().p.text }), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
+    }, loc="src/sfpages/sidebar.pion@stillfail")
   }
 }
