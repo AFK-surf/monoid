@@ -69,7 +69,9 @@ export async function serveFiles(request: Request, env: StaticEnv): Promise<Resp
   const headers = new Headers({ "content-type": typeOf(at) });
   for (const name of ["content-length", "last-modified"]) if (found.headers.has(name)) headers.set(name, found.headers.get(name)!);
   headerRules ??= file(env, "/_headers", "GET").then(async (r) => (r ? parseHeaders(await r.text()) : []));
-  for (const rule of await headerRules) if (matches(rule.path, path)) for (const [name, value] of rule.headers) headers.set(name, value);
+  // (HSTS only over HTTPS: a cloud served over plain HTTP must not pin its host to a TLS it does not have)
+  const secure = new URL(request.url).protocol === "https:";
+  for (const rule of await headerRules) if (matches(rule.path, path)) for (const [name, value] of rule.headers) if (secure || name.toLowerCase() !== "strict-transport-security") headers.set(name, value);
   return new Response(request.method === "HEAD" ? null : found.body, { status, headers });
 }
 

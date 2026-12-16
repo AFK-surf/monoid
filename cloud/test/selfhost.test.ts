@@ -84,7 +84,7 @@ function site(files: Record<string, string>, handling: StaticEnv["HANDLING"]): S
 }
 
 test("a site's files are served as Cloudflare's assets are: pages without .html, a directory's index, its _headers, what is missing as its wrangler file says", async () => {
-  const files = { "/index.html": "<p>app", "/terms.html": "<p>terms", "/docs/index.html": "<p>docs", "/a.js": "1", "/404.html": "gone", "/_headers": "/a.js\n  Cache-Control: no-cache\n/x/*\n  X-Test: yes\n" };
+  const files = { "/index.html": "<p>app", "/terms.html": "<p>terms", "/docs/index.html": "<p>docs", "/a.js": "1", "/404.html": "gone", "/_headers": "/a.js\n  Cache-Control: no-cache\n/x/*\n  X-Test: yes\n/*\n  Strict-Transport-Security: max-age=31536000\n  X-Content-Type-Options: nosniff\n" };
   const spa = site(files, { html: "auto-trailing-slash", notFound: "single-page-application" });
   const get = async (env: StaticEnv, path: string) => {
     const answer = await serveFiles(new Request(`https://cloud.example${path}`), env);
@@ -103,6 +103,14 @@ test("a site's files are served as Cloudflare's assets are: pages without .html,
   assert.deepEqual(parseHeaders("# a comment\n/a\n  A: 1\n  B: two: 2\n"), [{ path: "/a", headers: [["A", "1"], ["B", "two: 2"]] }]);
   assert.equal(typeOf("/x.wasm"), "application/wasm");
   assert.equal(typeOf("/x.unknown"), "application/octet-stream");
+  // HSTS from _headers over HTTPS only: a cloud served over plain HTTP pins nothing, its other headers kept.
+  const secure = await serveFiles(new Request("https://cloud.example/a.js"), spa);
+  assert.equal(secure.headers.get("strict-transport-security"), "max-age=31536000");
+  assert.equal(secure.headers.get("x-content-type-options"), "nosniff");
+  const plain = await serveFiles(new Request("http://cloud.example/a.js"), spa);
+  assert.equal(plain.headers.get("strict-transport-security"), null);
+  assert.equal(plain.headers.get("x-content-type-options"), "nosniff");
+  assert.equal(plain.headers.get("cache-control"), "no-cache");
 });
 
 /** The cloud's sign-in page for a browser, from its start. */

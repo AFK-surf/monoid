@@ -37,6 +37,7 @@ import { asOrigin, forward, guestOrigins, served } from "./guests";
 import { reachedAt } from "./changelog";
 import { isMoveCall, moveApi, moving } from "./move";
 import { asProductOf } from "./here";
+import { strictTransport } from "./hsts";
 import type { Env } from "./env";
 import { revokeRetired } from "./l4es";
 import { adminApi, adminKeyApi, api, audited, blockAccount, directory, relayAdmin, FEEDBACK_REPLY_PATH, FEEDBACK_STATUS_PATH, feedbackList, liveOf, notBetaReply, onTestChannel, replyToFeedback, setFeedbackStatus } from "./api";
@@ -107,18 +108,9 @@ const toPublic = (env: Env, url: URL) => new Response(null, { status: 302, heade
 
 export default {
   // A /v1/* call in a recorded trace (a client core's) is a span of it, sent once the answer is out.
+  // Every answer to a request that came over HTTPS says HSTS (hsts.ts): forwarded, answered here, a trace's CORS.
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
-    setCloud(env.PUBLIC_ORIGIN);
-    // A cloud that moved into another (guests.ts): what reaches it goes there, but for its releases, which stay here.
-    if (env.FORWARD_TO && !new URL(request.url).pathname.startsWith("/releases/")) return forward(request, env);
-    // A request a guest forwarded is answered as made on its origin, as its product (guests.ts); this Worker's own
-    // zone is still the one it reached (changelog.ts popChangelogKey).
-    const zone = new URL(request.url).origin;
-    request = served(request, env);
-    reachedAt(request, zone);
-    const origin = new URL(request.url).origin;
-    env = asOrigin(env, origin);
-    return asProductOf(env.PUBLIC_ORIGIN === origin || betaOrigin(env) === origin ? origin : env.PUBLIC_ORIGIN, () => answer(request, env, ctx));
+    return strictTransport(request, await reach(request, env, ctx));
   },
   // Every minute (wrangler.jsonc triggers): still.fail's own relay's counters, for the console (relay-load.ts; the
   // operator's devices told they were sampled), then the services checked for still.fail/status (status.ts); every
@@ -129,6 +121,21 @@ export default {
     return scheduled(controller, env, ctx);
   },
 } satisfies ExportedHandler<Env>;
+
+/** The API's answer to `request` before HSTS (`fetch`). */
+async function reach(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+  setCloud(env.PUBLIC_ORIGIN);
+  // A cloud that moved into another (guests.ts): what reaches it goes there, but for its releases, which stay here.
+  if (env.FORWARD_TO && !new URL(request.url).pathname.startsWith("/releases/")) return forward(request, env);
+  // A request a guest forwarded is answered as made on its origin, as its product (guests.ts); this Worker's own
+  // zone is still the one it reached (changelog.ts popChangelogKey).
+  const zone = new URL(request.url).origin;
+  request = served(request, env);
+  reachedAt(request, zone);
+  const origin = new URL(request.url).origin;
+  env = asOrigin(env, origin);
+  return asProductOf(env.PUBLIC_ORIGIN === origin || betaOrigin(env) === origin ? origin : env.PUBLIC_ORIGIN, () => answer(request, env, ctx));
+}
 
 async function answer(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
   const path = new URL(request.url).pathname;

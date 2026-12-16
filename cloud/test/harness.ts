@@ -30,6 +30,9 @@ export { NOW_MS };
 /** Where the test service account of `telemetry` gets its token. */
 const TELEMETRY_TOKEN_URI = "https://oauth.example/telemetry-token";
 
+/** What a stand-in answers an outbound request with (`push`): its own headers besides the JSON body's type. */
+export type PushAnswer = { status: number; body?: string; headers?: Record<string, string> };
+
 /** A request the Worker made to somewhere outside (a push service, say), as a stand-in sees it. */
 export interface OutboundRequest {
   url: string;
@@ -136,7 +139,7 @@ export async function harness(
     /** MOVING: accounts moving between clouds (move.ts). */
     moving?: true;
     /** Push services, FCM and its token endpoint: a stand-in answering every other outbound request. */
-    push?: (request: OutboundRequest) => Promise<{ status: number; body?: string }> | { status: number; body?: string };
+    push?: (request: OutboundRequest) => Promise<PushAnswer> | PushAnswer;
   } = {},
 ) {
   const origin = options.origin ?? "https://relay.example";
@@ -419,7 +422,7 @@ export async function harness(
         }
         if (options.push) {
           const answer = await options.push({ url: url.href, method: request.method, headers: Object.fromEntries(request.headers), body: new Uint8Array(await request.arrayBuffer()) });
-          return new MFResponse(answer.body ?? null, { status: answer.status, headers: answer.body ? { "content-type": "application/json" } : {} });
+          return new MFResponse(answer.body ?? null, { status: answer.status, headers: { ...(answer.body ? { "content-type": "application/json" } : {}), ...answer.headers } });
         }
         throw new Error("unexpected outbound request: " + url.origin + url.pathname);
       },

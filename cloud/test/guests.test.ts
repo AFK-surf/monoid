@@ -180,3 +180,52 @@ test("a cloud that moved forwards what reaches it, saying its origin and client,
     await h.close();
   }
 });
+
+test("the API says HSTS to a request that came over HTTPS, forwarded or answered here, but never over HTTP nor on a socket's opening", async () => {
+  const hsts = (answer: { headers: { get(name: string): string | null } }) => answer.headers.get("strict-transport-security");
+  const moved = await harness({ forwardTo: "https://app.monoid.build", forwardSecret: SECRET, push: () => ({ status: 200, body: "{}" }) });
+  try {
+    const there = await moved.fetch("/v1/me");
+    assert.equal(there.status, 200);
+    assert.equal(hsts(there), "max-age=31536000");
+    await there.body?.cancel();
+    const plain = await moved.mf.dispatchFetch(moved.origin.replace("https:", "http:") + "/v1/me");
+    assert.equal(hsts(plain), null);
+    await plain.body?.cancel();
+  } finally {
+    await moved.close();
+  }
+  // What it was forwarded to said HSTS already: kept as it said it over HTTPS, never said over HTTP (RFC 6797 §7.2).
+  const pinned = await harness({ forwardTo: "https://app.monoid.build", forwardSecret: SECRET, push: () => ({ status: 200, body: "{}", headers: { "strict-transport-security": "max-age=60" } }) });
+  try {
+    const there = await pinned.fetch("/v1/me");
+    assert.equal(hsts(there), "max-age=60");
+    await there.body?.cancel();
+    const plain = await pinned.mf.dispatchFetch(pinned.origin.replace("https:", "http:") + "/v1/me");
+    assert.equal(plain.status, 200);
+    assert.equal(hsts(plain), null);
+    await plain.body?.cancel();
+  } finally {
+    await pinned.close();
+  }
+  const h = await harness();
+  try {
+    const own = await h.fetch("/v1/me");
+    assert.equal(own.status, 401);
+    assert.equal(hsts(own), "max-age=31536000");
+    await own.body?.cancel();
+    // (answered here too: an origin this cloud is not served on)
+    const plain = await h.mf.dispatchFetch(h.origin.replace("https:", "http:") + "/v1/me");
+    assert.equal(plain.status, 421);
+    assert.equal(hsts(plain), null);
+    await plain.body?.cancel();
+    const tokens = await h.login("alice");
+    const socket = await h.fetch("/v1/events", { headers: { upgrade: "websocket", "sec-websocket-protocol": `stillfail-events, stillfail-token.${tokens.access_token}` } });
+    assert.equal(socket.status, 101);
+    assert.equal(hsts(socket), null);
+    socket.webSocket!.accept();
+    socket.webSocket!.close();
+  } finally {
+    await h.close();
+  }
+});

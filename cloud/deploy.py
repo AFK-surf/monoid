@@ -263,6 +263,8 @@ def status_site(cloud: str = CLOUD) -> Path:
     for path in (ROOT / "status").glob("*.html"):
         text = path.read_text().replace("still<i>.</i>fail", CLOUDS[cloud]["name"])
         (out / path.name).write_text(rehost(STILLFAIL_NAME.sub(CLOUDS[cloud]["name"], text), cloud))
+    # (its _headers as it is: it names no host)
+    (out / "_headers").write_text((ROOT / "status" / "_headers").read_text())
     return out
 
 
