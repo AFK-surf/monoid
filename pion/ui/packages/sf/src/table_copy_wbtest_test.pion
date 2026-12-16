@@ -298,3 +298,30 @@ test "two messages' tables: the picture copied is of the table whose key was pre
   if !(collections::arr_iter(shots[0]).any(fn(w) { w.contains("缓存读") })) { panic("assertion failed at table_copy_wbtest.mbt:284: \{repr_array(collections::arr_map(shots[0], fn(x) { utf16::debug_quote(x) }))}") }
   if collections::arr_iter(shots[0]).any(fn(w) { w.contains("three a long") }) { panic("assertion failed at table_copy_wbtest.mbt:285: \{repr_array(collections::arr_map(shots[0], fn(x) { utf16::debug_quote(x) }))}") }
 }
+
+///|
+test "a table's copy menu keeps its key active away from the table" {
+  let tt = table_tester(0, 800.0, 600.0)
+  tt.draw()
+  let (x, y) = collections::opt_unwrap(tt.find("缓存读"))
+  tt.move_to(x, y)
+  tt.run_for(ui::move_most_ms)
+  let key = table_key_of(tt)
+  tt.click(.Button, label=t("web-main.prose.copyTable"))
+  tt.run_for(ui::move_most_ms)
+  let (mx, my) = collections::opt_unwrap(tt.find(t("web-main.prose.copyCsv")))
+  tt.move_to(mx, my)
+  tt.run_for(ui::move_most_ms)
+  let tree = collections::opt_unwrap(ui::view_tree())
+  for d in tree.drawn() {
+    if tree.view_of(d.id) is Some(v) && v.opener_active() {
+      let (a, b, w, h) = v.placed_window_now()
+      if (a + w / 2.0 - key.0 - key.2 / 2.0).abs() > 1.0 || (b + h / 2.0 - key.1 - key.3 / 2.0).abs() > 1.0 { panic("wrong copy opener") }
+      close_all_presented()
+      tt.draw()
+      if v.opener_active() { panic("copy key still active") }
+      return
+    }
+  }
+  panic("no active copy key")
+}

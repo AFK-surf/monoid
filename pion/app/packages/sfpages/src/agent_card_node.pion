@@ -344,13 +344,13 @@ fn agent_card_mark_node(p : view::View, a : () -> Option[codec::Json], s : () ->
 /// The model picker of agent `key` of chat `r` (the `pick` of `session:<key>`, what its card's account row opens)
 /// beside `at`, on `side` (Bottom where not said): opened whole once its pick is answered where the source reads views
 /// whole (open_triple_whole), else at once (open_triple_panel); opened already, closed (a trigger toggles it).
-pub fn open_session_model_picker(src : sfbase::Source, r : sfbase::ChatRef, key : String, at : sf::Anchor, side? : view::Side) -> Unit {
+pub fn open_session_model_picker(src : sfbase::Source, r : sfbase::ChatRef, key : String, at : sf::Anchor, side? : view::Side, opener? : sf::Anchor) -> Unit {
   let side = match side { Some(v) => v, None => .Bottom }
   let of = "session:" + key
   if (src.swr_views)() && !src.read_only {
-    open_triple_whole(src, r.station, of, at, sf::t("web-pages.chat.pickSaved"), side=side, chat=r)
+    open_triple_whole(src, r.station, of, at, sf::t("web-pages.chat.pickSaved"), side=side, chat=r, opener?=opener)
   } else {
-    open_triple_panel(src, r.station, of, at, saved=sf::t("web-pages.chat.pickSaved"), side=side, chat=r)
+    open_triple_panel(src, r.station, of, at, saved=sf::t("web-pages.chat.pickSaved"), side=side, chat=r, opener?=opener)
   }
 }
 
