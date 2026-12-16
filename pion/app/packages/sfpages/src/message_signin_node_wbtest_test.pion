@@ -2023,6 +2023,6 @@ test "Comma sign-in has one cancellation beside the on-screen sign-in action" {
     if width >= 390.0 && (ky - y).abs() > 2.0 { panic("chooser y=\{ky}, action y=\{y}, width=\{width}") }
     if width == 320.0 && (ky >= y || (kx - shells[0].x - 16.0).abs() > 0.5) { panic("folded chooser must align with the title") }
     let (cx, cy, cw, ch) = cancels[0].rect
-    if cx + cw > x || cy != y || cw < 72.0 || ch != h || h != 32.0 { panic("cancel and sign-in must share a tray row") }
+    if cx + cw > x || cy != y || cw < settings::comma_ask_btn_min_w || ch != h || h != 32.0 { panic("cancel and sign-in must share a tray row") }
   }
 }

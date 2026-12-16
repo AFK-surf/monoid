@@ -79,6 +79,10 @@ pub fn sheet_foot_alpha(v : view::View) -> Double {
 // moved to 00_init_order.pion: sheet_float_inset
 
 ///|
+/// A gesture strip fits inside a floating sheet. A button bar needs its own space below it.
+let sheet_gesture_bar_max : Double = 36.0
+
+///|
 /// Height share at or above which a resting sheet docks full-width to the bottom edge.
 // moved to 00_init_order.pion: sheet_dock_share
 
@@ -706,6 +710,8 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
     let sheet_foot_clear = fn(ft : Double) -> Double {
       if ft <= 0.001 {
         0.0
+      } else if ui::system_bars().bottom < sheet_gesture_bar_max {
+        float_inset() * ft
       } else {
         // (the bar the keyboard covers taken off, as the window ends on the keyboard over it: bars_under)
         (dmax(float_inset(), ui::system_bars().bottom) - (ui::system_bars().bottom - bars_under())) * ft
@@ -720,6 +726,15 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
         sheet_bottom_corner(ui::display_corner_at(2), float_inset(), rest_foot, lifted),
         sheet_bottom_corner(ui::display_corner_at(3), float_inset(), rest_foot, lifted),
       )
+    }
+    // Keep the last card above both bottom arcs. Allow half a point for rounding.
+    let sheet_float_arc_clear = fn() -> Double {
+      if layer.keyboard_inset() > 0.0 || ui::system_bars().bottom >= sheet_gesture_bar_max || (ui::display_corner_at(2) <= 0.0 && ui::display_corner_at(3) <= 0.0) {
+        0.0
+      } else {
+        let (br, bl) = sheet_foot_corners()
+        dmax(0.0, dmax(br, bl) - panel_card_in + 0.5)
+      }
     }
     // (a sheet over it: floating, it steps back, as far up as that one's height makes it (push_of), its veil over it
     // as far as it has gone, on a Move as far as it goes; that one gone, back down from there, as the host's
@@ -1788,7 +1803,7 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
                           // (Comma's buttons, no capsules: their own corner concentric with the foot's, standing in as far
                           // as that takes, where that is more than the foot's own room)
                           let at = if comma_look() { foot_r - comma_control_corner } else { paint::capsule_in(foot_r, button_height()) }
-                          if (ft > 0.001 || ft_x > 0.001) && at >= 12.0 && (!comma_look() || at > 20.0) {
+                          if sheet_float_arc_clear() <= 0.0 && (ft > 0.001 || ft_x > 0.001) && at >= 12.0 && (!comma_look() || at > 20.0) {
                             let base_px = 20.0
                             let base_pb = if x.ruled { 16.0 } else { 24.0 }
                             let px = base_px + (at - base_px) * ft_x
@@ -1814,8 +1829,13 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
               made_with.v = false
             }, loc="src/controls/sheet_node.pion@ui")
             |> ignore
-            // (under it, the navigation bar's room: sheet_foot)
-            col.box(fn(nav) { nav.height(.By(fn() { Some(bars_under() * (1.0 - sheet_float_t(nav))) }), loc="src/controls/sheet_node.pion@ui") |> ignore }, loc="src/controls/sheet_node.pion@ui") |> ignore
+            // Reserve room for the navigation bar when docked and the screen corners when floating.
+            col.box(fn(nav) {
+              nav.height(.By(fn() {
+                let ft = sheet_float_t(nav)
+                Some(bars_under() * (1.0 - ft) + sheet_float_arc_clear() * ft)
+              }), loc="src/controls/sheet_node.pion@ui") |> ignore
+            }, loc="src/controls/sheet_node.pion@ui") |> ignore
           }, loc="src/controls/sheet_node.pion@ui")
           |> ignore
         }, loc="src/controls/sheet_node.pion@ui")
@@ -2280,31 +2300,14 @@ pub fn sheet_solid_ground_of(v : view::View) -> () -> Option[Int64] {
 }
 
 ///|
-/// How round a floating sheet's foot corner is, standing in a display's corner `screen_r` round (the system's,
-/// ui's display_corner_at; 0 where it says none), `inset` in from its side and `foot_clear` up from its foot: concentric with it, the screen's less
-/// the more of the two, where the corner rule lets a corner be so round (corner_fit's least to most) and the sheet stands
-/// in it (not `lifted` off the window's foot, by the keyboard); rounder than that, Comma's the rule's most, still.fail's
-/// own its own; else the look's corner (Comma's card corner). None said:
-/// `dialog_r`, as before the system said any.
+/// Follow the physical corner past the theme's usual maximum. The keyboard or a tall
+/// navigation bar can lift the sheet clear of the corner.
 fn sheet_bottom_corner(screen_r : Double, inset : Double, foot_clear : Double, lifted : Bool) -> Double {
-  // (lifted first: a host says the display's foot corners none while the keyboard is up, Android's)
-  if lifted {
-    return look_corner(dialog_r)
-  }
-  if screen_r <= 0.0 {
+  if lifted || screen_r <= 0.0 {
     return look_corner(dialog_r)
   }
   let r = screen_r - dmax(inset, foot_clear)
-  // (a screen rounder than the sheet may follow from so far in, Android's 60 to 68 past corner_fit's far: in Comma's
-  // look the roundest the rule lets a corner be, never down to its own 16 under a 68 screen's foot; still.fail's own
-  // its 38, as round; where it stands off the screen's corner, three-button navigation's bar under it, the look's)
-  if r < corner_fit.least {
-    look_corner(dialog_r)
-  } else if r > corner_fit.most {
-    if comma_look_set.untracked() { corner_fit.most } else { look_corner(dialog_r) }
-  } else {
-    r
-  }
+  if r < corner_fit.least { look_corner(dialog_r) } else { r }
 }
 
 ///|

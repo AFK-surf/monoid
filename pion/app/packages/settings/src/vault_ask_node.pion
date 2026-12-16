@@ -50,6 +50,12 @@ fn vault_minutes_words(n : Int) -> String {
 let BITWARDEN_TARGET : String = "bitwarden:"
 
 ///|
+pub let comma_ask_btn_pad_x : Double = 12.0
+
+///|
+pub let comma_ask_btn_min_w : Double = 56.0
+
+///|
 /// Keep a request's chooser and actions together when they fit. On separate lines the
 /// chooser aligns with the body text, and the actions stay against the tray's end.
 pub fn comma_ask_foot(v : view::View, choice : Option[(view::View) -> Unit], actions : (view::View) -> Unit) -> Unit {
@@ -588,8 +594,8 @@ pub fn vault_foot_node(v : view::View, core : Core, ws : () -> String, request :
   // its buttons: `grouped`, one part of the foot's row (across from how long, beside them); else each a part of the
   // foot's own row, as an ask's are (@sf.ask_buttons_node): where they have not the room on one line, the one after goes
   // on to a line over the first, the first kept in the foot's start corner
-  let comma_pad_x : Option[Double] = if comma { Some(16.0) } else { Option::None }
-  let comma_min_w : Option[Double] = if comma { Some(72.0) } else { Option::None }
+  let comma_pad_x : Option[Double] = if comma { Some(comma_ask_btn_pad_x) } else { Option::None }
+  let comma_min_w : Option[Double] = if comma { Some(comma_ask_btn_min_w) } else { Option::None }
   let primary = fn(p : view::View, kind : Int) {
     if kind == 1 {
       // (kept only in a vault that is on here: run setup directly on Vault, or navigate to Vault from a chat)
@@ -666,12 +672,7 @@ pub fn vault_foot_node(v : view::View, core : Core, ws : () -> String, request :
   }
   let foot_row = fn(at : view::View, beside : Bool) {
     let body = fn(f : view::View) {
-      // (beside how long, the buttons one part across from it: the arrangement one_of takes only where both have the
-      // room on one line; Comma's, how long first, at the start, the buttons together at the end)
       if comma {
-        if beside {
-          choice(f)
-        }
         match extra { Some(x) => x(f), Option::None => () }
         acts(f, true)
       } else {
@@ -685,7 +686,7 @@ pub fn vault_foot_node(v : view::View, core : Core, ws : () -> String, request :
     at.box(fn(f) {
       sf::style_node(f, fn() {
         if comma {
-          sf::ask_foot.then(ui::css(if beside { "w=Full justify=JBetween" } else { "w=Full justify=JEnd" }))
+          sf::ask_foot.then(ui::css("w=Full justify=JEnd"))
         } else if foot && beside && extra is Option::None {
           sf::ask_tray_chosen_end()
         } else if beside {
@@ -723,13 +724,18 @@ pub fn vault_foot_node(v : view::View, core : Core, ws : () -> String, request :
           |> ignore
         } else if !two {
           foot_row(r, false)
+        } else if comma {
+          comma_ask_foot(r, Some(choice), fn(f) {
+            match extra { Some(x) => x(f), Option::None => () }
+            acts(f, true)
+          })
         } else {
           // (the first that has the room whole: how long beside the buttons, else on its own line over them)
           r.row(.Is(true), loc="src/sfapp/settings/vault_ask_node.pion@stillfail").one_of(.Is(true), loc="src/sfapp/settings/vault_ask_node.pion@stillfail") |> ignore
           foot_row(r, true)
           r.box(fn(w) {
             w.box(fn(o) {
-              sf::style_node(o, fn() { if comma { ask_over().then(ui::css("pl=S2")) } else { ask_over() } }, loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
+              sf::style_node(o, fn() { ask_over() }, loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
               choice(o)
             }, loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
             |> ignore

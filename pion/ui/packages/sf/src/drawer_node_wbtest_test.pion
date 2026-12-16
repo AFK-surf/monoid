@@ -1,5 +1,6 @@
 import "collections"
 import "dmath"
+import "hostapi"
 import "signals"
 import "ui"
 
@@ -13,14 +14,15 @@ import "ui"
 // moved to 00_init_order_test.pion: drawer_settle_ms
 
 ///|
-fn drawer_test_harness(side : DrawerSide, dark? : Bool, solid? : Bool, scrim? : Bool) -> (ui::Tester, signals::Signal[Bool], signals::Ref[Int]) {
+fn drawer_test_harness(side : DrawerSide, dark? : Bool, solid? : Bool, scrim? : Bool, screen? : Double, comma? : Bool) -> (ui::Tester, signals::Signal[Bool], signals::Ref[Int]) {
   let dark = match dark { Some(x) => x, None => false }
   let solid = match solid { Some(x) => x, None => false }
   let scrim = match scrim { Some(x) => x, None => true }
 
   let open = signals::signal(false)
   let closes = signals::ref_new(0)
-  let t = ui::Tester::new(fn(_c) { }, w=900.0, h=640.0, dark=dark, platform=0, loc="src/controls/drawer_node_wbtest.mbt:18:11-18:76@ui")
+  let t = ui::Tester::new(fn(_c) { }, w=900.0, h=640.0, dark=dark, platform=0, display_corners=FixedArray::make(4, screen.unwrap_or(0.0)), loc="src/controls/drawer_node_wbtest.mbt:18:11-18:76@ui")
+  set_comma_look(comma.unwrap_or(false))
   set_dark(Some(dark))
   ui::set_glass_solid(if solid { Some(true) } else { Option::None })
   ui::set_view_app(fn(root) {
@@ -34,7 +36,9 @@ fn drawer_test_harness(side : DrawerSide, dark? : Bool, solid? : Bool, scrim? : 
         closes.v += 1
         open.set(false)
       }, fn(body) {
-        body.padding(.Is((16.0, 16.0, 16.0, 16.0)), loc="src/controls/drawer_node_wbtest.mbt:38:13-38:55@ui").gap(.Is(12.0), loc="src/controls/drawer_node_wbtest.mbt:38:13-38:69@ui") |> ignore
+        // Leave a status bar above the title in the display-corner cases.
+        let over = if screen is Some(_) { 40.0 } else { 16.0 }
+        body.padding(.Is((16.0, over, 16.0, 16.0)), loc="src/controls/drawer_node_wbtest.mbt:38:13-38:55@ui").gap(.Is(12.0), loc="src/controls/drawer_node_wbtest.mbt:38:13-38:69@ui") |> ignore
         body.box(fn(h) { h.words(.Is("抽屉标题"), loc="src/controls/drawer_node_wbtest.mbt:39:30-39:49@ui").ink(.By(fn() { theme().p.text }), loc="src/controls/drawer_node_wbtest.mbt:39:30-39:82@ui") |> ignore }, loc="src/controls/drawer_node_wbtest.mbt:39:13-39:95@ui") |> ignore
         button_node(body, fn() { "关闭抽屉" }, fn() { open.set(false) }, loc="src/controls/drawer_node_wbtest.mbt:40:13-40:73@ui") |> ignore
       }, spec=DrawerSpec::{ ..DrawerSpec::default(), side, scrim }, loc="src/controls/drawer_node_wbtest.mbt:29:9-43:10@ui")
@@ -405,4 +409,36 @@ test "drawer_surface_decorate with_edge=false suppresses solid-mode border so an
   if !((on_first, on_second) == (1, 0)) { panic("expected border only on default drawer (with_edge=true), got (\{on_first}, \{on_second})") }
   ui::set_glass_solid(Option::None)
   set_dark(Option::None)
+}
+
+///|
+test "drawer_node follows only the display edge in both looks and clears a button bar" {
+  for side in [Leading, Trailing] {
+    for comma in [false, true] {
+      for screen in [0.0, 32.0, 40.0, 48.0, 55.0, 64.0] {
+        for bar in [0.0, 24.0, 48.0] {
+          let (t, open, _) = drawer_test_harness(side, comma=comma, screen=screen)
+          t.post(hostapi::system_channel, "{\"bars\":{\"top\":0,\"bottom\":\{dmath::format_double_shortest(bar)},\"left\":0,\"right\":0}}")
+          open.set(true)
+          t.run_for(drawer_settle_ms)
+          let faults = t.audit()
+          if faults != [] { panic("screen \{screen}, bar \{bar}, comma \{comma}: " + faults.join("; ")) }
+          let base = look_corner(pane_corner)
+          let edge = if screen == 0.0 { base } else { screen - 10.0 }
+          let bottom = if bar == 48.0 { base } else { edge }
+          let want = if side == Leading { [edge, base, base, bottom] } else { [base, edge, bottom, base] }
+          let surfaces = collections::arr_filter(t.drawn_instances(), fn(d) {
+            (if comma { comma_sheet_surface_instance(d) } else { d[5] == 6.0 }) && (d[2] - 300.0).abs() < 0.5 && (d[3] - 620.0).abs() < 0.5
+          })
+          if surfaces.is_empty() { panic("missing drawer, comma \{comma}, screen \{screen}") }
+          for d in surfaces {
+            for i in 0..<4 {
+              if (d[36 + i] - want[i]).abs() > 0.5 { panic("screen \{screen}, bar \{bar}, comma \{comma}: corner \{i} drew \{d[36 + i]}, want \{want[i]}") }
+            }
+          }
+          set_comma_look(false)
+        }
+      }
+    }
+  }
 }

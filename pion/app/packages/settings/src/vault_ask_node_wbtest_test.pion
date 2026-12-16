@@ -1,0 +1,58 @@
+import "collections"
+import "sf"
+import "signals"
+import "ui"
+
+///|
+test "Comma vault duration stays beside pending actions on phones and aligns with the body when wrapped" {
+  for width in [360.0, 390.0, 240.0] {
+    let loc = "src/sfapp/settings/vault_ask_node_wbtest_test.pion:8@stillfail"
+    let t = ui::Tester::new(fn(_) { }, w=width, h=640.0, platform=2, loc=loc)
+    sf::set_comma_look(true)
+    sf::set_language(Some("zh"))
+    let base = pw_ask_test_core(signals::signal(obj([])), [])
+    let core = Core::{ ..base, call: fn(_, _, _) { } }
+    let request = "narrow-vault"
+    ui::set_view_app(fn(root) {
+      ui::set_tree_theme(sf::ui_theme_now)
+      root.box(fn(page) {
+        page.padding(.Is((16.0, 24.0, 16.0, 0.0)), loc=loc) |> ignore
+        vault_pass_card_node(page, comma_card=true, fn(card) {
+          card.box(fn(title) {
+            title.margin(.Is((16.0, 16.0, 16.0, 12.0)), loc=loc).words(.Is("使用密钥"), loc=loc).ink(.By(fn() { sf::theme().p.text }), loc=loc) |> ignore
+          }, loc=loc) |> ignore
+          card.box(fn(foot) {
+            ask_tray_node(foot, words_in=true, fn(tray) {
+              vault_foot_node(tray, core, fn() { "ws" }, fn() { request }, fn() { Some(.Approve("chat")) }, fn() { false }, fn() { Option::None }, fn() { ("idle", 3600) }, foot=true, comma=true)
+            })
+          }, loc=loc) |> ignore
+        })
+      }, loc=loc) |> ignore
+    })
+    t.draw()
+    let duration = "闲置 1 小时后失效"
+    let row = fn() {
+      let chooser = t.get(.Button, label=duration).rect
+      let deny = t.get(.Button, label="拒绝").rect
+      let allow = t.get(.Button, label="允许").rect
+      let y = allow.1 + allow.3 / 2.0
+      if (deny.1 + deny.3 / 2.0 - y).abs() >= 2.0 || deny.0 + deny.2 > allow.0 { panic("actions misaligned") }
+      if width < 300.0 {
+        let title = collections::opt_unwrap(t.rect_of("使用密钥"))
+        if chooser.1 + chooser.3 > deny.1 || (chooser.0 - 32.0).abs() >= 0.5 || (chooser.0 - title.0).abs() >= 0.5 || (allow.0 + allow.2 - (width - 24.0)).abs() >= 0.5 { panic("wrapped duration x \{chooser.0}, title \{title.0}, action end \{allow.0 + allow.2}") }
+      } else if (chooser.1 + chooser.3 / 2.0 - y).abs() >= 2.0 || chooser.0 + chooser.2 > deny.0 {
+        panic("width \{width}: chooser y \{chooser.1}, allow y \{allow.1}")
+      }
+      let faults = t.audit()
+      if faults != [] { panic(faults.join("; ")) }
+      y
+    }
+    let before = row()
+    pw_ask_tap_word(t, "允许")
+    if signals::untracked(fn() { vault_pending.get(request) }) != Some(true) { panic("approval did not start") }
+    if (row() - before).abs() >= 0.5 { panic("pending moved the row") }
+    vault_pending.remove(request)
+    sf::set_comma_look(false)
+    sf::set_language(Option::None)
+  }
+}

@@ -268,21 +268,21 @@ fn rig_foot_node(v : view::View, core : Core, station : String, card : () -> Rig
 
 ///|
 /// Its answer tray's row in Comma's look (rig_foot_node's, `comma`): the time at the start where it can be allowed, and
-/// at the end 拒绝 then 允许 (or the way to the lock), each 16pt in and 72pt at least; none on a web page (its card's ×
+/// at the end 拒绝 then 允许 (or the way to the lock), with the shared action padding and minimum width; none on a web page (its card's ×
 /// the way out).
 fn rig_foot_comma(v : view::View, core : Core, station : String, card : () -> RigCard, lock : () -> Unit, time : () -> (String, Int), under : () -> Bool, pending : () -> Option[Bool], first : () -> Int, choice : (view::View) -> Unit) -> Unit {
   v.show(fn() { first() != 2 }, fn(act) {
     act.width_share(.Is(1.0), loc="src/sfapp/settings/rig_ask_node.pion@stillfail") |> ignore
     act.pick(fn() { first() == 0 }, fn(row, has_choice) {
       comma_ask_foot(row, if has_choice { Some(choice) } else { Option::None }, fn(g) {
-        sf::button_node(g, fn() { tr("android-settings.vault.act.deny") }, fn() { rig_decide(core, station, card, fn() { ("", 0) }, false) }, tone=.Plain, busy=fn() { pending() == Some(false) }, disabled=under, card_words=false, pad_x=16.0, min_width=72.0, loc="src/sfapp/settings/rig_ask_node.pion@stillfail")
+        sf::button_node(g, fn() { tr("android-settings.vault.act.deny") }, fn() { rig_decide(core, station, card, fn() { ("", 0) }, false) }, tone=.Plain, busy=fn() { pending() == Some(false) }, disabled=under, card_words=false, pad_x=comma_ask_btn_pad_x, min_width=comma_ask_btn_min_w, loc="src/sfapp/settings/rig_ask_node.pion@stillfail")
         |> ignore
         g.pick(fn() { first() == 0 }, fn(p, allow) {
           if allow {
-            sf::button_node(p, fn() { tr("android-settings.vault.act.allow") }, fn() { rig_decide(core, station, card, time, true) }, tone=.Primary, busy=fn() { pending() == Some(true) }, disabled=under, card_words=false, pad_x=16.0, min_width=72.0, loc="src/sfapp/settings/rig_ask_node.pion@stillfail")
+            sf::button_node(p, fn() { tr("android-settings.vault.act.allow") }, fn() { rig_decide(core, station, card, time, true) }, tone=.Primary, busy=fn() { pending() == Some(true) }, disabled=under, card_words=false, pad_x=comma_ask_btn_pad_x, min_width=comma_ask_btn_min_w, loc="src/sfapp/settings/rig_ask_node.pion@stillfail")
             |> ignore
           } else {
-            sf::button_node(p, fn() { tr("web-pages.security.trustGo") }, lock, tone=.Primary, card_words=false, pad_x=16.0, min_width=72.0, loc="src/sfapp/settings/rig_ask_node.pion@stillfail") |> ignore
+            sf::button_node(p, fn() { tr("web-pages.security.trustGo") }, lock, tone=.Primary, card_words=false, pad_x=comma_ask_btn_pad_x, min_width=comma_ask_btn_min_w, loc="src/sfapp/settings/rig_ask_node.pion@stillfail") |> ignore
           }
         }, loc="src/sfapp/settings/rig_ask_node.pion@stillfail")
       })

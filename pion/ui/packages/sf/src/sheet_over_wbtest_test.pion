@@ -1,3 +1,5 @@
+import "dmath"
+import "hostapi"
 import "ui"
 
 // One sheet over another on a phone's window (Small, a finger), each the window's tree's (panel_nodes).
@@ -183,16 +185,13 @@ test "in Comma's look, a docked tall sheet under another: its veil as round as i
 }
 
 ///|
-test "a floating sheet's foot corner follows the screen's in, as far as it stands in from it; rounder than the rule lets it, the look's own (Comma's the rule's most); the look's where that is too tight or the sheet is lifted; dialog_r where none is said" {
-  // (an iPhone 16 Pro's 55, rounder in 6 than the theme lets a corner be; Android flagships' 58 to 68 16 in, the look's
-  // own too; a 48, a round Android's 40, a small one's 24; standing 6 in, or 16 over a gesture bar; three-button
-  // navigation's 48 taking it off the corner; none said)
+test "a floating sheet follows the screen corner unless lifted or too far from the corner" {
   let cases : Array[(Double, Double, Double, Bool, Double)] = [
-    (55.0, 6.0, 6.0, false, look_corner(dialog_r)),
+    (55.0, 6.0, 6.0, false, 49.0),
     (58.0, 16.0, 16.0, false, 42.0),
-    (62.0, 16.0, 16.0, false, look_corner(dialog_r)),
-    (68.0, 16.0, 16.0, false, look_corner(dialog_r)),
-    (68.0, 16.0, 24.0, false, look_corner(dialog_r)),
+    (62.0, 16.0, 16.0, false, 46.0),
+    (68.0, 16.0, 16.0, false, 52.0),
+    (68.0, 16.0, 24.0, false, 44.0),
     (68.0, 16.0, 48.0, false, 20.0),
     (62.0, 16.0, 60.0, false, look_corner(dialog_r)),
     (48.0, 6.0, 6.0, false, 42.0),
@@ -211,13 +210,6 @@ test "a floating sheet's foot corner follows the screen's in, as far as it stand
     let got = sheet_bottom_corner(screen, inset, foot, lifted)
     if (got - want).abs() > 0.001 { panic("screen \{screen}, in \{inset}, up \{foot}, lifted \{lifted}: \{got}, want \{want}") }
   }
-  // (Comma's look: Android flagships' 58 to 68 16 in, the rule's most, 42, never its own 16)
-  set_comma_look(true)
-  let comma = [sheet_bottom_corner(58.0, 16.0, 16.0, false), sheet_bottom_corner(62.0, 16.0, 16.0, false), sheet_bottom_corner(68.0, 16.0, 24.0, false), sheet_bottom_corner(55.0, 6.0, 6.0, false)]
-  set_comma_look(false)
-  for got in comma {
-    if (got - corner_fit.most).abs() > 0.001 { panic("Comma's look: \{got}, want \{corner_fit.most}") }
-  }
 }
 
 ///|
@@ -232,8 +224,6 @@ test "on a phone with round screen corners, a floating sheet's foot drawn concen
     let want_foot = sheet_bottom_corner(screen, inset, inset, false)
     // (an iPhone's 55: 13 in, its foot 42)
     if screen == 55.0 && ((inset - 13.0).abs() > 0.001 || (want_foot - 42.0).abs() > 0.001) { panic("55: in \{inset}, foot \{want_foot}") }
-    // (Android flagships' 58 to 68, 16 in: in Comma's look their foot the rule's most, 42, never its 16)
-    if comma && screen >= 58.0 && (want_foot - corner_fit.most).abs() > 0.001 { panic("\{screen}: foot \{want_foot}, want \{corner_fit.most}") }
     // (Comma's: rounder with a foot rounder than its own, never a small top over a round foot)
     let want_top = sheet_top_corner(want_foot)
     if comma && want_foot >= 42.0 && (want_top - 28.0).abs() > 0.001 { panic("screen \{screen}: Comma's top \{want_top} over a foot \{want_foot}, want 28") }
@@ -278,4 +268,61 @@ test "the keyboard up, Comma's look: a floating sheet's foot the look's corner, 
   let got = sheet_bottom_corner(0.0, sheet_float_inset, sheet_float_inset, true)
   set_comma_look(false)
   if (got - comma_card_corner).abs() > 0.001 { panic("\{got}, want \{comma_card_corner}") }
+}
+
+///|
+test "a floating sheet follows a 68 point window and display corner with buttons at its foot" {
+  for comma in [false, true] {
+    let t = presenting_tester(phone, comma=comma, button_at=.JCenter, window_corner=68.0, display_corner=68.0, fn(_) {
+      panel_nodes("带页脚抽屉", from=.Unanchored, foot=fn(f, close) {
+        button_node(f, fn() { "取消" }, close, tone=.Ghost, loc="src/controls/sheet_over_wbtest_test.pion@ui") |> ignore
+        button_node(f, fn() { "确定" }, close, tone=Tone::Primary, loc="src/controls/sheet_over_wbtest_test.pion@ui") |> ignore
+      }, fn(v, _) {
+        words_node(v, fn() { "页脚测试正文" }, fn() { paragraph }, loc="src/controls/sheet_over_wbtest_test.pion@ui") |> ignore
+      })
+    })
+    open_it(t)
+    t.run_for(ui::move_most_ms)
+    let faults = t.audit()
+    if faults != [] { panic("68 point screen, comma=\{comma}: " + faults.join("; ")) }
+    let surfaces = collections::arr_filter(t.drawn_instances(), fn(d) {
+      (if comma { comma_sheet_surface_instance(d) } else { d[5] == 6.0 }) && d[0] > 0.0 && d[2] > 300.0 && d[3] > 100.0
+    })
+    if surfaces.is_empty() { panic("missing sheet surface") }
+    for d in surfaces {
+      if (d[38] - 52.0).abs() > 0.5 || (d[39] - 52.0).abs() > 0.5 { panic("foot corners \{d[38]}, \{d[39]}") }
+    }
+    set_comma_look(false)
+  }
+}
+
+///|
+test "floating sheet corners and clearance follow gesture and three-button navigation in both looks" {
+  for comma in [false, true] {
+    for screen in [0.0, 32.0, 40.0, 48.0, 55.0, 64.0] {
+      for bar in [0.0, 24.0, 48.0] {
+        let t = presenting_tester(phone, comma=comma, display_corner=screen, fn(_) {
+          panel_nodes("导航栏", from=.Unanchored, lines_body(3))
+        })
+        t.post(hostapi::system_channel, "{\"bars\":{\"top\":0,\"bottom\":\{dmath::format_double_shortest(bar)},\"left\":0,\"right\":0}}")
+        open_it(t)
+        t.run_for(ui::move_most_ms)
+        let faults = t.audit()
+        if faults != [] { panic("screen \{screen}, bar \{bar}, comma \{comma}: " + faults.join("; ")) }
+        let inset = sheet_float_inset_in(screen, false)
+        let clear = if bar == 48.0 { bar } else { inset }
+        let foot = if screen - clear < corner_fit.least { look_corner(dialog_r) } else { screen - clear }
+        let top = sheet_top_corner(foot)
+        let surfaces = collections::arr_filter(t.drawn_instances(), fn(d) {
+          (if comma { comma_sheet_surface_instance(d) } else { d[5] == 6.0 }) && d[0] > 0.0 && d[2] > 300.0 && d[3] > 100.0
+        })
+        if surfaces.is_empty() { panic("missing sheet surface") }
+        for d in surfaces {
+          if (phone.2 - d[1] - d[3] - clear).abs() > 0.5 || (d[0] - inset).abs() > 0.5 { panic("screen \{screen}, bar \{bar}: sheet at \{d[0]}, \{d[1]} high \{d[3]}") }
+          if (d[36] - top).abs() > 0.5 || (d[37] - top).abs() > 0.5 || (d[38] - foot).abs() > 0.5 || (d[39] - foot).abs() > 0.5 { panic("screen \{screen}, bar \{bar}: want top \{top}, foot \{foot}") }
+        }
+        set_comma_look(false)
+      }
+    }
+  }
 }
