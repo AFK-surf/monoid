@@ -268,14 +268,13 @@ fn row_menu_offered(item : sfbase::ChatItem) -> Bool {
 /// has read already), in place of the row's. What shares it or takes it elsewhere (复制会话链接, 接力到频道 for a thread with an
 /// agent, and share_items: 分享给其他 workspace, 分享图片, 在 Slack／飞书打开) is one item, 分享, its own menu from
 /// `share_from` (where the menu was opened), where there are two or more of them (左子健, 2026-11-09: 菜单有点太多了，只把分享收进一个).
-/// `here`: a row's of a list made once, its 归档 said where the row was (archive_row's `here`). `asks_rename`: 重命名
-/// asked over the page on every input, where its chat shows no title of a row's to be its field (a board's card);
+/// `here`: a row's of a list made once, its 归档 said where the row was (archive_row's `here`). Only a list row
+/// supplies `inline_row`, the key of the title it can edit in place. Other menus ask for the title over the page.
 /// `archived` done as it is archived from here, before it is (a board's card's: its chat no more beside the board). `goes_on`:
 /// 在其他 station 接着做, with where it moves (chat_handoff_item: the page's, its station not answering). Its station not
 /// there (`offline`): only what goes without it, that and 归档, which the core holds for the station till it is reached.
-fn chat_menu_items(src : sfbase::Source, item : sfbase::ChatItem, share_from~ : () -> sf::Beside, page? : Array[Option[sf::MenuItem]], here? : Bool, asks_rename? : Bool, archived? : () -> Unit, along? : view::Along, goes_on? : sf::MenuItem, open_order? : () -> Unit) -> Array[Option[sf::MenuItem]] {
+fn chat_menu_items(src : sfbase::Source, item : sfbase::ChatItem, share_from~ : () -> sf::Beside, page? : Array[Option[sf::MenuItem]], here? : Bool, inline_row? : String, archived? : () -> Unit, along? : view::Along, goes_on? : sf::MenuItem, open_order? : () -> Unit) -> Array[Option[sf::MenuItem]] {
   let here = match here { Some(v) => v, None => false }
-  let asks_rename = match asks_rename { Some(v) => v, None => false }
   let archived = match archived { Some(v) => v, None => fn() { } }
   let along = match along { Some(v) => v, None => .Start }
 
@@ -415,15 +414,11 @@ fn chat_menu_items(src : sfbase::Source, item : sfbase::ChatItem, share_from~ : 
   }
   let titles : Array[Option[sf::MenuItem]] = []
   titles.push(Some(sf::menu_item_of(sf::t("web-main.chat.rename"), icon="edit", fn() {
-    // asked where the presenters ask it: with keyboard and mouse the row's title its own field, on a
-    // touch over the page; where no row's title shows it, over the page on both
-    if asks_rename {
-      sf::ask(sf::t("android-chat.rename.title"), sf::t("common.save"), fn(title) { rename(src, item, title) }, value=item.title, placeholder=sf::t("android-chat.rename.field"), hint=sf::t("android-chat.rename.note"))
-      return
+    if inline_row is Some(key) && sf::native_input() is .Mouse {
+      row_renaming.set(key)
+    } else {
+      sf::ask(sf::t("android-chat.rename.title"), sf::t("common.save"), fn(title) { rename(src, item, title) }, value=item.title, placeholder=sf::t("android-chat.rename.field"), hint=sf::t("android-chat.rename.note"), empty=true)
     }
-    sf::ask_here(sf::t("android-chat.rename.title"), sf::t("common.save"), fn(title) { rename(src, item, title) }, fn() {
-      row_renaming.set(sfbase::row_name(item))
-    }, value=item.title, placeholder=sf::t("android-chat.rename.field"), hint=sf::t("android-chat.rename.note"))
   }),))
   match item.thread {
     Some(th) if !item.connect && item.agents.length() > 0 =>
@@ -591,7 +586,7 @@ fn rule_after(items : Array[Option[sf::MenuItem]]) -> Unit {
 /// A chat renamed `title` (`chat.rename`): nothing when it is no different.
 fn rename(src : sfbase::Source, item : sfbase::ChatItem, title : String) -> Unit {
   let words = utf16::trim(title, chars=" \n\t")
-  if words == "" || words == item.title {
+  if words == item.title {
     return
   }
   // (gone to another station as it was being renamed: read only till it is there)
@@ -599,13 +594,7 @@ fn rename(src : sfbase::Source, item : sfbase::ChatItem, title : String) -> Unit
     sfbase::moving_refused_said()
     return
   }
-  guard !sfbase::chat_moving_refused(src, row_ref(item)) else { return }
-  let p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(item.station)), ("session", codec::Json::String(item.session)), ("title", codec::Json::String(words))])
-  match item.thread {
-    Some(th) => p.set("thread", codec::Json::Number(th, Option::None))
-    Option::None => ()
-  }
-  sfbase::act(src, sf::t("android-chat.rename.verb"), "", "chat.rename", codec::Json::Object(p))
+  chat_rename_call(src, item.station, item.session, item.thread, words)
 }
 
 ///|
