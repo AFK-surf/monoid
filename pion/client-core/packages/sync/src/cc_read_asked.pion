@@ -144,7 +144,7 @@ fn ClientCore::show_read_asked(self : ClientCore, st : String, thread : Int, n :
     sql::SqlResult::Ok(true) => {
       // (its rows' `unread` and `tone` alone: the opened lists' fills held stand)
       match cleared_cols[0] {
-        Some(c) => self.opened_over_unread(st, c, observed)
+        Some(c) => self.opened_over_unread(st, c, observed, thread=Some(thread))
         None => ()
       }
       self.note_read_asked(st, thread, n)

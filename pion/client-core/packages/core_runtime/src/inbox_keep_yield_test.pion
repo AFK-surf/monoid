@@ -1,3 +1,4 @@
+import "sync"
 import "sql"
 import "store"
 
@@ -51,4 +52,74 @@ test "inbox.keep leaves at most the frame limit for wake" {
   pion_rt_test_set_queued(0L, 0L)
   must_hold(left && sess.refreshes.own_ran == 3 && sess.refreshes.left() == FRAME_REFRESHES_MOST, "bounded")
   stop_runtime_session(sess)
+}
+
+/// Each transport holds its request until the test answers it.
+fn keep_stations(n : Int) -> (RuntimeSession, Array[RlhStation], Array[String]) {
+  let sess = refresh_scene(false)
+  sess.core.set_choose_host(fn(_) { true }, fn() { 1700000000000L })
+  let ids = [IT_ST1, IT_ST2]
+  for i in 2..<n { ids.push(IT_ST1.slice(0, 62) + (20 + i).to_string()) }
+  let raw = workspace_json(IT_WS1, ids).replace("\"rev\":1", "\"rev\":2")
+  let ws = match sync::parse_cloud_workspace_strict(rh_json(raw), IT_WS1) { Ok(v) => v; Err(e) => panic(e) }
+  must_hold(sess.core.commit_cloud_workspace(ws, req_seq=sess.core.membership.next_cloud_seq()) is Ok(true), "station roster")
+  let stations : Array[RlhStation] = []
+  for id in ids {
+    let at = IT_WS1 + "/" + id
+    let st = rlh_station()
+    stations.push(st)
+    sess.core.attach_station_transport(at, st.transport(), workspace=IT_WS1)
+    sess.core.note_station_link(at, sync::ConnectionState::Connected)
+    sess.station_online.set(at, true)
+  }
+  pf_send("{\"id\":60,\"call\":\"prefs.set\",\"params\":{\"experimental\":{\"inbox\":true}}}")
+  pf_send("{\"id\":61,\"subscribe\":{\"topic\":\"workspaceMarks\"}}")
+  fsl_wakes(sess)
+  for st in stations {
+    for _ in 0..<st.count("/inbox-state") { st.answer("/inbox-state", 403, "{}") }
+  }
+  fsl_wakes(sess)
+  pion_rt_test_emitted_clear()
+  (sess, stations, ids)
+}
+
+test "inbox.keep lets chat open before ten stations carry the record on wake" {
+  let (sess, stations, ids) = keep_stations(10)
+  let at = IT_WS1 + "/" + IT_ST1
+  let key = "chat:" + at + "/c-42"
+  let path = "/inbox-state"
+  let before : Array[Int] = []
+  for st in stations { before.push(st.count(path)) }
+  pion_rt_test_set_queued(1L, 0L)
+  pf_send("{\"id\":62,\"call\":\"inbox.keep\",\"params\":{\"workspace\":\"" + IT_WS1 + "\",\"key\":\"" + key + "\",\"seq\":1}}")
+  pion_rt_test_set_queued(0L, 0L)
+  must_hold(fus_lines(62L).join("").contains("\"ok\":true") && !sess.sh.rt.idle(), "reply with ready work")
+  match store::get_workspace_pref(sess.db, IT_WS1, "inboxState") {
+    sql::SqlResult::Ok(Some(raw)) => must_hold(raw.contains(key), "stored before wake")
+    _ => panic("missing inboxState")
+  }
+  for i, st in stations { must_hold(st.count(path) == before[i], "no inline carry") }
+  refresh_open(63, "chat", at, "\"thread\":42")
+  must_hold(fus_lines(63L).length() > 0 && !fus_lines(63L).join("").contains("\"error\""), "chat first")
+  for i, st in stations { must_hold(st.count(path) == before[i], "chat left earlier tasks for wake") }
+  fsl_wakes(sess)
+  for i, st in stations {
+    must_hold(st.count(path) == before[i] + 1, "one read at " + ids[i])
+    st.answer(path, 200, "{}")
+  }
+  fsl_wakes(sess)
+  for i, st in stations {
+    must_hold(st.count(path) == before[i] + 2, "one write at " + ids[i])
+    st.answer(path, 200, "{}")
+  }
+  fsl_wakes(sess)
+  match store::get_workspace_pref(sess.db, IT_WS1, "inboxState") {
+    sql::SqlResult::Ok(Some(raw)) => {
+      for id in ids { must_hold(raw.contains("\"" + id + "\""), "met " + id) }
+      must_hold(raw.contains("\"owed\":[]"), "none owed")
+    }
+    _ => panic("missing settled record")
+  }
+  stop_runtime_session(sess)
+  set_current_session(None)
 }

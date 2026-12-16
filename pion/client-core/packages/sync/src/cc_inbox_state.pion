@@ -759,10 +759,7 @@ fn inbox_held_none() -> InboxHeld {
 
 /// The record of `ws` for `sub`, read once.
 fn ClientCore::inbox_record(self : ClientCore, ws : String, sub : String) -> Result[InboxHeld, String] {
-  match store::get_workspace_pref(self.db, ws, "inboxState") {
-    sql::SqlResult::Ok(raw) => inbox_record_of(raw, sub)
-    sql::SqlResult::Err(e) => Err(e.to_string())
-  }
+  self.inbox_memo.record(self.db, ws, sub)
 }
 
 /// What a kept `inboxState` record `raw_text` holds for `sub` (none where it is another person's or none is kept).
@@ -895,6 +892,7 @@ fn ClientCore::inbox_write(self : ClientCore, ws : String, sub : String, prev : 
     store::put_workspace_pref_in_burst(b, ws, "inboxState", raw)
   }) {
     sql::SqlResult::Ok(_) => {
+      self.inbox_memo.keep_record(self.db, ws, sub, InboxHeld::{ state: st, owed, met, actor })
       for key in aside {
         self.notify_withdrew(key.slice(5, key.length()))
       }

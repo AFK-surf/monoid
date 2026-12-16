@@ -345,6 +345,14 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest, quiet : 
       let _ = drain_and_emit(sess, whole=whole)
       steps.own_mark = own
     }
+    protocol::CoreRequest::Call(_, "inbox.keep", _, _) => {
+      // The reply and marks belong to the call. The next wake carries the record to stations.
+      let steps = sess.telemetry.steps
+      let own = steps.own_mark
+      steps.own_mark = sess.sh.rt.ready_mark()
+      let _ = drain_and_emit(sess, whole=whole, call=call, yield_first=yield_first)
+      steps.own_mark = own
+    }
     _ => {
       let _ = drain_and_emit(sess, whole=whole, call=call, yield_first=yield_first)
     }

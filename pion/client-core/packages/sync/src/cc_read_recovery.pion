@@ -1036,7 +1036,7 @@ fn ClientCore::commit_thread_read(self : ClientCore, st : String, thread : Int, 
   match store::update_thread_read_detailed(self.db, st, thread, n, unread) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok((result, cleared)) => {
-      self.opened_over_unread(st, cleared, before)
+      self.opened_over_unread(st, cleared, before, thread=Some(thread))
       sql::SqlResult::Ok(result)
     }
   }
