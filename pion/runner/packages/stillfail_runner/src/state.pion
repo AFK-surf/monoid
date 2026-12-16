@@ -1,0 +1,154 @@
+struct Stream {
+  name : String
+  mut len : UInt64
+  mut acked : UInt64
+  mut at : UInt64
+  mut punched : UInt64
+  mut eof : Bool
+  mut ring : Bytes
+}
+
+fn stream(name : String, eof : Bool) -> Stream {
+  Stream::{name, len: 0UL, acked: 0UL, at: 0UL, punched: 0UL, eof, ring: Bytes::new(0) }
+}
+
+fn Stream::append(self : Stream, b : Bytes, n : Int) -> Unit {
+  if self.name == "out" {
+    if self.ring.length() == 0 { self.ring = Bytes::new(262144) }
+    let i = (self.len & 262143UL).to_int()
+    let first = if i + n > 262144 { 262144 - i } else { n }
+    b.blit_to(self.ring, 0, i, first)
+    if first < n { b.blit_to(self.ring, first, 0, n - first) }
+  }
+  self.len = self.len + n.to_int64().to_uint64()
+}
+
+fn Stream::read(self : Stream, b : Bytes, n : Int) -> Bool {
+  if self.ring.length() == 0 || self.len - self.at > 262144UL { return false }
+  let i = (self.at & 262143UL).to_int()
+  let first = if i + n > 262144 { 262144 - i } else { n }
+  self.ring.blit_to(b, i, 0, first)
+  if first < n { self.ring.blit_to(b, 0, first, n - first) }
+  true
+}
+
+struct State {
+  streams : Array[Stream]
+  mut keep : Option[UInt64]
+  mut conn_epoch : UInt64
+  mut epoch : UInt64
+  mut attached : Bool
+  mut done : Bool
+  mut exiting : Bool
+  mut settled : Bool
+  mut exit : String
+  mut sent : Bool
+  mut deadline : UInt64
+  mut first : Int
+  mut cols : Int
+  mut rows : Int
+}
+
+fn state(c : Int, r : Int) -> State {
+  State::{
+    streams: [stream("out", false), stream("err", c > 0)],
+    keep: None, conn_epoch: 0UL, epoch: 0UL, attached: false,
+    done: false, exiting: false, settled: false, exit: "", sent: false,
+    deadline: 0UL, first: 0, cols: c, rows: r
+  }
+}
+
+fn State::ack(self : State, m : Message) -> String {
+  let next : Array[UInt64] = []
+  for s in self.streams {
+    let mut v = s.acked
+    if m.field(s.name).is_some() {
+      match m.num(s.name) {
+        None => return "ack: " + s.name + " is not a byte offset"
+        Some(n) => {
+          if n > s.len { return "ack: " + s.name + " " + n.to_string() + " is past the " + s.len.to_string() + " bytes there are" }
+          if n > v { v = n }
+        }
+      }
+    }
+    next.push(v)
+  }
+  // Rust commits both offsets before it checks keep, even if keep is invalid.
+  for i in 0..<2 { self.streams[i].acked = next[i] }
+  let keep = m.num("keep")
+  if keep.is_none() && m.field("keep").is_some() { return "ack: keep is not a byte offset" }
+  self.keep = keep
+  ""
+}
+
+fn Stream::bound(self : Stream, keep : Option[UInt64]) -> UInt64 {
+  let k = keep.unwrap_or(self.acked)
+  let end = if self.name == "out" && k < self.acked { k } else { self.acked }
+  let top = end - end % 1048576UL
+  if top >= self.punched + 33554432UL { top } else { self.punched }
+}
+
+test "window wraps, bad keep commits, bad err does not" {
+  let s = state(0, 0)
+  let o = s.streams[0]
+  o.len = 262143UL
+  o.at = o.len
+  o.append("ab".to_bytes(), 2)
+  let b = Bytes::new(2)
+  debug_assert(o.read(b, 2) && b.to_string() == "ab", "wrap")
+  match parse("{\"out\":2,\"keep\":null}") { Ok(m) => debug_assert(s.ack(m) != "" && o.acked == 2UL, "keep"); _ => debug_assert(false, "parse") }
+  match parse("{\"out\":3,\"err\":1}") { Ok(m) => debug_assert(s.ack(m) != "" && o.acked == 2UL, "err"); _ => debug_assert(false, "parse") }
+  o.acked = 33554433UL
+  debug_assert(o.bound(None) == 33554432UL && o.bound(Some(1UL)) == 0UL, "punch")
+}
+
+fn State::replace(self : State) -> Unit {
+  self.conn_epoch = self.conn_epoch + 1UL
+  self.attached = false
+}
+
+fn State::attach(self : State) -> Unit {
+  self.epoch = self.epoch + 1UL
+  self.attached = true
+  self.sent = false
+  self.done = false
+  for s in self.streams { s.at = s.acked }
+}
+
+fn State::commit(self : State, conn : UInt64, epoch : UInt64, index : Int, end : UInt64) -> Unit {
+  if self.attached && self.conn_epoch == conn && self.epoch == epoch {
+    self.streams[index].at = end
+  }
+}
+
+fn State::advance(self : State, now : UInt64, linger : UInt64) -> Bool {
+  if self.exiting && !self.settled && ((self.streams[0].eof && self.streams[1].eof) || now >= self.deadline) {
+    self.settled = true
+    self.deadline = after(now, linger)
+  }
+  self.settled && (self.done || now >= self.deadline)
+}
+
+fn after(now : UInt64, delta : UInt64) -> UInt64 {
+  if delta > 18446744073709551615UL - now { 18446744073709551615UL } else { now + delta }
+}
+
+test "replace, reattach, settle and linger" {
+  let st = state(0, 0)
+  st.replace()
+  st.attach()
+  st.streams[0].len = 4UL
+  st.done = true
+  st.replace()
+  st.attach()
+  st.commit(1UL, 1UL, 0, 3UL)
+  st.commit(2UL, 1UL, 0, 2UL)
+  debug_assert(!st.done && st.streams[0].at == 0UL, "stale")
+  st.commit(2UL, 2UL, 0, 4UL)
+  debug_assert(st.streams[0].at == 4UL, "current")
+  st.exiting = true
+  st.deadline = 3UL
+  debug_assert(!st.advance(2UL, 5UL) && !st.settled, "drain")
+  debug_assert(!st.advance(3UL, 5UL) && st.settled && st.advance(8UL, 5UL), "linger")
+  debug_assert(after(1UL, 18446744073709551615UL) == 18446744073709551615UL, "saturate")
+}
