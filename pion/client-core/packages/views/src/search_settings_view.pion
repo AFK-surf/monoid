@@ -110,7 +110,7 @@ pub fn search_message_chat(
 ) -> base_codec::Json {
   let raw = nv_set(doc, "thread", base_codec::json_int(thread))
   let (chat, _, _, _, _) = build_listed_chat(
-    brief, multi_station, id, raw, pinned_at, last_active, empty_change_overlay(), false, marks,
+    brief, multi_station, id, raw, pinned_at, last_active, empty_change_overlay(), marks,
     db_unread=unread, lang=lang,
   )
   row_record_taken(chat, raw)

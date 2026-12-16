@@ -270,7 +270,6 @@ fn ClientCore::composer_told(self : ClientCore, keys : Array[String]) -> Unit {
     match draft_at_key(keys[i]) {
       Some(p) => {
         pairs.push(p)
-        self.rows_memo.invalidate_station(p.0)
       }
       None => ()
     }

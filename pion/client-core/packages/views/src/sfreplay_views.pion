@@ -217,14 +217,8 @@ pub fn project_chat_row_of_record(
       break
     }
   }
-  // (`has_draft`: whether `cur_sess`' draft has words, as read already)
-  let has_draft = match has_draft {
-    Some(b) => b
-    None => match store::get_draft(db, cur_st, cur_sess) {
-      sql::SqlResult::Ok(Some(d)) => d.json.length() > 2
-      _ => false
-    }
-  }
+  // Search callers can still supply this hint. Listed rows do not show drafts.
+  let _ = has_draft
   let db_pinned = j_opt_int64(raw, "pinned")
   let db_last = match j_opt_int64(raw, "lastActive") { Some(v) => v; None => now_ms }
   let (row_j, _, _, eff_archived, _) = build_listed_chat(
@@ -235,7 +229,6 @@ pub fn project_chat_row_of_record(
     db_pinned,
     db_last,
     overlay,
-    has_draft,
     marks,
     db_unread=db_unread,
     archive_hint=if menu { match archive_hint { Some(h) => h; None => store::device_archive_hint(db) } } else { "done" },
@@ -457,7 +450,6 @@ pub fn project_chat_peek_raw(
     db_pinned,
     db_last,
     empty_change_overlay(),
-    false,
     marks,
     lang=lang,
     fails_gone~,

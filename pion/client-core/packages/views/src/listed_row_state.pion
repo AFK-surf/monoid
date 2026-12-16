@@ -560,7 +560,7 @@ pub fn listed_chat_row(
   lang : String,
   fails_gone : Array[String] = [],
 ) -> base_codec::Json {
-  let (row, _, _, _, _) = build_listed_chat(brief, multi_station, id, raw, pinned_at, last_active, empty_change_overlay(), false, marks, db_unread=unread, archive_hint=archive_hint, lang=lang, fails_gone~)
+  let (row, _, _, _, _) = build_listed_chat(brief, multi_station, id, raw, pinned_at, last_active, empty_change_overlay(), marks, db_unread=unread, archive_hint=archive_hint, lang=lang, fails_gone~)
   row
 }
 

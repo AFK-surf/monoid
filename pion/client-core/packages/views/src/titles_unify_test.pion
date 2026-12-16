@@ -111,7 +111,7 @@ fn tu_brief() -> StationBrief {
 }
 
 fn tu_listed(raw : String, overlay : ChatChangeOverlay = empty_change_overlay()) -> base_codec::Json {
-  build_listed_chat(tu_brief(), false, "c-1", tu_json(raw), None, 1000L, overlay, false, ViewerMarks::new("lin@example.com"), lang="zh").0
+  build_listed_chat(tu_brief(), false, "c-1", tu_json(raw), None, 1000L, overlay, ViewerMarks::new("lin@example.com"), lang="zh").0
 }
 
 test "titles_unify: a list's row says untitled only where no one named it" {
