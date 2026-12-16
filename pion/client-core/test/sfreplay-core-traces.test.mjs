@@ -121,7 +121,7 @@ before(() => {
   const bridgeO = path.join(buildDir, "core_runtime_bridge.o");
   const stdioO = path.join(buildDir, "core_runtime_stdio.o");
 
-  compileC(path.join(pionRtDir, "pion_rt.c"), pionRtO, [`-I${pionRtDir}`]);
+  compileC(path.join(pionRtDir, "pion_rt.c"), pionRtO, ["-DPION_RT_WITH_MATH", `-I${pionRtDir}`]);
   compileC(path.join(repoRoot, "pion/base/packages/shell/native/shell_pion.c"), shellO, ["-Wall", "-Wextra", "-Werror"]);
   compileC(path.join(repoRoot, "pion/client-core/packages/core_abi/native/core_pion.c"), coreO, [
     "-Wall", "-Wextra", "-Werror", `-I${path.join(repoRoot, "pion/client-core/packages/core_abi/native")}`, `-I${path.join(repoRoot, "pion/app/native")}`, `-I${pionRtDir}`,

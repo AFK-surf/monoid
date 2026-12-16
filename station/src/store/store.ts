@@ -47,7 +47,7 @@ import { timed } from "./timed.ts";
 import { ChatWrites } from "./chat-writes.ts";
 import * as handover from "./handover.ts";
 import { installIncrementalUsageTotals, usageTotalsComplete } from "./usage-totals-source.ts";
-import { type CacheBucket, inSnapshot, readCacheBuckets, HOUR_MS, hourWindows, installProfileHours, PACE_HOURS, QUOTA_HOURS_FOR_PROFILE_READ, QUOTA_HOURS_READ, quotaHourOf, sortQuotaHoursIfNeeded, SPEED_QUARTER_HOURS, SPEED_QUARTERS_READ, speedQuarterOf, SPEND_HOURS_READ, spendHourOf, type QuotaHour, type SpeedQuarter, type SpendHour } from "./profile-hours.ts";
+import { type CacheBucket, inSnapshot, readCacheBuckets, HOUR_MS, hourWindows, installProfileHours, PACE_HOURS, QUOTA_HOURS_FOR_PROFILE_READ, QUOTA_HOURS_READ, quotaHourOf, sortQuotaHoursIfNeeded, SPEED_QUARTER_HOURS, SPEED_QUARTERS_READ, speedQuarterOf, readSpendHours, type QuotaHour, type SpeedQuarter, type SpendHour } from "./profile-hours.ts";
 import { installUsageSpan } from "./usage-span.ts";
 import { installUsageChatStats } from "./usage-chat-stats.ts";
 import { installUsage15m, installUsage15mGen, moveUsage15m } from "./usage-15m.ts";
@@ -6761,7 +6761,7 @@ export class Store {
 
   /// The calls' spending from the hour `fromHour` on, by profile and hour (SPEND_HOURS_READ).
   profileSpendHours(fromHour: number): SpendHour[] {
-    return this.#all(SPEND_HOURS_READ, fromHour * 4).map(spendHourOf);
+    return readSpendHours(this.db, fromHour * 4);
   }
 
   /// The calls' times from the quarter `fromQuarter` on, by quarter, profile and model (SPEED_QUARTERS_READ).

@@ -23,13 +23,25 @@ pub enum Live {
   MeshFrontAsks
   MeshForwards
   MeshForwardConns
+  ChatsCacheEntries
+  ChatsCacheBytes
+  UsageCacheEntries
+  UsageCacheBytes
+  WorkloadCacheBytes
+  RemoteJobsEndsEntries
+  RemoteJobsNoticesEntries
+  RemoteJobsNoticeUnits
+  SharedEventsRows
+  ToldOverviewsBytes
 }
 
 // Every count, in the order a snapshot says them.
 pub let LIVE_ALL : ImmArray[Live] = [
   JobsInMemory, JobsActive, JobSandboxes, RemoteSeenRooms, RemotePendingReplies, RemoteTaskProcs, EventLogEntries,
   EventLogSlots, EventLogBytes, EventStreams, TurnsActive, RunnersWarm, WaitingTimers, WaitPoolHeld, UsageCounterFiles,
-  MeshFrontAsks, MeshForwards, MeshForwardConns,
+  MeshFrontAsks, MeshForwards, MeshForwardConns, ChatsCacheEntries, ChatsCacheBytes, UsageCacheEntries, UsageCacheBytes,
+  WorkloadCacheBytes, RemoteJobsEndsEntries, RemoteJobsNoticesEntries, RemoteJobsNoticeUnits, SharedEventsRows,
+  ToldOverviewsBytes,
 ]
 
 let LIVE_JOBS_IN_MEMORY : AtomicInt = AtomicInt::new(0)
@@ -50,6 +62,16 @@ let LIVE_USAGE_COUNTER_FILES : AtomicInt = AtomicInt::new(0)
 let LIVE_MESH_FRONT_ASKS : AtomicInt = AtomicInt::new(0)
 let LIVE_MESH_FORWARDS : AtomicInt = AtomicInt::new(0)
 let LIVE_MESH_FORWARD_CONNS : AtomicInt = AtomicInt::new(0)
+let LIVE_CHATS_CACHE_ENTRIES : AtomicInt = AtomicInt::new(0)
+let LIVE_CHATS_CACHE_BYTES : AtomicInt = AtomicInt::new(0)
+let LIVE_USAGE_CACHE_ENTRIES : AtomicInt = AtomicInt::new(0)
+let LIVE_USAGE_CACHE_BYTES : AtomicInt = AtomicInt::new(0)
+let LIVE_WORKLOAD_CACHE_BYTES : AtomicInt = AtomicInt::new(0)
+let LIVE_REMOTE_JOBS_ENDS_ENTRIES : AtomicInt = AtomicInt::new(0)
+let LIVE_REMOTE_JOBS_NOTICES_ENTRIES : AtomicInt = AtomicInt::new(0)
+let LIVE_REMOTE_JOBS_NOTICE_UNITS : AtomicInt = AtomicInt::new(0)
+let LIVE_SHARED_EVENTS_ROWS : AtomicInt = AtomicInt::new(0)
+let LIVE_TOLD_OVERVIEWS_BYTES : AtomicInt = AtomicInt::new(0)
 
 fn live_cell(k : Live) -> AtomicInt {
   match k {
@@ -71,6 +93,16 @@ fn live_cell(k : Live) -> AtomicInt {
     MeshFrontAsks => LIVE_MESH_FRONT_ASKS
     MeshForwards => LIVE_MESH_FORWARDS
     MeshForwardConns => LIVE_MESH_FORWARD_CONNS
+    ChatsCacheEntries => LIVE_CHATS_CACHE_ENTRIES
+    ChatsCacheBytes => LIVE_CHATS_CACHE_BYTES
+    UsageCacheEntries => LIVE_USAGE_CACHE_ENTRIES
+    UsageCacheBytes => LIVE_USAGE_CACHE_BYTES
+    WorkloadCacheBytes => LIVE_WORKLOAD_CACHE_BYTES
+    RemoteJobsEndsEntries => LIVE_REMOTE_JOBS_ENDS_ENTRIES
+    RemoteJobsNoticesEntries => LIVE_REMOTE_JOBS_NOTICES_ENTRIES
+    RemoteJobsNoticeUnits => LIVE_REMOTE_JOBS_NOTICE_UNITS
+    SharedEventsRows => LIVE_SHARED_EVENTS_ROWS
+    ToldOverviewsBytes => LIVE_TOLD_OVERVIEWS_BYTES
   }
 }
 
@@ -95,6 +127,16 @@ pub fn live_name(k : Live) -> String {
     MeshFrontAsks => "meshFrontAsks"
     MeshForwards => "meshForwards"
     MeshForwardConns => "meshForwardConns"
+    ChatsCacheEntries => "chatsCacheEntries"
+    ChatsCacheBytes => "chatsCacheBytes"
+    UsageCacheEntries => "usageCacheEntries"
+    UsageCacheBytes => "usageCacheBytes"
+    WorkloadCacheBytes => "workloadCacheBytes"
+    RemoteJobsEndsEntries => "remoteJobsEndsEntries"
+    RemoteJobsNoticesEntries => "remoteJobsNoticesEntries"
+    RemoteJobsNoticeUnits => "remoteJobsNoticeUnits"
+    SharedEventsRows => "sharedEventsRows"
+    ToldOverviewsBytes => "toldOverviewsBytes"
   }
 }
 

@@ -358,13 +358,17 @@ test "folders: 4 viewports in Comma's look draw the folders, the tidy-up card an
 
 ///|
 test "folders: + a folder and 一键整理 offered with no folder, grouped on a desktop, and to a finger" {
-  for c in [("projects-arc-zero", 1280.0, 800.0, 0), ("projects-arc", 1280.0, 800.0, 0), ("projects-arc", 390.0, 844.0, 2)] {
+  for c in [("projects-arc-zero", 390.0, 844.0, 2), ("projects-arc-zero", 1280.0, 800.0, 0), ("projects-arc", 1280.0, 800.0, 0), ("projects-arc", 390.0, 844.0, 2)] {
     new_run()
     let src = fixture_app(c.0)
     let t = ui::Tester::new(fn(cx) { view(cx, src) }, tree=app_tree(src), w=c.1, h=c.2, platform=c.3, loc="src/sfapp/folders_wbtest_test.pion:300@stillfail")
     t.run_for(first_page_ms + ui::move_most_ms)
+    if t.query(.Button, label="项目") is None && t.query(.Button, label="新建项目") is None { panic("missing project action") }
+    if c.3 == 2 && c.0 == "projects-arc" {
+      t.drag(188.0, 630.0, 188.0, 300.0, steps=18)
+      t.run_for(ui::move_most_ms)
+    }
     if t.query(.Button, label="一键整理") is None { panic("一键整理 offered: \{c.0} \{c.1}") }
-    if t.query(.Button, label="项目") is None && t.query(.Button, label="新建项目") is None { panic("+ a folder offered: \{c.0} \{c.1}") }
   }
 }
 
@@ -729,11 +733,24 @@ test "folders: two moves from the same sheet reach the first position" {
   t.tap_text("分类")
   t.run_for(ui::move_most_ms)
   let rect = t.get(.Button, label="上移").rect
-  for expected in [[first[0], first[2], first[1]], [first[2], first[0], first[1]]] {
+  let down = t.get(.Button, label="下移").rect
+  let neighbor = fn(label : String, expected : String) {
+    let (x, y, w, h) = t.get(.Button, label=label).rect
+    let mut shown = ""
+    for r in t.text_runs() {
+      if r.top >= y && r.bottom <= y + h && r.x0 > x + 90.0 && r.x0 < x + w { shown = shown + r.text }
+    }
+    if shown != expected { panic("wrong neighbor for \{label}: [\{shown}] expected [\{expected}]") }
+  }
+  neighbor("上移", first[1])
+  neighbor("下移", "")
+  for i, expected in [[first[0], first[2], first[1]], [first[2], first[0], first[1]]] {
     t.tap_text("上移")
     t.run_for(ui::move_most_ms * 2.0)
     if folder_titles(src, "board") != expected { panic("wrong order after repeated action") }
-    if t.get(.Button, label="上移").rect != rect { panic("repeated action moved") }
+    if t.get(.Button, label="上移").rect != rect || t.get(.Button, label="下移").rect != down { panic("repeated action moved") }
+    neighbor("上移", if i == 0 { first[0] } else { "" })
+    neighbor("下移", first[1 - i])
   }
   if !t.get(.Button, label="上移").disabled || t.get(.Button, label="下移").disabled { panic("wrong actions at top") }
 }
@@ -1058,7 +1075,7 @@ test "folders: a folder's chats under it as a tree's, the unclassified's at the 
     }
     let head = at("board")
     let kid = at("Slack 里问的报销流程")
-    let hint = match collections::arr_iter(words).find_first(fn(w) { w.0.starts_with("拖入对话") || w.0.starts_with("长按对话") }) {
+    let hint = match collections::arr_iter(words).find_first(fn(w) { w.0.starts_with("拖入对话") || w.0 == "新建对话" && w.2 > head.2 }) {
       Some(w) => w
       None => panic("\{said}: no hint")
     }
@@ -1067,7 +1084,8 @@ test "folders: a folder's chats under it as a tree's, the unclassified's at the 
     if (kid.1 - title_x).abs() > 0.5 { panic("\{said}: child title \{kid.1} vs \{title_x}") }
     let marked = at("首页的列表改成按天分组")
     if (marked.1 - title_x).abs() > 0.5 { panic("\{said}: marked title \{marked.1} vs \{title_x}") }
-    if !((hint.1 - head.1).abs() <= 0.5) { panic("\{said}: what it says empty under its name: \{hint.1} vs \{head.1}") }
+    let empty_x = if hint.0 == "新建对话" { title_x } else { head.1 }
+    if (hint.1 - empty_x).abs() > 0.5 { panic("\{said}: empty row start \{hint.1} vs \{empty_x}") }
     if !c.3 {
       let second = at("已经把三个步骤整理成一页文档")
       if !((second.1 - title_x).abs() <= 0.5) { panic("\{said}: its second line under its name: \{second.1} vs \{head.1}") }
@@ -1156,7 +1174,7 @@ fn folder_gaps(t : ui::Tester) -> (Double, Double, Double, Double) {
   let monoid = head("monoid")
   let first = drawn(t.get(.Link, label="首页的列表改成按天分组").rect)
   let second = drawn(t.get(.Link, label="Slack 里问的报销流程").rect)
-  let hint = collections::opt_unwrap(collections::arr_iter(words).find_first(fn(w) { w.0.starts_with("拖入对话") || w.0.starts_with("长按对话") }))
+  let hint = collections::opt_unwrap(collections::arr_iter(words).find_first(fn(w) { w.0.starts_with("拖入对话") || w.0 == "新建对话" && w.2 > board.1 }))
   (first.0 - board.1, second.0 - first.1, pinned.0 - second.1, monoid.0 - (hint.2 + hint.4))
 }
 
@@ -1221,6 +1239,8 @@ test "folders: a line each shows who is in each chat at its end, but 归档 wher
         let words = t.words()
         let board = collections::opt_unwrap(collections::arr_iter(words).find_first(fn(v) { v.0 == "board" }))
         let kid = collections::opt_unwrap(collections::arr_iter(words).find_first(fn(v) { v.0.starts_with("首页的列表") }))
+        let create = collections::opt_unwrap(collections::arr_iter(words).find_first(fn(v) { v.0 == "新建对话" && v.2 > kid.2 }))
+        if (create.1 - kid.1).abs() > 0.5 { panic("empty chat start \{create.1} vs \{kid.1}") }
         if kid.2 <= board.2 || (kid.1 - board.1 - 20.0).abs() > 0.5 || arc_place_of(made(), title) >= 0 { panic("filed pin under board") }
         if collections::arr_iter(words).any(fn(v) { v.0 == "✓" }) { panic("compact completion check") }
         let face = collections::opt_unwrap(collections::arr_iter(words).find_first(fn(v) { v.0 == "林" && v.2 >= y && v.2 < y + h }))
@@ -1238,7 +1258,7 @@ test "folders: a line each shows who is in each chat at its end, but 归档 wher
         }
         if !(audit() == []) { panic(audit().join("; ")) }
         let (mx, my, mw, mh) = t.get(.Button, label="更多项目操作").rect
-        if mw != 24.0 || mh != 24.0 || (my + mh / 2.0 - by).abs() > 0.5 || (x + w - mx - mw - 2.0).abs() > 0.5 { panic("hover action insets") }
+        if mw != 24.0 || mh != 24.0 || (my + mh / 2.0 - by).abs() > 0.5 || (x + w - sf::list_end_column(.Side) - 30.0 - mx - mw / 2.0).abs() > 0.5 { panic("hover action insets") }
         t.move_to(mx + mw / 2.0, my + mh / 2.0)
         t.run_for(ui::move_most_ms)
         if !collections::arr_iter(t.drawn_instances()).any(fn(a) { a[5] == 0.0 && (a[0] - mx).abs() < 0.5 && (a[1] - my).abs() < 0.5 && a[4] == corner - 2.0 }) { panic("hover button ground") }
@@ -1250,8 +1270,8 @@ test "folders: a line each shows who is in each chat at its end, but 归档 wher
         if t.query(.Button, label="归档「" + title + "」") is None { panic("归档 pointed at") }
         if !t.corner_faults().is_empty() { panic(t.corner_faults().join(", ")) }
         let archive = t.get(.Button, label="归档「" + title + "」").rect
-        if (archive.0 - mx).abs() > 0.5 || (archive.1 - y - 2.0).abs() > 0.5 { panic("archive and more alignment") }
-        if faces() { panic("归档 in its faces' place") }
+        if (x + w - archive.0 - archive.2 - 2.0).abs() > 0.5 || (archive.1 - y - 2.0).abs() > 0.5 { panic("archive inset") }
+        if !faces() { panic("归档 hid the people before the model") }
         if !(audit() == []) { panic("pointed at: \{audit().join("; ")}") }
       }
     }
@@ -1416,7 +1436,7 @@ test "folders: the top mixed by a mouse: a folder put among the pinned, a pinned
 }
 
 ///|
-test "folders: the top keys share the end column and the hover keys follow the row corner" {
+test "folders: section actions share the end column and folder actions stay to its left" {
   let (t, _) = folder_desk("projects-arc")
   let mid = fn(r : (Double, Double, Double, Double)) { r.0 + r.2 / 2.0 }
   let add = mid(collections::opt_unwrap(t.query(.Button, label="新建项目")).rect)
@@ -1428,13 +1448,12 @@ test "folders: the top keys share the end column and the hover keys follow the r
   // (a chat's row: its end column's middle as far in from its end as the list says)
   let (rx, _, rw, _) = t.get(.Link, label="首页的列表改成按天分组").rect
   let col = rx + rw - sf::list_end_column(.Side)
-  if (more - (rx + rw - 14.0)).abs() > 0.5 { panic("hover action inset") }
-  if (add - org).abs() > 0.5 { panic("in one column: \{add} \{org} \{more}") }
+  if (add - org).abs() > 0.5 || more + 24.0 > org { panic("section columns and folder menu: \{add} \{org} \{more}") }
   if (org - col).abs() > 0.5 { panic("the rows' end column: \{org} vs \{col}") }
 }
 
 ///|
-test "folders: the open and closed chevrons share the end column, yielding it to the hover actions" {
+test "folders: the open and closed chevrons share the end column, also while the hover actions show" {
   let (t, src) = folder_desk("projects-arc")
   let (rx, _, rw, _) = t.get(.Link, label="首页的列表改成按天分组").rect
   let column = rx + rw - sf::list_end_column(.Side)
@@ -1452,7 +1471,7 @@ test "folders: the open and closed chevrons share the end column, yielding it to
   let (x, y) = collections::opt_unwrap(t.find("board"))
   t.move_to(x, y)
   t.run_for(ui::move_most_ms)
-  if arrow("board", true) || t.query(.Button, label="更多项目操作") is None { panic("hover actions replace the chevron") }
+  if !arrow("board", true) || t.query(.Button, label="更多项目操作") is None { panic("keep the chevron beside the actions") }
 }
 
 ///|
@@ -1580,8 +1599,9 @@ test "folders: changing menu pages at 3x keeps the sheet height steady" {
 ///|
 test "folders: a lifted chat follows the opening and closing sheet at 60 fps" {
   let t = folder_compact_scene()
-  // The 44pt row starts at y=572. Its centre stays fixed as the card scales.
-  let rest = 594.0
+  t.run_for(first_page_ms + ui::move_most_ms)
+  let row = t.get(.Link, label="夜里的构建又失败了").rect
+  let rest = row.1 + row.3 / 2.0
   let mut prev = rest
   let mut high = rest
   let mut descending = false
@@ -1591,7 +1611,7 @@ test "folders: a lifted chat follows the opening and closing sheet at 60 fps" {
     frames = frames + 1
     let mut y = rest
     for r in frame.drawn_rects() {
-      if r.2 > 300.0 && r.2 <= 390.0 && r.3 > 30.0 && r.3 < 55.0 && r.1 > 330.0 && r.1 < 600.0 {
+      if r.2 > 300.0 && r.2 <= 390.0 && r.3 > 30.0 && r.3 < 55.0 && r.1 > 330.0 && r.1 < rest {
         y = r.1 + r.3 / 2.0
         if y < rest - 0.01 && (r.4 & 0xFFL) != 0xFFL { panic("translucent lifted row at \{y}") }
       }
@@ -1619,8 +1639,9 @@ test "folders: compact heading, archive and undo have concentric grounds in both
     if (chat.1 - head.1 - head.3 - 2.0).abs() > 0.01 { panic("expected a 2pt gap: \{head.1} \{head.3} \{chat.1}") }
     let end = chat.0 + chat.2
     let ground = fn(y : Double, wide : Bool) {
+      let right = if y == head.1 { end - sf::list_end_column(.Side) - 18.0 } else { end - 2.0 }
       for r in t.drawn_rect_corners() {
-        if (r.0 + r.2 - end + 2.0).abs() < 0.1 && (r.1 - y - 2.0).abs() < 0.1 && (r.3 - 24.0).abs() < 0.1 && (if wide { r.2 > 24.0 } else { r.2 == 24.0 }) {
+        if (r.0 + r.2 - right).abs() < 0.1 && (r.1 - y - 2.0).abs() < 0.1 && (r.3 - 24.0).abs() < 0.1 && (if wide { r.2 > 24.0 } else { r.2 == 24.0 }) {
           if r.5 != (radius, radius, radius, radius) { panic("wrong \{look} corner \{r.5.0}") }
           return
         }
@@ -1630,7 +1651,7 @@ test "folders: compact heading, archive and undo have concentric grounds in both
     for y in [head.1, chat.1] {
       t.move_to(end - 100.0, y + 14.0)
       t.run_for(ui::move_most_ms)
-      t.move_to(end - 14.0, y + 14.0)
+      t.move_to(if y == head.1 { end - sf::list_end_column(.Side) - 30.0 } else { end - 14.0 }, y + 14.0)
       t.run_for(ui::move_most_ms)
       ground(y, false)
     }
@@ -1661,4 +1682,32 @@ test "folders: compact heading, archive and undo have concentric grounds in both
       if (y - chat.1 - 14.0).abs() > 1.0 { panic("off-centre \{label} at \{y}") }
     }
   }
+}
+
+///|
+test "folders: a phone offers creation and organization in their sections and starts a chat in an empty project" {
+  new_run()
+  let src = fixture_app("projects-arc-compact")
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/folders_wbtest_test.pion:1500@stillfail")
+  t.run_for(first_page_ms + ui::move_most_ms)
+  let mut column = 0.0
+  for pair in [("新建项目", "已固定"), ("一键整理", "未归类")] {
+    let buttons = t.all(.Button, label=pair.0)
+    if buttons.length() != 1 { panic(pair.0) }
+    let (x, y, w, h) = buttons[0].rect
+    if column != 0.0 && (x + w / 2.0 - column).abs() > 1.0 { panic("section buttons in different columns") }
+    column = x + w / 2.0
+    if w < 44.0 || h < 44.0 || (y + h / 2.0 - collections::opt_unwrap(t.find(pair.1)).1).abs() > 1.0 { panic("section target " + pair.0) }
+  }
+  let empty = collections::opt_unwrap(t.find("design-review"))
+  let heading = collections::opt_unwrap(collections::arr_iter(t.semantics()).find_first(fn(s) { !s.hidden && s.role is view::Role::Button && s.label.starts_with("design-review ") })).rect
+  let target = heading.1 + heading.3 + 22.0
+  let boxes = collections::arr_map(t.all(.Button, label="新建对话"), fn(b) { "\{b.rect.0},\{b.rect.1} \{b.rect.2}x\{b.rect.3}" }).join("|")
+  if !collections::arr_iter(t.all(.Button, label="新建对话")).any(fn(b) {
+    let (x, y, w, h) = b.rect
+    w >= 44.0 && h >= 44.0 && empty.0 >= x && empty.0 < x + w && (y + h / 2.0 - target).abs() <= 1.0
+  }) { panic("empty project needs its own 44pt row at \{target}: \{boxes}") }
+  t.tap(empty.0, target)
+  t.run_for(ui::move_most_ms)
+  if sfbase::new_chat_folder("ws1") != Some("design-review") { panic("empty project lost") }
 }

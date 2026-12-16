@@ -314,7 +314,7 @@ fn lead_look(v : view::View, delay : Double, opacity : (Double) -> Double) -> Un
 /// A chat's agents' marks (row_aside's) in `parent`, as `agents` says them now: a maker's once (agent_groups), past
 /// three +N, read out and their tip in `tips` naming each agent's model; nothing while there are none. A chat list's
 /// row's and a sub-chat's alike.
-pub fn row_agents_node(parent : view::View, tips : sf::TipLayer, agents : () -> Array[sfbase::RowAgent]) -> Unit {
+pub fn row_agents_node(parent : view::View, tips : sf::TipLayer, agents : () -> Array[sfbase::RowAgent], replace? : () -> Bool) -> Unit {
   let groups = fn() { sfbase::agent_groups(agents()) }
   let said = fn() { collections::arr_filter(collections::arr_map(agents(), fn(a) { a.text }), fn(s) { s != "" }).join(sf::t("web-main.list.separator")) }
   parent.show(fn() { groups().length() > 0 }, fn(g) {
@@ -325,12 +325,18 @@ pub fn row_agents_node(parent : view::View, tips : sf::TipLayer, agents : () -> 
     let shown = fn() { collections::arr_mapi(collections::arr_iter(groups()).take(aside_most).collect(), fn(i, x) { (i, x) }) }
     g.each(shown, fn(e) { e.0 }, fn(slot, entry) {
       sf::style_node(slot, fn() { aside_agent() }, in_row=true, loc="src/sfpages/chat_mark_node.pion@stillfail")
+      if replace is Some(active) {
+        slot.alpha(.By(fn() { if active() && entry.get().0 + 1 == groups().length() { 0.0 } else { 1.0 } }), loc="src/sfpages/chat_mark_node.pion@stillfail") |> ignore
+      }
       sf::maker_mark_node_now(slot, fn() { entry.get().1.maker }, fn() { entry.get().1.runtime }, sf::theme().chat_list.agent_mark, loc="src/sfpages/chat_mark_node.pion@stillfail") |> ignore
     }, loc="src/sfpages/chat_mark_node.pion@stillfail")
     g.show(fn() { groups().length() > aside_most }, fn(n) {
+      if replace is Some(active) {
+        n.alpha(.By(fn() { if active() { 0.0 } else { 1.0 } }), loc="src/sfpages/chat_mark_node.pion@stillfail") |> ignore
+      }
       sf::words_node(n, fn() { "+\{groups().length() - aside_most}" }, fn() { aside_more }, loc="src/sfpages/chat_mark_node.pion@stillfail") |> ignore
     }, loc="src/sfpages/chat_mark_node.pion@stillfail")
-    sf::tip_node(tips, g, said, within=true) |> ignore
+    sf::tip_node(tips, g, said, within=true, pressed?=replace) |> ignore
   }, loc="src/sfpages/chat_mark_node.pion@stillfail")
 }
 
@@ -340,11 +346,20 @@ pub fn row_agents_node(parent : view::View, tips : sf::TipLayer, agents : () -> 
 /// than one, ringed in ink a pixel past that, over the others), faces first, 6 apart; their tips in `tips`.
 /// `stint`: the page's time on top, what the faces' pictures are asked for on.
 /// `reach`: how far it reaches past the end of `parent` (its last part in the column of the row's end), set with its style.
-pub fn row_aside_node(parent : view::View, src : sfbase::Source, tips : sf::TipLayer, item : () -> sfbase::ChatItem, lead : String, ground : () -> Int64, stint : () -> Int, reach? : () -> Double) -> Unit {
+pub fn row_aside_node(parent : view::View, src : sfbase::Source, tips : sf::TipLayer, item : () -> sfbase::ChatItem, lead : String, ground : () -> Int64, stint : () -> Int, reach? : () -> Double, replace? : () -> Bool, crowded? : () -> Bool) -> Unit {
   let with_people = fn() { row_with_people(item(), lead) }
-  let agents = fn(a : view::View) { row_agents_node(a, tips, fn() { item().agents }) }
+  let agents = fn(a : view::View) { row_agents_node(a, tips, fn() { item().agents }, replace?=replace) }
   let faces = fn(a : view::View) {
-    a.show(with_people, fn(g) {
+    let count = crowded.unwrap_or(fn() { false })
+    let hidden = fn() { replace is Some(active) && active() && item().agents.is_empty() }
+    if crowded is Some(_) {
+      a.show(at_once=true, fn() { with_people() && count() }, fn(n) {
+        n.alpha(.By(fn() { if hidden() { 0.0 } else { 1.0 } }), loc="src/sfpages/chat_mark_node.pion@stillfail") |> ignore
+        sf::words_node(n, fn() { "+\{item().people.length()}" }, fn() { aside_more }, loc="src/sfpages/chat_mark_node.pion@stillfail") |> ignore
+        sf::tip_node(tips, n, fn() { item().people_text }, within=true, pressed=hidden) |> ignore
+      }, loc="src/sfpages/chat_mark_node.pion@stillfail")
+    }
+    a.show(fn() { with_people() && !count() }, fn(g) {
       let l = sf::theme().chat_list
       sf::style_node_and(g, aside_faces, fn() { item().people_text }, fn(label) {
         g.says(.Is(Some(view::said(.Image, label=label))), loc="src/sfpages/chat_mark_node.pion@stillfail") |> ignore
@@ -404,6 +419,9 @@ pub fn row_aside_node(parent : view::View, src : sfbase::Source, tips : sf::TipL
       // (slot-indexed 0..<aside_most so recycled chat rows reuse avatar subtrees in place across chats,
       // laid over g at visual x, sized to face_d, starter last so it sits over the rest)
       g.each(ordered, fn(e) { e.0 }, at_once=true, fn(slot, entry) {
+        if replace is Some(_) {
+          slot.alpha(.By(fn() { if hidden() && entry.get().2 >= faces_w() - l.face_d - face_gap_w + aside_in && item().people.length() <= aside_most { 0.0 } else { 1.0 } }), loc="src/sfpages/chat_mark_node.pion@stillfail") |> ignore
+        }
         let p = fn() { entry.get().1 }
         // (its slot held at face_d × face_d so the face's placed box stays hosted by a face-sized slot, matching the
         // row corner rule when row_aside sits in a list row's second line)
@@ -439,10 +457,13 @@ pub fn row_aside_node(parent : view::View, src : sfbase::Source, tips : sf::TipL
         |> ignore
       }, loc="src/sfpages/chat_mark_node.pion@stillfail")
       g.show(fn() { item().people.length() > shown_count() }, fn(n) {
+        if replace is Some(_) {
+          n.alpha(.By(fn() { if hidden() { 0.0 } else { 1.0 } }), loc="src/sfpages/chat_mark_node.pion@stillfail") |> ignore
+        }
         n.margin(.By(fn() { (faces_w(), 0.0, 0.0, 0.0) }), loc="src/sfpages/chat_mark_node.pion@stillfail") |> ignore
         sf::words_node(n, fn() { "+\{item().people.length() - shown_count()}" }, fn() { aside_more }, loc="src/sfpages/chat_mark_node.pion@stillfail") |> ignore
       }, loc="src/sfpages/chat_mark_node.pion@stillfail")
-      sf::tip_node(tips, g, fn() { item().people_text }, within=true) |> ignore
+      sf::tip_node(tips, g, fn() { item().people_text }, within=true, pressed=hidden) |> ignore
     }, loc="src/sfpages/chat_mark_node.pion@stillfail")
   }
   // (in the box it is given, a box of its own: no box round it)

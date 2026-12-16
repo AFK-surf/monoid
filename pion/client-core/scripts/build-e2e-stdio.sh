@@ -99,7 +99,7 @@ pids=""
   --emit-staticlib "$BUILD_DIR/libpion_core_runtime.a" \
   "$ROOT/pion/client-core/packages/core_runtime_direct" & pids="$pids $!"
 # shellcheck disable=SC2086
-cc -O2 -I"$PION_RT_DIR" -c "$PION_RT_FILE" -o "$BUILD_DIR/pion_rt.o" & pids="$pids $!"
+cc -O2 -I"$PION_RT_DIR" -DPION_RT_WITH_MATH -c "$PION_RT_FILE" -o "$BUILD_DIR/pion_rt.o" & pids="$pids $!"
 # shellcheck disable=SC2086
 cc -O2 $STRICT -c "$ROOT/pion/base/packages/shell/native/shell_pion.c" -o "$BUILD_DIR/shell_pion.o" & pids="$pids $!"
 # shellcheck disable=SC2086

@@ -8,7 +8,8 @@ import {
   CACHE_HOURS_READ, CACHE_QUARTERS_READ, CALL_IN_RANGE, CALLS_READ, DIRTY_PLAN_READ, DIRTY_READ, KEPT_RANGE_READ, FILL_READ_ON, FILL_READ_SAME, OLD_QUARTERS, PREV_AT_READ, PREV_READ, SCOPE_READ, SESSION_DROP,
   dirtyCache, installUsageCache, keptFrom, moveUsageCache, usageCacheStep, writeSession, CACHE_STEP_SESSIONS,
 } from "./reference/backfill/usage-cache.ts";
-import { readCacheBuckets } from "../src/store/profile-hours.ts";
+import { CACHE_RAW_READ } from "../src/store/usage-cache.ts";
+import { cacheBucketOf, readCacheBuckets, readProfileHours, readSpendHours, spendHourOf, SPEND_HOURS_READ, SPEND_HOURS_RAW_READ } from "../src/store/profile-hours.ts";
 import { QUARTER_MS, installUsage15m } from "../src/store/usage-15m.ts";
 import { key as modelKey } from "../../shared/shapes/model-key.ts";
 
@@ -1004,4 +1005,33 @@ test("the reader's builder handles NULL fields, multi-bucket switching, and inte
     mb.close();
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("streamed cache and spend match SQLite grouping and binary order across the epoch", () => {
+  const d = db();
+  installUsageCache(d, 0);
+  d.exec(`WITH RECURSIVE seq(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM seq WHERE i<511), data AS (SELECT i, i%13-6 q, CASE i%2 WHEN 0 THEN 'W1' ELSE '' END scope, CASE (i/7)%4 WHEN 0 THEN 'pa' WHEN 1 THEN '私' WHEN 2 THEN '😀' ELSE '' END p, CASE (i/5)%3 WHEN 0 THEN '' WHEN 1 THEN '模型' ELSE '😀' END m FROM seq) INSERT INTO usage_cache_15m SELECT scope, q, 's'||i, p, 'claude', m, (i/3)%2, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14 FROM data;
+    WITH RECURSIVE seq(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM seq WHERE i<511), data AS (SELECT i, i%13-6 q, CASE i%2 WHEN 0 THEN 'W1' ELSE '' END scope, CASE (i/7)%4 WHEN 0 THEN 'pa' WHEN 1 THEN '私' WHEN 2 THEN '😀' ELSE '' END p, CASE (i/5)%3 WHEN 0 THEN '' WHEN 1 THEN '模型' ELSE '😀' END m FROM seq) INSERT INTO usage_15m SELECT scope, q, 's'||i, 1, '', p, 'claude', m, (i/3)%2, 1, 2, 3, 4, 5, 6, 7, 0, 0 FROM data;`);
+  for (const sql of [CACHE_RAW_READ, SPEND_HOURS_RAW_READ]) {
+    const plan = d.prepare("EXPLAIN QUERY PLAN " + sql).all(-8);
+    assert.doesNotMatch(JSON.stringify(plan), /TEMP B-TREE|LIST SUBQUERY/);
+  }
+  const spend = d.prepare(SPEND_HOURS_READ).all(-8).map(spendHourOf);
+  assert.ok(spend.length > 0);
+  assert.equal(JSON.stringify(readSpendHours(d, -8)), JSON.stringify(spend));
+  assert.equal(JSON.stringify(readProfileHours(d, { spendFromHour: -2 })), JSON.stringify({ spend }));
+  for (const sessions of [[], ["s1", "s4"]]) {
+    for (const s of sessions) d.prepare("INSERT INTO usage_cache_dirty(session) VALUES (?)").run(s);
+    for (const hours of [true, false]) {
+      const expected = d.prepare(hours ? CACHE_HOURS_READ : CACHE_QUARTERS_READ).all(-8, JSON.stringify(sessions)).map(cacheBucketOf);
+      assert.equal(JSON.stringify(readCacheBuckets(d, hours, -8)), JSON.stringify(expected));
+    }
+  }
+  put(d, call({ id: "replacement", session: "s1", at: 0, profile: "pa", model: "模型" }));
+  const pending = [true, false].map((hours) => JSON.stringify(readCacheBuckets(d, hours, -8)));
+  writeSession(d, "s1", 0);
+  writeSession(d, "s4", 0);
+  assert.deepEqual(pending, [CACHE_HOURS_READ, CACHE_QUARTERS_READ].map((sql) =>
+    JSON.stringify(d.prepare(sql).all(-8, "[]").map(cacheBucketOf))));
+  d.close();
 });
