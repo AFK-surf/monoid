@@ -457,6 +457,12 @@ fn chat_menu_items(src : sfbase::Source, item : sfbase::ChatItem, share_from~ : 
       for by in [-1, 1] {
         let label = if by < 0 { "web-main.folders.move_up" } else { "web-main.folders.move_down" }
         organize.push(Some(sf::menu_item_of(sf::t(label), icon=if by < 0 { "arrow-up" } else { "arrow-down" }, stays_open=true,
+          sheet_value?=if sfbase::arc_sidebar_on(src) {
+            Some(fn() {
+              let (at, rows) = folder_place_of(src, item)
+              if at >= 0 && collections::arr_get(rows, at + by) is Some(other) { other.title } else { "" }
+            })
+          } else { None },
           disabled_by=fn() { !folder_move_offered(src, item, by) }, fn() { folder_move(src, item, by) })))
       }
     }
