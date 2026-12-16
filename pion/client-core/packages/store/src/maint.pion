@@ -486,9 +486,6 @@ pub fn maint_log_indexes_left(db : sql::Sql) -> Array[String] {
     if !indexes.contains(THREAD_UNREAD_NAME) { out.push(THREAD_UNREAD_NAME) }
     if !indexes.contains(THREAD_LISTED_ID_NAME) { out.push(THREAD_LISTED_ID_NAME) }
   }
-  if tables.contains("session") && !indexes.contains(SESSION_CONNECT_ACTIVE) {
-    out.push(SESSION_CONNECT_ACTIVE)
-  }
   if tables.contains("session") && !indexes.contains(SESSION_LISTED_KEY_NAME) {
     out.push(SESSION_LISTED_KEY_NAME)
   }
