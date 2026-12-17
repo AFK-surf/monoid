@@ -26,8 +26,7 @@ test "overview batch: two devices share one view but keep their own event histor
   let mut token = 0L
   for viewer in viewers {
     token = token + 1L
-    let path = if token == 1L { "/events?noping=1" } else { "/events?noping=1&overviewPatch=1" }
-    events.open(host_mesh::MemberAsk::new(viewer, "GET", path, "{}", "", token, inbox), fn(_ : host_mesh::Viewer) -> Option[String] { None })
+    events.open(host_mesh::MemberAsk::new(viewer, "GET", "/events?noping=1", "{}", "", token, inbox), fn(_ : host_mesh::Viewer) -> Option[String] { None })
     let _ = inbox.input.try_recv()
   }
   let made : Array[String] = []
@@ -50,13 +49,13 @@ test "overview batch: two devices share one view but keep their own event histor
   for _ in viewers {
     match inbox.input.try_recv() {
       Ok(Some(More(tok, frame, _))) => {
-        if tok <= 2L && frame.contains("event: overview\n") { whole = whole + 1 }
-        if tok > 2L && frame.contains("event: overview-patch\n") { patches = patches + 1 }
+        if tok == 2L && frame.contains("event: overview\n") { whole = whole + 1 }
+        if tok != 2L && frame.contains("event: overview-patch\n") { patches = patches + 1 }
       }
       _ => panic("missing update")
     }
   }
-  debug_assert(whole == 2 && patches == 3, "a reconnect gets its own full frame")
+  debug_assert(whole == 1 && patches == 4, "a reconnect gets its own full frame; every other stream a patch")
   for tok in events.clients.keys() { events.gone(tok) }
   db.close()
 }

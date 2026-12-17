@@ -581,9 +581,9 @@ test "station wire headers & /events query: runtime-compat agy/hermes/service pa
     }),
   }
   let wrapped_es = raw_es.with_build(own)
-  (wrapped_es.open_k)("/events?running=1&views=1&rows=1&shared=1&overviewPatch=1", [("accept", "text/event-stream")], fn(_) {}, fn(_) {}, fn(_) {})
+  (wrapped_es.open_k)("/events?running=1&overviewPatch=1", [("accept", "text/event-stream")], fn(_) {}, fn(_) {}, fn(_) {})
   match wrapped_es.open_live_k {
-    Some(open) => open("/events?running=1&views=1&rows=1&shared=1&overviewPatch=1", [("accept", "text/event-stream")], fn(_) {}, fn(_) {}, fn() {}, fn() {}, fn(_) {})
+    Some(open) => open("/events?running=1&overviewPatch=1", [("accept", "text/event-stream")], fn(_) {}, fn(_) {}, fn() {}, fn() {}, fn(_) {})
     None => rq_must(false, "open_live_k preserved")
   }
   rq_must(ev_seen.length() == 2, "both open_k and open_live_k called")
@@ -629,7 +629,7 @@ test "station wire headers & /events query: runtime-compat agy/hermes/service pa
   core.set_viewer("lin@example.com", sub="u-lin", role="owner")
   core.events.start(rt)
   let _ = rt.run_ready()
-  rq_must(sse_path_seen.length() == 1 && sse_path_seen[0].starts_with("/events?running=1&views=1&rows=1&shared=1&overviewPatch=1"), "SSE path carries running/views/rows/shared/overviewPatch: " + sse_path_seen.join(","))
+  rq_must(sse_path_seen.length() == 1 && sse_path_seen[0].starts_with("/events?running=1&overviewPatch=1"), "SSE path carries running/overviewPatch: " + sse_path_seen.join(","))
   rq_must(sse_headers_seen.length() == 1 && header_said(sse_headers_seen[0], RUNTIMES_HEADER) == Some(runtimes), "SSE carries full stillfail-runtimes")
   rq_must(header_said(sse_headers_seen[0], PROFILE_SERVICES_HEADER) == Some("1"), "SSE carries stillfail-profile-services")
   rq_must(header_said(sse_headers_seen[0], LANG_HEADER) == Some("zh"), "SSE carries initial stillfail-lang")

@@ -447,7 +447,7 @@ fn StationEvents::subscription_path(self : StationEvents, since : Option[String]
 }
 
 pub fn events_path(host : Bool, open : Option[Array[String]], since : Option[String], logins : Array[String] = [], logs : Array[(String, Int)] = [], rates : Bool = false) -> String {
-  let query : Array[String] = ["running=1", "views=1", "rows=1", "shared=1", "overviewPatch=1", "profilePatch=1"]
+  let query : Array[String] = ["running=1", "overviewPatch=1", "profilePatch=1"]
   if host {
     query.push("host=1")
   }

@@ -16,7 +16,7 @@ let LOGS_ANY_FROM_BUILD : Int64 = 9275L
 // shared/moved-from.ts `SETTINGS_FROM_BUILD`: the first build whose rules take a chain's `settings` entry.
 let SETTINGS_FROM_BUILD : Int64 = 13751L
 let LOGS_BEFORE : Int = 256
-pub let OLDEST_CORE : Int64 = 7917L
+pub let OLDEST_CORE : Int64 = 11846L
 let BUILD_COUNTED_FROM : Int64 = 1000L
 let DEVICE_BUILDS_DAY_SECS : Int64 = 86400L
 
@@ -504,6 +504,7 @@ fn moved_workspace_floor(store : station_cloud::CloudStore, ws : String, ws_opt 
   floor
 }
 
+// `oldest`: a test's, to hold a moved workspace's floors alone (each under OLDEST_CORE since it rose to 11846).
 fn DeviceBuilds::check_floor_and_record(
   self : DeviceBuilds,
   store : station_cloud::CloudStore,
@@ -512,8 +513,9 @@ fn DeviceBuilds::check_floor_and_record(
   secs : Int64,
   lock_id : Option[String] = None,
   now_ms : Int64 = -1L,
+  oldest~ : Int64 = OLDEST_CORE,
 ) -> Option[(Int, String)] {
-  if core_too_old(head) {
+  if core_too_old(head, oldest=oldest) {
     let payload = base_codec::json_obj([
       ("error", base_codec::json_str(update_app_message(head))),
       ("update", base_codec::json_bool(true)),

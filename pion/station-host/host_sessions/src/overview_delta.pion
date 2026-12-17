@@ -88,16 +88,16 @@ fn changed_profiles(before : base_codec::Json, after : base_codec::Json, now : O
   }
 }
 
-fn OverviewChange::patch(self : OverviewChange, profiles : Bool, whole : Bool) -> Option[(String, String)] {
+fn OverviewChange::patch(self : OverviewChange, profiles : Bool, mixed : Bool) -> Option[(String, String)] {
   if self.equal || (self.set.length() == 0 && self.removed.length() == 0) { return None }
-  let key = (if profiles { 1 } else { 0 }) + (if whole { 2 } else { 0 })
+  let key = (if profiles { 1 } else { 0 }) + (if mixed { 2 } else { 0 })
   if let Some(pair) = self.patches.get(key) { return Some(pair) }
-  // Beside a whole stream of its device, a row stream takes every row whose bytes moved, so both hold the same rows.
-  let rows = if whole { self.raw_items } else { self.items }
+  // Beside a table stream of its device, a row stream takes every row whose bytes moved, so both hold the same rows.
+  let rows = if mixed { self.raw_items } else { self.items }
   let partial = profiles && rows.length() > 0
   let fields : Array[(String, base_codec::Json)] = []
   for kv in self.set { if kv.0 != "profiles" || !partial { fields.push(kv) } }
-  if whole && !partial {
+  if mixed && !partial {
     if let Some((old, rows)) = self.raw_profiles {
       if base_codec::json_stringify(old) != base_codec::json_stringify(rows) { fields.push(("profiles", rows)) }
     }

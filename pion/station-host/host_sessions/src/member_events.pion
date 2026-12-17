@@ -55,7 +55,6 @@ struct EventClient {
   host : Bool
   logs : Array[EventJob]
   logins : Map[String,String]
-  overview_patch : Bool
   profile_patch : Bool
   compat : RuntimeCompat
 }
@@ -133,7 +132,7 @@ fn open_member_events(data : String, db : sql_db::Db, from : Option[Int64]) -> M
   let now = events_now()
   match from { Some(p) if p != pid => return ev; _ => () }
   if now - at > host_http::EVENTS_KEPT_MS { return ev }
-  match host_http::EventLog::from_kept(base_codec::json_get(handed,"log").unwrap_or(base_codec::json_null()),now) {
+  match host_http::EventLog::from_kept(screens_scoped_log(base_codec::json_get(handed,"log").unwrap_or(base_codec::json_null())),now) {
     Ok(log) => {
       ev.log = log
       match handed { Obj(fields) => { for kv in fields { let (k,v) = kv; if k != "pid" && k != "at" && k != "log" && k != "local_listened" && k != "shared" && k != "names" { ev.handed.set(k,v) } } }; _ => () }
@@ -215,12 +214,13 @@ fn MemberEvents::open_ready(self : MemberEvents, ask : host_mesh::MemberAsk, had
     if spare { headers.push(("stillfail-spared","1")) }
   }
   let compat = runtime_compat_from_headers(ask.headers)
-  let overview_patch = query_param(ask.path, "overviewPatch") == Some("1")
-  let profile_patch = overview_patch && query_param(ask.path, "profilePatch") == Some("1")
+  // (every stream takes `overview-patch` after its baseline: every core answered does, host_mesh `OLDEST_CORE`, and
+  // its `overviewPatch=1` chooses nothing; routes/events.ts)
+  let profile_patch = query_param(ask.path, "profilePatch") == Some("1")
   let client = EventClient::{
     ask, lang, noping: query_param(ask.path,"noping") == Some("1"), running, spare, rates, live, live_subs: [],
     host: query_param(ask.path, "host") == Some("1"), logs: self.job_follows(ask), logins: login_follows(ask),
-    overview_patch, profile_patch, compat,
+    profile_patch, compat,
   }
   let opening = StringBuilder::new()
   opening.write_string(first)
@@ -494,7 +494,6 @@ fn MemberEvents::tell_member_overviews(self : MemberEvents, of : (host_mesh::Vie
   let views : Map[String, Option[String]] = Map::new()
   let changes : Map[String, Map[String, OverviewChange]] = Map::new()
   let key_rows : Map[String, Bool] = Map::new()
-  let key_whole : Map[String, Bool] = Map::new()
   let key_table : Map[String, Bool] = Map::new()
   for token in self.clients.keys() {
     let c = self.clients[token]
@@ -504,7 +503,7 @@ fn MemberEvents::tell_member_overviews(self : MemberEvents, of : (host_mesh::Vie
       if !views.contains(view) { views.set(view, of(c.ask.viewer)) }
       made.set(key, views[view])
     }
-    if !c.overview_patch { key_whole.set(key, true) } else if c.profile_patch { key_rows.set(key, true) } else { key_table.set(key, true) }
+    if c.profile_patch { key_rows.set(key, true) } else { key_table.set(key, true) }
   }
   let next_baseline : Map[String, String] = Map::new()
   for token in self.clients.keys() {
@@ -513,11 +512,11 @@ fn MemberEvents::tell_member_overviews(self : MemberEvents, of : (host_mesh::Vie
     match made[key] {
       Some(payload) => match self.told_overviews.get(key) {
         Some(before) if before == payload || overview_change(changes, before, payload, now).equal => ()
-        Some(before) if c.overview_patch => {
+        Some(before) => {
           // A `profilePatch` stream is told only rows, whatever else its device has open (events.ts
           // `emitOverviewBatch`). Beside another kind of stream, every stream of the device takes the raw profile
           // stamps that moved too (a row stream as those rows), so all hold the same bytes.
-          let mixed = key_whole.contains(key) || (key_rows.contains(key) && key_table.contains(key))
+          let mixed = key_rows.contains(key) && key_table.contains(key)
           let change = overview_change(changes, before, payload, now)
           match change.patch(c.profile_patch, mixed) {
             Some((patch_json, applied)) => {

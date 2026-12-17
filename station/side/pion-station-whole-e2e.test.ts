@@ -1138,7 +1138,7 @@ test("W16B.3-6: REAL Rust Launcher + Pion Front: admin/1 JWT auth, anti-escalati
   assert.equal(helloReply?.role, "owner");
 
   try {
-    // OLDEST_CORE floor check on `/status` (`COUNTED_FROM=1000 <= 1001 < OLDEST_CORE=7917`)
+    // OLDEST_CORE floor check on `/status` (`COUNTED_FROM=1000 <= 1001 < OLDEST_CORE=11846`)
     const oldCoreResp = await adminCall(adminConn, "GET", "/status", { "stillfail-build": "1001" });
     assert.equal(oldCoreResp.status, 426, `expected 426 for old core build, got ${oldCoreResp.status}`);
 

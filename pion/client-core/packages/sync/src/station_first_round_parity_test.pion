@@ -36,7 +36,7 @@ test "parity(first_round): each request to a station is of one kind of the round
       panic(k.0 + " is " + first_round_kind(k.0) + ", not " + k.1)
     }
   }
-  if !first_round_is_events("/events?running=1&views=1") || !first_round_is_events("/events") {
+  if !first_round_is_events("/events?running=1") || !first_round_is_events("/events") {
     panic("the events stream")
   }
   if first_round_is_events("/resources") || first_round_is_events("/eventsx") {

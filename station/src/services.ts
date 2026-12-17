@@ -12,7 +12,6 @@ import { EgressLook } from "./api/egress.ts";
 import { jobSeen, screenSeen, seerOf, sessionSeen, threadSeen } from "./api/seen.ts";
 import { Store as StationStore } from "./store/store.ts";
 import { type InWorkspace, sees } from "./store/rows.ts";
-import type { Lang } from "./ops/i18n.ts";
 import { buildLegacyEntryLookups } from "./store/legacy-said-builder.ts";
 import { type StationKey, loadKey } from "./cloud/key.ts";
 import { Cloud as CloudState } from "./cloud/state.ts";
@@ -278,14 +277,14 @@ export class Events extends Context.Service<Events, EventStreams>()("stillfail/E
       const config = yield* StationConfig;
       const known = yield* Effect.acquireRelease(Effect.sync(() => new KnownNames(data, () => config.raw())), (known) => Effect.sync(() => known.close()));
       let events!: EventStreams;
-      const emitScreens = (langs?: Iterable<Lang>) =>
+      const emitScreens = () =>
         events.screens((lang) => {
           const { browser, entries } = screens.listedEntries(lang);
           return (viewer: InWorkspace) => ({
             ...(browser ? { browser: true } : {}),
             screens: entries.filter((e) => screenSeen(store, viewer, e.source)).map((e) => e.data),
           });
-        }, langs);
+        });
       events = new EventStreams({
         readers,
         said: (thread, entries, lang) => spokenIn(lang, () => entryViews(apiOf(view, config.raw(), known), thread, entries)),
@@ -306,7 +305,6 @@ export class Events extends Context.Service<Events, EventStreams>()("stillfail/E
         seer: (of) => seerOf(store, of),
         handover: { file: eventsHandoverFile(data), previous },
         workspaces: () => cloud.state.memberships().map((m) => ({ workspace: m.workspace, home: m.home })),
-        refreshScreens: (langs) => emitScreens(langs),
       });
       // Handed over as the station stops, after the parts made on it (the agents' side has handed over its sessions,
       // the mesh let go of every stream): the last it tells is told by then.

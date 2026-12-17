@@ -65,9 +65,6 @@ const WORKLOAD_EVERY_MS = 60_000;
 /// Background overview changes (process state, profile checks, backup progress, decision checks) coalesce so bursts
 /// emit one full overview at most this often; direct `overviewChanged()` calls remain immediate.
 const OVERVIEW_SOON_MS = 10_000;
-/// Legacy streams (without `overviewPatch=1`) receive full ~168 KB overviews; when only `counts` changes, coalesce
-/// full pushes per device to at most once every 30s until clients upgrade to incremental patches.
-export const OVERVIEW_COUNTS_ONLY_LEGACY_MS = 30_000;
 /// Low-disk warning threshold matching client/core-ts/src/views/models.ts (`<= 10 GiB` or `<= 10%` of totalBytes).
 const LOW_DISK_BYTES = 10 * 1024 * 1024 * 1024;
 /// Bucket size for free-disk bytes when truly low (`<= 10 GiB`): matches whole-GB display without per-write churn.
@@ -925,8 +922,6 @@ export type EventsDeps = {
   /// Every workspace this station belongs to (home and joined), so workspace-scoped broadcasts (screens) emit into the
   /// resume log for all workspaces even when some have no currently connected client.
   workspaces?: () => { workspace: string; home: boolean }[];
-  /// Called during handover takeUp when legacy unscoped `screens` entries were discarded, to re-emit scoped snapshots.
-  refreshScreens?: (langs: Lang[]) => void;
 };
 
 /// A viewer's streams in one language: what their sidebar and overview are told by. A person in two of the station's
@@ -1079,8 +1074,6 @@ type Client = {
   /// When non-null (`spare=1`), only these open session keys receive full `live` events.
   spare: Set<string> | null;
   rates: boolean;
-  /// Opted into top-level `overview-patch` deltas after a baseline (`overviewPatch=1`).
-  overviewPatch: boolean;
   /// Opted into per-profile `profilesPatch.set` deltas inside `overview-patch` (`profilePatch=1`).
   profilePatch: boolean;
   /// What is told of those it is told as they are now meanwhile, until it is (`heldNow`): then, after it.
@@ -1139,12 +1132,6 @@ export class Events {
   /// Latest `EventLog` sequence number sent as an `overview` per `overviewKey`, so resuming streams catch missed
   /// overviews without pinning ~160 KB snapshots per device inside `EventLog.#kept`.
   private overviewToldSeq = new Map<string, number>();
-  /// Last timestamp a full `overview` was actually emitted per `overviewKey` (never updated on suppressed compares).
-  private overviewFullSentAt = new Map<string, number>();
-  /// Earliest due timestamp per deferred legacy `counts`-only `overviewKey`, driven by one shared trailing timer so
-  /// co-scheduled devices flush together in a single `OverviewRound`.
-  private overviewCountsDue = new Map<string, number>();
-  private overviewCountsTimer: { at: number; stop: () => void } | null = null;
   private deps: EventsDeps;
   /// What changed since the last round: sessions (their events), the overview, and the sessions and threads whose rows
   /// of the shared chat list to read again (`items`), or all of it (`whole`).
@@ -1236,29 +1223,26 @@ export class Events {
         if (from !== null && handed.pid !== from) log.info("events", "what another process than the one before told is not gone on from", { pid: handed.pid, before: from });
         else if (!(now - handed.at <= KEPT_MS)) log.info("events", "what the process before told is too old to go on from", { at: handed.at });
         else {
-          const droppedScreenLangs = new Set<Lang>();
+          // A `screens` event kept by no workspace (`screens\0<lang>`, or told with no `workspace` or `sees`) is from a
+          // process before screens were each workspace's: never told again, so none leaks into another's replay.
           const rawEvents = Array.isArray(handed.log?.events) ? handed.log.events : [];
-          const filteredEvents = rawEvents.filter((e: Logged<To>) => {
-            const legacyKey = typeof e?.of === "string" && /^screens\0[^\0]+$/.test(e.of);
-            const legacyUnscoped = typeof e?.text === "string" && e.text.includes("\nevent: screens\n") && e.to?.workspace === undefined && e.to?.sees === undefined;
-            if (!legacyKey && !legacyUnscoped) return true;
-            const lang = e.to?.lang ?? (typeof e.of === "string" ? (e.of.slice("screens\0".length) as Lang) : undefined);
-            if (isLang(lang)) droppedScreenLangs.add(lang);
-            return false;
+          const scoped = rawEvents.filter((e: Logged<To>) => {
+            const unscopedKey = typeof e?.of === "string" && /^screens\0[^\0]+$/.test(e.of);
+            const unscoped = typeof e?.text === "string" && e.text.includes("\nevent: screens\n") && e.to?.workspace === undefined && e.to?.sees === undefined;
+            return !unscopedKey && !unscoped;
           });
-          const taken = EventLog.from({ ...handed.log, events: filteredEvents }, now);
-          const overviews = new Map<string, string>(handed.overviews);
+          const taken = EventLog.from({ ...handed.log, events: scoped }, now);
+          // Only a device's own overview (`overviewKey`) is gone on from: one kept by viewer alone has no baseline here,
+          // and that device is told its overview whole.
+          const overviews = new Map<string, string>(Array.isArray(handed.overviews) ? handed.overviews.filter(([k]) => typeof k === "string" && k.split("\0").length === 4) : []);
           this.log = taken;
           this.overviewTold = overviews;
           this.overviewToldTakenAt = handed.at;
           this.overviewMemo.clear();
           this.overviewToldSeq = new Map<string, number>(Array.isArray(handed.overviewSeqs) ? handed.overviewSeqs : []);
-          this.overviewFullSentAt.clear();
-          this.clearOverviewCountsLater();
           this.last = handed.last;
           if (handed.last?.lang) this.langs.add(handed.last.lang);
           if (Array.isArray(handed.langs)) for (const l of handed.langs) if (isLang(l)) this.langs.add(l);
-          for (const lang of droppedScreenLangs) this.langs.add(lang);
           if (handed.shared && (handed.shared.until === undefined || handed.shared.until === null || now <= handed.shared.until)) {
             this.sharedTold = new Map(handed.shared.rows);
           }
@@ -1272,7 +1256,6 @@ export class Events {
           this.linger();
           // Compare against the old rows so a resumed stream gets only the rows the new reader changed.
           if (this.sharedTold !== null && handed.shared?.rowVersion !== SHARED_ROW_VERSION) this.rowsChanged(null, true);
-          if (droppedScreenLangs.size > 0) this.deps.refreshScreens?.([...droppedScreenLangs]);
           log.info("events", "what the process before told goes on here", { ...this.log.state(), viewers: overviews.size });
         }
       } catch (error) {
@@ -1315,7 +1298,6 @@ export class Events {
       this.overviewLater = null;
       this.overviewChanged("handover");
     }
-    this.clearOverviewCountsLater();
     for (;;) {
       // Taking up a file can schedule a shared read, even while this process is about to hand over again.
       if (this.takingUp !== null) await this.takingUp;
@@ -1347,8 +1329,6 @@ export class Events {
     }
     for (const [k, text] of this.overviewTold) {
       if (this.overviewMemo.has(k)) continue;
-      // Drop legacy device-less `viewerKey` entries (only 2 `\0` separators) and expired untouched entries.
-      if (k.split("\0").length < 4) continue;
       if (!active.has(k) && at - this.overviewToldTakenAt > KEPT_MS) continue;
       overviews.push([k, text]);
       keptKeys.add(k);
@@ -1641,8 +1621,6 @@ export class Events {
       this.overviewTold.clear();
       this.overviewMemo.clear();
       this.overviewToldSeq.clear();
-      this.overviewFullSentAt.clear();
-      this.clearOverviewCountsLater();
       this.langs.clear();
     });
   }
@@ -1672,7 +1650,7 @@ export class Events {
   /// told after it is told first, and their sidebar and overview as they are now (RESUMED says so), or `missed`.
   /// `brief`: the sessions followed have their transcript entries in brief (read/transcript.ts `brief`).
   /// `logins`: those logins' terminals, each a `login-screen` event (all its rows first, then the rows that changed).
-  async open(viewer: Viewer, lang: Lang, host: boolean, live: [string, number, number | null][], logs: [string, number][], since: string | null = null, brief = false, logins: string[] = [], running = false, spare: string[] | null = null, overviewPatch = false, options: EventOptions = {}): Promise<Answer> {
+  async open(viewer: Viewer, lang: Lang, host: boolean, live: [string, number, number | null][], logs: [string, number][], since: string | null = null, brief = false, logins: string[] = [], running = false, spare: string[] | null = null, options: EventOptions = {}): Promise<Answer> {
     // Following the sessions at work itself, it follows none by name: a client that asks both is one that does not know
     // yet whether this station does (an older one follows those it names).
     const follows = running && this.deps.held !== undefined;
@@ -1712,8 +1690,7 @@ export class Events {
       running: follows,
       spare: spared,
       rates: spared !== null && options.rates === true && this.deps.heldNow !== undefined,
-      overviewPatch,
-      profilePatch: overviewPatch && options.profilePatch === true,
+      profilePatch: options.profilePatch === true,
       // Its own (a session's steps, a log, a host sample, `missed`): not of the log, and without an id (event-log.ts).
       send: (event, data) => push(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`),
       raw: push,
@@ -1739,8 +1716,6 @@ export class Events {
       this.overviewTold.delete(ok);
       this.overviewMemo.delete(ok);
       this.overviewToldSeq.delete(ok);
-      this.overviewFullSentAt.delete(ok);
-      this.clearOverviewCountsLater(ok);
     }
     // The sessions at work its viewer sees, as each is now: from here on what each does comes as it does it (heldTold).
     if (follows && this.deps.heldNow !== undefined) {
@@ -1829,8 +1804,6 @@ export class Events {
       this.unsubscribe(client, ok);
       this.syncPing();
       client.stops.forEach((stop) => stop());
-      // A stop callback may already have opened a replacement for the same device.
-      if (!this.overviewClients.has(ok)) this.clearOverviewCountsLater(ok);
       if (this.clients.size > 0) return;
       this.stopTimers();
       this.linger();
@@ -1968,58 +1941,6 @@ export class Events {
     for (const stop of this.timers) stop();
     this.timers = [];
     this.lastHost = "";
-    this.clearOverviewCountsLater();
-  }
-
-  private clearOverviewCountsLater(ok?: string) {
-    if (ok !== undefined) {
-      // Keep an already armed earlier wake. It can find the next deadline once instead of
-      // rescanning every device as individual streams leave or a whole batch is delivered.
-      if (!this.overviewCountsDue.delete(ok) || this.overviewCountsDue.size > 0) return;
-    } else this.overviewCountsDue.clear();
-    if (this.overviewCountsTimer !== null) {
-      this.overviewCountsTimer.stop();
-      this.overviewCountsTimer = null;
-    }
-  }
-
-  private deferLegacyCounts(ok: string, dueAt: number) {
-    const existing = this.overviewCountsDue.get(ok);
-    if (existing !== undefined && existing <= dueAt) return;
-    this.overviewCountsDue.set(ok, dueAt);
-    this.scheduleOverviewCountsTimer(dueAt);
-  }
-
-  private scheduleOverviewCountsTimer(earliest: number) {
-    if (this.overviewCountsTimer !== null) {
-      if (this.overviewCountsTimer.at <= earliest) return;
-      this.overviewCountsTimer.stop();
-      this.overviewCountsTimer = null;
-    }
-    const wait = Math.max(0, earliest - this.time.now());
-    const stop = this.time.after(wait, () => { // timer: burst debouncing for legacy full-overview counts-only updates
-      this.overviewCountsTimer = null;
-      if (!this.listening()) {
-        this.overviewCountsDue.clear();
-        return;
-      }
-      const now = this.time.now();
-      let woke = false;
-      let next = Infinity;
-      for (const [k, at] of this.overviewCountsDue) {
-        if (at <= now) {
-          this.overviewCountsDue.delete(k);
-          this.dirty.overviewOf.add(k);
-          woke = true;
-        } else if (at < next) next = at;
-      }
-      if (Number.isFinite(next)) this.scheduleOverviewCountsTimer(next);
-      if (woke) {
-        this.dirty.overviewReasons.add("countsLegacy");
-        this.wake();
-      }
-    });
-    this.overviewCountsTimer = { at: earliest, stop };
   }
 
   /// Tells everyone `to` says: one id for all of them, kept for a stream that takes over from one of them or comes
@@ -2087,23 +2008,20 @@ export class Events {
       const fullClients: Client[] = [];
       for (const c of this.overviewClients.get(item.ok) ?? []) {
         if (!isFor(to, c, this.deps)) continue;
-        // (a whole stream is told only what moved as compared: a sibling coming back moves nothing for it, unless profile
-        // rows' bytes moved, which the memo then takes up and a whole stream must hold too)
-        if (item.resumeOnly === true && !c.overviewPatch && !missedSet?.has(c) && item.prevMemo !== undefined && !profileRawsDiffer(item.prevMemo.profileRaws, item.nextMemo.profileRaws)) continue;
         // Only streams with an unconsumed *full* overview queued stay on full overview (replacing it); streams with a
         // queued `overview-patch` merge consecutive patches instead of amplifying healthy bursts to full snapshots.
-        if (canPatch && c.overviewPatch && !(missedSet?.has(c)) && !c.hasPendingFullOverview()) {
+        if (canPatch && !(missedSet?.has(c)) && !c.hasPendingFullOverview()) {
           if (c.profilePatch) profilePatchClients.push(c);
           else plainPatchClients.push(c);
         } else {
           fullClients.push(c);
         }
       }
-      // A device with streams of different kinds (a whole one, or row and table patch streams together) keeps one
-      // baseline: every stream of it takes each profile row whose bytes moved, raw reset stamps far from now and
-      // `checkedAt` too (a table stream as `set.profiles`, a `profilePatch=1` one as those rows), as the Pion station's
-      // `overview_delta.pion` does. Another stream of its device (one opening, one told it `missed`, an older app)
-      // never turns a `profilePatch=1` stream's patch into the whole table.
+      // A device with streams of different kinds (one told whole this round, or row and table patch streams together)
+      // keeps one baseline: every stream of it takes each profile row whose bytes moved, raw reset stamps far from now
+      // and `checkedAt` too (a table stream as `set.profiles`, a `profilePatch=1` one as those rows), as the Pion
+      // station's `overview_delta.pion` does. Another stream of its device (one opening, one told it `missed`) never
+      // turns a `profilePatch=1` stream's patch into the whole table.
       const mixed = fullClients.length > 0 || (plainPatchClients.length > 0 && profilePatchClients.length > 0);
       const patchChangedKeys =
         mixed &&
@@ -2194,7 +2112,6 @@ export class Events {
       const patchSse = `id: ${id}\nevent: overview-patch\ndata: ${patchJson}\n\n`;
       for (const d of group) {
         this.overviewToldSeq.set(d.ok, n);
-        this.clearOverviewCountsLater(d.ok);
         for (const c of d.clients) c.rawOverview(patchSse, false, patchJson, id);
       }
     }
@@ -2203,8 +2120,6 @@ export class Events {
       const fullSse = `id: ${this.log.run}.${n}\nevent: overview\ndata: ${rawJson}\n\n`;
       for (const d of group) {
         this.overviewToldSeq.set(d.ok, n);
-        this.overviewFullSentAt.set(d.ok, roundNow);
-        this.clearOverviewCountsLater(d.ok);
         for (const c of d.clients) c.rawOverview(fullSse, true);
       }
     }
@@ -2517,8 +2432,7 @@ export class Events {
               const vk = viewerKey(viewer, lang);
               const ok = overviewKey(viewer, lang);
               const prevMemo = this.overviewMemo.get(ok);
-              // Legacy handover fallback: older processes keyed `overviewTold` by `viewerKey` without `device`.
-              const prevText = prevMemo !== undefined ? undefined : (this.overviewTold.get(ok) ?? this.overviewTold.get(vk));
+              const prevText = prevMemo !== undefined ? undefined : this.overviewTold.get(ok);
               // What was told is parsed only when this process did not make it (taken up from the one before).
               const prevDisk = prevMemo !== undefined ? prevMemo.disk : prevText !== undefined ? previousDiskBucket(prevText) : null;
               const next = buildOverviewKeyMemo(value, prevDisk, jsonCache, now);
@@ -2543,7 +2457,6 @@ export class Events {
                 }
                 this.overviewMemo.set(ok, prevMemo !== undefined ? { ...next, profileStamps: prevMemo.profileStamps, profileRaws: prevMemo.profileRaws } : next);
                 this.overviewTold.delete(ok);
-                this.clearOverviewCountsLater(ok);
                 suppressed++;
                 if (active.length > 0) {
                   // Allocate a fresh monotonic id (above any `log.after(since)` events already sent to `active`) so
@@ -2552,7 +2465,6 @@ export class Events {
                   const rawJson = serializeRawOverview(value, next, jsonCache);
                   const sse = `id: ${this.log.run}.${n}\nevent: overview\ndata: ${rawJson}\n\n`;
                   for (const c of active) c.rawOverview(sse, true);
-                  this.overviewFullSentAt.set(ok, now);
                 }
                 return;
               }
@@ -2561,25 +2473,6 @@ export class Events {
               if (prevMemo === undefined && prevText === undefined) initial++;
               else {
                 deviceChangedKeys = prevMemo !== undefined ? changedKeysFromKeyMemos(prevMemo, next, now) : overviewChangedKeys(prevText!, nextText ?? memoToText(next));
-              }
-              if (
-                deviceChangedKeys !== null &&
-                deviceChangedKeys.length === 1 &&
-                deviceChangedKeys[0] === "counts" &&
-                (missed === undefined || missed.length === 0)
-              ) {
-                const to: To = { viewer: vk, device: viewer.device };
-                const matching = [...(this.overviewClients.get(ok) ?? [])].filter((c) => isFor(to, c, this.deps));
-                const hasPatch = matching.some((c) => c.overviewPatch);
-                const lastFull = this.overviewFullSentAt.get(ok);
-                if (matching.length > 0 && !hasPatch && lastFull !== undefined) {
-                  const dueAt = lastFull + OVERVIEW_COUNTS_ONLY_LEGACY_MS;
-                  if (dueAt > this.time.now()) {
-                    this.deferLegacyCounts(ok, dueAt);
-                    suppressed++;
-                    return;
-                  }
-                }
               }
               if (deviceChangedKeys !== null) for (const key of deviceChangedKeys) changedKeys.add(key);
               prepared.push({ value, prevMemo, nextMemo: next, changedKeys: deviceChangedKeys, ok, vk, device: viewer.device, missed });

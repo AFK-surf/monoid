@@ -570,8 +570,8 @@ test "closure lock-root-out: existing open Door stays open across ~root removal 
   let v_before = lpc_must_viewer(door.viewer, "bob before")
   // Before ~root removal: floor is MOVED_FROM_BUILD (9144). Build 9200 passes; 9100 gets 426.
   debug_assert(moved_workspace_floor(store, ws, None, now_d, plane.members.builds) == MOVED_FROM_BUILD, "floor is MOVED_FROM_BUILD before root_out")
-  debug_assert(plane.members.builds.check_floor_and_record(store, v_before, req_with_build("9200"), now, lock_id=door.lock_id).is_none(), "build 9200 passes before root_out (floor 9144)")
-  match plane.members.builds.check_floor_and_record(store, v_before, req_with_build("9100"), now, lock_id=door.lock_id) {
+  debug_assert(plane.members.builds.check_floor_and_record(store, v_before, req_with_build("9200"), now, lock_id=door.lock_id, oldest=0L).is_none(), "build 9200 passes before root_out (floor 9144)")
+  match plane.members.builds.check_floor_and_record(store, v_before, req_with_build("9100"), now, lock_id=door.lock_id, oldest=0L) {
     Some((st, _)) => debug_assert(st == 426, "build 9100 gets 426")
     None => panic("build 9100 must be rejected with 426")
   }
@@ -588,11 +588,11 @@ test "closure lock-root-out: existing open Door stays open across ~root removal 
   debug_assert(plane.members.doors.contains(201L), "bob's open Door MUST stay open after ~root removal")
   // On the SAME open Door, floor is now ROOT_OUT_FROM_BUILD (9244): build 9200 gets 426, build 9244 passes!
   let v_after = lpc_must_viewer(door.viewer, "bob after")
-  match plane.members.builds.check_floor_and_record(store, v_after, req_with_build("9200"), now, lock_id=door.lock_id) {
+  match plane.members.builds.check_floor_and_record(store, v_after, req_with_build("9200"), now, lock_id=door.lock_id, oldest=0L) {
     Some((st, body)) => debug_assert(st == 426 && body.contains("\"update\":true"), "build 9200 rejected with 426 floor 9244 after root_out")
     None => panic("build 9200 must be rejected after root_out")
   }
-  debug_assert(plane.members.builds.check_floor_and_record(store, v_after, req_with_build("9244"), now, lock_id=door.lock_id).is_none(), "build 9244 passes after root_out")
+  debug_assert(plane.members.builds.check_floor_and_record(store, v_after, req_with_build("9244"), now, lock_id=door.lock_id, oldest=0L).is_none(), "build 9244 passes after root_out")
 }
 
 // ── 4. lock-root-gone.test.ts closure ──

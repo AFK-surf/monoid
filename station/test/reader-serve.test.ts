@@ -379,6 +379,9 @@ const BASE_HEADERS = {
   "stillfail-lang": "en",
 };
 
+/// A core over the station's own floor (api/oldest.ts OLDEST_CORE), for a station's real `Served` (not the fixture's `set`).
+const SERVED_HEADERS = { ...BASE_HEADERS, "stillfail-build": "0.1.12191" };
+
 test("`--serve` as its golden answers: framing, viewer gating, local reads, batch, Refused pending, zstd, marks, say, relay, wall clock, and write-lock contention", async (t) => {
   const pionBin = resolvePion();
   if (!pionBin) {
@@ -1015,7 +1018,7 @@ async function servedChat(t: TestContext, binary: string, viewer = BASE_VIEWER) 
       },
     };
     const reply = await sendFramed(socket, 42, {
-      method: "POST", path: `/admin/api/threads/${id}/messages`, headers: { ...BASE_HEADERS, "idempotency-key": key },
+      method: "POST", path: `/admin/api/threads/${id}/messages`, headers: { ...SERVED_HEADERS, "idempotency-key": key },
     }, JSON.stringify(body));
     assert.ok(reachedClaim, "request never reached claim: " + reply.head.status + " " + reply.text);
     if (hooks.expectMoving) assert.equal(reply.head.status, 503, reply.text);
@@ -1333,7 +1336,7 @@ test("served chat leaves delivery to an older Node that answers a claim with onl
     srv.tell({ set: DEFAULT_SET, wall: 1750000000000 });
     srv.tell({ viewer: { conn: 20, viewer: BASE_VIEWER, moved: false, floor: null } });
     const response = srv.request(20, {
-      method: "POST", path: `/admin/api/threads/${thread}/messages`, headers: BASE_HEADERS,
+      method: "POST", path: `/admin/api/threads/${thread}/messages`, headers: SERVED_HEADERS,
     }, JSON.stringify({ text: "hello" }));
     const claim = await srv.nextMessage((m) => typeof m.claim === "number");
     srv.tell({ claimed: claim.claim, ts: "1750000010.000001" });
@@ -1435,7 +1438,7 @@ test("Real Served integration: spawns the station's stillfail-pion --serve (veri
   const directSessions = await sendFramed(paths[0], 42, {
     method: "GET",
     path: "/admin/api/sessions",
-    headers: BASE_HEADERS,
+    headers: SERVED_HEADERS,
   });
   assert.equal(directSessions.head.status, 200);
   const parsedSessions = JSON.parse(directSessions.text);
@@ -1445,7 +1448,7 @@ test("Real Served integration: spawns the station's stillfail-pion --serve (veri
   const fallbackRes = await sendFramed(paths[1], 42, {
     method: "GET",
     path: "/admin/api/chats",
-    headers: { ...BASE_HEADERS, "stillfail-runtimes": "claude" },
+    headers: { ...SERVED_HEADERS, "stillfail-runtimes": "claude" },
   });
   assert.equal(fallbackRes.head.status, 200);
   assert.deepEqual(JSON.parse(fallbackRes.text), { fallback: true });
@@ -1499,7 +1502,7 @@ test("Real Served integration: spawns the station's stillfail-pion --serve (veri
     served.viewer(stationConn.handed!, BASE_VIEWER);
 
     const s = await clientConn.openBi();
-    await s.write(Buffer.from(`${JSON.stringify({ method: "GET", path: "/admin/api/sessions", headers: BASE_HEADERS })}\n`));
+    await s.write(Buffer.from(`${JSON.stringify({ method: "GET", path: "/admin/api/sessions", headers: SERVED_HEADERS })}\n`));
     await s.finish();
     const resp = await readAll(s);
     const nl = resp.indexOf(0x0a);
@@ -1532,12 +1535,12 @@ test("a refusal the reader and the Node routes both give (POST /changed/<list>: 
   // (the Node route refuses before it reads: a read that is called is a bug)
   const read = (() => assert.fail("the route read before it refused")) as never;
   const viaNode = async (body: Buffer) =>
-    String((await changed(read, { method: "POST", path: "/changed/sessions", query: [], headers: BASE_HEADERS, body, viewer: BASE_VIEWER as never, lang: "en" }, "sessions", {}, "key")).body);
+    String((await changed(read, { method: "POST", path: "/changed/sessions", query: [], headers: SERVED_HEADERS, body, viewer: BASE_VIEWER as never, lang: "en" }, "sessions", {}, "key")).body);
   for (const [status, body] of [
     [413, " ".repeat(1_000_001)],
     [400, "{}"],
   ] as const) {
-    const viaReader = (await srv.request(20, { method: "POST", path: "/admin/api/changed/sessions", headers: BASE_HEADERS }, body))!;
+    const viaReader = (await srv.request(20, { method: "POST", path: "/admin/api/changed/sessions", headers: SERVED_HEADERS }, body))!;
     assert.equal(viaReader.head.status, status);
     const node = await viaNode(Buffer.from(body));
     assert.equal(viaReader.text, node, `${status}: the reader answers as the Node route`);

@@ -4747,7 +4747,8 @@ test("multi-workspace screen isolation: GET /screens, /screens/:id/*, answerScre
     pages.close("machine:1");
   }
 
-  // Handover migration: legacy unscoped `screens\0en` in events.json is dropped and replaced with workspace-scoped refresh.
+  // Handover: an unscoped `screens\0en` in events.json (kept by a process before screens were each workspace's) is
+  // dropped as it is taken up, never replayed to a stream of any workspace.
   const handoverDir = mkdtempSync(join(tmpdir(), "events-handover-"));
   const handoverFile = join(handoverDir, "events.json");
   try {
@@ -4768,9 +4769,7 @@ test("multi-workspace screen isolation: GET /screens, /screens/:id/*, answerScre
       shared: { rows: [], until: Date.now() + 60_000 },
     };
     writeFileSync(handoverFile, JSON.stringify(legacyHanded));
-    let refreshedLangs: string[] = [];
-    let events2!: Events;
-    events2 = new Events({
+    const events2 = new Events({
       readers: { read: async () => '{"rows":[],"scope":null}' } as any,
       said: () => [],
       subscribe: () => () => {},
@@ -4783,21 +4782,17 @@ test("multi-workspace screen isolation: GET /screens, /screens/:id/*, answerScre
         { workspace: "ws-b", home: false },
       ],
       handover: { file: handoverFile, previous: { pid: 4242, gone: Promise.resolve() } },
-      refreshScreens: (langs) => {
-        refreshedLangs = langs;
-        events2.screens((lang) => {
-          const { browser, entries } = hub.listedEntries(lang);
-          return (v: InWorkspace) => ({
-            ...(browser ? { browser: true } : {}),
-            screens: entries.filter((e) => screenSeen(fakeStore, v, e.source)).map((e) => e.data),
-          });
-        }, langs);
-      },
     });
     const resumedB = (await events2.open(viewerB, "en", false, [], [], "abcd1234.0")).body as AsyncIterableIterator<Buffer>;
-    assert.deepEqual(refreshedLangs, ["en"]);
-    const gotB = await readEvent(resumedB, "screens");
-    assert.deepEqual(gotB.data.screens.map((s: any) => s.id), ["desktop", "browser:u_0123456789ab", "browser:tabB"]);
+    let replayed = "";
+    for (;;) {
+      const text = (await resumedB.next()).value!.toString();
+      if (text.includes("event: missed\n")) assert.fail("the log handed over is gone on from");
+      if (text.includes("event: replay-end\n")) break;
+      replayed += text;
+    }
+    assert.doesNotMatch(replayed, /event: screens\n/, "the unscoped screens event is not replayed");
+    assert.doesNotMatch(replayed, /browser:tabA/);
     await resumedB.return!();
   } finally {
     rmSync(handoverDir, { recursive: true, force: true });
