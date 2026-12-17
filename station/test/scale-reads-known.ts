@@ -6,15 +6,15 @@
 
 /// `<read> | station | <fingerprint> | <kind>`: the most of its measure at three times the station.
 export const KNOWN_RUN: Record<string, number> = {
-  "chatMarks | station | * | pages": 373,
-  "chatMarks | station | 0ba2565fcc2c987c | steps": 5262,
-  "chatMarks | station | 0ba2565fcc2c987c | stepsMax": 5262,
+  "chatMarks | station | * | pages": 371,
+  "chatMarks | station | 6791bd09107822ac | steps": 3473,
+  "chatMarks | station | 6791bd09107822ac | stepsMax": 3473,
   "chatMarks | station | 274c7af9a1db57ce | steps": 3312,
   "chatMarks | station | 274c7af9a1db57ce | stepsMax": 3312,
   "chatMarks | station | 51e85ddbdbc6b9e4 | steps": 1361,
   "chatMarks | station | 51e85ddbdbc6b9e4 | stepsMax": 1361,
-  "chatMarks | station | 3151ed7eb1245907 | steps": 5708,
-  "chatMarks | station | 3151ed7eb1245907 | stepsMax": 5708,
+  "chatMarks | station | ac5882b4df849454 | steps": 758,
+  "chatMarks | station | ac5882b4df849454 | stepsMax": 758,
   "searchChatList | station | * | pages": 701,
   "searchChatList | station | b14dc74d01d8dea6 | steps": 82514,
   "searchChatList | station | b14dc74d01d8dea6 | stepsMax": 82514,
@@ -31,8 +31,8 @@ export const KNOWN_RUN: Record<string, number> = {
 /// Remove entries that no longer fail. Each fingerprint needs an explanation and a mender in WHY.
 export const KNOWN_TEN: Record<string, number> = {
   "chatMarks | station | * | pages": 1191,
-  "chatMarks | station | 0ba2565fcc2c987c | steps": 17512,
-  "chatMarks | station | 0ba2565fcc2c987c | stepsMax": 17512,
+  "chatMarks | station | 6791bd09107822ac | steps": 11523,
+  "chatMarks | station | 6791bd09107822ac | stepsMax": 11523,
   "chatMarks | station | 274c7af9a1db57ce | steps": 11012,
   "chatMarks | station | 274c7af9a1db57ce | stepsMax": 11012,
   "archiveLook | station | 5a4596b2c11cecbd | fullscan": 499,
@@ -42,9 +42,9 @@ export const KNOWN_TEN: Record<string, number> = {
   "changed threads | station | 425fea07371f64a0 | fullscan": 4999,
   "chatMarks | station | 51e85ddbdbc6b9e4 | steps": 4511,
   "chatMarks | station | 51e85ddbdbc6b9e4 | stepsMax": 4511,
-  "chatMarks | station | 3151ed7eb1245907 | fullscan": 499,
-  "chatMarks | station | 3151ed7eb1245907 | steps": 19008,
-  "chatMarks | station | 3151ed7eb1245907 | stepsMax": 19008,
+  "chatMarks | station | ac5882b4df849454 | fullscan": 499,
+  "chatMarks | station | ac5882b4df849454 | steps": 2508,
+  "chatMarks | station | ac5882b4df849454 | stepsMax": 2508,
   "chats archived | station | 040e5703f35418a2 | fullscan": 4999,
   "chats archived | station | 1f089d97efdaa32b | fullscan": 4999,
   "chats archived | station | 7d84ac30a11bab4c | fullscan": 4999,
@@ -80,7 +80,7 @@ export const FULLSCAN: Record<string, number> = {
   "changed chats | station | 3151ed7eb1245907 | fullscan": 149,
   "changed sharedChats | station | 3151ed7eb1245907 | fullscan": 149,
   "changed threads | station | 425fea07371f64a0 | fullscan": 1499,
-  "chatMarks | station | 3151ed7eb1245907 | fullscan": 149,
+  "chatMarks | station | ac5882b4df849454 | fullscan": 149,
   "chats archived | station | 040e5703f35418a2 | fullscan": 1499,
   "chats archived | station | 1f089d97efdaa32b | fullscan": 1499,
   "chats archived | station | 7d84ac30a11bab4c | fullscan": 1499,
@@ -120,8 +120,10 @@ export const WHY: Record<string, string> = {
     "Reads threads, reads whole (a full scan): threadList by design (a device keeps the list whole). In chats archived it is the archive read whole for cores from before its pages (`GET /chats?archived=1` without `page`, the old contract): the archive is most of the station, so a scan is its cheapest plan; current cores read it a page at a time. Mender: the station line, taking the read out with its old cores once OLDEST_CORE passes them.",
   "948d8e0e2e76ca23":
     "Reads archive_mark_meta whole (a full scan). Mender: the database performance line, ordering it by what core.held shows in use.",
-  "0ba2565fcc2c987c":
-    "The latest turn of each listed session of the chats with no card, read at once by their keys (readops_chats last_turns_batch): its steps follow the chats listed, as chatMarks answers of each. Mender: the database performance line, paging chatMarks with its list.",
+  "6791bd09107822ac":
+    "The latest turn of each listed session of the chats with no card, read at once by their keys only where it needs a person (readops_chats LAST_NEED_TURNS_SQL): its steps follow the chats listed, as chatMarks answers of each. Mender: the database performance line, paging chatMarks with its list.",
+  "ac5882b4df849454":
+    "The sessions not archived, by sessions_live, only their key and workspace (chatmarks.pion LIVE_SESSION_KEYS_SQL): every listed session's, as chatMarks answers of the whole list; its steps a run grow with the station (sessions). Mender: the database performance line, paging chatMarks with its list.",
   "274c7af9a1db57ce":
     "The listed chats' threads and who is in each, at once by their ids (chatmarks.pion MARKS_THREADS_SQL, driven from json_each): its steps follow the chats listed. Mender: the database performance line, paging chatMarks with its list.",
   "a5616f5e4815ea8e":
