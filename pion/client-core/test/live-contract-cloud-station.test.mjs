@@ -1957,9 +1957,10 @@ test("live contract: station runtime-compat headers keep agy/hermes chats and se
     readAccountDb(dataDir, (db) => {
       const kept = db.prepare("SELECT id FROM chat WHERE archived = 0 ORDER BY id").all().map((r) => r.id);
       assert.ok(kept.includes("chat-agy") && kept.includes("chat-hermes"), `SQLite kept agy/hermes chats: ${JSON.stringify(kept)}`);
-      const ov = db.prepare("SELECT json FROM station WHERE address = ? AND kind = 'overview'").get(STATION_ID);
-      assert.ok(ov?.json && JSON.parse(ov.json).profiles?.some((p) => p.id === "p-svc"), `service profile survived overview: ${ov?.json}`);
-      assert.ok(ov?.json && JSON.parse(ov.json).profiles?.some((p) => p.id === "p-agy"), `agy profile survived overview: ${ov?.json}`);
+      const ov = db.prepare("SELECT s.json, op.json AS profiles FROM station s LEFT JOIN station_overview_profiles op ON op.address=s.address AND s.made IN (2,-2) WHERE s.address = ? AND s.kind = 'overview'").get(STATION_ID);
+      const profiles = ov?.profiles == null ? JSON.parse(ov.json).profiles : JSON.parse(ov.profiles);
+      assert.ok(ov?.json && profiles?.some((p) => p.id === "p-svc"), `service profile survived overview: ${ov?.json}`);
+      assert.ok(ov?.json && profiles?.some((p) => p.id === "p-agy"), `agy profile survived overview: ${ov?.json}`);
     });
     assert.deepEqual(station.broken, []);
   } finally {

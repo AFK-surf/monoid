@@ -973,12 +973,13 @@ pub fn pc_station_overview_slice(db : sql::Sql, address : String) -> sql::SqlRes
   let query = "SELECT CASE WHEN json_valid(s.json) AND json_type(s.json) = 'object' THEN " +
   "(SELECT json_group_object(o.key, json(" +
   "CASE o.key " +
+  (if db.verified_tables.contains("station_overview_profiles") { "WHEN 'profiles' THEN coalesce(op.json, s.json -> o.fullkey) " } else { "" }) +
   "WHEN 'autoChats' THEN CASE WHEN json_type(s.json, '$.autoChats.enabled') IS NOT NULL THEN json_object('enabled', s.json -> '$.autoChats.enabled') ELSE json_object() END " +
   "WHEN 'mesh' THEN CASE WHEN json_type(s.json, '$.mesh.reached') IS NOT NULL THEN json_object('reached', s.json -> '$.mesh.reached') ELSE json_object() END " +
   "ELSE s.json -> o.fullkey END)) " +
   "FROM json_each(s.json) AS o " +
   "WHERE o.key IN ('" + PC_OVERVIEW_FIELDS.join("', '") + "')) " +
-  "END FROM station AS s WHERE s.address = ? AND s.kind = 'overview'"
+  "END" + overview_from(db) + " WHERE s.address = ? AND s.kind = 'overview'"
   match row_typed(db, query, [sql::SqlParam::Text(address)], fn(r : sql::SqlRow) -> Option[String] { r.col_opt_text(0) }) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(found) => sql::SqlResult::Ok(found.unwrap_or(None))

@@ -186,7 +186,7 @@ fn ns_page_all(core : ClientCore, dbs : sqlite_shell::SqliteShell, topic : proto
   ch_must(present::cj_true(page, "autoStation") && ch_s(page, "presetModel") == "true", "the bound page: " + ch_s(page, "autoStation"))
   ch_must(ch_s(page, "autoPoolCount") == expect_pool.to_string(), "every station in the pool: " + ch_s(page, "autoPoolCount"))
   ch_must(ch_text(page, ["model", "model"]) == "gpt-6-sol", "its model: " + base_codec::json_stringify(ch_at(page, ["model"])))
-  let full = pcs_asked(dbs, start, dbs.ran.length(), "SELECT address, kind, json, confirmed FROM station WHERE address = ? AND kind = ?")
+  let full = overview_reads(dbs, start)
   let slim = pcs_asked(dbs, start, dbs.ran.length(), store::STATION_MODEL_OVERVIEW_SQL)
   (us, full + slim, slim, core.overview_cache.overviews_read - parsed, core.choose.models_runs - runs, core.overview_cache.model_slim_bytes - slim_bytes)
 }
@@ -271,7 +271,7 @@ test "newchat: a station is decided once a page whether it runs the bound model,
 
 /// The overview reads asked from `start` on, whole or cut (`store::STATION_MODEL_OVERVIEW_SQL`).
 fn ns_station_reads(dbs : sqlite_shell::SqliteShell, start : Int) -> Int {
-  pcs_asked(dbs, start, dbs.ran.length(), "SELECT address, kind, json, confirmed FROM station WHERE address = ? AND kind = ?") +
+  overview_reads(dbs, start) +
   pcs_asked(dbs, start, dbs.ran.length(), store::STATION_MODEL_OVERVIEW_SQL)
 }
 
@@ -347,10 +347,11 @@ test "model_overviews: read-only db auto-clears cache, observes external updates
   ch_must(core.overview_cache.model_overviews.length() == 0, "read-only auto-clears and never populates model_overviews")
   ch_must(present::cj_true(ov1, "claudeTui"), "initial claudeTui=true")
 
+  let full = owf_outside_sql(core.db, addr)
   // External SQLite write (bypassing this handle's write_generation) must be observed on next read.
   let args = base_codec::json_obj([
     ("id", base_codec::json_int(core.db.id)),
-    ("sql", base_codec::json_str("UPDATE station SET json = json_set(json, '$.claudeTui', json('false')) WHERE kind = 'overview' AND address = '" + addr + "'")),
+    ("sql", base_codec::json_str("UPDATE station SET json = json_set('" + full + "', '$.claudeTui', json('false')) WHERE kind = 'overview' AND address = '" + addr + "'")),
   ])
   ch_must(dbs.sh.ask("sql.exec", args) is shell::AskResult::Ok(_), "external sql.exec update")
   let s2 = dbs.ran.length()
@@ -434,8 +435,8 @@ test "model_overviews: direct UPDATE station outside rows_account_step triggers 
   // Direct UPDATE on station without rows_account_step advances rows_tables(), triggering reset_borrow().
   mt_run(
     core.db,
-    "UPDATE station SET json = json_set(json, '$.claudeTui', json('false')) WHERE kind = 'overview' AND address = ?",
-    params=[base_codec::json_str(pcs_address(1))],
+    "UPDATE station SET json = json_set(?, '$.claudeTui', json('false')) WHERE kind = 'overview' AND address = ?",
+    params=[outside_overview(core.db, pcs_address(1)), base_codec::json_str(pcs_address(1))],
   )
   let s1 = dbs.ran.length()
   let ov1 = core.choose_model_overview_or_null(pcs_address(1))
@@ -596,8 +597,8 @@ test "model_overviews: db.id swap isolates cached entries across databases" {
   let addr = pcs_address(1)
   mt_run(
     other.db,
-    "UPDATE station SET json = json_set(json, '$.claudeTui', json('false')) WHERE kind = 'overview' AND address = ?",
-    params=[base_codec::json_str(addr)],
+    "UPDATE station SET json = json_set(?, '$.claudeTui', json('false')) WHERE kind = 'overview' AND address = ?",
+    params=[outside_overview(other.db, addr), base_codec::json_str(addr)],
   )
   let ov1 = core.choose_model_overview_or_null(addr)
   ch_must(present::cj_true(ov1, "claudeTui"), "db1 has claudeTui=true")

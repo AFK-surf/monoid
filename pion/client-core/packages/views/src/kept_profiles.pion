@@ -312,6 +312,32 @@ fn kept_stations_for_profiles(
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(rs) => rs
   }
+  // A missing profile_row can leave either a complete overview or a part made by
+  // json_object. Only a complete split overview has a top-level integer marker.
+  let cold_profiles : Map[String, String] = Map::new()
+  if db.verified_tables.contains("station_overview_profiles") {
+    let cold_addrs : Array[base_codec::Json] = []
+    for r in rows {
+      if sql::col_opt_text(r, 3).is_some() { continue }
+      match sql::col_opt_text(r, 2) {
+        Some(text) if store::overview_profiles_marker(text).is_some() => cold_addrs.push(base_codec::json_str(sql::col_text(r, 0)))
+        _ => ()
+      }
+    }
+    if cold_addrs.length() > 0 {
+      match db.query_each(
+        "SELECT op.address,op.json FROM station_overview_profiles op JOIN station s ON s.address=op.address AND s.kind='overview' AND s.made IN (2,-2) WHERE op.address IN (SELECT value FROM json_each(?1))",
+        [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(cold_addrs)))],
+        fn(r : sql::SqlRow) -> Bool {
+          cold_profiles.set(r.col_text(0), r.col_text(1))
+          true
+        },
+      ) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => ()
+      }
+    }
+  }
   let rows_texts : Map[String, String] = match memo {
     Some(m) => {
       let wanted : Array[String] = []
@@ -348,7 +374,7 @@ fn kept_stations_for_profiles(
         (ppm_part_of_kept(memo, address, brief, meta), "\u{4}" + brief + "\u{4}" + meta)
       }
       _ => {
-        let text = sql::col_text(r, 2)
+        let text = store::merge_overview_profiles_json(sql::col_text(r, 2), cold_profiles.get(address))
         (text, text)
       }
     }

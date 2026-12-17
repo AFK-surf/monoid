@@ -281,7 +281,7 @@ test "real SQLite: an overview told whole naming a key twice, or its keys moved,
   owi_tell(core, fields)
   owf_run(core, "DELETE FROM pc_dirty")
   let held = core.events.last_model_overview
-  owf_run(core, "UPDATE station SET json = json_set(json, '$.name', 'Outside') WHERE address = 'ws/a' AND kind = 'overview'")
+  outside_name(core)
   let outside = owi_fields(ps, 3)
   owi_tell(core, outside)
   owi_same(core, outside, "a write outside")

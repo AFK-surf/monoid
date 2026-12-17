@@ -858,8 +858,11 @@ fn StationEvents::write_overview(
   // (written directly, the projections' triggers stand aside: where neither projection was written, they are as before)
   let direct = b.db.verified_tables.contains("station_part_made") && value is base_codec::Json::Obj(_)
   let sp_gen_before = store::station_part_row_gen_sync(b.db, self.station, false)
+  let split = overview_split_count(b.db, value)
+  let previous = self.overview_json_kept(b.db)
+  let profiles_gen = b.db.table_generation("station_overview_profiles")
   let (json_text, json_fields, json_index, json_profiles) = match value {
-    base_codec::Json::Obj(fs) => serialize_overview_fields(fs, self.overview_json_kept(b.db), text_edits, raw=if edited.is_none() { raw } else { None })
+    base_codec::Json::Obj(fs) => serialize_overview_fields(fs, previous, text_edits, split~, raw=if edited.is_none() { raw } else { None })
     _ => (base_codec::json_stringify(value), [], Map::new(), None)
   }
   let prepared = match (self.rd.prepared, prior_fields, before.get("profiled")) {
@@ -871,9 +874,11 @@ fn StationEvents::write_overview(
     }
     _ => self.rd.prepared
   }
-  match store::upsert_overview_with_parts(b, self.station, value, json_text, before, text_edits, prior_fields, sql_station_overview_upsert(), profiles_checked=Some(profiles_checked), cold_proven~, reordered=whole_diff.is_some() && !whole_ordered, pre=match value {
-    base_codec::Json::Obj(_) => Some(store::OverviewTexts::{ fields: json_fields, profiles: json_profiles })
-    _ => None
+  let profiles_text = if split >= 0 { Some(json_fields[json_index.get("profiles").unwrap_or(0)].text) } else { None }
+  match store::upsert_overview_with_parts(b, self.station, value, json_text, before, text_edits, prior_fields, sql_station_overview_upsert(),
+    profiles_text~, split_proven=self.rd.profiles_split_proven && previous.is_some(), pc_edit~, profiles_checked=Some(profiles_checked), cold_proven~, reordered=whole_diff.is_some() && !whole_ordered, pre=match value {
+      base_codec::Json::Obj(_) => Some(store::OverviewTexts::{ fields: json_fields, profiles: json_profiles })
+      _ => None
   }) {
     sql::SqlResult::Err(e) => { self.rd.kept_json = None; self.rd.kept_profiles_part = None; sql::SqlResult::Err(e) }
     sql::SqlResult::Ok(n) => {
@@ -881,11 +886,12 @@ fn StationEvents::write_overview(
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(_) => ()
       }
+      self.rd.profiles_split_proven = split >= 0
       if n == 0 {
         store::station_brief_cache_preserved(b.db, st_gen_before)
         store::station_usage_cache_preserved(b.db, st_gen_before)
         store::station_last_seen_cache_preserved(b.db, st_gen_before)
-        store::station_overview_row_preserved(b.db, st_gen_before)
+        store::station_overview_row_preserved(b.db, st_gen_before, profiles_before=Some(profiles_gen))
         store::station_doc_val_preserved(b.db, st_gen_before)
         self.keep_overview_json(b.db, value, json_fields, json_index, json_profiles)
         if edited.is_none() && store::row_cache_trusted(b.db) {
@@ -903,7 +909,7 @@ fn StationEvents::write_overview(
         }
       }
       store::station_brief_committed(b.db, self.station, value, st_gen_before)
-      store::station_overview_row_written(b.db, self.station, st_gen_before)
+      store::station_overview_row_written(b.db, self.station, st_gen_before, profiles_before=Some(profiles_gen))
       self.keep_overview_json(b.db, value, json_fields, json_index, json_profiles)
       if edited.is_none() {
         self.rd.kept = match value {
@@ -1188,7 +1194,7 @@ fn StationEvents::overview_kept_fields(self : StationEvents, b : sql::Burst) -> 
   }
   self.rd.let_go_kept()
   self.rd.pc_reloaded = true
-  match store::row_typed(b.db, store::sql_station_doc_one(), [sql::SqlParam::Text(self.station), sql::SqlParam::Text("overview")], fn(r : sql::SqlRow) -> String { r.col_text(2) }) {
+  match store::get_station_overview_json(b.db, self.station) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(found) =>
     if found is Some(json) {
