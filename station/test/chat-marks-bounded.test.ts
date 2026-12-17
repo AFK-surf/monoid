@@ -260,7 +260,7 @@ function asksOf(data: string): [string, Record<string, unknown>][] {
   ];
 }
 
-test("chatMarks answers as its reference whatever its sessions' latest turns say, and reads only those that need a person", { skip: binary === null ? "the reader is not built here" : false }, async () => {
+test("chatMarks answers as its reference whatever its sessions' latest turns say, and reads only those that need a person", { skip: readerSkip(binary, "the reader is not built here") }, async () => {
   wall.now = () => T0;
   wall.after = () => () => {};
   wall.every = () => () => {};
