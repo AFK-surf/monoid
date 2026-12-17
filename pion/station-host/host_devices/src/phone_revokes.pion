@@ -410,7 +410,7 @@ pub fn DevicesStore::sign_phone_request(
 }
 
 // Lists pending + live granted requests for `owner` in `workspace` plus persisted `adb_revokes`,
-// matching Node `station/src/adb/module.ts:150` (`{grants, revokes, lasts: "chat", signs: true}`).
+// matching Node `station/src/adb/module.ts:150` (`{grants, revokes, signs: true}`).
 // Uses normalized `owner = ?1` so SQLite hits `adb_requests_by_owner(owner, status)` without full-table scan.
 pub fn DevicesStore::list_owner_grants_and_revokes_json(
   self : DevicesStore,
@@ -474,7 +474,7 @@ pub fn DevicesStore::list_owner_grants_and_revokes_json(
     if i > 0 { sb.write_string(",") }
     sb.write_string(revokes[i])
   }
-  sb.write_string("],\"lasts\":\"chat\",\"signs\":true}")
+  sb.write_string("],\"signs\":true}")
   Ok(sb.to_string())
 }
 

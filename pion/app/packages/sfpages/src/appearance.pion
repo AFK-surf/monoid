@@ -148,13 +148,7 @@ fn appearance_setting(v : view::View, core : settings::Core, key : String, me : 
         "drop" => "dropAs"
         _ => key
       }
-      // (with the glass, the frost an older app set let go of in the same prefs.set, so it no longer stands for it:
-      // glass_chosen)
-      if key == "glass" && signals::untracked(fn() { settings::pref(core, "glassFrost") }) != "" {
-        settings::set_prefs(core, [(pref, options[i].0), ("glassFrost", "")])
-      } else {
-        settings::set_pref(core, pref, options[i].0)
-      }
+      settings::set_pref(core, pref, options[i].0)
     }, note=fn() { if note == "" { "" } else { sf::t(note) } }, loc="src/sfpages/appearance.pion@stillfail")
   }
   match key {
@@ -194,7 +188,7 @@ fn appearance_setting(v : view::View, core : settings::Core, key : String, me : 
     // what every glass surface is made of (@ui.GlassMaterial, drawn so by Invar): liquid glass, frosted glass, solid
     // what every glass surface is made of (@ui.GlassMaterial, drawn so by Invar): liquid glass, frosted glass, solid
     "glass" =>
-    choice("web-pages.appearance.glass.title", "web-pages.appearance.glass.description", [("", "web-pages.appearance.glass.liquid"), ("frosted", "web-pages.appearance.glass.frosted"), ("solid", "web-pages.appearance.glass.solid")], fn() { sfbase::glass_chosen(settings::pref(core, "glass"), settings::pref(core, "glassFrost")) })
+    choice("web-pages.appearance.glass.title", "web-pages.appearance.glass.description", [("", "web-pages.appearance.glass.liquid"), ("frosted", "web-pages.appearance.glass.frosted"), ("solid", "web-pages.appearance.glass.solid")], fn() { sfbase::glass_chosen(settings::pref(core, "glass")) })
     "motion" =>
     choice("web-pages.appearance.motion.title", "web-pages.appearance.motion.description", [("", "web-pages.appearance.motion.system"), ("reduce", "web-pages.appearance.motion.reduce"), ("full", "web-pages.appearance.motion.full")], fn() { settings::pref(core, "motion") })
     // haptics, all of them (on unless turned off: @ui.set_haptics, app_frame.mbt)

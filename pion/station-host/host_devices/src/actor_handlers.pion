@@ -177,7 +177,7 @@ fn handle_command(
     }
     DeviceCommand::ListPhoneGrantsJson(owner_email, workspace, reply) => {
       let _ = expire_owner_grants(store, owner_email, now_ms, event_subs)
-      let body = store.list_owner_grants_and_revokes_json(owner_email, workspace, now_ms).unwrap_or("{\"grants\":[],\"revokes\":[],\"lasts\":\"chat\",\"signs\":true}")
+      let body = store.list_owner_grants_and_revokes_json(owner_email, workspace, now_ms).unwrap_or("{\"grants\":[],\"revokes\":[],\"signs\":true}")
       let _ = reply.send(body)
     }
     DeviceCommand::ReleasePhoneGrants(session, owner_filter, at_ms, reply) => { let _ = reply.send(match release_session_phone_grants(store, session, owner_filter, at_ms, event_subs, doors=Some(doors), phones=Some(phones), phone_displays=Some(phone_displays), grant_servers=Some(grant_servers)) { Ok(xs) => Ok(xs.length()); Err(e) => Err(e) }) }

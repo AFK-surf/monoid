@@ -386,7 +386,7 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
       }
     }
   }
-  let offers_tui = present::cj_true(overview, "claudeTui") && can_context
+  let offers_tui = can_context
   let claude_mode_available = offers_tui && on_name == "claude"
   let device_tui = offers_tui && (match self.choose_record("defaultTui") { Some(base_codec::Json::Bool(true)) => true; _ => false })
   let bound_model = match self.choose_bound(scope_ws) {

@@ -1015,3 +1015,43 @@ test "cloud op: workspace.enroll passes active UI language to cloud enrollments"
     _ => cc_calls_ops_must(false, "direct ops_request workspace.enroll failed")
   }
 }
+
+test "chats.archived: a station's archive read a page at a time and answered as one list, never whole" {
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  let st = HeldStation::new()
+  let core = ops_core(rt, sim_db, st)
+  core.set_online(true)
+  let station = OPS_WS + "/st1"
+  let _ = core.handle_wire("{\"id\":41,\"call\":\"chats.archived\",\"params\":{\"station\":\"" + station + "\"}}")
+  let _ = rt.run_ready()
+  cc_calls_ops_must(st.seen == ["GET /chats?archived=1&page="], "its first page: " + st.seen.length().to_string())
+  st.answer(200, "{\"rows\":[{\"id\":\"a\"},{\"id\":\"b\"}],\"next\":\"20:b\"}")
+  let _ = rt.run_ready()
+  cc_calls_ops_must(st.seen.length() == 2 && st.seen[1] == "GET /chats?archived=1&page=20%3Ab", "the next page by its cursor")
+  cc_calls_ops_must(frame_of(ops_frames(core), 41).is_none(), "nothing answered before its last page")
+  st.answer(200, "{\"rows\":[{\"id\":\"c\"}],\"next\":null}")
+  let _ = rt.run_ready()
+  match ok_value(frame_of(ops_frames(core), 41)) {
+    Some(v) => cc_calls_ops_must(base_codec::json_stringify(v) == "[{\"id\":\"a\"},{\"id\":\"b\"},{\"id\":\"c\"}]", "every page's rows as one list: " + base_codec::json_stringify(v))
+    None => cc_calls_ops_must(false, "expected ok for 41")
+  }
+  for s in st.seen { cc_calls_ops_must(s.contains("page="), "never the archive whole: " + s) }
+
+  // a cursor named again, and a refusal of a later page, answered as such
+  let _ = core.handle_wire("{\"id\":42,\"call\":\"chats.archived\",\"params\":{\"station\":\"" + station + "\"}}")
+  let _ = rt.run_ready()
+  st.answer(200, "{\"rows\":[],\"next\":\"5:x\"}")
+  let _ = rt.run_ready()
+  st.answer(200, "{\"rows\":[],\"next\":\"5:x\"}")
+  let _ = rt.run_ready()
+  cc_calls_ops_must(err_code(frame_of(ops_frames(core), 42)) == "bad_response", "a page naming a cursor already read")
+  let _ = core.handle_wire("{\"id\":43,\"call\":\"chats.archived\",\"params\":{\"station\":\"" + station + "\"}}")
+  let _ = rt.run_ready()
+  st.answer(200, "{\"rows\":[{\"id\":\"a\"}],\"next\":\"9:a\"}")
+  let _ = rt.run_ready()
+  st.answer(403, "{\"code\":\"not_member\",\"error\":\"not yours\"}")
+  let _ = rt.run_ready()
+  cc_calls_ops_must(err_code(frame_of(ops_frames(core), 43)) == "not_member", "a later page's refusal")
+  core.stop()
+}

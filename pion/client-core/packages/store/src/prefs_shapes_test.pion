@@ -249,3 +249,13 @@ test "prefs.set: Comma theme and Studio are independent of the original appearan
     ps_must(ps_err(old, prefix + "1}") == "invalid:" + key, key)
   }
 }
+
+test "prefs.set: glassFrost is retired; a kept one moves into glass as the prefs are next written" {
+  let empty = base_codec::json_obj([])
+  ps_must(ps_err(empty, "{\"glassFrost\":\"40\"}") == "unknown_field:glassFrost", "glassFrost retired")
+  let legacy = ps_parse("{\"glassFrost\":\"100\"}")
+  let next = ps_ok(legacy, "{\"haptics\":\"off\"}")
+  ps_must(ps_field(next, "glassFrost") == "absent" && ps_field(next, "glass") == "\"solid\"", "moved: " + base_codec::json_stringify(next))
+  let chosen = ps_ok(ps_parse("{\"glass\":\"frosted\",\"glassFrost\":\"100\"}"), "{\"haptics\":\"off\"}")
+  ps_must(ps_field(chosen, "glass") == "\"frosted\"" && ps_field(chosen, "glassFrost") == "absent", "glass chosen kept")
+}

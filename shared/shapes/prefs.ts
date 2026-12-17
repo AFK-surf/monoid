@@ -82,7 +82,6 @@ export const PREF_SHAPES: Record<string, Shape> = {
     ["terminalZoom", opt("String"), { default: true, doc: "The remote terminal's font zoom on this device, as a percentage; none means 100%." }],
     ["motion", opt("String"), { doc: "Motion on this device's pages: `reduce` (what moves only fades or is there at once), `full`, or none to\nfollow the system's setting." }],
     ["glass", opt("String"), { default: true, doc: "What glass surfaces are made of on this device: `frosted`, `solid`, or none for liquid glass." }],
-    ["glassFrost", opt("String"), { default: true, doc: "Glass frost an older app set on this device, 0 to 100; replaced by `glass` (read in its stead only while `glass` is none)." }],
     ["haptics", opt("String"), { doc: "Haptics on this device: `off`, or none for on (a long press taken, a card answered, what is copied, a\nchat open in front coming to need the viewer)." }],
     ["swipeArchive", opt("String"), { doc: "A chat's row in the chats' list swiped left with a finger archives it on this device: `off` (the row stays\nput and the list or the page takes the swipe; its menu and archive button still archive), or none for on." }],
     ["dht", opt("String"), { doc: "Stations looked up in the Mainline DHT from this device: `off` (on the LAN alone, where a company's filter\nmarks the DHT as risky), or none for on." }],

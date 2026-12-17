@@ -42,7 +42,7 @@ fn rpr_json(raw : String) -> codec::Json {
 ///|
 fn rpr_base_prefs() -> collections::OrderedMap[String, codec::Json] {
   match rpr_json(
-    "{\"appearance\":\"light\",\"accent\":\"orange\",\"groundTint\":\"on\",\"glass\":\"\",\"glassFrost\":\"0\",\"motion\":\"\",\"haptics\":\"on\",\"lang\":\"zh\",\"product\":\"still.fail\",\"testChannel\":false,\"staleBuild\":false,\"features\":{\"board\":false,\"cmdQuote\":false,\"commaLook\":false,\"plugins\":false},\"fonts\":{},\"faces\":{\"list\":[]},\"typography\":{\"textSize\":100,\"codeScale\":100,\"lineHeight\":\"normal\",\"cjkAutoSpace\":true,\"codeLigatures\":true},\"keymap\":{\"actions\":[{\"action\":\"nav.search\",\"group\":\"global\",\"typing\":\"always\",\"keys\":[\"Mod+K\"],\"labels\":[\"⌘K\"],\"text\":\"⌘K\",\"name\":\"Search\",\"listed\":true}]},\"webPartitions\":{}}",
+    "{\"appearance\":\"light\",\"accent\":\"orange\",\"groundTint\":\"on\",\"glass\":\"\",\"motion\":\"\",\"haptics\":\"on\",\"lang\":\"zh\",\"product\":\"still.fail\",\"testChannel\":false,\"staleBuild\":false,\"features\":{\"board\":false,\"cmdQuote\":false,\"commaLook\":false,\"plugins\":false},\"fonts\":{},\"faces\":{\"list\":[]},\"typography\":{\"textSize\":100,\"codeScale\":100,\"lineHeight\":\"normal\",\"cjkAutoSpace\":true,\"codeLigatures\":true},\"keymap\":{\"actions\":[{\"action\":\"nav.search\",\"group\":\"global\",\"typing\":\"always\",\"keys\":[\"Mod+K\"],\"labels\":[\"⌘K\"],\"text\":\"⌘K\",\"name\":\"Search\",\"listed\":true}]},\"webPartitions\":{}}",
   ) {
     codec::Json::Object(m) => m
     _ => panic("root_prefs_reacts_wbtest: base prefs must be object")

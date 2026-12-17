@@ -3148,10 +3148,8 @@ test "new profile Kiro sign-in keeps fixed title, shows method line above code, 
 }
 
 ///|
-test "new profile Copilot sign-in shows GitHub's device-code note, from a core that names its kind and one that does not" {
-  // (a core of before `kind` names GitHub alone: told from Kiro's GitHub way by its runtime; that second case exercises
-  // the old-core shim sign_in_kind, dropped with it)
-  let sign_ins : Array[codec::Json] = [codec::Json::Object(collections::ordered_map_from_array([("runtime", codec::Json::String("copilot")), ("provider", codec::Json::String("GitHub")), ("kind", codec::Json::String("copilot"))])), codec::Json::Object(collections::ordered_map_from_array([("runtime", codec::Json::String("copilot")), ("provider", codec::Json::String("GitHub"))]))]
+test "new profile Copilot sign-in shows GitHub's device-code note, as the core names its kind" {
+  let sign_ins : Array[codec::Json] = [codec::Json::Object(collections::ordered_map_from_array([("runtime", codec::Json::String("copilot")), ("provider", codec::Json::String("GitHub")), ("kind", codec::Json::String("copilot"))]))]
   for sign_in in sign_ins {
     let connect_view : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("step", codec::Json::String("connect")), ("method", codec::Json::String("plan")), ("title", codec::Json::String("连接 GitHub Copilot")), ("groups", codec::Json::Array([])), ("choices", codec::Json::Array([])), ("signIn", sign_in), ("usesLine", codec::Json::String("添加后可用于：GitHub Copilot")), ("showKey", codec::Json::False), ("showEndpoint", codec::Json::False), ("protocols", codec::Json::Array([])), ("regions", codec::Json::Array([])), ("canSubmit", codec::Json::False), ("pending", codec::Json::False), ("error", codec::Json::Null)]))
     let job_item : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("job-copilot-1")), ("job", codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::String("needs_approval")), ("url", codec::Json::String("https://github.com/login/device")), ("userCode", codec::Json::String("WXYZ-1234"))])))]))
@@ -3250,9 +3248,8 @@ test "a sign-in of a kind the app does not know names no vendor in its steps; Cu
     if !(t.find(sf::t("web-pages.profiles.deviceCodeNoteCursor")) is Option::None) { panic("assertion failed at accounts_wbtest.mbt:3820: nor Cursor's (code \{code})") }
     if !(t.audit() == []) { panic("assert_eq failed at accounts_wbtest.mbt:3821") }
   }
-  // Cursor's page only asks to confirm: nothing to copy, its page opened as it is (an older core naming it alone too:
-  // the second case exercises the old-core shim sign_in_kind, dropped with it)
-  let cursors : Array[Array[(String, codec::Json)]] = [[("runtime", codec::Json::String("cursor")), ("signInProvider", codec::Json::String("Cursor")), ("signInKind", codec::Json::String("cursor"))], [("runtime", codec::Json::String("cursor")), ("signInProvider", codec::Json::String("Cursor")), ("signInKind", codec::Json::String(""))]]
+  // Cursor's page only asks to confirm: nothing to copy, its page opened as it is
+  let cursors : Array[Array[(String, codec::Json)]] = [[("runtime", codec::Json::String("cursor")), ("signInProvider", codec::Json::String("Cursor")), ("signInKind", codec::Json::String("cursor"))]]
   for fields in cursors {
     let t = signing_in_page(fields, [("state", codec::Json::String("needs_approval")), ("url", codec::Json::String("https://cursor.com/loginDeepControl"))])
     if !(t.find(sf::t("web-pages.profiles.deviceCodeNoteCursor")) is Some(_)) { panic("assertion failed at accounts_wbtest.mbt:3831: Cursor's note") }
@@ -3260,26 +3257,6 @@ test "a sign-in of a kind the app does not know names no vendor in its steps; Cu
     if !(t.query(.Button, label=sf::t("web-pages.profiles.copyOpen")) is Option::None) { panic("assertion failed at accounts_wbtest.mbt:3833: nothing to copy") }
     if !(t.audit() == []) { panic("assert_eq failed at accounts_wbtest.mbt:3834") }
   }
-}
-
-///|
-test "sign-in steps' words follow the core's kind, else whom an older core says it goes to" {
-  // (the old-core shim sign_in_kind's own table: dropped with it)
-  // (the core's kind decides, whatever the provider's name)
-  if !(sign_in_kind("copilot", "GitHub", "copilot") == "copilot") { panic("assert_eq failed at accounts_wbtest.mbt:3842") }
-  if !(sign_in_kind("kiro", "GitHub", "kiro") == "kiro") { panic("assert_eq failed at accounts_wbtest.mbt:3843") }
-  // an older core: Kiro's ways and Copilot by their runtime, the rest by whom they go to, none known naming no one
-  if !(sign_in_kind("", "GitHub", "kiro") == "kiro") { panic("assert_eq failed at accounts_wbtest.mbt:3845") }
-  if !(sign_in_kind("", "Google", "kiro") == "kiro") { panic("assert_eq failed at accounts_wbtest.mbt:3846") }
-  if !(sign_in_kind("", "GitHub", "copilot") == "copilot") { panic("assert_eq failed at accounts_wbtest.mbt:3847") }
-  if !(sign_in_kind("", "", "copilot") == "copilot") { panic("assert_eq failed at accounts_wbtest.mbt:3848") }
-  if !(sign_in_kind("", "Google", "agy") == "google") { panic("assert_eq failed at accounts_wbtest.mbt:3849") }
-  if !(sign_in_kind("", "Claude", "claude") == "claude") { panic("assert_eq failed at accounts_wbtest.mbt:3850") }
-  if !(sign_in_kind("", "Kimi", "claude") == "kimi") { panic("assert_eq failed at accounts_wbtest.mbt:3851") }
-  if !(sign_in_kind("", "OpenCode", "claude") == "opencode") { panic("assert_eq failed at accounts_wbtest.mbt:3852") }
-  if !(sign_in_kind("", "ChatGPT", "codex") == "chatgpt") { panic("assert_eq failed at accounts_wbtest.mbt:3853") }
-  if !(sign_in_kind("", "Cursor", "cursor") == "cursor") { panic("assert_eq failed at accounts_wbtest.mbt:3854") }
-  if !(sign_in_kind("", "", "dsh") == "") { panic("assert_eq failed at accounts_wbtest.mbt:3855") }
 }
 
 ///|

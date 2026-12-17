@@ -245,7 +245,7 @@ fn ClientCore::evaluate_connect_topic(self : ClientCore, id : Int64, topic : pro
       ("station", base_codec::json_str(st)),
       ("stationName", base_codec::json_str(s.name)),
       ("connect", match present::cv_connect_shown(connect, me, members, false, self.lang) { Some(x) => x; None => base_codec::Json::Null }),
-      ("runtimeChanges", base_codec::json_bool(present::cj_true(overview, "connectRuntimeChange"))),
+      ("runtimeChanges", base_codec::json_bool(true)),
     ]
     if !present::cj_none(pairing) { fs.push(("telegramPairing", pairing)) }
     match pairing_qr { Some(q) => fs.push(("telegramPairingQr", q)); None => () }

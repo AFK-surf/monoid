@@ -730,7 +730,8 @@ fn ops_chat_request(op : String, params : base_codec::Json) -> OpResult {
     return make_station_op(params, "POST", "/threads/" + th.to_string() + "/report", Some(body), OpEffect::None)
   }
   if op == "chats.archived" {
-    return make_station_op(params, "GET", "/chats?archived=1", None, OpEffect::None)
+    // (read a page at a time and answered as one list: `cc_archived_pages.pion`)
+    return make_station_op(params, "GET", ARCHIVED_FIRST_PAGE, None, OpEffect::None)
   }
   if op == "chat.forSession" {
     return make_station_op(params, "POST", "/threads", Some(p_pick(params, ["session"])), OpEffect::Thread(false))

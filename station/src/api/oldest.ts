@@ -12,8 +12,10 @@ export const BUILD_HEADER = "stillfail-build";
 /// summary itself (`rows=1`, `views=1`): api/events.ts makes them for no stream since. 7143 (#3794) makes its sidebar
 /// of the shared chat list (`shared=1`): api/events.ts runs the shared chat list for every stream since. 7917 says in
 /// its own words what a station's reads leave to it (#4920: a chat with no name, the local page and its admin, a
-/// refusal by its key, a call's result in its script's output): a station's reads say none since.
-export const OLDEST_CORE = 7917;
+/// refusal by its key, a call's result in its script's output): a station's reads say none since. 8382 reads a phone's
+/// grants with no cap on how long one lasts: the `adb` stream's `lasts` op, and `lasts` beside the owner's grants, are
+/// answered no more.
+export const OLDEST_CORE = 8382;
 
 /// A build under this is no release's count of commits, and is not held to the floor: a development build's (`0.1.0`,
 /// `0.1.1`) and an iOS app's, whose number is its TestFlight build's (libs/ui/scripts/ios.sh STILLFAIL_IOS_BUILD).

@@ -582,8 +582,6 @@ export interface PrefsView {
 	motion?: string;
 	/** What glass surfaces are made of on this device: `frosted`, `solid`, or none for liquid glass. */
 	glass?: string;
-	/** Glass frost an older app set on this device, 0 to 100; replaced by `glass` (read in its stead only while `glass` is none). */
-	glassFrost?: string;
 	/**
 	 * Haptics on this device: `off`, or none for on (a long press taken, a card answered, what is copied, a
 	 * chat open in front coming to need the viewer).
