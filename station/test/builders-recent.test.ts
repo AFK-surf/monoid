@@ -31,6 +31,7 @@ import { readPreparedRecentWorkspace } from "./reference/chat-list/chat-list-sco
 import { golden } from "./pion-golden.ts";
 import { pinnedPion } from "./pion-pinned.ts";
 import { missing } from "./prereq.ts";
+import { givenElsewhere } from "./prereq.ts";
 
 const GOLDEN = golden("builders-recent");
 
@@ -491,15 +492,16 @@ test("builders_recent: nested savepoint_err partial rollback preserves outer tx 
     `stillfail-station-readops-harness-${target}${ext}`,
   );
   const harnessBin = explicitHarness || (existsSync(defaultHarness) ? defaultHarness : null);
-  if (!harnessBin || !existsSync(harnessBin)) {
+  const away = givenElsewhere(harnessBin !== null && existsSync(harnessBin) ? harnessBin : null, "STILLFAIL_PION_READOPS_HARNESS / built station-readops-harness not present in this environment (pion-station.yml's build-linux runs its --smoke-sql-db)");
+  if (away) {
     if (explicitHarness) {
       assert.fail(`STILLFAIL_PION_READOPS_HARNESS is set (${explicitHarness}) but binary does not exist`);
     }
-    t.skip("STILLFAIL_PION_READOPS_HARNESS / built station-readops-harness not present in this environment");
+    t.skip(away);
     return;
   }
   const dir = freshDir("builders-recent-sp-");
-  const out = execFileSync(harnessBin, ["--smoke-sql-db", join(dir, "smoke.db")], { encoding: "utf8" }).trim();
+  const out = execFileSync(harnessBin!, ["--smoke-sql-db", join(dir, "smoke.db")], { encoding: "utf8" }).trim();
   const parsed = JSON.parse(out) as { ok?: boolean; suite?: string };
   assert.equal(parsed.ok, true);
   assert.ok(parsed.suite?.includes("builders_recent"), `expected builders_recent in smoke-sql-db suite, got ${out}`);

@@ -21,3 +21,12 @@ export function readerSkip(reader: unknown, why: string): string | false {
   if (required()) throw refusal(why);
   return why;
 }
+
+/// A test's `skip` option for a part only another workflow gives (the full Pion station: `pion-station-main.yml` sets
+/// STILLFAIL_MB_STATION_BIN for these files, and a given one that is not there fails as it is read, mb-harness.ts; the
+/// readops harness, which `pion-station.yml`'s build-linux builds and runs):
+/// false with it, the reason without it, never a failure, since the pipeline's own station jobs run these files without
+/// it by design. Never for the reader, which every station job is given (`readerSkip`).
+export function givenElsewhere(part: unknown, why: string): string | false {
+  return part !== null && part !== undefined && part !== false && part !== "" ? false : why;
+}

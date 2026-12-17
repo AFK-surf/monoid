@@ -75,6 +75,6 @@ Narrower rules:
 ## Tests
 
 - Typecheck `pnpm exec tsgo --noEmit`; one file: `node ../scripts/native.ts run mesh runner archive-rs launcher pion-reader cli -- node --import ./test/setup-env.mjs --test test/<file>.test.ts` (`cli`: each job's `stillfail-job`, `STILLFAIL_CLI`) (all: `pnpm test`). Fake agents on `TestClock`; real processes, signals, sockets in `station/side/`.
-- CI runs `station/test/` on Linux, sliced (`scripts/check.sh`, `station-tests`). Tests pass on Linux and macOS or skip naming what is missing, but a missing reader fails in CI (`station/test/prereq.ts`). File-backed vault tests use `station/test/vault-no-reader.ts` unless testing the reader process.
+- CI runs `station/test/` on Linux, sliced (`scripts/check.sh`, `station-tests`). Tests pass on Linux and macOS or skip naming what is missing, but a missing reader fails in CI (`station/test/prereq.ts`, held by `scripts/reader-skips.ts`). File-backed vault tests use `station/test/vault-no-reader.ts` unless testing the reader process.
 - Station tests and code use `shared/rules-runtime.ts`. `build:node` bundles the JS into main.js and places the Wasm in dist/pion-rules/ so both benchmarks and releases run from the same output. Compile at startup to keep filesystem reads off the request path.
 - Wait on off-main-thread work with `settle()` (`station/test/hub-fakes.ts`), not turn counts. Guard events that may never come with `given()` to fail at once.
