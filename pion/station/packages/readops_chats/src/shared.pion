@@ -120,11 +120,13 @@ pub fn push_new(out : Array[String], seen : Map[String, Bool], s : String) -> Un
   }
 }
 
-/// The threads the sessions a JSON array names take part in, each once: one statement however many there are (a list of
-/// `?` made one per count, each a statement of its own in the connection's cache).
-pub let THREADS_OF_SESSIONS_SQL : String = "SELECT DISTINCT thread FROM thread_sessions WHERE session IN (SELECT value FROM json_each(?1))"
+/// The threads the sessions a JSON array names take part in, one row a membership: json_each (`key_set_json`'s list)
+/// drives a seek of `thread_sessions_session` a key, with no list subquery or temp B-tree for DISTINCT.
+pub let THREADS_OF_SESSIONS_SQL : String = "SELECT ts.thread FROM json_each(?1) j CROSS JOIN thread_sessions ts INDEXED BY thread_sessions_session ON ts.session = j.value"
 
-/// `store.ts` `threadsOfSessions`: the threads sessions take part in, each once.
+/// `store.ts` `threadsOfSessions`: the threads sessions take part in, each once, in the order the `SELECT DISTINCT
+/// ... IN` statement gave them (the keys in BINARY order, each key's rows in its index's order, the first of a thread
+/// kept).
 pub fn threads_of_sessions(
   db : sql_db::Db,
   keys : Array[String],
@@ -132,17 +134,19 @@ pub fn threads_of_sessions(
   if keys.length() == 0 {
     return Ok([])
   }
-  let named : Array[base_codec::Json] = []
-  for i in 0..<keys.length() {
-    named.push(base_codec::json_str(keys[i]))
-  }
-  let rows = match db.all(THREADS_OF_SESSIONS_SQL, [readops_core::ids_json(named)]) {
+  let rows = match db.all(THREADS_OF_SESSIONS_SQL, [readops_core::key_set_json(keys)]) {
     Ok(rs) => rs
     Err(e) => return Err(readops_core::map_sql_err(e))
   }
   let out : Array[base_codec::Json] = []
+  let seen : Map[String, Bool] = Map::new()
   for i in 0..<rows.length() {
-    out.push(readops_core::field(rows[i], "thread"))
+    let t = readops_core::field(rows[i], "thread")
+    let k = readops_core::id_key(t)
+    if !seen.contains(k) {
+      seen.set(k, true)
+      out.push(t)
+    }
   }
   Ok(out)
 }

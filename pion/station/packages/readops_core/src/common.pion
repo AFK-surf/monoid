@@ -369,6 +369,25 @@ pub fn key_set_json(keys : Array[String]) -> base_codec::Json {
   ids_json(js)
 }
 
+/// Chat ids as the set an `IN (SELECT value FROM json_each(?))` list of them made, for statements that drive their
+/// join from json_each: each id once (by `id_key`, the first of it kept), in SQLite's order of the values (integers
+/// ascending), so the rows such a join gives come in the order of the integer primary keys the `IN` list sought.
+pub fn id_set(ids : Array[base_codec::Json]) -> Array[base_codec::Json] {
+  let seen : Map[String, Bool] = Map::new()
+  let once : Array[base_codec::Json] = []
+  for id in ids {
+    let k = id_key(id)
+    if !seen.contains(k) {
+      seen.set(k, true)
+      once.push(id)
+    }
+  }
+  if once.length() < 2 {
+    return once
+  }
+  stable_sort(once, fn(a : base_codec::Json, b : base_codec::Json) -> Int { time_row_cmp(a, 0L, b, 0L) })
+}
+
 pub fn col(r : Map[String, base_codec::Json], name : String) -> Option[base_codec::Json] {
   r.get(name)
 }
