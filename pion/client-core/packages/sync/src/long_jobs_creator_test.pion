@@ -399,6 +399,31 @@ test "longJobs: a lone member's job whose chat's agent stops is told so as the s
   ljc_must(ljc_working(v) == "j-busy", "at work as subscribed: " + base_codec::json_stringify(v))
   cw_told(core)
   let _ = core.drain_pending_wire_events()
+  // (another chat read here first: its `unread` and `tone` alone written, whether this one is at work kept)
+  let st = ch_st("st1")
+  let now = rt.now()
+  let _ = core.db.run(sql_chat_upsert(), params=[
+    base_codec::json_str(st), base_codec::json_str("other"), base_codec::json_int(0), base_codec::json_num(2.0),
+    base_codec::json_int(2), base_codec::json_str("other"), base_codec::Json::Null, base_codec::json_int64(now - 1000L),
+    base_codec::Json::Null, base_codec::json_int(1), base_codec::json_int(1), base_codec::json_int(0),
+    base_codec::Json::Null, base_codec::json_int(0), base_codec::Json::Null,
+    base_codec::json_str("{\"id\":\"other\",\"session\":\"other\",\"thread\":2,\"title\":\"T other\",\"mine\":true,\"agents\":[{\"key\":\"other\"}],\"lastActiveAt\":" + (now - 1000L).to_string() + "}"),
+    base_codec::json_null(), base_codec::json_int(0),
+  ])
+  // (the upsert above is no write a burst told: what is kept of the chats begun again from here)
+  cw_told(core)
+  let _ = ch_topic(core, 8, "{\"topic\":\"longJobs\",\"scope\":\"" + CH_WS + "\"}")
+  let _ = core.handle_wire("{\"id\":8,\"unsubscribe\":true}")
+  let _ = core.drain_pending_wire_events()
+  ljc_must(core.job_chats_memo.running.get(job_chat_key(st, "busy")) == Some(true), "kept at work before the read")
+  match core.show_read_asked(st, 2, 10) {
+    sql::SqlResult::Ok(true) => ()
+    _ => panic("the other chat's read not shown")
+  }
+  cw_told(core)
+  let _ = rt.run_ready()
+  let _ = core.drain_pending_wire_events()
+  ljc_must(core.job_chats_memo.running.get(job_chat_key(st, "busy")) == Some(true), "a read of another chat let go of whether this one is at work")
   // (its agent done, as the station's stream says it: the subscription told, never asked again)
   let _ = core.events.apply_sse_batch([wire::Event::{ id: Some("e2"), name: "chat-shared", data: ljc_row(core, "busy", 1, false) }])
   let _ = rt.run_ready()

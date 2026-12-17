@@ -149,8 +149,9 @@ fn JobChatsMemo::advance_over_chat_writes(
   self.chat_gen = after
   self.agent_gen = agent_after
   self.tracked_mask = 7
+  // (a write of no station's rows (what was read alone: `unread`, `tone`) moves no chat's agent: whether each is at
+  // work kept, as the chats found are)
   if station == "" {
-    self.running.clear()
     return
   }
   if drop_station_all || archived { self.dirty = self.dirty | 1 }
@@ -387,7 +388,10 @@ fn JobChats::running(self : JobChats, keys : Array[(String, String)]) -> Map[Str
     sql::SqlResult::Ok(m) => {
       let keep = !read_only && chat_gen == self.memo.chat_gen
       // (past the most kept, what is kept let go of whole and kept anew, as the chats found are)
-      if keep && self.memo.running.length() + missing.length() > JOB_CHATS_MEMO_LIMIT { self.memo.running.clear() }
+      if keep && self.memo.running.length() + missing.length() > JOB_CHATS_MEMO_LIMIT {
+        self.memo.running.clear()
+        self.memo.incomplete = self.memo.incomplete | job_topic_mask(self.topic)
+      }
       for t in missing {
         let k = job_chat_key(t.0, t.1)
         let v = m.contains(k)

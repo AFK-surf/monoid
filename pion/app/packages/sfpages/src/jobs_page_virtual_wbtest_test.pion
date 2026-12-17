@@ -450,21 +450,31 @@ test "a job where it runs: its station's name where the core says it, never its 
   // (its station named: that, its chat after it, an archived chat's word a tag)
   let named = job([("stationName", s("Willow")), ("whereText", s("Willow · 整理发布清单 · 已归档")), ("chat", so_obj([("title", s("整理发布清单")), ("archived", codec::Json::True)]))])
   if job_source(named) != ("Willow", "整理发布清单", true) { panic("named: \{job_source(named).0} / \{job_source(named).1}") }
-  // (none named but said first, before a chat of another title)
-  let said = job([("whereText", s("Maple · 用量日报")), ("chat", so_obj([("title", s("用量日报"))]))])
+  // (several stations: its station named, before a chat of another title)
+  let said = job([("stationName", s("Maple")), ("whereText", s("Maple · 用量日报")), ("chat", so_obj([("title", s("用量日报"))]))])
   if job_source(said) != ("Maple", "用量日报", false) { panic("said: \{job_source(said).0} / \{job_source(said).1}") }
   // (a title holding ` · ` itself: whole, never cut at it, archived or not)
   let dotted = job([("stationName", s("Willow")), ("whereText", s("Willow · 发布 · 周报")), ("chat", so_obj([("title", s("发布 · 周报"))]))])
   if job_source(dotted) != ("Willow", "发布 · 周报", false) { panic("dotted: \{job_source(dotted).0} / \{job_source(dotted).1}") }
   let dotted_gone = job([("stationName", s("Willow")), ("whereText", s("Willow · 发布 · 周报 · 已归档")), ("chat", so_obj([("title", s("发布 · 周报")), ("archived", codec::Json::True)]))])
   if job_source(dotted_gone) != ("Willow", "发布 · 周报", true) { panic("dotted archived: \{job_source(dotted_gone).0} / \{job_source(dotted_gone).1}") }
-  let unnamed = job([("whereText", s("Maple · 发布 · 周报")), ("chat", so_obj([("title", s("发布 · 周报"))]))])
-  if job_source(unnamed) != ("Maple", "发布 · 周报", false) { panic("unnamed dotted: \{job_source(unnamed).0} / \{job_source(unnamed).1}") }
+  // (one station: no name guessed of what comes before its title)
+  let unnamed = job([("whereText", s("发布 · 周报")), ("chat", so_obj([("title", s("发布 · 周报"))]))])
+  if job_source(unnamed) != ("", "发布 · 周报", false) { panic("unnamed dotted: \{job_source(unnamed).0} / \{job_source(unnamed).1}") }
   // (a station's name holding ` · `: whole, its chat after it, a job of no title what follows that name whole)
   let host = job([("stationName", s("Lab · East")), ("whereText", s("Lab · East · 用量日报")), ("chat", so_obj([("title", s("用量日报"))]))])
   if job_source(host) != ("Lab · East", "用量日报", false) { panic("dotted host: \{job_source(host).0} / \{job_source(host).1}") }
   let untitled = job([("stationName", s("Lab · East")), ("whereText", s("Lab · East · npm run dev · 3000"))])
-  if job_source(untitled) != ("Lab · East", "npm run dev · 3000", false) { panic("dotted host, no chat: \{job_source(untitled).0} / \{job_source(untitled).1}") }
+  if job_source(untitled) != ("Lab · East", "npm run dev  3000", false) { panic("dotted host, no chat: \{job_source(untitled).0} / \{job_source(untitled).1}") }
+  // (a terminal: its folder, who is typing and its chat side by side, one station's naming none, several's its own)
+  let end = so_obj([("call", s("terminal.end")), ("terminal", s("t1"))])
+  let term_one = job([("whereText", s("/work · Lin 正在输入 · 发布")), ("stop", end), ("chat", so_obj([("title", s("发布"))]))])
+  if job_source(term_one) != ("", "/work  Lin 正在输入  发布", false) { panic("terminal, one station: \{job_source(term_one).0} / \{job_source(term_one).1}") }
+  let term_many = job([("stationName", s("Willow")), ("whereText", s("Willow · /work · Lin 正在输入 · 发布")), ("stop", end), ("chat", so_obj([("title", s("发布"))]))])
+  if job_source(term_many) != ("Willow", "/work  Lin 正在输入  发布", false) { panic("terminal, named: \{job_source(term_many).0} / \{job_source(term_many).1}") }
+  // (a connection from another device: who and which, in no chat)
+  let remote = job([("stationName", s("Willow")), ("whereText", s("Willow · Lin · Mac"))])
+  if job_source(remote) != ("Willow", "Lin  Mac", false) { panic("connection: \{job_source(remote).0} / \{job_source(remote).1}") }
 }
 
 ///|

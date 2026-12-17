@@ -60,43 +60,41 @@ pub fn job_signal(job : Option[codec::Json]) -> (String, String, Bool) {
 }
 
 ///|
-/// Where it runs: its station's name, its chat's title (what else `whereText` says of it when it is in none), and
-/// whether that chat is archived.
+/// Where it runs: its station's name (`stationName`), its chat's title (a terminal's or what is in no chat: what
+/// else `whereText` says of it), and whether that chat is archived.
 pub fn job_source(job : Option[codec::Json]) -> (String, String, Bool) {
   let chat = settings::field(job, "chat")
   let archived = settings::flag(chat, "archived")
   let title = settings::text(chat, "title")
-  // (where it is as the core says it whole, its chat archived said at the end as a part of its own: said at the
-  // line's end here)
+  // (its station's name as the core names it alone: a workspace of one station names none, its `whereText` then
+  // what is after it alone)
+  let host = settings::text(job, "stationName")
   let where_said = settings::text(job, "whereText")
-  let tail = " · " + sf::t("web-main.jobs.archived")
-  let where_at = if archived && utf16::len(where_said) > utf16::len(tail) &&
-  utf16::to_lower(utf16::slice(where_said, utf16::len(where_said) - utf16::len(tail), utf16::len(where_said))) == utf16::to_lower(tail) {
-    utf16::slice(where_said, 0, utf16::len(where_said) - utf16::len(tail))
+  let where_at = if host == "" {
+    where_said
+  } else if where_said == host {
+    ""
+  } else if where_said.starts_with(host + " · ") {
+    utf16::slice(where_said, utf16::len(host + " · "), utf16::len(where_said))
   } else {
     where_said
   }
-  // (its station's name as the core names it; where it names none, what is before its chat's title (a workspace of one
-  // station says none: its `whereText` its chat alone))
-  let name = settings::text(job, "stationName")
-  let host = if name != "" {
-    name
-  } else if title != "" && where_at.ends_with(" · " + title) {
-    utf16::slice(where_at, 0, utf16::len(where_at) - utf16::len(" · " + title))
-  } else {
-    ""
+  // (a job's chat by its title whole, whatever it holds (` · ` too); a terminal's (its folder, who is typing, its
+  // chat) and what is in no chat (a simulator's, a connection's who and device) by the core's parts, side by side
+  // with no dot, an archived chat's word left for the line's end)
+  let terminal = settings::text(settings::field(job, "stop"), "call") == "terminal.end"
+  if !terminal && title != "" {
+    return (host, title, archived)
   }
-  // (its chat's title as it is, whatever it holds (` · ` too); `whereText` past its station's name only where it has none)
-  let said = if title != "" {
-    title
-  } else if host != "" && where_at.starts_with(host + " · ") {
-    utf16::slice(where_at, utf16::len(host + " · "), utf16::len(where_at))
-  } else if host != "" && where_at == host {
-    ""
-  } else {
-    where_at
+  let archived_word = utf16::to_lower(sf::t("web-main.jobs.archived"))
+  let rest : Array[String] = []
+  for part in where_at.split(" · ") {
+    if part == "" || (archived && utf16::to_lower(part) == archived_word) {
+      continue
+    }
+    rest.push(part)
   }
-  (host, said, archived)
+  (host, rest.join("  "), archived)
 }
 
 ///|
