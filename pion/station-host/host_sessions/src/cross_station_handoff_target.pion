@@ -340,7 +340,11 @@ fn handoff_handle_prepare(
   let created_by = field(sess, "createdBy")
   let effort = field(sess, "effort")
   let speed = field(sess, "speed")
-  let context = field(sess, "context")
+  let context_opt : Option[Int64] = match prop(sess, "context") {
+    Num(n, _) => Some(n.to_int64())
+    Str(s) if s != "" => match base_codec::json_parse(s) { Ok(Num(n, _)) => Some(n.to_int64()); _ => None }
+    _ => None
+  }
   let origin_station = peer
   let origin_name = { let s = field(origin, "stationName"); if s != "" { s } else { origin_station } }
   let origin_session = field(origin, "session")
@@ -367,20 +371,19 @@ fn handoff_handle_prepare(
   let base_surface = handoff_target_base_surface(db, data, local_connect, kind, described, hint_surf)
   let bound_tids : Array[Int64] = []
   let write_res = db.tx_err(fn(t : sql_db::Db) -> Result[Unit, String] {
-    match t.run(
-      "INSERT INTO sessions(key, connect, scope, title, created_by, runtime, profile, profile_pinned, profiles, model, effort, workspace, cwd, runtime_session_id, token, created_at, last_active_at, ws, context, speed, tui) VALUES(?1,?2,'thread',?3,?4,?5,?6,0,NULL,?7,?8,?9,NULL,NULL,?10,?11,?11,?12,?13,?14,0)",
-      [
-        base_codec::json_str(session_key), base_codec::json_str(local_connect),
-        if title != "" { base_codec::json_str(title) } else { base_codec::json_null() },
-        if created_by != "" { base_codec::json_str(created_by) } else { base_codec::json_null() },
-        base_codec::json_str(admit_rt), base_codec::json_str(admit_prof.id),
-        match model_opt { Some(m) => base_codec::json_str(m); None => base_codec::json_null() },
-        if effort != "" { base_codec::json_str(effort) } else { base_codec::json_null() },
-        base_codec::json_str(ws_dir), base_codec::json_str(tok), sql_db::int64_to_json(now_ms),
-        base_codec::json_str(ws),
-        if context != "" { base_codec::json_str(context) } else { base_codec::json_null() },
-        if speed != "" { base_codec::json_str(speed) } else { base_codec::json_null() },
-      ],
+    match station_store::insert_session_in(
+      t,
+      station_store::NewSession::{
+        ..station_store::new_session(session_key, local_connect, "thread", admit_rt, admit_prof.id, ws_dir, tok, now_ms, told_now()),
+        title: optional(title),
+        created_by: optional(created_by),
+        model: model_opt,
+        effort: optional(effort),
+        ws: Some(ws),
+        profile_pinned: Some(false),
+        context: context_opt,
+        speed: optional(speed),
+      },
     ) {
       Ok(_) => ()
       Err(e) => return Err(e.message)
