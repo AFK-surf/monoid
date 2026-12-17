@@ -1621,6 +1621,11 @@ test "finder local batch Enter waits for a current target then opens it immediat
     .Chat(r) if r.title == "Chat1" => ()
     _ => panic("Enter missed the current chat")
   }
+  let (late, _, _) = finder_stream(remote=true)
+  late.run_for(sfpages::finder_local_batch_ms + 5.0)
+  late.enter()
+  late.draw()
+  if !sfdesk::switcher_open() { panic("Enter opened a stale chat after the deadline") }
 }
 
 test "finder local batch cancels on clear and close" {
@@ -1642,4 +1647,19 @@ test "finder local batch cancels on clear and close" {
   t.run_for(ui::move_most_ms)
   if sfdesk::switcher_open() { panic("Search stayed open") }
   t.assert_idle()
+}
+
+test "finder local batch Down then Enter opens the second current chat" {
+  let (t, wave, _) = finder_stream(remote=true)
+  t.run_for(15.0)
+  wave.set(2)
+  t.draw()
+  t.run_for(5.0)
+  t.key(ui::key_code_down)
+  t.enter()
+  t.run_for(ui::move_most_ms)
+  match sfbase::app.nav.top() {
+    .Chat(r) if r.title == "Chat2" => ()
+    _ => panic("Down then Enter missed the second current chat")
+  }
 }

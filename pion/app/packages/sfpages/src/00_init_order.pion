@@ -18181,6 +18181,7 @@ let finder : Finder = Finder::{
   query: "",
   kept: signals::signal(Option::None, same=fn(_, _) { false }),
   kept_of: (-1, finder_default_key()),
+  failed_of: finder_default_key(),
   failed: signals::signal(false, same=fn(a, b) { a == b }),
   asked: signals::signal("", same=fn(a, b) { a == b }),
   listed: sf::LiveArray::new(),

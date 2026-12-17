@@ -1,6 +1,7 @@
 import "codec"
 import "collections"
 import "dmath"
+import "headless"
 import "settings"
 import "sf"
 import "sfbase"
@@ -153,6 +154,7 @@ struct Finder {
   mut query : String
   kept : signals::Signal[Option[sfbase::SearchView]]
   mut kept_of : (Int, SearchFilterKey)
+  mut failed_of : SearchFilterKey
   failed : signals::Signal[Bool]
   asked : signals::Signal[String]
   listed : sf::LiveArray[Listed]
@@ -242,6 +244,7 @@ pub fn finder_cleared() -> Unit {
     }
   })
   finder.kept_of = (-1, finder_default_key())
+  finder.failed_of = finder_default_key()
   finder.failed.set(false)
   finder.open_gen.set(finder.open_gen.untracked() + 1)
 }
@@ -355,10 +358,12 @@ fn search_hold(src : sfbase::Source, params : collections::OrderedMap[String, co
 /// What the search's `topic` says of `query` taken: whether reading it failed; its value the view kept, the last read
 /// kept while the next is looked up.
 fn search_took(topic : sfbase::TopicState, query : String) -> Unit {
+  let key = signals::untracked(fn() { finder_filter_key(query) })
+  finder.failed_of = key
   finder.failed.set(topic.error is Some(_))
   match topic.value {
     Some(v) => {
-      let of = (topic.version, signals::untracked(fn() { finder_filter_key(query) }))
+      let of = (topic.version, key)
       if finder.kept_of != of || finder.kept.untracked() is Option::None {
         finder.kept_of = of
         finder.kept.set(Some(idle_steady(sfbase::search_view(v), query)))
@@ -705,6 +710,13 @@ pub fn finder_keys_node(v : view::View, escape? : () -> Unit) -> Unit {
 /// where it is shown chosen (as finder_enter); Escape stays the panel's or the page's (finder_escape). The combobox, for
 /// the list's lines (finder_list_node).
 pub fn finder_combobox_node(v : view::View, label : () -> String, close : () -> Unit) -> sf::SearchCombo {
+  // Invar runs actions on this node in registration order. Publish the new
+  // rows first, then let the combobox move its active option as usual.
+  let before_move = fn(_ : view::ActionAt) {
+    (finder.flush_batch)()
+    false
+  }
+  v.on_action(headless::combobox_next, before_move).on_action(headless::combobox_prev, before_move) |> ignore
   let picked = fn() {
     let ls = finder.lines.get()
     collections::arr_map(finder.picks.get(), fn(i) { finder_key(ls[i]) })
@@ -873,7 +885,9 @@ pub fn finder_list_node(v : view::View, combo : sf::SearchCombo, src : sfbase::S
   // every row unchanged and must still bring the first row back into view.
   let previous_gen = signals::ref_new(-1)
   let previous : signals::Ref[Option[SearchFilterKey]] = signals::ref_new(None)
+  let last_ready = signals::ref_new(true)
   let commit_lines = fn(gen : Int, key : SearchFilterKey, ready : Bool, ls : Array[FindLine]) {
+    last_ready.v = ready || key.query == ""
     if !place.asking() { top_asked.v = false }
     if previous_gen.v != gen {
       previous_gen.v = gen
@@ -961,13 +975,19 @@ pub fn finder_list_node(v : view::View, combo : sf::SearchCombo, src : sfbase::S
   finder.flush_batch = fn() {
     if finder.released.untracked() { return }
     match batch_pending.v {
-      Some((gen, key, ready, cmds_done, ls)) if ready || cmds_done => flush(gen, key, ready, ls)
+      Some((gen, key, ready, cmds_done, ls)) if ready || (cmds_done && collections::arr_iter(ls).find_first(pickable) is Some(Command(_, _))) => flush(gen, key, ready, ls)
       _ => ()
     }
   }
   finder.enter_ready = fn() {
+    if finder.released.untracked() { return false }
     match batch_pending.v {
-      None => true
+      None if last_ready.v => true
+      // The deadline can pass while only the old chats are available.
+      None => match collections::arr_get(finder.picks.untracked(), finder.chosen.untracked()) {
+        Some(i) => finder.lines.untracked()[i] is Command(_, _)
+        None => false
+      }
       Some((gen, key, ready, _, ls)) => {
         // Until search answers, the chats still belong to the previous query.
         if !ready && !(collections::arr_iter(ls).find_first(pickable) is Some(Command(_, _))) { return false }
@@ -983,8 +1003,9 @@ pub fn finder_list_node(v : view::View, combo : sf::SearchCombo, src : sfbase::S
     let local_coalesce = key.query != "" && (key.kind == "" || key.kind == "chat" || key.kind == "message" || key.kind == "command")
     let cmds_done = (key.kind != "" && key.kind != "command") || signals::untracked(offered).is_empty() || finder.listed_for.get() == asked.get()
     let current = finder.kept.get()
-    let search_ready = key.kind == "command" || finder.failed.get() || (finder.kept_of.1 == key && current.is_some())
-    let search_local_done = key.kind == "command" || finder.failed.get() || (match current {
+    let search_failed = finder.failed.get() && finder.failed_of == key
+    let search_ready = key.kind == "command" || search_failed || (finder.kept_of.1 == key && current.is_some())
+    let search_local_done = key.kind == "command" || search_failed || (match current {
       Some(result) => finder.kept_of.1 == key && !result.local_reading
       None => signals::untracked(workspace).is_none()
     })
@@ -1002,7 +1023,10 @@ pub fn finder_list_node(v : view::View, combo : sf::SearchCombo, src : sfbase::S
       return
     }
     let fresh = batch_key.v != Some(tag)
-    if fresh { cancel() }
+    if fresh {
+      cancel()
+      batch_flushed.v = None
+    }
     batch_pending.v = Some((gen, key, ready, cmds_done, ls))
     if !fresh { return }
     batch_key.v = Some(tag)

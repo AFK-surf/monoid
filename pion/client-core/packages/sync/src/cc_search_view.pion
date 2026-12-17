@@ -520,7 +520,6 @@ fn ClientCore::merge_search(
     ("groups", base_codec::json_arr(group_views)),
     ("wait", wait),
   ]
-  if local_reading { fields.push(("localReading", base_codec::json_bool(true))) }
   let notes : Array[String] = []
   if older.length() > 0 {
     notes.push(i18n::tr(lang, "core-views.search.older", [("names", older.join("、"))])) // non-ui: separator used by search.ts
@@ -529,6 +528,7 @@ fn ClientCore::merge_search(
   if notes.length() > 0 {
     fields.push(("note", base_codec::json_str(notes.join(" · "))))
   }
+  if local_reading { fields.push(("localReading", base_codec::json_bool(true))) }
   base_codec::json_obj(fields)
 }
 
