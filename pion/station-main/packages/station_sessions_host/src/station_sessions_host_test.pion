@@ -959,7 +959,7 @@ test "W2-B2 JobsHost: real reader_sessions #jobs E2E, immediate running delete o
         reply(Ok(base_codec::json_int64(now_ms)))
         return
       }
-      if op == "runningJobsAtLeast" {
+      if op == "jobsHeldFull" {
         reply(Ok(base_codec::json_bool(false)))
         return
       }

@@ -80,7 +80,7 @@ pub fn fixture_chat_tabs(mode : String) -> collections::OrderedMap[String, codec
     "chat-screen-tab" | "chat-browser-tab" | "chat-browser-agent-driving" => ({ let pairs : Array[(String, codec::Json)] = [("ws1/st1:s-c1", kept("screen:[\"ws-1/st-1\",\"browser:tab-1\"]"))]; collections::ordered_map_from_array(pairs) })
     "chat-letters-side" => ({ let pairs : Array[(String, codec::Json)] = [("ws1/st1:s-c1", kept("letters"))]; collections::ordered_map_from_array(pairs) })
     "chat-things-side" => ({ let pairs : Array[(String, codec::Json)] = [("ws1/st1:s-c1", kept("things"))]; collections::ordered_map_from_array(pairs) })
-    "chat-jobs-side" | "chat-jobs-reflect-side" | "chat-jobs-many-side" | "chat-jobs-task-side" => ({ let pairs : Array[(String, codec::Json)] = [("ws1/st1:s-c1", kept("jobs"))]; collections::ordered_map_from_array(pairs) })
+    "chat-jobs-side" | "chat-jobs-reflect-side" | "chat-jobs-many-side" | "chat-jobs-task-side" | "chat-jobs-schedule-side" | "chat-jobs-schedule-paused-side" | "chat-jobs-schedule-config-side" => ({ let pairs : Array[(String, codec::Json)] = [("ws1/st1:s-c1", kept("jobs"))]; collections::ordered_map_from_array(pairs) })
     "chat-subchats-panel" => ({ let pairs : Array[(String, codec::Json)] = [("ws1/st1:s-c1", kept("subchats"))]; collections::ordered_map_from_array(pairs) })
     "chat-files-side" => ({ let pairs : Array[(String, codec::Json)] = [("ws1/st1:s-c1", kept("files"))]; collections::ordered_map_from_array(pairs) })
     "chat-drive-side" => ({ let pairs : Array[(String, codec::Json)] = [("ws1/st1:s-c1", kept("drive:[\"ws1/st1\"]"))]; collections::ordered_map_from_array(pairs) })

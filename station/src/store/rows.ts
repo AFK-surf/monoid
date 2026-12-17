@@ -435,6 +435,10 @@ export type JobRow = {
   small?: boolean;
   /// It runs in a sandbox, the chat's there (agents/sandbox.ts): a task asked of one of the station's sandboxes.
   sandbox?: SandboxPlace;
+  /// Said only of a job on its own schedule (`schedule`: store/job-schedule.ts), which has no process between its runs.
+  kind?: "schedule";
+  /// Unique lease bound to the move that adopted this schedule on this station (null/absent for local or returned).
+  moveLease?: string | null;
 };
 
 export type JobNotice = { at: number; text: string };
@@ -929,6 +933,8 @@ export function toJob(r: Json): JobRow {
     ...(r.small === 1 ? { small: true } : {}),
     // (`size` held a sandbox's size before sandboxes were station_task's targets; such a job runs nowhere now)
     ...(typeof r.size === "string" && r.size.startsWith("{") ? { sandbox: JSON.parse(r.size) as SandboxPlace } : {}),
+    ...(r.kind === "schedule" ? { kind: "schedule" as const } : {}),
+    ...(typeof r.move_lease === "string" && r.move_lease !== "" ? { moveLease: r.move_lease } : {}),
   };
 }
 

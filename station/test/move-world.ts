@@ -184,7 +184,10 @@ export function world(ids: string[] = [A, B], o: { answerMs?: boolean; packMost?
             // (one started while its chat is away from this station says so: never meant to be)
             st.started.push(`${j.session}#${j.name}@${j.cwd}${rig.store.handedTo(j.session) !== null ? " (its chat away)" : ""}`);
           },
-          stopNamed: async (s, n) => void (st.jobs = st.jobs.filter((j) => !(j.session === s && j.name === n))),
+          stopNamed: async (s, n) => {
+            st.jobs = st.jobs.filter((j) => !(j.session === s && j.name === n));
+            return {};
+          },
         },
         profiles: () => rig.raw.profiles,
         machineSignedIn: () => st.machineSignedIn !== false,

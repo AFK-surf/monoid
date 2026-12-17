@@ -4,7 +4,7 @@
 // the composition root (move/live.ts) and by the tests, given what it needs.
 import { createHash } from "node:crypto";
 import { Refused, bytesOf } from "../mesh/bus.ts";
-import { PeerGone, PeerStopped } from "../mesh/peer.ts";
+import { markMayHaveRun, mayHaveRun, PeerGone, PeerStopped } from "../mesh/peer.ts";
 import type { Fibers } from "../ops/fibers.ts";
 import { type CarriedJob, SIZED_TRANSCRIPTS, type Sized, type SizedPlaces, type Sizing, sizesSoon } from "../replica/carry.ts";
 import { type AccountOf, Handover, type HandoverDeps, type MovingChat, floorOf, roomHere } from "../replica/handover.ts";
@@ -62,7 +62,9 @@ export type MovesDeps = {
     arrived?(keys: string[]): Promise<void>;
   }) | null;
   /// The jobs (jobs.ts): those up (of sessions `keys`, or of `ws`'s chats), one stopped, one started.
-  jobs: { up(keys: string[] | null, ws?: string): (CarriedJob & { id: string })[]; stop(id: string, why: string): Promise<void>; start(job: CarriedJob): Promise<void> | void; stopNamed(session: string, name: string): Promise<void> };
+  jobs: { up(keys: string[] | null, ws?: string): (CarriedJob & { id: string })[]; stop(id: string, why: string): Promise<void>; start(job: CarriedJob): Promise<void> | void; /// A job of `session` named `name` stopped there (`move.job.stop`); a schedule by its `id` alone: what it was before
+  /// (`job`), or `gone` where it is not up there.
+  stopNamed(session: string, name: string, id?: string, op?: string): Promise<{ job?: CarriedJob; gone?: boolean; state?: string }> };
   /// config.json's profiles as written; one's login moved to another station (share/index.ts `moveProfile`).
   profiles: () => Json[];
   /// Whether this machine's own login of `runtime` is signed in (accounts/machine.ts); none: as its profile says (a
@@ -171,7 +173,9 @@ export class Moves {
   /// every step toward it failing at once with the same words (drill 23's 185 s of asks of a station killed).
   readonly #ask: Ask = (station, request) => this.#asked(station, request, false);
 
-  async #asked(station: string, request: Json, again: boolean): Promise<Json> {
+  /// `ran`: an attempt of this very request before may have run there (`mayHaveRun`), which whatever this one throws
+  /// says too, never the turn's shared `#gone`.
+  async #asked(station: string, request: Json, again: boolean, ran = false): Promise<Json> {
     if (!this.#inTurn) return await this.#d.ask(station, request);
     const gone = this.#gone.get(station);
     // (what undoes a hand-over there is asked all the same, once a turn a station: a station only slow to answer, not
@@ -183,9 +187,12 @@ export class Moves {
       this.#suspect.delete(station);
       return answer;
     } catch (e) {
+      const mayRun = ran || mayHaveRun(e);
+      const said = <E extends object>(error: E): E => (mayRun ? markMayHaveRun(error) : error);
       if (e instanceof Refused) {
         this.#suspect.delete(station);
-        throw e;
+        // (refused as asked again: an attempt before may still have run there, which it says too)
+        throw said(e);
       }
       // (the other station's process stopped or handed over to its next as it was asked, closing its connection with no
       // answer: the station is there. Each request is asked again once, on a connection dialed anew, whatever the turn
@@ -194,8 +201,8 @@ export class Moves {
       // stopped took it is not known; one with bytes by its caller from its start (`AskAgain`))
       if (e instanceof PeerStopped && !again) {
         log.info("move", "a request met the other station's process stopping or handing over: asked again once, dialed anew", { station: station.slice(0, 12), method: String(request?.method ?? "") });
-        if (bytesOf(request) !== null) throw new AskAgain(code("station.move.noAnswer", { station: this.#d.roster(this.#d.home() ?? "")?.find((r) => r.id === station)?.name || station.slice(0, 12) }));
-        return await this.#asked(station, request, true);
+        if (bytesOf(request) !== null) throw said(new AskAgain(code("station.move.noAnswer", { station: this.#d.roster(this.#d.home() ?? "")?.find((r) => r.id === station)?.name || station.slice(0, 12) })));
+        return await this.#asked(station, request, true, mayRun);
       }
       // (its connection found gone: a stream ended with no answer is that too, mesh/peer.ts having let the connection go,
       // so the next request dials anew. Once a turn a station the request is sent again on it: one with no bytes here,
@@ -207,16 +214,17 @@ export class Moves {
         this.#sentAgain.add(station);
         this.#suspect.add(station);
         log.info("move", "a request met the other station's connection gone: sent again once, dialed anew", { station: station.slice(0, 12), error: (e as Error).message });
-        if (bytesOf(request) !== null) throw new AskAgain(code("station.move.noAnswer", { station: name }));
-        return await this.#asked(station, request, again);
+        if (bytesOf(request) !== null) throw said(new AskAgain(code("station.move.noAnswer", { station: name })));
+        return await this.#asked(station, request, again, mayRun);
       }
       if (unanswered || timedOut || this.#suspect.has(station)) {
         const gone = new Gone(code("station.move.gone", { station: name }));
         this.#gone.set(station, gone);
         log.warn("move", "a station found gone in a turn: asked nothing more of it till it ends", { station: station.slice(0, 12), error: (e as Error).message });
-        throw gone;
+        // (this request's own, saying it may have run there; the turn's shared one says nothing of any request)
+        throw mayRun ? said(new Gone(code("station.move.gone", { station: name }))) : gone;
       }
-      throw e;
+      throw e !== null && typeof e === "object" ? said(e) : e;
     }
   }
 
@@ -272,7 +280,7 @@ export class Moves {
       jobs: {
         of: (keys) => d.jobs.up(keys).map(({ id: _, ...j }) => j),
         stop: async (keys, why) => void (await this.jobs.keep(keys, why)),
-        start: (job) => this.jobs.startKept([job.session]),
+        start: (job) => this.jobs.startKeptOne(job),
       },
       accounts: {
         of: (id) => {
@@ -1008,7 +1016,9 @@ export class Moves {
           if (row === null) throw new Refused("its chat is not here");
           // (in its chat's directory as it is here: what was under the other's data directory is under this one's)
           const cwd = typeof j.cwd === "string" ? moved(j.cwd, String(request.fromData ?? ""), this.#d.data) : row.workspace;
-          if (this.#d.store.jobsUpOf([j.session]).some((x) => x.name === j.name && x.command === j.command)) return { ok: true };
+          // (a schedule by its id, its store's to say as it keeps it: jobs.ts `adoptSchedule`; another job up of its name and
+          // command already here taken as it is)
+          if (j.schedule?.id === undefined && this.#d.store.jobsUpOf([j.session]).some((x) => x.name === j.name && x.command === j.command)) return { ok: true };
           await this.#d.jobs.start({ ...j, cwd });
           return { ok: true };
         }
@@ -1023,9 +1033,11 @@ export class Moves {
           const keys = Array.isArray(request.keys) ? request.keys.filter((k: unknown): k is string => typeof k === "string").slice(0, PLAN_PAGE * 4) : [];
           return { live: this.#d.store.liveOf(keys), name: this.#d.roster(String(workspace ?? ""))?.find((r) => r.id === this.#d.here())?.name || "" };
         }
-        case "move.job.stop":
-          await this.#d.jobs.stopNamed(String(request.session ?? ""), String(request.name ?? ""));
-          return { ok: true };
+        case "move.job.stop": {
+          const id = typeof request.id === "string" && request.id !== "" ? request.id : undefined;
+          const op = typeof request.op === "string" && request.op !== "" ? request.op : undefined;
+          return { ok: true, ...(await this.#d.jobs.stopNamed(String(request.session ?? ""), String(request.name ?? ""), id, op)) };
+        }
       }
       throw new Refused("no such move request");
     };

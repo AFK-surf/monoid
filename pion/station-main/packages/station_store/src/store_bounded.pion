@@ -109,7 +109,8 @@ pub fn ensure_job_ran_at_column(db : sql_db::Db) -> Result[Unit, sql_db::SqlErro
   Ok(())
 }
 
-/// Jobs' runs (`job_runs`, its indexes and `bound_at`; `jobs.kind`, `summary`, `run_count`) on existing v13 databases
+/// Jobs' runs (`job_runs`, its indexes and `bound_at`; `jobs.kind`, `summary`, `run_count`) and schedules (`jobs`'
+/// `schedule_json`, `prompt`, `paused`, `next_run_at`, `last_slot`, `jobs_schedule_due`) on existing v13 databases
 /// opened via the v13 fast path: looked at first, written only where one is missing (a store already made takes no
 /// write lock as it is handed over).
 pub fn ensure_job_runs(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
@@ -119,7 +120,10 @@ pub fn ensure_job_runs(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
   let made = db.has_schema("table", "job_runs")? &&
   db.has_schema("index", "job_runs_by_job")? &&
   db.has_schema("index", "job_runs_by_turn")? &&
-  db.first("SELECT COUNT(*) AS n FROM pragma_table_info('jobs') WHERE name IN ('kind', 'summary', 'run_count')", [])? is Some(r) && (match r.get("n") { Some(base_codec::Json::Num(n, _)) => n == 3.0; _ => false }) &&
+  db.has_schema("index", "jobs_schedule_due")? &&
+  db.has_schema("index", "jobs_schedule_paused")? &&
+  db.has_schema("table", "move_job_stops")? &&
+  db.first("SELECT COUNT(*) AS n FROM pragma_table_info('jobs') WHERE name IN ('kind', 'summary', 'run_count', 'schedule_json', 'prompt', 'paused', 'next_run_at', 'last_slot', 'move_lease')", [])? is Some(r) && (match r.get("n") { Some(base_codec::Json::Num(n, _)) => n == 9.0; _ => false }) &&
   db.first("SELECT 1 AS x FROM pragma_table_info('job_runs') WHERE name = 'bound_at' LIMIT 1", [])?.is_some()
   if made {
     return Ok(())

@@ -3489,7 +3489,8 @@ export class Hub {
       } catch (error) {
         log.warn("hub", "job not stopped", { session: key, job: id, error: (error as Error).message });
       }
-    }
+    }    // (its schedules, paused ones too: no process to stop, no next run)
+    await jobs.endSchedulesOf?.(key).catch((error: Error) => log.warn("hub", "schedules not stopped", { session: key, error: error.message }));
   }
 
   /// Deferred `.retiring` disk cleanups from cascade deletes, awaited at shutdown.

@@ -396,8 +396,9 @@ fn StationEvents::apply_sse_job(
 ) -> sql::SqlResult[Int] {
   let jid = match j_id_text(payload, "id") { Some(s) => s; None => return sql::SqlResult::Ok(0) }
   let sess = match j_opt_str(payload, "session") { Some(s) => s; None => return sql::SqlResult::Ok(0) }
-  // (in place in its session's detail first, as `onJob` puts it, held over or not)
-  match store::session_detail_job_in_burst(b, self.station, sess, payload) {
+  // (in place in its session's detail first, as `onJob` puts it, held over or not: as a list carries it, `job_listed`)
+  let listed = job_listed(payload)
+  match store::session_detail_job_in_burst(b, self.station, sess, listed) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(true) => (self.on_job_detail)(sess)
     sql::SqlResult::Ok(false) => ()

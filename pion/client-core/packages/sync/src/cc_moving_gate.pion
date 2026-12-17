@@ -246,7 +246,7 @@ fn ClientCore::moving_sessions_named(self : ClientCore, name : String, params : 
   out
 }
 
-/// job.stop names only the runner and job id. Only this call needs the chat column kept apart by the list.
+/// job.stop (and a schedule's job.pause, job.resume, job.trigger) names only the runner and job id. Only this call needs the chat column kept apart by the list.
 fn ClientCore::moving_job_owner(self : ClientCore, runner : String, id : String) -> Option[(String, Array[String])] {
   if id == "" { return None }
   let row = match self.db.all("SELECT ord, json, chat, open FROM job WHERE station = ? AND id = ?", params=[base_codec::json_str(runner), base_codec::json_str(id)]) {
@@ -286,7 +286,7 @@ fn ClientCore::moving_gate(self : ClientCore, id : Int64, name : String, params 
     Some(s) if s != "" => s
     _ => return None
   }
-  if name == "job.stop" {
+  if name == "job.stop" || name == "job.pause" || name == "job.resume" || name == "job.trigger" {
     let (source, keys) = match self.moving_job_owner(station, cj_string(params, "id").unwrap_or("")) {
       Some(pair) => pair
       None => return None

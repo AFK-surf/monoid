@@ -60,11 +60,15 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
   let db = match engine.app.gen().resources.db { Some(db) => db; None => { engine.close(); let _ = ready.send(false); return Err("sessions database closed") } }
   match open_station_said(db) { Ok(_) => (); Err(e) => io_eprintln(w, "station notices will not be said in their threads: " + e.message) }
   let schedule = JobSchedule::new(Some(engine.hooks))
+  let pending_move_stops : Array[PendingMoveStop] = []
   let notices = InboxNotices::new()
+  schedule.notices = Some(notices)
   let fence_probe = JobFenceProbeTask::new()
   let jobs = open_jobs(w,data,port,db,schedule,notices,resolve_fence=Some(fn() -> Option[station_jobs::JobFence] { fence_probe.resolve(w,stop) }))
   let comma_bridge = host_connects::CommaBridge::new()
   let remoting = open_remoting(w,engine,data,assets,port,db,jobs,notices,plane,box,admin,copies,devices=match devices { Some(d) => Some(d.clone()); None => None },feedback=feedback_offered(w,data,app),connects=connects)
+  // (the wakes of schedules the process before opened and never told: told now, each once)
+  schedule_wakes_retold(db, jobs, notices)
   jobs.fence_pending = !jobs.fence_resolved
   remoting.xshare = xshare
   remoting.plugins = plugins
@@ -627,6 +631,17 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         let login_due = profile_logins.delay(remote_now())
         let base_due = if due>=0L && (warm<0L || due<warm) { due } else { warm }
         let mut wait_ms = schedule.delay(jobs,now_tick,if login_due>=0L && (base_due<0L || login_due<base_due) { login_due } else { base_due },on_adopted_ended=Some(fn() -> Unit { remoting.resume_jobs_queue() }))
+        flush_pending_move_stops(jobs, pending_move_stops)
+        match jobs.next_ending_group_ms(now_tick) {
+          Some(end_ms) if end_ms >= 0L && (wait_ms < 0L || end_ms < wait_ms) => wait_ms = end_ms
+          _ => ()
+        }
+        // (the next schedule due, what is due fired first: job_schedules.pion)
+        let told_before = notices.serial
+        let sched_ms = schedules_wait(db, jobs, notices, clock_now_ms(w))
+        if sched_ms >= 0L && (wait_ms < 0L || sched_ms < wait_ms) { wait_ms = sched_ms }
+        // (a schedule's agent told just now: its notice handed on at once, never after the next wake's wait)
+        if notices.serial != told_before { wait_ms = 0L }
         match profiles.kimi_renew_delay(now_tick) {
           Some(kimi_due_ms) if kimi_due_ms >= 0L && (wait_ms < 0L || kimi_due_ms < wait_ms) => wait_ms = kimi_due_ms
           _ => ()
@@ -832,7 +847,13 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
             if handled {
               if changed { publish_overview(w, db, data, connects, owner, admin, events, member_events=Some(remoting.events), profile_logins=Some(profile_logins), machine_logins=machine_logins) }
             } else {
-              match station_sys::decode_sys_event(bytes) { Some(ev) => { let _ = jobs.handle_sys_event(id,ev,clock_now_ms(w)) }; _ => () }
+              match station_sys::decode_sys_event(bytes) {
+                Some(ev) => {
+                  let _ = jobs.handle_sys_event(id,ev,clock_now_ms(w))
+                  flush_pending_move_stops(jobs, pending_move_stops)
+                }
+                _ => ()
+              }
             }
           }
           Some(Sys(_, _)) => {
@@ -1141,28 +1162,40 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                   McpScoped(auth,body,mcp_scope) => match mcp(w,s,stop,db,jobs,schedule,owner,auth,body,plane,upkeep,vault,remoting,waits,grants,connect_pool,devices,connects,moves,done,passwords=passwords,app=app,traces=Some(traces),mcp_trace_done=Some(mcp_trace_done),runs=runs,on_configured=Some(fn(k : String, eff : ConfigureEffect) -> Unit { after_session_configured(w,s,engine,db,owner,k,eff,now_switch=false) }),mcp_scope=mcp_scope,updates=ops.updates) { Some(r) => r; None => continue }
                   JobUpkeep => match upkeep_gate.request(waits, box, data, jobs, clock_now_ms(w), done) { Some(r) => r; None => continue }
                   JobUpkeepFresh => match upkeep_gate.request(waits, box, data, jobs, clock_now_ms(w), done, fresh=true) { Some(r) => r; None => continue }
-                  StopJob(id) => admin_stop_job(w,db,jobs,id)
+                  StopJob(id) => if id == "" {
+                    admin_stop_job(w,db,jobs,id)
+                  } else {
+                    match is_schedule_job(db, id) {
+                      Ok(true) => match handle_stop_schedule_job_at(clock_now_ms(w), db, jobs, pending_move_stops, id, done) {
+                        Some(r) => r
+                        None => continue
+                      }
+                      Ok(false) => admin_stop_job(w,db,jobs,id)
+                      Err(e) => reply(500, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e))])))
+                    }
+                  }
+                  ManageSchedule(id, action) => admin_manage_schedule(db,jobs,notices,id,action,clock_now_ms(w))
+                  AdoptSchedule(sess, name, cmd, cwd, carried) => match schedule_adopt(db, jobs, sess, name, cmd, cwd, match base_codec::json_parse(carried) { Ok(v) => v; Err(_) => base_codec::json_null() }, clock_now_ms(w)) {
+                    Ok(id) => reply(200, base_codec::json_stringify(base_codec::json_obj([("id", base_codec::json_str(id))])))
+                    Err(e) => reply(400, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e))])))
+                  }
+                  StopScheduleForMove(sess, id, op) => match handle_stop_schedule_for_move(db, jobs, pending_move_stops, sess, id, op, clock_now_ms(w), done) {
+                    Some(r) => r
+                    None => continue
+                  }
                   StartJobRaw(sess, name, cmd, cwd, port, watch) => match admin_start_job(w,db,jobs,schedule,owner,sess,name,cmd,cwd,port,watch,done) { Some(r) => r; None => continue }
                   ListSessionJobs(sess) => {
                     let arr : Array[base_codec::Json] = []
                     for j in jobs.list(Some(sess)) { arr.push(job_view(w, db, jobs.data_dir, j)) }
+                    // (with its schedules, which the manager does not keep)
+                    for x in schedule_jobs_of(db, sess) { arr.push(x.1) }
                     reply(200, base_codec::json_stringify(base_codec::json_arr(arr)))
                   }
-                  UpJobsIn(joined) => {
-                    let arr : Array[base_codec::Json] = []
-                    if joined != "" {
-                      for k in joined.split("\n") {
-                        for j in jobs.list(Some(k)) {
-                          if station_jobs::job_state_is_up(j.state) || j.next_restart_at.is_some() {
-                            arr.push(job_view(w, db, jobs.data_dir, j))
-                          }
-                        }
-                      }
-                    }
-                    reply(200, base_codec::json_stringify(base_codec::json_arr(arr)))
-                  }
+                  UpJobsIn(joined) => up_jobs_in_reply(w, db, jobs, joined)
                   StopSessionJobs(sess) => {
                     let now = clock_now_ms(w)
+                    // (its schedules too, paused ones: job_schedules.pion)
+                    let _ = schedules_stop_of(db, jobs, sess, now)
                     for j in jobs.list(Some(sess)) {
                       if station_jobs::job_state_is_up(j.state) || j.next_restart_at.is_some() {
                         if jobs.stop(j.id, now, true).is_ok() {
@@ -1560,7 +1593,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       drain_mcp_traces(traces, mcp_trace_done)
       traces.close()
       trace_tx.close()
-      schedule.stop_pending_replies(); drain_and_unregister_sessions_sinks(db, jobs, data + "/stillfail.db"); profiles.pending_overviews.drain(overview_for, "station stopping")
+      schedule.stop_pending_replies(); fail_pending_move_stops_stopping(pending_move_stops); drain_and_unregister_sessions_sinks(db, jobs, data + "/stillfail.db"); profiles.pending_overviews.drain(overview_for, "station stopping")
       for p in owner.rooms.drain_close_waiters_stopping() { p.answer(reply(503, "station stopping")) }
       for p in owner.rooms.drain_cascades_stopping() { p.answer(said(503, "station stopping")) }
       drain_pausing_stopping(pausing)

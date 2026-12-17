@@ -109,7 +109,8 @@ pub fn job_tone(job : base_codec::Json) -> String {
   if state == "failed" {
     return "fail"
   }
-  if state == "stopped" {
+  // (a schedule paused: quiet, as one stopped)
+  if state == "stopped" || state == "paused" {
     return "off"
   }
   let service = match base_codec::json_get(job, "port") {

@@ -40,7 +40,7 @@ export type ChatsDeps = {
   /// What people call station `id` (its id's start where the roster has no name).
   name?: (id: string) => string;
   /// Its jobs stopped and kept as one being handed over has them (jobs.ts `keep`), and started again here.
-  jobs: { keep(keys: string[], why: string): Promise<void>; startKept(keys: string[]): void };
+  jobs: { keep(keys: string[], why: string): Promise<void>; startKept(keys: string[]): Promise<void> };
   ask: (station: string, request: Json) => Promise<Json>;
   /// A step asked of another station and told back as it goes and ends (told.ts): a hand-over back is the whole chat's.
   told?: Pick<Told, "asked">;
@@ -240,7 +240,8 @@ export function chatsModule(d: ChatsDeps): Module {
     async resume(item) {
       const keys = keysOf(item);
       for (const k of keys) d.hub.releaseChat(k);
-      d.jobs.startKept(keys);
+      // (one not started again is kept, stopped, and said: the chat goes on all the same)
+      await d.jobs.startKept(keys).catch((e) => log.warn("move", "a chat's kept jobs not all started again here", { error: (e as Error).message }));
     },
     stillNeeds(item, waitsFor, ws) {
       if (waitsFor.module !== "accounts") return true;

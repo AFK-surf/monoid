@@ -46,3 +46,23 @@ test("the reader answers a job's reads as the worker does", { skip: readerSkip(b
     rmSync(data, { recursive: true, force: true });
   }
 });
+
+test("a job as a stream's event carries it (`listed`) says neither its schedule's prompt nor what woke a run", { skip: readerSkip(binary, "the reader is not built here") }, async () => {
+  const data = mkdtempSync(join(tmpdir(), "mb-reader-jobs-listed-"));
+  const store = Store.open(join(data, "stillfail.db"), join(data, "archive"));
+  store.insertSession({ key: "s", connect: "ember", runtime: "claude", profile: "cc", workspace: "/w", token: "s", createdAt: 1, lastActiveAt: 1, ws: null } as Parameters<Store["insertSession"]>[0]);
+  store.insertJob({ id: "sch", sessionKey: "s", name: "reflect", command: "", cwd: "/w", port: null, token: "t-sch", state: "running", pgid: null, exitCode: null, startedAt: 10, endedAt: null, restarts: 0, log: join(data, "sch.log"), watch: true });
+  store.setJobSchedule("sch", '{"type":"interval","everySec":3600,"atMs":10,"tz":"UTC","mode":"wake"}', "beta", 3600010);
+  store.db.prepare("INSERT INTO job_runs (id, job_id, trigger_kind, started_at, outcome, trigger_text) VALUES ('r1', 'sch', 'schedule', 20, 'running', 'alpha')").run();
+  const program = readersOf(data, binary);
+  try {
+    const listed = await program.read("job", { id: "sch", listed: true }, "en");
+    assert.ok(listed.includes('"r1"') && !listed.includes("alpha") && !listed.includes("beta"), listed);
+    const own = await program.read("job", { id: "sch" }, "en");
+    assert.ok(own.includes("alpha") && own.includes("beta"), own);
+  } finally {
+    program.close();
+    store.close();
+    rmSync(data, { recursive: true, force: true });
+  }
+});

@@ -2623,6 +2623,9 @@ fn job_detail_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, id
   }
   let said_shown = fn() { if runs_first() { tab.get() == 0 } else { choices().length() > 0 && tab.get() == 1 } }
   let running = fn() { settings::text(j(), "state") == "running" }
+  // (a job on its own schedule, and one of those paused)
+  let scheduled = fn() { settings::text(j(), "kind") == "schedule" }
+  let paused = fn() { settings::text(j(), "state") == "paused" }
   // (the notices opened whole, the stretches of runs opened: this sheet's own, let go with it)
   let open : signals::Signal[Array[String]] = signals::signal([])
   let folds : signals::Signal[Array[String]] = signals::signal([])
@@ -2659,6 +2662,11 @@ fn job_detail_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, id
     |> ignore
   }, loc="src/sfapp/sheets.pion@stillfail")
   |> ignore
+  // (a schedule's own keys under its head, in sight however far its sheet is drawn up: run it now, pause or resume it)
+  v.show(fn() { scheduled() && (running() || paused()) }, fn(b) {
+    sf::style_node(b, fn() { sf::panel_words_in_node(b).then(job_schedule_keys_at()) }, loc="src/sfapp/sheets.pion@stillfail")
+    b.box(fn(k) { job_schedule_keys_node(k, src, r, id, j, paused) }, loc="src/sfapp/sheets.pion@stillfail") |> ignore
+  }, loc="src/sfapp/sheets.pion@stillfail")
   v.box(fn(col) {
     sf::style_node(col, fn() { sf::panel_words_in_node(col).then(job_body_at()) }, loc="src/sfapp/sheets.pion@stillfail")
     // (filling what its head leaves (job_body_at's h=Full, an old view's Fill), from none: never pushed past it by a
@@ -2675,8 +2683,12 @@ fn job_detail_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, id
       |> ignore
     }, loc="src/sfapp/sheets.pion@stillfail")
     // (its command under the choice, never moving it: a task's or service's over its output, a watch's in its second view)
-    col.show(fn() { utf16::trim(settings::text(j(), "command"), chars=" \n") != "" && (!runs_first() || !said_shown()) }, fn(w) {
+    col.show(fn() { !scheduled() && utf16::trim(settings::text(j(), "command"), chars=" \n") != "" && (!runs_first() || !said_shown()) }, fn(w) {
       sfpages::job_command_node(w, fn() { settings::text(j(), "command") })
+    }, loc="src/sfapp/sheets.pion@stillfail")
+    // (a schedule's second view: its rule, zone and way, what it is woken with or runs, over its output)
+    col.show(fn() { scheduled() && !said_shown() }, fn(w) {
+      sfpages::job_schedule_config_node(w, src, r.station, id, j)
     }, loc="src/sfapp/sheets.pion@stillfail")
     col.show(said_shown, fn(said) {
       job_said_node(said, src, r, id, j, running, open, fn() {
@@ -2685,8 +2697,9 @@ fn job_detail_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, id
         tab.set(to)
       }, runs=Some((folds, go)))
     }, loc="src/sfapp/sheets.pion@stillfail")
-    col.show(fn() { !said_shown() }, fn(out) { job_output_node(out, src, r, id) }, loc="src/sfapp/sheets.pion@stillfail")
-    col.show(running, fn(b) { job_stop_node(b, src, r, id, j) }, loc="src/sfapp/sheets.pion@stillfail")
+    // (a schedule that wakes its agent runs no command: no output to show)
+    col.show(fn() { !said_shown() && !(scheduled() && settings::text(settings::field(j(), "scheduleView"), "mode") != "command") }, fn(out) { job_output_node(out, src, r, id) }, loc="src/sfapp/sheets.pion@stillfail")
+    col.show(fn() { running() || (scheduled() && paused()) }, fn(b) { job_stop_node(b, src, r, id, j) }, loc="src/sfapp/sheets.pion@stillfail")
   }, loc="src/sfapp/sheets.pion@stillfail")
   |> ignore
 }
@@ -2728,7 +2741,10 @@ fn job_said_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, id :
       _ => settings::text(j(), "outputSaid")
     }
   }
-  sfpages::job_last_bar_node(v, said, fn() { settings::text(last.get().value, "last") }, output)
+  // (what it wrote last: none for a schedule that wakes its agent, which runs no command)
+  v.show(fn() { !(settings::text(j(), "kind") == "schedule" && settings::text(settings::field(j(), "scheduleView"), "mode") != "command") }, fn(b) {
+    sfpages::job_last_bar_node(b, said, fn() { settings::text(last.get().value, "last") }, output)
+  }, loc="src/sfapp/sheets.pion@stillfail")
 }
 
 ///|
@@ -2802,6 +2818,35 @@ fn job_output_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, id
 ///|
 /// How many of a job's last lines its output shows.
 // moved to 00_init_order.pion: job_output_most
+
+///|
+/// A schedule's keys (立即运行, 暂停 or 恢复) in `v`, a row of two quiet capsules under its head, each as tall as its stop and
+/// half the row: pressed, the core asked (`job.trigger`, `job.pause`, `job.resume`), a spinner in its mark's place while
+/// it is (act's).
+fn job_schedule_keys_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, id : String, j : () -> Option[codec::Json], paused : () -> Bool) -> Unit {
+  sf::style_node(v, fn() { job_schedule_keys() }, loc="src/sfapp/sheets.pion@stillfail")
+  let key = fn(call : () -> String, icon : () -> String, words : () -> String, what : () -> String) {
+    let busy = fn() { sfbase::doing("job-" + call() + "/" + r.station + "/" + id) }
+    sf::action_box_node(v, words, fn(_) {
+      if !signals::untracked(busy) && !sfbase::chat_moving_refused(src, r) {
+        ui::haptic(.Confirm)
+        sfbase::act(src, signals::untracked(what), "job-" + signals::untracked(call) + "/" + r.station + "/" + id, signals::untracked(call), codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(r.station)), ("id", codec::Json::String(id))])))
+      }
+    }, disabled=fn() { sfbase::chat_moving(src, r) }, fn(b) {
+      sf::style_node(b, fn() { job_schedule_key().then(ui::style(bg=.Data(sf::alpha(sf::theme().p.text, job_schedule_key_ink)))) }, in_row=true, loc="src/sfapp/sheets.pion@stillfail")
+      b.grow(.Is(1.0), loc="src/sfapp/sheets.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfapp/sheets.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfapp/sheets.pion@stillfail") |> ignore
+      b.show(busy, fn(s) { sf::spinner_node(s, size=job_stop_spin, loc="src/sfapp/sheets.pion@stillfail") |> ignore }, loc="src/sfapp/sheets.pion@stillfail")
+      b.show(fn() { !busy() }, fn(s) { sf::icon_node(s, "", job_stop_icon, .By(fn() { sf::theme().p.text }), name_now=icon, loc="src/sfapp/sheets.pion@stillfail") |> ignore }, loc="src/sfapp/sheets.pion@stillfail")
+      job_words_node(b, words, fn() { job_words(sf::theme().t.ui, weight=500, wrap=false) }, fn() { sf::theme().p.text })
+    }, loc="src/sfapp/sheets.pion@stillfail")
+    |> ignore
+  }
+  let name = fn() { [("name", settings::text(j(), "name"))] }
+  key(fn() { "job.trigger" }, fn() { "zap" }, fn() { sfbase::tr("web-main.jobs.runNow") }, fn() { sfbase::fill("web-main.jobs.runNowWhat", name()) })
+  key(fn() { if paused() { "job.resume" } else { "job.pause" } }, fn() { if paused() { "play" } else { "pause" } }, fn() { if paused() { sfbase::tr("web-main.jobs.resume") } else { sfbase::tr("web-main.jobs.pause") } }, fn() {
+    if paused() { sfbase::fill("web-main.jobs.resumeWhat", name()) } else { sfbase::fill("web-main.jobs.pauseWhat", name()) }
+  })
+}
 
 ///|
 /// Stopping a running job (job_detail's 停止, as a node) in `v`: a pale red capsule across, its stop mark (a spinner

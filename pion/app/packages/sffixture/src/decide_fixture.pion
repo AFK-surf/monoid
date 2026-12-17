@@ -40,7 +40,7 @@ pub fn decide_mode(mode : String) -> Bool {
     "chat-info", "chat-detail", "chat-actions", "chat-publish", "chat-agent", "chat-agent-working", "chat-agent-unsaid", "chat-agent-context", "chat-agent-compacted", "chat-agent-compacted-amber", "chat-agent-compacted-red", "chat-peek", "chat-jobs", "chat-job", "home-jobs", "home-jobs-screens", "history-link",
     "chat-letters-info", "chat-letters", "chat-letters-many", "chat-letters-open", "chat-letters-pop", "chat-letters-side", "chat-jobs-pop",
     "chat-jobs-bar", "chat-things", "chat-things-side", "chat-info-pulls", "chat-info-bare",
-    "chat-jobs-side", "chat-jobs-reflect-side", "chat-jobs-many-side", "chat-jobs-task-side", "chat-job-reflect", "chat-history-side", "chat-history-side-working", "chat-service-side", "chat-tabs-side", "chat-model-pop", "chat-model-pop-acp", "chat-model-accounts", "chat-find", "chat-agent-card",
+    "chat-jobs-side", "chat-jobs-reflect-side", "chat-jobs-many-side", "chat-jobs-task-side", "chat-job-reflect", "chat-jobs-schedule-side", "chat-jobs-schedule-paused-side", "chat-jobs-schedule-config-side", "chat-job-schedule", "chat-job-schedule-paused", "chat-job-schedule-config", "chat-history-side", "chat-history-side-working", "chat-service-side", "chat-tabs-side", "chat-model-pop", "chat-model-pop-acp", "chat-model-accounts", "chat-find", "chat-agent-card",
     "chat-station-tag", "home-attention", "home-syncing", "home-foot", "home-foot-many", "home-foot-dense", "home-shared", "home-shared-bell",
     "triage-home", "triage-place", "triage-phase2", "triage-linear", "triage-review",
   ].contains(mode)
@@ -285,6 +285,8 @@ pub fn decide_fixture_topic(f : Fixture, name : String, params : collections::Or
     "chatJobs" =>
     if f.mode == "chat-jobs-reflect-side" || f.mode == "chat-job-reflect" {
       Some(Some(fix_chat_jobs_reflect()))
+    } else if f.mode.starts_with("chat-jobs-schedule") || f.mode.starts_with("chat-job-schedule") {
+      Some(Some(fix_chat_jobs_schedule(f.mode)))
     } else if f.mode == "chat-jobs-many-side" {
       Some(Some(fix_chat_jobs_many()))
     } else if f.mode == "chat-jobs-task-side" {
@@ -655,6 +657,11 @@ pub fn fix_preview_viz() -> codec::Json {
 ///|
 /// This slice's calls in the fixture: taken as a station would.
 pub fn decide_fixture_call(name : String) -> Option[Result[codec::Json, codec::Json]] {
+  // (a schedule's keys and its own read: jobs_schedule_fixture.pion)
+  match fix_schedule_call(name) {
+    Some(r) => return Some(r)
+    Option::None => ()
+  }
   match name {
     "decision.answer" | "decision.dismiss" | "decision.defer" | "decision.reply" | "chat.keep" | "chat.pin" | "chat.read" | "chat.rename" | "session.stop" | "session.evict" | "session.compact" | "session.clear" | "job.stop" | "screen.close" | "screen.endView" | "history.detail" | "history.older" | "machineLogin.cancel" =>
     Some(Ok(codec::Json::Object(collections::ordered_map_new())))

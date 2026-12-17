@@ -282,9 +282,34 @@ pub struct JobManager {
   kill_sent_jobs : Map[String, Bool]
   ending_groups : Map[Int, Int64]
   mut ending_group_pgids : Array[Int]
+  kill_failed_pgids : Map[Int, Bool]
   pub mut screen_claims : Array[admit::Claim]
   pub mut next_seq : Int64
   pub mut next_event_id : Int64
+  /// The runs of schedules' commands under way (`run_once`): by their event, the job, and its child to stop.
+  pub once_runs : Map[Int64, OnceRun]
+  /// The schedules' commands run once that ended since last taken (`take_once_exited`).
+  pub mut once_exited : Array[OnceRun]
+  /// The groups of schedules' commands run once still made to end (`end_group_after`), by their group: the job each
+  /// was for, never run again before its group is gone (`running_once`).
+  once_ending : Map[Int, String]
+  /// Schedules whose last fire's write failed, by their job: not looked at again before the time each says (the
+  /// sessions actor's `schedules_wait`), the others due fired meanwhile.
+  pub schedule_backoff : Map[String, Int64]
+}
+
+/// A schedule's command run once (`JobManager::run_once`): its job and its child.
+pub struct OnceRun {
+  pub job_id : String
+  pub child : station_sys::ChildProcess
+  /// Its group (its shell's pid).
+  pub pgid : Int
+  /// The run it is for, the prompt a 0 exit wakes its agent with, whether a person asked it.
+  pub run_id : String
+  pub prompt : String
+  pub manual : Bool
+  /// Its exit code, once ended.
+  pub mut code : Int
 }
 
 pub fn JobManager::new(
@@ -328,10 +353,158 @@ pub fn JobManager::new(
     kill_sent_jobs: Map::new(),
     ending_groups: Map::new(),
     ending_group_pgids: [],
+    kill_failed_pgids: Map::new(),
     screen_claims: [],
     next_seq: 1.to_int64(),
     next_event_id: 4294967296L,
+    once_runs: Map::new(),
+    once_ending: Map::new(),
+    schedule_backoff: Map::new(),
+    once_exited: [],
   }
+}
+
+/// Job `job`'s command (a schedule's) run once now, in a group of its own, writing to its log, apart from its record
+/// (which stays as it is: a schedule has no process between its runs): its end kept for `take_once_exited`. Its group.
+pub fn JobManager::run_once(self : JobManager, job : JobRecord, run_id : String, prompt : String, manual : Bool) -> Result[Int, String] {
+  let _ = (self.fs.mkdir_p)(nodepath::dirname(self.fs.sep, job.log_path))
+  let event_id = self.next_event_id
+  self.next_event_id = self.next_event_id + 1L
+  // (its command a shell's own, as a job's, fenced in a memory-capped scope as a job's is where the station can: its exit
+  // file beside a job's, `<id>.run`, written as it ends, its code read off its process)
+  let exit_p = self.exit_file(job.id) + ".run"
+  let _ = (self.fs.mkdir_p)(nodepath::dirname(self.fs.sep, exit_p))
+  let _ = (self.fs.remove_file)(exit_p)
+  let opts = station_sys::SpawnOptions::{
+    program: "/bin/sh",
+    args: lasting_job_args_under(self.ensure_fence(), job.command, exit_p, job.log_path),
+    env: Some(self.build_env(job)),
+    cwd: job.cwd,
+    new_pgid: true,
+    strip_malloc_space_efficient: true,
+    pipe_stdin: false,
+    pipe_stdout: false,
+    pipe_stderr: false,
+  }
+  match (self.backend.spawn_proc)(event_id, opts) {
+    Err(msg) => Err(msg)
+    Ok(child) => {
+      self.once_runs.set(event_id, OnceRun::{ job_id: job.id, child, pgid: child.pid, run_id, prompt, manual, code: 0 })
+      Ok(child.pid)
+    }
+  }
+}
+
+/// The schedules' commands run once that ended since last asked, taken.
+pub fn JobManager::take_once_exited(self : JobManager) -> Array[OnceRun] {
+  let out = self.once_exited
+  self.once_exited = []
+  out
+}
+
+/// Whether job `id`'s command runs once now (`run_once`), or the group of its run before is still being made to end.
+pub fn JobManager::running_once(self : JobManager, id : String) -> Bool {
+  for e in self.once_runs.keys() {
+    match self.once_runs.get(e) { Some(r) if r.job_id == id => return true; _ => () }
+  }
+  let mut ending = false
+  for g in self.once_ending.keys() {
+    if !self.ending_groups.contains(g) {
+      self.once_ending.remove(g)
+    } else if self.once_ending.get(g) == Some(id) {
+      ending = true
+    }
+  }
+  ending
+}
+
+/// The schedules whose last command's group is still being made to end (`running_once`'s second half): held back
+/// from firing meanwhile, so a time that comes then is taken as it ends, never passed over.
+pub fn JobManager::once_ending_jobs(self : JobManager) -> Array[String] {
+  let out : Array[String] = []
+  for g in self.once_ending.keys() {
+    match self.once_ending.get(g) {
+      Some(id) if self.ending_groups.contains(g) => if !out.contains(id) { out.push(id) }
+      _ => self.once_ending.remove(g)
+    }
+  }
+  out
+}
+
+/// Group `pgid` of job `id`'s command run once made to end: the job not run again till it is gone.
+fn JobManager::end_once_group(self : JobManager, id : String, pgid : Int, now_ms : Int64) -> Unit {
+  self.end_group_after(pgid, now_ms)
+  if self.ending_groups.contains(pgid) { self.once_ending.set(pgid, id) }
+}
+
+/// Job `id`'s command run once, if it runs, ended (its schedule stopped): its group asked to end, made to after the
+/// stop's grace (`tick_stops`' groups ending).
+pub fn JobManager::end_once(self : JobManager, id : String, now_ms : Int64) -> Unit {
+  for e in self.once_runs.keys() {
+    match self.once_runs.get(e) {
+      Some(r) if r.job_id == id => self.end_once_group(id, r.pgid, now_ms)
+      _ => ()
+    }
+  }
+}
+
+/// Group `pgid` asked to end (SIGTERM) and made to (SIGKILL) once the stop's grace is over, where it still runs.
+pub fn JobManager::end_group_after(self : JobManager, pgid : Int, now_ms : Int64) -> Unit {
+  if pgid <= 0 || (self.backend.kill_pid)(pgid, station_sys::SIG_PROBE, true) != 0 { return }
+  let _ = (self.backend.kill_pid)(pgid, station_sys::SIG_TERM, true)
+  let deadline = now_ms + JOB_STOP_GRACE_MS
+  match self.ending_groups.get(pgid) {
+    Some(prev) => if deadline < prev { self.ending_groups.set(pgid, deadline) }
+    None => {
+      self.ending_group_pgids.push(pgid)
+      self.ending_groups.set(pgid, deadline)
+    }
+  }
+}
+
+/// Whether groups are waiting to be made to end (`end_group_after`): the stops' clock has work.
+pub fn JobManager::groups_ending(self : JobManager) -> Bool {
+  self.ending_group_pgids.length() > 0
+}
+
+/// Whether schedule `job_id` still has an active command run (`once_runs`) or ending process group (`ending_groups`).
+pub fn JobManager::once_group_active(self : JobManager, job_id : String) -> Bool {
+  self.running_once(job_id)
+}
+
+/// Whether schedule `job_id` has an ending process group that remained alive after SIGKILL.
+pub fn JobManager::once_group_kill_failed(self : JobManager, job_id : String) -> Bool {
+  for g in self.once_ending.keys() {
+    if self.ending_groups.contains(g) && self.kill_failed_pgids.contains(g) && self.once_ending.get(g) == Some(job_id) {
+      return true
+    }
+  }
+  false
+}
+
+/// Earliest remaining milliseconds until an ending process group escalates to SIGKILL (`None` when none are ending).
+pub fn JobManager::next_ending_group_ms(self : JobManager, now_ms : Int64) -> Option[Int64] {
+  let mut earliest : Option[Int64] = None
+  for i in 0..<self.ending_group_pgids.length() {
+    let pgid = self.ending_group_pgids[i]
+    match self.ending_groups.get(pgid) {
+      Some(deadline) => {
+        let rem = if self.kill_failed_pgids.contains(pgid) {
+          250L
+        } else if deadline > now_ms {
+          deadline - now_ms
+        } else {
+          0L
+        }
+        match earliest {
+          Some(cur) => if rem < cur { earliest = Some(rem) }
+          None => earliest = Some(rem)
+        }
+      }
+      None => ()
+    }
+  }
+  earliest
 }
 
 /// `bytes` at `dst` unless they are there already (processes.ts `installBytes`): written beside and renamed into place;
@@ -819,6 +992,25 @@ pub fn JobManager::handle_sys_event(
   ev : station_sys::SysEvent,
   now_ms : Int64,
 ) -> Bool {
+  match self.once_runs.get(event_id) {
+    Some(run) => {
+      match ev {
+        station_sys::SysEvent::ProcExit(status) => {
+          let _ = (self.backend.close_handle)(run.child)
+          let _ = self.once_runs.remove(event_id)
+          let exit_p = self.exit_file(run.job_id) + ".run"
+          for f in [exit_p, exit_p + ".tmp", exit_p + ".scope"] { let _ = (self.fs.remove_file)(f) }
+          // (what its shell left running in its group made to end, as a job's end does)
+          self.end_once_group(run.job_id, run.pgid, now_ms)
+          run.code = status.code
+          self.once_exited.push(run)
+        }
+        _ => ()
+      }
+      return true
+    }
+    None => ()
+  }
   let job_id = match self.event_to_job.get(event_id) {
     Some(id) => id
     None => return false

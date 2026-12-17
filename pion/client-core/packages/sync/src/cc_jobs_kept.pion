@@ -529,3 +529,9 @@ fn ClientCore::job_topic_hidden(self : ClientCore, topic : protocol::Topic) -> U
     None => ()
   }
 }
+
+/// A job as a chat's list keeps it (its session's detail): never a schedule's prompt nor what woke its runs, its own
+/// page's alone (`GET /jobs/:id`), which a station from before sent with every `job` (`present::job_listed`).
+fn job_listed(payload : base_codec::Json) -> base_codec::Json {
+  present::job_listed(payload)
+}

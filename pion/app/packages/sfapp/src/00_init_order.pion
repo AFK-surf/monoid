@@ -1327,6 +1327,21 @@ fn job_stop() -> ui::Style {
 // origin: sheets.mbt:2860:1:29:29
 let job_stop_ink : Double = 0.12
 
+/// A schedule's keys under its head: a row, 8 apart, 12 under the head; each half of it, its ground the words' ink at 6%.
+fn job_schedule_keys() -> ui::Style {
+  css_kept("row w=Full gap=S2")
+}
+
+fn job_schedule_keys_at() -> ui::Style {
+  css_kept("w=Full pb=S3")
+}
+
+fn job_schedule_key() -> ui::Style {
+  style_kept("job_schedule_key", fn() { ui::css("row py=S2 gap=S1_5 align=ACenter justify=JCenter").then(ui::style(min_h=.Fixed(job_stop_h), radius=sf::word_key_radius())) })
+}
+
+let job_schedule_key_ink : Double = 0.06
+
 // origin: sheets.mbt:2863:1:30:30
 let job_stop_spin : Double = 14.0
 
