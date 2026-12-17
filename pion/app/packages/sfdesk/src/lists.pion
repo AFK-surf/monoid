@@ -56,8 +56,7 @@ fn lists_foot_h(src : sfbase::Source, workspace : () -> Option[sfbase::Workspace
   if !trouble && !jobs {
     return live
   }
-  let line = if trouble { ui::Space::S8.px() } else { ui::Space::S6.px() }
-  live + 2.0 * ui::Space::S2.px() + line
+  live + 2.0 * ui::Space::S2.px() + ui::Space::S8.px()
 }
 
 ///|
@@ -84,11 +83,8 @@ fn lists_foot_node(o : view::View, src : sfbase::Source, workspace : () -> Optio
     foot_live_node(line, src)
   }, loc="src/sfdesk/lists.pion@stillfail")
   o.show(at_once=true, band_shows, fn(band) {
-    // When `trouble` (S8, 32pt) shares the row with `运行中 N` (S6, 24pt), vertical centering puts the chip
-    // `S2 + (S8 - S6)/2 = 12pt` above the foot; match `pr` so the bottom-right corner stays symmetric.
     sf::style_node(band, fn() {
-      let pr = ui::Space::S2.px() + (if trouble() is Some(_) && jobs() > 0 { (ui::Space::S8.px() - ui::Space::S6.px()) / 2.0 } else { 0.0 })
-      foot_band().then(ui::style(pr=sf::room_of(pr), pb=sf::room_of(ui::Space::S2.px() + side_foot_inset(at().bar))))
+      foot_band().then(ui::style(pb=sf::room_of(ui::Space::S2.px() + side_foot_inset(at().bar))))
     }, loc="src/sfdesk/lists.pion@stillfail")
     band.fades(.Is((0.0, 14.0, 0.0, 0.0)), smooth=true, loc="src/sfdesk/lists.pion@stillfail") |> ignore
     band.box(fn(scrim) {

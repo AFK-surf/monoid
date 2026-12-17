@@ -1319,7 +1319,7 @@ let filter_pill_words_quiet : ui::TextStyle = ui::text_style(size=.Meta, leading
 
 // origin: filter_pill_node.mbt:410:1:36:36
 fn count_chip_small() -> ui::Style {
-  style_kept(90, fn() { ui::css("row min_h=S6 px=S2 py=S0_5 gap=S1_5 align=ACenter bg=Hover").then(ui::style(radius=rounded(capsule_control_corner()))) })
+  style_kept(90, fn() { ui::css("row min_h=S8 px=S2_5 py=S0_5 gap=S1_5 align=ACenter bg=Hover").then(ui::style(radius=.Exact(capsule_control_corner()))) })
 }
 
 // origin: filter_pill_node.mbt:419:1:40:40
