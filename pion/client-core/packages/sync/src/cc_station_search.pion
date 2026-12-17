@@ -54,6 +54,9 @@ struct StationSearches {
   /// Workspace records parsed (`workspace_kept`): each one's revision, and what the gates count.
   pub mut workspace_parses : Int64
   mut workspace_docs_held : Int
+  mut search_history_db : Option[sql::Sql]
+  search_history_loaded : Map[String, Bool]
+  search_history : Map[String, Array[String]]
   mut frecency_gen : Int64
   mut frecency_db : Option[sql::Sql]
   frecency_loaded : Map[String, Bool]
@@ -115,6 +118,7 @@ fn StationSearches::new(wake : () -> Unit) -> StationSearches {
     workspace_docs: Map::new(),
     workspace_parses: 0L,
     workspace_docs_held: 0,
+    search_history_db: None, search_history_loaded: Map::new(), search_history: Map::new(),
     frecency_gen: 0L, frecency_db: None, frecency_loaded: Map::new(), frecency: Map::new(),
     observed_db: None, next: 0L, find_checked: -1L, find_one: -1L, find_key: "", find_left: false,
     find_filled: false, find_gen: 0L, find_log: [], find_kept: Map::new(), find_kept_order: [], find_owed: false,
@@ -164,6 +168,9 @@ fn StationSearches::clear(self : StationSearches) -> Unit {
   self.local.clear()
   self.ready.clear()
   self.frecency_gen += 1L
+  self.search_history_db = None
+  self.search_history_loaded.clear()
+  self.search_history.clear()
   self.frecency_db = None
   self.frecency_loaded.clear()
   self.frecency.clear()
@@ -486,6 +493,8 @@ pub fn ClientCore::search_station_changed(self : ClientCore, station : String) -
 
 fn ClientCore::search_drop_workspace(self : ClientCore, ws : String) -> Unit {
   self.station_searches.frecency_gen += 1L
+  self.station_searches.search_history_loaded.remove(ws)
+  self.station_searches.search_history.remove(ws)
   self.station_searches.frecency_loaded.remove(ws)
   self.station_searches.frecency.remove(ws)
   for key in self.station_searches.local.keys() {

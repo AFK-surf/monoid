@@ -18,6 +18,7 @@ export const SEARCH_SHAPES: Record<string, Shape> = {
     ["wait", "ListNote", { doc: "The stations not answered yet, and those that could not be searched." }],
     ["note", opt("String"), { said: true, doc: "What the list says under it: stations offline or too old to search." }],
     ["localReading", opt("bool"), { skipNone: true, doc: "The device's own chat index or initial local message walk is still finishing: absent once the first local pass completes, even while remote stations still answer." }],
+    ["recentQueries", opt(vec("String")), { skipNone: true, doc: "Up to 8 recent search queries in this workspace on this device, newest first. Only present on empty-query searches when non-empty." }],
   ], { doc: "What a few words find in a workspace (the `search` topic): ⌘K and the phones' search list it. With\n`kind`, that kind alone, more of it.", keepNone: true }),
   SearchGroup: struct([
     ["kind", "String", { doc: "file | job | station | member" }],

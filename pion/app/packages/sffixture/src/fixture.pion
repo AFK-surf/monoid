@@ -2903,6 +2903,8 @@ pub fn fixture(mode : String) -> sfbase::Source {
       // works its value out (the client's chats.window before a chat's topic) once that read is over, as a core's
       // message is heard between what the app runs: @ui.answered_from_outside)
       let done = fn(r : Result[codec::Json, codec::Json]) { ui::answered_from_outside(fn() { done(r) }, told=!sfbase::call_said(name)) }
+      // The finder owns the optimistic history for this fixture's lifetime.
+      if name == "search.history" { done(Ok(settings::obj([]))); return }
       // a chats' list's window: kept as the core keeps it, growing only, the list given by it as the core's comes, from
       // outside, not in the middle of what asked it (fix_later)
       if name == "chats.window" {

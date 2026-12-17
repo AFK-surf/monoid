@@ -94,6 +94,7 @@ pub struct FoundGroup {
 
 #derive(Eq)
 pub struct SearchView {
+  pub recent_queries : Array[String]
   pub chats : Array[FoundChat]
   pub chats_more : Bool
   pub words : Array[String]
@@ -117,6 +118,9 @@ pub fn search_view(v : codec::Json) -> SearchView {
   let s = Some(v)
   let wait = settings::field(s, "wait")
   SearchView::{
+    recent_queries: collections::arr_map(settings::items(s, "recentQueries"), fn(w) {
+      match w { codec::Json::String(t) => t; _ => "" }
+    }),
     chats: collections::arr_map(settings::items(s, "items"), fn(c) {
       FoundChat::{
         item: chat_item(c),
