@@ -111,7 +111,7 @@ fn signin_card_node(v : view::View, here : MessageNodeHere, core : Option[settin
     let top_cancel = fn() { can_cancel() && (!comma || ask().status == "left") }
     k.box(fn(what) {
       sf::style_node(what, fn() { sf::ask_what }, loc="src/sfpages/message_signin_node.pion@stillfail")
-      what.padding(.Is(if comma { (16.0, 16.0, 16.0, 12.0) } else { (sf::card_pad, signin_head_top, sf::card_pad, signin_head_bottom) }), loc="src/sfpages/message_signin_node.pion@stillfail") |> ignore
+      what.padding(.Is(if comma { (16.0, 16.0, 16.0, 12.0) } else { (sf::card_pad_now(), signin_head_top, sf::card_pad_now(), signin_head_bottom) }), loc="src/sfpages/message_signin_node.pion@stillfail") |> ignore
       what.box(fn(head) {
         sf::style_node(head, fn() { signin_head() }, loc="src/sfpages/message_signin_node.pion@stillfail")
         head.box(fn(t) {
@@ -158,7 +158,7 @@ fn signin_card_node(v : view::View, here : MessageNodeHere, core : Option[settin
             if comma {
               (0.0, 0.0, 0.0, 0.0)
             } else {
-              let more = sf::card_pad - sf::card_foot_in(sf::button_height())
+              let more = sf::card_pad_now() - sf::card_foot_in(sf::button_height())
               (more, 0.0, more, more)
             }
           }), loc="src/sfpages/message_signin_node.pion@stillfail")

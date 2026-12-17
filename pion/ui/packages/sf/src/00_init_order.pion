@@ -8528,11 +8528,11 @@ let link_pane_out : Double = card_pad - ui::Space::S2_5.px() - corner_inset
 
 // origin: parts.mbt:732:1:39:39
 fn choice_hit_in_panel() -> ui::Style {
-  style_kept(437, fn() { ui::style(px=room(card_pad), py=.S4) })
+  style_kept(437, fn() { ui::style(px=room(card_pad_now()), py=.S4) })
 }
 
 fn choice_extra_panel_words() -> ui::Style {
-  style_kept(438, fn() { ui::style(w=.Full, px=room(card_pad)) })
+  style_kept(438, fn() { ui::style(w=.Full, px=room(card_pad_now())) })
 }
 
 fn choice_extra_panel_words_in() -> ui::Style {
@@ -8540,21 +8540,31 @@ fn choice_extra_panel_words_in() -> ui::Style {
 }
 
 // origin: tokens.mbt:783:5:37:37
-pub let card_mark_out : ui::Style = ui::style(ml=room(card_corner - small_corner - card_pad), mt=room(card_corner - small_corner - card_pad))
+pub fn card_mark_out() -> ui::Style {
+  ui::style(ml=room(card_corner_out()), mt=room(card_corner_out()))
+}
 
 // origin: tokens.mbt:791:5:36:36
-pub let card_end_out : ui::Style = ui::style(mr=room(card_corner - small_corner - card_pad))
+pub fn card_end_out() -> ui::Style {
+  ui::style(mr=room(card_corner_out()))
+}
 
 // origin: secret_field_node.mbt:348:1:31:31
 fn secret_line() -> ui::Style {
-  style_kept(440, fn() { ui::css("row w=Full gap=S1 align=AStart").then(card_end_out) })
+  // (in Comma's look its keys at its foot, where they stand in the card's foot corner (card_end_out, card_foot_out): as
+  // far from the card's foot as from its side, however taller its words are than they)
+  style_kept(440, fn() { ui::css(if comma_look_set.untracked() { "row w=Full gap=S1 align=AEnd" } else { "row w=Full gap=S1 align=AStart" }).then(card_end_out()) })
 }
 
 // origin: tokens.mbt:796:5:40:40
-pub let card_top_end_out : ui::Style = ui::style(mr=room(card_corner - small_corner - card_pad), mt=room(card_corner - small_corner - card_pad))
+pub fn card_top_end_out() -> ui::Style {
+  ui::style(mr=room(card_corner_out()), mt=room(card_corner_out()))
+}
 
 // origin: tokens.mbt:804:5:37:37
-pub let card_foot_out : ui::Style = ui::style(mb=room(card_corner - small_corner - card_pad))
+pub fn card_foot_out() -> ui::Style {
+  ui::style(mb=room(card_corner_out()))
+}
 
 // origin: tokens.mbt:810:5:32:32
 pub let panel_words : Double = card_pad

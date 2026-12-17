@@ -13,7 +13,7 @@ test "Comma toolbars, cards and controls keep their corners in the app" {
     ("reader-bars", 360, 336, 143, "ui/src/controls/reader_node.pion"),
     ("settings-local-fonts", 1280, 760, 202, ""),
     ("chat-publish", 360, 336, 40, "ui/src/controls/viewer_frame.pion"),
-    ("landing-invited", 360, 300, 134, "stillfail/src/sfpages/landing_node.pion"),
+    ("landing-invited", 360, 300, 108, "stillfail/src/sfpages/landing_node.pion"),
     ("newchat-preset-theirs", 1280, 101, 28, "ui/src/controls/page_node.pion"),
     ("files-split", 1280, 356, 32, "ui/src/controls/tab_bar_node.pion"),
     ("screen-full", 360, 40, 40, "ui/src/controls/text_action_node.pion"),
@@ -271,6 +271,28 @@ test "Comma's accounts: every row's mark on one line and a usable one's name in 
       panic("dark=\{dark}: a usable account's name in \{ink}, not the words' ink \{sf::theme().p.text}")
     }
     p.frame()
+    sf::set_comma_look(false)
+  }
+}
+
+///|
+test "Comma's settings cards: a card's words, a group's and its foot's buttons stand on one line 16 in" {
+  for dark in [false, true] {
+    let t = screen_in("settings-profile-verify", ("", 390.0, 844.0, 2, ""), "zh", comma=true, dark~, moves_held=false)
+    let title = collections::opt_unwrap(comma_words_at(t, "服务商拒绝了这个账号"))
+    let button = t.get(.Button, label="重新查询额度").rect
+    let shield = collections::opt_unwrap(comma_words_at(t, "新号保护期已开启（并发上限 8）"))
+    let close = t.get(.Button, label="关闭新号保护").rect
+    // (the cards' words 16 in from their edge, as a group's: the window's 12 and the card's 16)
+    for x in [title.0, button.0, shield.0, close.0] {
+      if (x - title.0).abs() > 0.5 {
+        panic("dark=\{dark}: a card's words or button at \{x}, the first card's words at \{title.0}")
+      }
+    }
+    if (title.0 - 28.0).abs() > 0.5 {
+      panic("dark=\{dark}: the card's words at \{title.0}, not 16 in from a card 12 in")
+    }
+    t.frame()
     sf::set_comma_look(false)
   }
 }

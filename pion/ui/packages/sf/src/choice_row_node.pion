@@ -46,7 +46,7 @@ pub fn choice_row_node(parent : view::View, label : () -> String, chosen : () ->
   }
   // (where it stands across in a panel's body, row_line's: panel_row_at, not on a card; elsewhere a page's row's; on a
   // page's list in a panel's card its ground reaching past it over and under: link_reach)
-  let in_panel = panel_row_at(at, own=if narrow { card_pad - corner_inset } else { desk_list_out }, card=card)
+  let in_panel = panel_row_at(at, own=if narrow { card_pad_now() - corner_inset } else { desk_list_out }, card=card)
   let out = match in_panel {
     Some(p) => p.out
     Option::None => 0.0

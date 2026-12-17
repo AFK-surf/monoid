@@ -52,7 +52,7 @@ pub fn keys_rows_node(parent : view::View, rows : (view::View) -> Unit, loc~ : S
   match part_of(parent).look {
     Look::Wide => list(parent, 0.0)
     // (in Comma's look the card's corner as it is drawn, page_card_node's)
-    .Narrow => page_card_node(loc=loc, parent, fn(k) { list(k, (keys_record_h - keys_row_h) / 2.0 + ((if comma_look_now() { page_card_corner() } else { card_corner }) - card_pad)) })
+    .Narrow => page_card_node(loc=loc, parent, fn(k) { list(k, (keys_record_h - keys_row_h) / 2.0 + ((if comma_look_now() { page_card_corner() } else { card_corner }) - card_pad_now())) })
   }
 }
 

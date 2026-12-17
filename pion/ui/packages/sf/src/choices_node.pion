@@ -256,7 +256,7 @@ pub fn choices_node(parent : view::View, value : () -> String, options : () -> A
 /// choice_hit's 14 elsewhere.
 fn choice_mark_clear(in_panel : Bool) -> Double {
   if in_panel {
-    dmax(0.0, card_corner - card_pad)
+    dmax(0.0, look_corner(card_corner) - card_pad_now())
   } else {
     dmax(0.0, row_corner - ui::Space::px(.S3_5))
   }

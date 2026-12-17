@@ -190,14 +190,14 @@ pub fn card_piece_node(parent : view::View, piece : () -> CardPiece, rows : (vie
         let r = page_card_corner()
         card
         .grow(.Is(1.0), loc="src/controls/card_piece_node.pion@ui")
-        .padding(.Is((card_pad, 0.0, card_pad, 0.0)), loc="src/controls/card_piece_node.pion@ui")
+        .padding(.Is((card_pad_now(), 0.0, card_pad_now(), 0.0)), loc="src/controls/card_piece_node.pion@ui")
         .corners(.By(fn() { corners(r) }), loc="src/controls/card_piece_node.pion@ui")
         .ground(.By(card_fill_by(comma)), loc="src/controls/card_piece_node.pion@ui")
         .clips(.Is(true), loc="src/controls/card_piece_node.pion@ui")
         .lends(part_at, PartAt::{ ..at, list: false, card: true })
         |> ignore
-        corner_card_node(card, fn() { r }, inset=fn() { card_pad })
-        held(card, fn() { if top() { card_pad } else { wide_gap } }, fn() { if foot() { card_pad } else { 0.0 } })
+        corner_card_node(card, fn() { r }, inset=fn() { card_pad_now() })
+        held(card, fn() { if top() { card_pad_now() } else { wide_gap } }, fn() { if foot() { card_pad_now() } else { 0.0 } })
         if comma {
           piece_rim_node(card, top, foot, r)
         }
@@ -215,7 +215,7 @@ pub fn card_piece_node(parent : view::View, piece : () -> CardPiece, rows : (vie
       room.box(fn(card) {
         // (as wide_group_node's card: its rows `pad` in from its sides, its ends' rooms over its first and under its
         // last, the list's gap under each but the last, so that laid out one under another they are that card)
-        let ends = if in_pane_node(card) && !wide_group_ends_pad { card_pad - wide_row_over } else { pad }
+        let ends = if in_pane_node(card) && !wide_group_ends_pad { card_pad_now() - wide_row_over } else { pad }
         // (in Comma's look its settings card: its rows across all of it, square and one against the next, lit to its
         // edges and its corners cutting them, a hairline between each and the next and a hairline round the card, no
         // shadow (SettingsPanel's rows on their rounded-2xl card); drawn by the card, so the rows on it say none
