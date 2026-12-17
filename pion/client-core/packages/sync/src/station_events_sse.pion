@@ -834,6 +834,7 @@ fn StationEvents::write_overview(
   let fit_prior = match self.last_fit_readable { Some((_, _, _, v)) => Some(v); None => db_fit_prior }
   let spp_gen_before = store::station_part_row_gen_sync(b.db, self.station, true)
   let (was_proven, profiles_checked) : (Bool, Array[Bool]) = (self.profiles_part_proven(b.db, spp_gen_before), [])
+  let delta_trusted = self.borrow_delta_trusted(b.db, baselines_held, was_proven)
   let cold_proven = was_proven && self.rd.cold_pair && store::row_cache_trusted(b.db) && before.contains("profiles") && before.contains("profiled")
   let prior = if b.db.verified_tables.contains("profile_row") { self.profile_key_before(b, spp_gen_before) } else { "" }
   // The trigger also protects other writers. Only undo a mark created by this patch.
@@ -993,7 +994,7 @@ fn StationEvents::write_overview(
         self.last_profiled_overview = Some(next_profiled)
         chg
       }
-      let borrow_changed = if !profiled_changed && self.last_borrow_overview.is_some() {
+      let borrow_changed = if delta_trusted && !profiled_changed && self.last_borrow_overview.is_some() {
         false
       } else {
         let held = match self.last_borrow_overview { Some(_) => self.rd.borrow_memo; None => None }
@@ -1048,6 +1049,7 @@ fn StationEvents::write_overview(
         settings_changed,
         row_changed,
         connects_changed,
+        trusted: delta_trusted,
       }
       self.burst_overview_delta = match self.burst_overview_delta {
         Some(prev_d) => Some(prev_d.merge(delta))

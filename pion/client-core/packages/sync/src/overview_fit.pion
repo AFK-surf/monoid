@@ -453,7 +453,7 @@ pub fn OverviewCache::reset_counters(self : OverviewCache) -> Unit {
   self.station_rows.unaccounted = 0
 }
 
-pub fn OverviewCache::drop_station(self : OverviewCache, station : String, bump_row : Bool = true) -> Unit {
+pub fn OverviewCache::drop_station(self : OverviewCache, station : String, bump_row : Bool = true, delta : Option[OverviewDelta] = None) -> Unit {
   self.full.remove(station)
   self.profiled.remove(station)
   self.model.remove(station)
@@ -461,7 +461,7 @@ pub fn OverviewCache::drop_station(self : OverviewCache, station : String, bump_
   self.connects.remove(station)
   self.profiled_shown.remove(station)
   self.full_shown.remove(station)
-  self.drop_borrow(station)
+  self.drop_borrow_delta(station, delta)
   self.station_rows.chat_parts.remove(station)
   self.station_rows.chat_parts_absent.remove(station)
   // (its row made again only when a row-visible part moved: `cc_station_rows_memo.pion`)
@@ -537,14 +537,14 @@ pub fn ClientCore::with_overview_read_scope[T](self : ClientCore, f : () -> T) -
   out
 }
 
-pub fn ClientCore::invalidate_overview_cache(self : ClientCore, station : String, bump_row : Bool = true) -> Unit {
+pub fn ClientCore::invalidate_overview_cache(self : ClientCore, station : String, bump_row : Bool = true, delta : Option[OverviewDelta] = None) -> Unit {
   self.chat_gpus_kept.stale(station)
   if station.length() == 0 {
     self.overview_cache.clear_entries()
     self.clear_profile_rows_memos()
     self.rows_accounted_now()
   } else {
-    self.overview_cache.drop_station(station, bump_row=bump_row)
+    self.overview_cache.drop_station(station, bump_row=bump_row, delta=delta)
     let tables = self.rows_tables()
     let prev_bumped = match self.overview_cache.invalidated_tables.get(station) {
       Some((prev_t, b)) if prev_t == tables => b
@@ -1268,6 +1268,7 @@ pub struct OverviewDelta {
   pub settings_changed : Bool
   pub row_changed : Bool
   pub connects_changed : Bool
+  pub trusted : Bool
 }
 
 pub fn OverviewDelta::merge(self : OverviewDelta, other : OverviewDelta) -> OverviewDelta {
@@ -1284,6 +1285,7 @@ pub fn OverviewDelta::merge(self : OverviewDelta, other : OverviewDelta) -> Over
     settings_changed: self.settings_changed || other.settings_changed,
     row_changed: self.row_changed || other.row_changed,
     connects_changed: self.connects_changed || other.connects_changed,
+    trusted: self.trusted && other.trusted,
   }
 }
 

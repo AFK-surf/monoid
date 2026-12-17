@@ -106,8 +106,8 @@ fn ClientCore::rows_accounted_now(self : ClientCore) -> Unit {
 
 /// Conditionally advance `accounted` across a single accounted overview write (`before` -> `after`), so an earlier
 /// unaccounted write on another station is never swallowed.
-fn ClientCore::rows_account_step(self : ClientCore, station : String, before : String, after : String) -> Unit {
-  self.overview_cache.drop_borrow(station)
+fn ClientCore::rows_account_step(self : ClientCore, station : String, before : String, after : String, delta : Option[OverviewDelta] = None) -> Unit {
+  self.overview_cache.drop_borrow_delta(station, delta)
   if !self.db.is_read_only() && self.overview_cache.borrow_accounted == before {
     self.overview_cache.borrow_accounted = after
   }
