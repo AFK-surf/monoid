@@ -556,3 +556,58 @@ test "a PASSIVE checkpoint read as rows moves the file's log into the database a
   let _ = ok(sql::delete_db(r.sh, "acct"))
   r.done()
 }
+
+test "WAL samples count bound bytes across commits until a checkpoint and expire on read" {
+  let r = rig()
+  let db = ok(sql::Sql::open(r.sh, "acct"))
+  let _ = ok(db.exec("CREATE TABLE t (k TEXT PRIMARY KEY, v)"))
+  let take = fn() -> base_codec::Json {
+    let j = ok(sql::turn_top(r.sh, 60000L))
+    base_codec::json_get(j, "wal").unwrap_or(base_codec::json_null())
+  }
+  let n = fn(j : base_codec::Json, k : String) -> Int64 {
+    match base_codec::json_get(j, k) { Some(base_codec::Json::Num(d, _)) => d.to_int64(); _ => panic(k) }
+  }
+  let path = r.dir + "/databases/acct.db"
+  for i in 1..<3 {
+    let _ = ok(db.exec("BEGIN IMMEDIATE"))
+    let _ = ok(db.run_typed("INSERT INTO t VALUES (?, ?)", params=[sql::SqlParam::Text("字" + i.to_string()), sql::SqlParam::Blob(Bytes::new(2044))]))
+    let _ = ok(db.exec("COMMIT"))
+    let w = take()
+    must(n(w, "walWrittenKb") == i.to_int64() * 2L, base_codec::json_stringify(w))
+    must(n(w, "commitMs") >= 0L && n(w, "commitDbGrowthKb") == 0L, "commit")
+    let after = file_size(path + "-wal")
+    must(n(w, "walKb") == after / 1024L && after > 0L, "file size")
+    must(take() is base_codec::Json::Null, "stale commit")
+  }
+  let _ = ok(db.query_each("PRAGMA wal_checkpoint(PASSIVE)", [], fn(_r : sql::SqlRow) -> Bool { true }))
+  let _ = ok(db.exec("BEGIN IMMEDIATE"))
+  let _ = ok(db.exec("COMMIT"))
+  must(n(take(), "walWrittenKb") == 0L, "checkpoint")
+  let _ = ok(db.all("PRAGMA wal_autocheckpoint = 1"))
+  let before = file_size(path)
+  let _ = ok(db.exec("BEGIN IMMEDIATE"))
+  let _ = ok(db.run_typed("INSERT INTO t VALUES ('large', ?)", params=[sql::SqlParam::Blob(Bytes::new(131072))]))
+  let _ = ok(db.exec("COMMIT"))
+  let growth = (file_size(path) - before) / 1024L
+  let w = take()
+  must(growth > 0L && n(w, "commitDbGrowthKb") == growth && n(w, "walWrittenKb") == 128L, base_codec::json_stringify(w))
+  let c = match conn_of(db.id) { Ok(c) => c; Err(_) => panic("connection") }
+  let now = clock_monotonic_us()
+  c.note_commit(now - PEAK_TTL_US - 1L, SLOW_COMMIT_US + 1000L)
+  c.note_commit(now, SLOW_COMMIT_US)
+  must(c.peak_commit_us == SLOW_COMMIT_US && c.peak_commit_wal_bytes > 0L, "expired peak")
+  c.note_commit(now, 10L)
+  must(c.last_commit_wal_bytes == -1L && !c.last_commit_has_db_growth, "fast commit")
+  must(n(take(), "commitMs") == SLOW_COMMIT_US / 1000L, "slowest commit")
+  c.note_commit(now - PEAK_TTL_US, 10L)
+  must(base_codec::json_get(ok(sql::turn_top(r.sh, 100L)), "wal").is_none(), "outside turn")
+  let mem = ok(sql::Sql::open(r.sh, ":memory:"))
+  let _ = ok(mem.exec("BEGIN IMMEDIATE"))
+  let _ = ok(mem.exec("COMMIT"))
+  must(take() is base_codec::Json::Null, "memory")
+  mem.close()
+  db.close()
+  let _ = ok(sql::delete_db(r.sh, "acct"))
+  r.done()
+}
