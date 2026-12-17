@@ -29,9 +29,11 @@ macOS runs at each boot as `monoid-station-start` runs on Linux, and as `station
 after an update. Exit 42 ends the command with 0, which powers the sandbox off (`SBX_XNU_BOOT_POWEROFF=1`). An install
 that fails is tried again every 10 s. After `stillfail uninstall` the command installs nothing and ends with 0: the
 sandbox powers off, and each wake powers it off again, so delete the station to make a new one. The
-station's data stays on the sandbox's own disk, which the semi-persistent sandbox keeps while stopped: a volume reaches
-macOS only over NFS, where the station's SQLite databases are not safe. When L4ES reclaims that disk, the station is lost
-and is deleted and made again.
+station's data is on its volume, as a Linux station's: L4ES shares the volume into macOS over NFS at `/workspace`,
+and the data is in `/workspace/stillfail`. On NFS, macOS SQLite does not use WAL and runs in its rollback journal, so
+each commit waits on the NFS server (about 46 ms each in a 2026-12 test). The data stays safe. A macOS station needs an
+L4ES ARM node release that has the boot command (l4h-sandbox#104) and the fixed JuiceFS (l4h-sandbox#142), and an ARM
+node that is ready when it wakes: L4ES answers 409 for a macOS sandbox when no node has its golden disk ready.
 
 What the station itself owns stays in the station's code: it advertises the `SBX_WORKSPACE_ID` and `SBX_SANDBOX_ID`
 that L4ES writes to `/etc/sbx/env` as its wake handle over its outbound Hub connection (`STILLFAIL_HUB_WAKE_HANDLE` or

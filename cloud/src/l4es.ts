@@ -27,8 +27,12 @@ const MAX_RESPONSE_BYTES = 16 * 1024;
 const STATION_IMAGE = "monoid-station";
 /** L4ES's macOS image without a screen (L4ES §37.5), which a macOS station runs. */
 const MACOS_IMAGE = "macos-27-tui";
-/** Where a macOS station keeps its data: its disk, which a semi-persistent sandbox keeps while stopped. */
-const MACOS_DATA = "/Users/xnu/stillfail";
+/**
+ * Where a macOS station keeps its data: on its volume, which L4ES shares into macOS over NFS at `/workspace` and
+ * mounts before the boot command starts. SQLite there runs in its rollback journal, not WAL, and each
+ * commit waits on the NFS server: slower than a Linux station's, as safe.
+ */
+const MACOS_DATA = "/workspace/stillfail";
 
 /**
  * What a macOS station's sandbox runs in macOS at each boot (L4ES's `SBX_XNU_BOOT_COMMAND`, a line for `zsh -lc` with
@@ -306,9 +310,8 @@ async function ensureStationImage(access: L4esAccess, image: StationImage): Prom
 /**
  * `POST /v1/workspaces/:id/serverless-stations {size?, system?}`: a managed station's record and enrollment made
  * (directory/l4es.ts `createManaged`), then its sandbox at L4ES, started with the enrollment as its first boot's
- * secret; the station is listed once it enrolls. Refused there, the record goes again. A Linux station keeps its data
- * on a volume of its own; a macOS one on its sandbox's disk (a volume reaches macOS only over NFS, where the station's
- * SQLite databases are not safe), lost with that disk.
+ * secret; the station is listed once it enrolls. Refused there, the record goes again. Each station keeps its data on
+ * a volume of its own, named as its sandbox: a Linux one at `/var/lib/stillfail`, a macOS one under `/workspace`.
  */
 export async function createServerlessStation(dir: DurableObjectStub<Directory>, sub: string, workspace: string, input: Record<string, unknown>, env: Env): Promise<Response | object> {
   const size = input.size === undefined ? "standard" : input.size;
@@ -334,9 +337,9 @@ export async function createServerlessStation(dir: DurableObjectStub<Directory>,
   try {
     const { status, data } = await l4esCall(made.l4es, "POST", `/api/workspaces/${made.l4es.org_id}/sandboxes`, {
       name,
+      volume: name,
       ...(macos ? { image: MACOS_IMAGE } : {
         image: STATION_IMAGE,
-        volume: name,
         // (where the station keeps its home, data and identity, station/l4es: said here, L4ES's default is its own)
         volume_mount: "/var/lib/stillfail",
       }),

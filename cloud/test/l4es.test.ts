@@ -434,7 +434,7 @@ test("A cloud given no client at L4ES says so as a manager connects, asking L4ES
   assert.deepEqual(l4es.calls, []);
 });
 
-test("A macOS serverless station runs L4ES's macOS image, its data on its disk, and starts the station at boot", async (t) => {
+test("A macOS serverless station runs L4ES's macOS image, its data on its own volume, and starts the station at boot", async (t) => {
   const l4es = fakeL4es();
   const h = await harness({ l4es: { respond: l4es.respond } });
   t.after(() => h.close());
@@ -453,15 +453,22 @@ test("A macOS serverless station runs L4ES's macOS image, its data on its disk, 
   assert.ok(!l4es.calls.some((c) => c.path.startsWith("/api/workspaces/21/images")));
   const sent = JSON.parse(l4es.calls.at(-1)!.body) as { env: Record<string, string>; secrets: { STILLFAIL_ENROLL_TOKEN: string } };
   assert.deepEqual(sent, {
-    name: `monoid-${managed.id}`, image: "macos-27-tui", semi_persistent: true, keep: true, start: true,
+    name: `monoid-${managed.id}`, volume: `monoid-${managed.id}`, image: "macos-27-tui", semi_persistent: true, keep: true, start: true,
     env: { STILLFAIL_ORIGIN: h.origin, SBX_XNU_BOOT_COMMAND: macosBootCommand(), SBX_XNU_BOOT_POWEROFF: "1" },
     secrets: { STILLFAIL_ENROLL_TOKEN: sent.secrets.STILLFAIL_ENROLL_TOKEN }, required_secrets: [], metadata: { monoid_workspace: (await (await owner("GET", root)).json() as { id: string }).id },
   });
   // L4ES refuses an env value with a ' , a backslash or a line break.
   assert.doesNotMatch(sent.env.SBX_XNU_BOOT_COMMAND!, /['\\\r\n]/);
+  // The station's data is on that volume, which L4ES shares into macOS at /workspace.
+  assert.match(sent.env.SBX_XNU_BOOT_COMMAND!, /STILLFAIL_DATA=\/workspace\//);
   const view = await (await owner("GET", root)).json() as { managed: { system?: string }[] };
   assert.equal(view.managed[0]!.system, "macos");
+  const before = l4es.calls.length;
   assert.equal((await owner("DELETE", `${root}/serverless-stations/${managed.id}`)).status, 200);
+  // Deleting it deletes its volume at L4ES with its sandbox.
+  assert.deepEqual(l4es.calls.slice(before).filter((c) => c.method === "DELETE").map((c) => c.path), [
+    `/api/workspaces/21/sandboxes/monoid-${managed.id}?force=1`, `/api/workspaces/21/volumes/monoid-${managed.id}`,
+  ]);
 });
 
 test("A macOS station's boot command enrolls once, starts the station, and ends with 0 only at its sleep", () => {
