@@ -15,7 +15,7 @@ fn jcm_must(cond : Bool, msg : String) -> Unit {
 fn jcm_named_reads(sh : sqlite_shell::SqliteShell, from : Int) -> Int {
   let mut n = 0
   for i in from..<sh.ran.length() {
-    if sh.ran[i].starts_with("SELECT c.station, c.archived, c.id, c.id AS req_id") { n += 1 }
+    if sh.ran[i].starts_with("SELECT c.station, c.id, c.title, c.mine, ") { n += 1 }
   }
   n
 }

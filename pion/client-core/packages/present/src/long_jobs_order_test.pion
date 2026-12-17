@@ -8,10 +8,10 @@ test "long jobs sort stably, preserve field order and group each job once" {
   let b = mk("b", 2)
   let c = mk("c", -1)
   let d = cj_without(mk("d", 1), "startedAt")
-  let xs = [a, c, b, d, mk("e", 1)]
+  let xs = [(true, a), (false, c), (false, b), (true, d), (true, mk("e", 1))]
   jb_sort_oldest(xs)
   let ids : Array[String] = []
-  for x in xs { ids.push(jb_str(x, "id")) }
+  for x in xs { ids.push(jb_str(x.1, "id")) }
   if ids.join("") != "cdeab" { panic("stable start order") }
   let dup = base_codec::json_obj([("a", a), ("b", b), ("a", c)])
   let changed = job_with_fields(dup, [("a", d), ("c", a)])

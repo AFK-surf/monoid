@@ -169,20 +169,43 @@ pub fn job_shown(input : base_codec::Json, c : PresentClock) -> base_codec::Json
 
 /// Apply distinct fields in order. Replace every occurrence of an existing key in place, as cj_with does.
 pub fn job_with_fields(input : base_codec::Json, fields : Array[(String, base_codec::Json)]) -> base_codec::Json {
+  merge_job_fields(input, fields, false)
+}
+
+fn merge_job_fields(input : base_codec::Json, fields : Array[(String, base_codec::Json)], strip_mine : Bool) -> base_codec::Json {
   let src = cj_fields(input)
   let out : Array[(String, base_codec::Json)] = Array::with_capacity(src.length() + fields.length())
-  let used : Array[Bool] = []
+  let used : Array[Bool] = Array::with_capacity(fields.length())
   for _ in fields { used.push(false) }
-  for kv in src {
-    let mut pair = kv
-    for i in 0..<fields.length() {
-      if kv.0 == fields[i].0 {
-        pair = fields[i]
-        used[i] = true
-        break
+  // A notice or a chat annotation has at most two fields. Avoid building an index for those.
+  if fields.length() <= 2 {
+    for kv in src {
+      if strip_mine && kv.0 == "mine" { continue }
+      if fields.length() > 0 && kv.0 == fields[0].0 {
+        used[0] = true
+        out.push(fields[0])
+      } else if fields.length() == 2 && kv.0 == fields[1].0 {
+        used[1] = true
+        out.push(fields[1])
+      } else {
+        out.push(kv)
       }
     }
-    out.push(pair)
+  } else {
+    let positions : Map[String, Int] = Map::new()
+    for i in 0..<fields.length() {
+      if !positions.contains(fields[i].0) { positions.set(fields[i].0, i) }
+    }
+    for kv in src {
+      if strip_mine && kv.0 == "mine" { continue }
+      match positions.get(kv.0) {
+        Some(i) => {
+          used[i] = true
+          out.push(fields[i])
+        }
+        None => out.push(kv)
+      }
+    }
   }
   for i in 0..<fields.length() {
     if !used[i] { out.push(fields[i]) }
@@ -272,8 +295,10 @@ fn job_fields(input : base_codec::Json, c : PresentClock) -> Array[(String, base
     for n in notices_in {
       if cj_is_obj(n) {
         let at = cj_num(n, "at").unwrap_or(now)
-        let n1 = cj_with(n, "ago", base_codec::json_str(job_ago(at, now, lang)))
-        ns_out.push(cj_with(n1, "clock", base_codec::json_str(fmt_day_clock(at, now, c.offset_min))))
+        ns_out.push(job_with_fields(n, [
+          ("ago", base_codec::json_str(job_ago(at, now, lang))),
+          ("clock", base_codec::json_str(fmt_day_clock(at, now, c.offset_min))),
+        ]))
       } else {
         ns_out.push(n)
       }
@@ -483,16 +508,6 @@ fn jb_mine(item : base_codec::Json) -> Bool {
   }
 }
 
-fn jb_strip_mine(item : base_codec::Json) -> base_codec::Json {
-  let out : Array[(String, base_codec::Json)] = []
-  for kv in cj_fields(item) {
-    if kv.0 != "mine" {
-      out.push(kv)
-    }
-  }
-  base_codec::json_obj(out)
-}
-
 fn jb_folder_short(cwd : String) -> String {
   let mut end = cwd.length()
   while end > 0 {
@@ -528,11 +543,21 @@ fn jb_join_nonempty(parts : Array[Option[String]]) -> String {
   pt_join(kept, " · ")
 }
 
+fn long_row_values(rows : Array[(Bool, base_codec::Json)]) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = Array::with_capacity(rows.length())
+  for row in rows { out.push(row.1) }
+  out
+}
+
 /// `jobs.ts` `longTerminals`.
 pub fn long_terminals(stations : Array[HeldTerminals], c : PresentClock) -> Array[base_codec::Json] {
+  long_row_values(terminal_rows(stations, c, true))
+}
+
+fn terminal_rows(stations : Array[HeldTerminals], c : PresentClock, include_mine : Bool) -> Array[(Bool, base_codec::Json)] {
   let now = c.now.to_double()
   let lang = c.lang
-  let out : Array[base_codec::Json] = []
+  let out : Array[(Bool, base_codec::Json)] = []
   for st in stations {
     for item in st.terminals {
       if !is_long_terminal_candidate(item, now) {
@@ -553,7 +578,6 @@ pub fn long_terminals(stations : Array[HeldTerminals], c : PresentClock) -> Arra
       let short = jb_folder_short(cwd)
       let fields : Array[(String, base_codec::Json)] = [
         ("id", base_codec::json_str("terminal:" + id)),
-        ("mine", base_codec::json_bool(jb_mine(item))),
         ("name", base_codec::json_str(if short != "" { short } else { i18n::tr(lang, "core-views.terminal.title") })),
         ("state", base_codec::json_str("running")),
         ("startedAt", pt_num(at)),
@@ -563,6 +587,7 @@ pub fn long_terminals(stations : Array[HeldTerminals], c : PresentClock) -> Arra
         ("station", base_codec::json_str(st.address)),
         ("stationName", match st.name { Some(n) => base_codec::json_str(n); None => base_codec::Json::Null }),
       ]
+      if include_mine { fields.insert(1, ("mine", base_codec::json_bool(jb_mine(item)))) }
       if has_chat {
         fields.push(("chat", chat_obj))
       }
@@ -583,7 +608,7 @@ pub fn long_terminals(stations : Array[HeldTerminals], c : PresentClock) -> Arra
           ("word", base_codec::json_str(i18n::tr(lang, "core-logic.jobs.long.endTerminal"))),
         ]),
       ))
-      out.push(base_codec::json_obj(fields))
+      out.push((jb_mine(item), base_codec::json_obj(fields)))
     }
   }
   out
@@ -591,10 +616,15 @@ pub fn long_terminals(stations : Array[HeldTerminals], c : PresentClock) -> Arra
 
 /// `jobs.ts` `longScreens`.
 pub fn long_screens(stations : Array[HeldScreens], c : PresentClock) -> (Array[base_codec::Json], Array[base_codec::Json]) {
+  let (sims, vws) = screen_rows(stations, c, true)
+  (long_row_values(sims), long_row_values(vws))
+}
+
+fn screen_rows(stations : Array[HeldScreens], c : PresentClock, include_mine : Bool) -> (Array[(Bool, base_codec::Json)], Array[(Bool, base_codec::Json)]) {
   let now = c.now.to_double()
   let lang = c.lang
-  let sims : Array[base_codec::Json] = []
-  let vws : Array[base_codec::Json] = []
+  let sims : Array[(Bool, base_codec::Json)] = []
+  let vws : Array[(Bool, base_codec::Json)] = []
   let make_row = fn(
     address : String,
     name : Option[String],
@@ -604,12 +634,12 @@ pub fn long_screens(stations : Array[HeldScreens], c : PresentClock) -> (Array[b
     where_parts : Array[Option[String]],
     stop : base_codec::Json,
     mine : Bool,
-  ) -> base_codec::Json {
+  ) -> (Bool, base_codec::Json) {
     let all_where : Array[Option[String]] = [name]
     for p in where_parts {
       all_where.push(p)
     }
-    base_codec::json_obj([
+    let fields = [
       ("id", base_codec::json_str(id)),
       ("name", base_codec::json_str(title)),
       ("state", base_codec::json_str("running")),
@@ -621,8 +651,9 @@ pub fn long_screens(stations : Array[HeldScreens], c : PresentClock) -> (Array[b
       ("stationName", match name { Some(n) => base_codec::json_str(n); None => base_codec::Json::Null }),
       ("whereText", base_codec::json_str(jb_join_nonempty(all_where))),
       ("stop", stop),
-      ("mine", base_codec::json_bool(mine)),
-    ])
+    ]
+    if include_mine { fields.push(("mine", base_codec::json_bool(mine))) }
+    (mine, base_codec::json_obj(fields))
   }
   for st in stations {
     for s in st.screens {
@@ -756,12 +787,12 @@ pub fn long_next(
   best
 }
 
-fn jb_sort_oldest(xs : Array[base_codec::Json]) -> Unit {
+fn jb_sort_oldest(xs : Array[(Bool, base_codec::Json)]) -> Unit {
   if xs.length() < 2 { return }
-  let keyed : Array[(Double, base_codec::Json)] = Array::with_capacity(xs.length())
+  let keyed : Array[(Double, (Bool, base_codec::Json))] = Array::with_capacity(xs.length())
   let mut ordered = true
   for x in xs {
-    let key = jb_ms(x, "startedAt").unwrap_or(0.0)
+    let key = jb_ms(x.1, "startedAt").unwrap_or(0.0)
     if keyed.length() > 0 && keyed[keyed.length() - 1].0 > key { ordered = false }
     keyed.push((key, x))
   }
@@ -783,9 +814,9 @@ pub fn long_jobs(
 ) -> base_codec::Json {
   let now = c.now.to_double()
   let lang = c.lang
-  let long_list : Array[base_codec::Json] = []
+  let long_list : Array[(Bool, base_codec::Json)] = []
   // (every job: those waiting for room too, apart, so a job that has not begun is seen and why: `jobs.ts` `queued`)
-  let queued_list : Array[base_codec::Json] = []
+  let queued_list : Array[(Bool, base_codec::Json)] = []
   for st in stations {
     let (address, name, jobs) = st
     for j in jobs {
@@ -824,21 +855,18 @@ pub fn long_jobs(
       fields.push(("station", base_codec::json_str(address)))
       fields.push(("stationName", match name { Some(n) => base_codec::json_str(n); None => base_codec::Json::Null }))
       fields.push(("whereText", base_codec::json_str(jb_join_nonempty([name, Some(title), archived, origin]))))
-      match elsewhere {
-        Some(ew) => match ew.mine {
-          Some(m) => fields.push(("mine", base_codec::json_bool(m)))
-          None => ()
-        }
-        None => ()
+      let mine = match elsewhere {
+        Some(ew) => match ew.mine { Some(m) => m; None => jb_mine(j) }
+        None => jb_mine(j)
       }
-      let job = job_with_fields(j, fields)
+      let job = (mine, merge_job_fields(j, fields, true))
       if jb_is_queued(j) { queued_list.push(job) } else { long_list.push(job) }
     }
   }
   jb_sort_oldest(long_list)
   jb_sort_oldest(queued_list)
-  let (sims, vws) = long_screens(screens, c)
-  let open_terms = long_terminals(terminals, c)
+  let (sims, vws) = screen_rows(screens, c, false)
+  let open_terms = terminal_rows(terminals, c, false)
   jb_sort_oldest(sims)
   jb_sort_oldest(open_terms)
   jb_sort_oldest(vws)
@@ -846,11 +874,11 @@ pub fn long_jobs(
   let groups : Array[base_codec::Json] = []
   let other_groups : Array[base_codec::Json] = []
   let bucket = fn() -> (Array[base_codec::Json], Array[base_codec::Json]) { ([], []) }
-  let add = fn(pair : (Array[base_codec::Json], Array[base_codec::Json]), item : base_codec::Json) -> Unit {
-    let list = if jb_mine(item) { pair.0 } else { pair.1 }
-    list.push(jb_strip_mine(item))
+  let add = fn(pair : (Array[base_codec::Json], Array[base_codec::Json]), item : (Bool, base_codec::Json)) -> Unit {
+    let list = if item.0 { pair.0 } else { pair.1 }
+    list.push(item.1)
   }
-  let split = fn(xs : Array[base_codec::Json]) -> (Array[base_codec::Json], Array[base_codec::Json]) {
+  let split = fn(xs : Array[(Bool, base_codec::Json)]) -> (Array[base_codec::Json], Array[base_codec::Json]) {
     let pair = bucket()
     for x in xs { add(pair, x) }
     pair
@@ -859,7 +887,7 @@ pub fn long_jobs(
   let watches = bucket()
   let tasks = bucket()
   for x in long_list {
-    add(if job_is_service(x) { services } else if job_is_watch(x) { watches } else { tasks }, x)
+    add(if job_is_service(x.1) { services } else if job_is_watch(x.1) { watches } else { tasks }, x)
   }
   let publish = fn(key : String, word : String, pair : (Array[base_codec::Json], Array[base_codec::Json])) -> Unit {
     let push = fn(out : Array[base_codec::Json], list : Array[base_codec::Json]) -> Unit {
@@ -884,8 +912,8 @@ pub fn long_jobs(
   let ids : Array[String] = []
   for list in [long_list, sims, open_terms, vws] {
     for x in list {
-      if !every && jb_mine(x) {
-        ids.push(jb_str(x, "station") + "/" + jb_str(x, "id"))
+      if !every && x.0 {
+        ids.push(jb_str(x.1, "station") + "/" + jb_str(x.1, "id"))
       }
     }
   }
