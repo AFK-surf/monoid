@@ -87,28 +87,40 @@ test "pool x11 browser backend selection, zero-CDP command lines, xauth framing,
   let yes_exec = fn(_ : String) -> Bool { true }
   let yes_sudo = fn() -> Bool { true }
   let yes_tool = fn(_ : String) -> Bool { true }
+  let yes_dir = fn(_ : String) -> Bool { true }
+  let no_dir = fn(_ : String) -> Bool { false }
 
-  debug_assert(should_use_x11_pool_browser_with("linux", no_env, 1000L, 1000L, "/usr/bin/chromium", yes_exec, yes_sudo, yes_tool, Some(0)))
-  debug_assert(!should_use_x11_pool_browser_with("darwin", no_env, 1000L, 1000L, "/usr/bin/chromium", yes_exec, yes_sudo, yes_tool, Some(0)))
-  debug_assert(!should_use_x11_pool_browser_with("win32", no_env, 1000L, 1000L, "/usr/bin/chromium", yes_exec, yes_sudo, yes_tool, Some(0)))
-  debug_assert(!should_use_x11_pool_browser_with("linux", fn(_ : String) -> Option[String] { Some("cdp") }, 1000L, 1000L, "/usr/bin/chromium", yes_exec, yes_sudo, yes_tool, Some(0)))
-  debug_assert(should_use_x11_pool_browser_with("darwin", fn(_ : String) -> Option[String] { Some("x11") }, 1000L, 1000L, "/usr/bin/google-chrome-stable", fn(_ : String) -> Bool { false }, fn() -> Bool { false }, fn(_ : String) -> Bool { false }, Some(2)))
-  debug_assert(!should_use_x11_pool_browser_with("linux", no_env, 1000L, 1000L, "/usr/bin/chromium", fn(_ : String) -> Bool { false }, yes_sudo, yes_tool, Some(0)))
-  debug_assert(!should_use_x11_pool_browser_with("linux", no_env, 1000L, 1000L, "/usr/bin/chromium", yes_exec, fn() -> Bool { false }, yes_tool, Some(0)))
+  debug_assert(should_use_x11_pool_browser_with("linux", no_env, 1000L, 1000L, "/usr/bin/chromium", yes_exec, yes_sudo, yes_tool, yes_dir, Some(0)))
+  debug_assert(!should_use_x11_pool_browser_with("darwin", no_env, 1000L, 1000L, "/usr/bin/chromium", yes_exec, yes_sudo, yes_tool, yes_dir, Some(0)))
+  debug_assert(!should_use_x11_pool_browser_with("win32", no_env, 1000L, 1000L, "/usr/bin/chromium", yes_exec, yes_sudo, yes_tool, yes_dir, Some(0)))
+  debug_assert(!should_use_x11_pool_browser_with("linux", fn(_ : String) -> Option[String] { Some("cdp") }, 1000L, 1000L, "/usr/bin/chromium", yes_exec, yes_sudo, yes_tool, yes_dir, Some(0)))
+  debug_assert(should_use_x11_pool_browser_with("darwin", fn(_ : String) -> Option[String] { Some("x11") }, 1000L, 1000L, "/usr/bin/microsoft-edge", fn(_ : String) -> Bool { false }, fn() -> Bool { false }, fn(_ : String) -> Bool { false }, no_dir, Some(2)))
+  debug_assert(!should_use_x11_pool_browser_with("linux", no_env, 1000L, 1000L, "/usr/bin/chromium", fn(_ : String) -> Bool { false }, yes_sudo, yes_tool, yes_dir, Some(0)))
+  debug_assert(!should_use_x11_pool_browser_with("linux", no_env, 1000L, 1000L, "/usr/bin/chromium", yes_exec, fn() -> Bool { false }, yes_tool, yes_dir, Some(0)))
   // pool-netns strictly refuses --uid 0 / --gid 0; auto mode must fall back to CDP for root.
-  debug_assert(!should_use_x11_pool_browser_with("linux", no_env, 0L, 1000L, "/usr/bin/chromium", yes_exec, yes_sudo, yes_tool, Some(0)))
-  debug_assert(!should_use_x11_pool_browser_with("linux", no_env, 1000L, 0L, "/usr/bin/chromium", yes_exec, yes_sudo, yes_tool, Some(0)))
-  // Non-Chromium browsers (e.g. google-chrome) use /etc/opt/chrome/policies/managed, so auto falls back to CDP.
-  debug_assert(is_chromium_binary("/usr/bin/chromium"))
-  debug_assert(is_chromium_binary("/usr/bin/chromium-browser"))
-  debug_assert(!is_chromium_binary("/usr/bin/google-chrome-stable"))
-  debug_assert(!should_use_x11_pool_browser_with("linux", no_env, 1000L, 1000L, "/usr/bin/google-chrome-stable", yes_exec, yes_sudo, yes_tool, Some(0)))
+  debug_assert(!should_use_x11_pool_browser_with("linux", no_env, 0L, 1000L, "/usr/bin/chromium", yes_exec, yes_sudo, yes_tool, yes_dir, Some(0)))
+  debug_assert(!should_use_x11_pool_browser_with("linux", no_env, 1000L, 0L, "/usr/bin/chromium", yes_exec, yes_sudo, yes_tool, yes_dir, Some(0)))
+  // Supported Chrome/Chromium binaries require their managed policy directory to exist; unsupported browsers fall back to CDP.
+  debug_assert(pool_browser_policy_dir("/usr/bin/google-chrome-stable") == Some("/etc/opt/chrome/policies/managed"))
+  debug_assert(pool_browser_policy_dir("/usr/bin/google-chrome") == Some("/etc/opt/chrome/policies/managed"))
+  debug_assert(pool_browser_policy_dir("/opt/google/chrome/chrome") == Some("/etc/opt/chrome/policies/managed"))
+  debug_assert(pool_browser_policy_dir("/usr/bin/chromium") == Some("/etc/chromium/policies/managed"))
+  debug_assert(pool_browser_policy_dir("/usr/bin/chromium-browser") == Some("/etc/chromium/policies/managed"))
+  debug_assert(pool_browser_policy_dir("/usr/bin/microsoft-edge") == None)
+  debug_assert(pool_browser_policy_dir("") == None)
+  debug_assert(should_use_x11_pool_browser_with("linux", no_env, 1000L, 1000L, "/usr/bin/google-chrome-stable", yes_exec, yes_sudo, yes_tool, fn(p : String) -> Bool { p == "/etc/opt/chrome/policies/managed" }, Some(0)))
+  debug_assert(!should_use_x11_pool_browser_with("linux", no_env, 1000L, 1000L, "/usr/bin/google-chrome-stable", yes_exec, yes_sudo, yes_tool, no_dir, Some(0)))
+  debug_assert(!should_use_x11_pool_browser_with("linux", no_env, 1000L, 1000L, "/usr/bin/google-chrome-stable", yes_exec, yes_sudo, yes_tool, fn(p : String) -> Bool { p == "/etc/chromium/policies/managed" }, Some(0)))
+  debug_assert(should_use_x11_pool_browser_with("linux", no_env, 1000L, 1000L, "/usr/bin/chromium", yes_exec, yes_sudo, yes_tool, fn(p : String) -> Bool { p == "/etc/chromium/policies/managed" }, Some(0)))
+  debug_assert(!should_use_x11_pool_browser_with("linux", no_env, 1000L, 1000L, "/usr/bin/chromium", yes_exec, yes_sudo, yes_tool, no_dir, Some(0)))
+  debug_assert(!should_use_x11_pool_browser_with("linux", no_env, 1000L, 1000L, "/usr/bin/chromium", yes_exec, yes_sudo, yes_tool, fn(p : String) -> Bool { p == "/etc/opt/chrome/policies/managed" }, Some(0)))
+  debug_assert(!should_use_x11_pool_browser_with("linux", no_env, 1000L, 1000L, "/usr/bin/microsoft-edge", yes_exec, yes_sudo, yes_tool, yes_dir, Some(0)))
   for missing in ["Xvfb", "openbox", "ffmpeg", "xdotool", "xclip"] {
-    debug_assert(!should_use_x11_pool_browser_with("linux", no_env, 1000L, 1000L, "/usr/bin/chromium", yes_exec, yes_sudo, fn(t : String) -> Bool { t != missing }, Some(0)), "missing " + missing)
+    debug_assert(!should_use_x11_pool_browser_with("linux", no_env, 1000L, 1000L, "/usr/bin/chromium", yes_exec, yes_sudo, fn(t : String) -> Bool { t != missing }, yes_dir, Some(0)), "missing " + missing)
   }
   // Legacy passkeys present or unreadable must safely fall back to CDP.
-  debug_assert(!should_use_x11_pool_browser_with("linux", no_env, 1000L, 1000L, "/usr/bin/chromium", yes_exec, yes_sudo, yes_tool, Some(1)))
-  debug_assert(!should_use_x11_pool_browser_with("linux", no_env, 1000L, 1000L, "/usr/bin/chromium", yes_exec, yes_sudo, yes_tool, None))
+  debug_assert(!should_use_x11_pool_browser_with("linux", no_env, 1000L, 1000L, "/usr/bin/chromium", yes_exec, yes_sudo, yes_tool, yes_dir, Some(1)))
+  debug_assert(!should_use_x11_pool_browser_with("linux", no_env, 1000L, 1000L, "/usr/bin/chromium", yes_exec, yes_sudo, yes_tool, yes_dir, None))
 
   // Zero-CDP command line invariants.
   let profile = "/home/monoid/acct/.stillfail-browser-profile"
