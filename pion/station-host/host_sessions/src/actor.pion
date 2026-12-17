@@ -993,12 +993,14 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               }
               Some(ConnectRouteChosen(route_key, cid, ch, tts, station, attempt)) => connect_route_chosen_in_actor(w, db, connect_pool, waits, route_key, cid, ch, tts, station, attempt, clock_now_ms(w))
               Some(CrossStationHandoffDone(outcome)) => handle_cross_station_handoff_done(w, s, engine, db, owner, data, slack_live, outcome)
+              Some(NativeChatHandoffPrepared(outcome)) => handle_native_chat_handoff_prepared(w, s, engine, db, owner, data, slack_live, outcome)
+              Some(HandoffChatActivateDone(sk, ws, hws, to, ta, tb, link, ok, pend)) => handle_native_chat_activate_done(w, db, owner, remoting, data, sk, ws, hws, to, ta, tb, link, ok, pend)
               Some(HandoffLocalRouteCas(cid, ch, tts, station, expected, reply_ch)) => {
                 let here = field(remoting.cloud_state(), "station")
                 let _ = reply_ch.send(handoff_local_route_cas_db(db, here, cid, ch, tts, station, expected))
               }
-              Some(CrossStationHandoffRecovered(completed, aborted, remaining)) => handle_cross_station_handoff_recovered(w, s, engine, db, owner, completed, aborted, remaining)
-              Some(HandoffPreparedVerified(session_key, all_on_here, none_on_here)) => handle_handoff_prepared_verified(w, s, engine, db, owner, data, session_key, all_on_here, none_on_here)
+              Some(CrossStationHandoffRecovered(completed, aborted, remaining)) => handle_cross_station_handoff_recovered(w, s, engine, db, owner, completed, aborted, remaining, remoting=Some(remoting))
+              Some(HandoffPreparedVerified(session_key, all_on_here, none_on_here)) => handle_handoff_prepared_verified(w, s, engine, db, owner, data, session_key, all_on_here, none_on_here, remoting=Some(remoting))
               Some(HandoffActivateDone(sk, ok)) => {
                 let _ = owner.failover.handoff_active_jobs.remove(sk)
                 if !ok { handoff_schedule_recover_backoff(owner, owner.mono_ms()) }
