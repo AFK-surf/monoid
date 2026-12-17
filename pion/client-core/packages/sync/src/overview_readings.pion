@@ -1,5 +1,5 @@
-// A station's readings of its machine (`machine`, `disk`, `processes`, `copies`), told raw with every `overview-patch`
-// (`station/src/api/events.ts` `OVERVIEW_REFRESH_KEYS`), some every ten seconds: held in memory over the overview kept,
+// A station's readings of its machine (`machine`, `disk`, `processes`, `copies`), told raw in an `overview-patch` where
+// what the station compares of them moved (`station/src/api/events.ts` `OVERVIEW_READING_KEYS`): held in memory over the overview kept,
 // never written, 1:1 with `client/core-ts/src/data.ts` `patchOverview`'s readings and `#readings`. A patch that moves
 // nothing but them writes nothing, makes nothing of the overview again and reads no row: the overview kept keeps the
 // readings of its last write, which every other change writes over with the latest. What is made of the overview kept
@@ -11,7 +11,7 @@ import "base_codec"
 import "protocol"
 import "views"
 
-/// The keys a station tells raw with every patch (`OVERVIEW_REFRESH_KEYS`).
+/// The keys a station tells raw in a patch (`OVERVIEW_READING_KEYS`).
 let READING_KEYS : Array[String] = ["machine", "disk", "processes", "copies"]
 
 /// Free space at most this is low, told in steps of `LOW_DISK_STEP` (`events.ts` `LOW_DISK_BYTES`).
