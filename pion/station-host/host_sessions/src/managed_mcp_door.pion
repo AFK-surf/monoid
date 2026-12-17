@@ -104,17 +104,21 @@ fn McpListJob::run(self : McpListJob, w : World) -> Unit {
   } else { [] }
   let seen : Map[String, Bool] = Map::new()
   for d in visible { seen.set(d.name, true) }
-  if self.mcp_scope != "core" && self.mcp_scope != "plugins" {
-    for d in self.managed.exposed_for(w, self.ws) {
-      if !seen.contains(d.name) && !cmft_tool_shadowed(d.name, shadowed) { seen.set(d.name, true); visible.push(d) }
-    }
-  }
+  if self.mcp_scope != "core" && self.mcp_scope != "plugins" { mcp_list_merge_managed(visible, seen, self.managed.exposed_for(w, self.ws), shadowed) }
   match self.plugins { Some(t) if plugin_tools_listed(self.mcp_scope) => { match plugin_install_listed(w, t, self.ws, seen) { Some(d) => visible.push(d); None => () }; for d in plugin_decls(w, t, self.ws, seen) { visible.push(d) } }; _ => () }
   // (the plugins' own mount, as a server's, within no budget: Antigravity mounts it apart too, and its `station_tool`
   // would reach none of them there)
   let runtime = if self.mcp_scope == "plugins" { "" } else { self.runtime }
   let rpc = RpcResult::{ jsonrpc: "2.0", id: match base_codec::json_parse(self.rid) { Ok(v) => v; Err(_) => base_codec::json_null() }, result: listed_tools(visible, runtime) }
   let _ = self.done.send(reply(200, rpc.to_json()))
+}
+
+// The managed servers' tools merged into a chat's `/mcp` list after the station's own (and a CMFT session's own,
+// in `visible`): each name once, none of a global server a CMFT session mounts one of the same name of (`shadowed`).
+fn mcp_list_merge_managed(visible : Array[station_tools::ToolDecl], seen : Map[String, Bool], exposed : Array[station_tools::ToolDecl], shadowed : Array[String]) -> Unit {
+  for d in exposed {
+    if !seen.contains(d.name) && !cmft_tool_shadowed(d.name, shadowed) { seen.set(d.name, true); visible.push(d) }
+  }
 }
 
 // Where the workspace's plugin tools are listed: merged `/mcp` (every runtime but Claude Code) and their own mount

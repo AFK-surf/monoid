@@ -383,7 +383,7 @@ test "parity(comma-cmft-v2): cmft_pick/cmft_converge account pool fallback, re-p
   db.close()
 }
 
-fn drain_comma_notices(ch : Channel[host_connects::CommaOutboundCmd]) -> Array[(String, base_codec::Json)] {
+fn drain_comma_notices(ch : host_runtime::BoundedChan[host_connects::CommaOutboundCmd]) -> Array[(String, base_codec::Json)] {
   let out : Array[(String, base_codec::Json)] = []
   while true {
     match ch.try_recv() {
@@ -403,7 +403,7 @@ test "parity(comma-cmft-v2): CmftState::live draft isolation filtering and CMFT_
   let dir = lrm_tmp_dir("sf-cmft-draft-hb")
   let db = cmft_iso_seed_db()
   let owner = wt_test_owner(dir)
-  let out_ch : Channel[host_connects::CommaOutboundCmd] = Channel::new(64)
+  let out_ch : host_runtime::BoundedChan[host_connects::CommaOutboundCmd] = host_runtime::BoundedChan::new(64)
   owner.comma_bridge.register_worker("comma-1", out_ch)
 
   let key = "channel:c:comma-1:cmft:worker:proj-1:agent-1"

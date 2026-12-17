@@ -241,6 +241,9 @@ export type AgentsParts = {
   helperFiles?: HelperFiles | null;
   /// Subscribes to periodic local disk-tier samples from `relieving()`.
   onDiskTier(fn: (tier: DiskTier) => void): () => void;
+  /// Runs `fn` as the station stops, once the agents' door took its last request and before the sessions are handed
+  /// over (a part whose state those requests read lets it go then, not before: comma/module.ts). At once if it closed.
+  onDoorClosed(fn: () => Promise<void>): void;
 };
 
 /// What a part of the agents' side does along with them (slack/module.ts), awaited in the order the agents need: as the
@@ -377,6 +380,8 @@ export const AgentsLive = (control: Control) =>
       let connectHeld: AgentsParts["heldBy"] = async () => null;
       const connectKinds = new Map<string, ConnectKind>();
       const along: Along[] = [];
+      const afterDoorClosed: (() => Promise<void>)[] = [];
+      let doorWasClosed = false;
       const cold = new ColdRooms(() => hub, { packed });
       // What the deployment adds to every session's instructions (STILLFAIL_SITE_INSTRUCTIONS), read once, as it starts.
       const siteInstructions = yield* Effect.promise(() => readSiteInstructions());
@@ -1525,6 +1530,8 @@ export const AgentsLive = (control: Control) =>
             if (doorClosed) return;
             doorClosed = true;
             if (door) await step("door", () => door!.close(DOOR_CLOSE_MS));
+            doorWasClosed = true;
+            for (const fn of afterDoorClosed.splice(0)) await step("afterDoorClosed", () => fn().catch((error) => log.warn("station", "a part let go after the agents' door failed", { error: (error as Error).message })));
             await step("managedMcp", () => managedMcp.close());
             await step("forwards", () => forwards.close());
             await step("workload", () => host.flushWorkload());
@@ -1549,7 +1556,7 @@ export const AgentsLive = (control: Control) =>
           }
         }),
       );
-      const self = Agents.of({ pageOf, pages, stationBase, previousGone: previous, takenUp: takenUp.promise, cardOutcomes, hub, jobs, remote, mcp, managedMcp, config, updates, accounts, sharing: sharing!, memory: memorySync, xshare, peers, forwards, overview: view, surfaces: (chats) => void surfaceChats.push(chats), connects: (more) => void moreConnects.push(more), receive: (connect, event) => receive(connect, event), route: (f) => void (receive = f), nameBook: (kind, book) => void nameBooks.set(kind, book), nameBooks, heldBy: (ws, kind, own, hubOnly) => connectHeld(ws, kind, own, hubOnly), connectHeld: (f) => void (connectHeld = f), connectKind: (kind, view) => void connectKinds.set(kind, view), connectKinds, retireConnects: null, connectsReady: connectsReady.promise, workspaceConnects: null, connectsFence: null, feishuMoves: null, along: (a) => void along.push(a), taken: () => taken, bound, cloud, net, helperFiles, onDiskTier: (fn) => { diskTierListeners.add(fn); return () => void diskTierListeners.delete(fn); }, place: () => { const s = place(); return s ? { origin: s.origin, workspace: s.workspace, station: s.station, name: s.name } : null; } });
+      const self = Agents.of({ pageOf, pages, stationBase, previousGone: previous, takenUp: takenUp.promise, cardOutcomes, hub, jobs, remote, mcp, managedMcp, config, updates, accounts, sharing: sharing!, memory: memorySync, xshare, peers, forwards, overview: view, surfaces: (chats) => void surfaceChats.push(chats), connects: (more) => void moreConnects.push(more), receive: (connect, event) => receive(connect, event), route: (f) => void (receive = f), nameBook: (kind, book) => void nameBooks.set(kind, book), nameBooks, heldBy: (ws, kind, own, hubOnly) => connectHeld(ws, kind, own, hubOnly), connectHeld: (f) => void (connectHeld = f), connectKind: (kind, view) => void connectKinds.set(kind, view), connectKinds, retireConnects: null, connectsReady: connectsReady.promise, workspaceConnects: null, connectsFence: null, feishuMoves: null, along: (a) => void along.push(a), taken: () => taken, bound, cloud, net, helperFiles, onDiskTier: (fn) => { diskTierListeners.add(fn); return () => void diskTierListeners.delete(fn); }, onDoorClosed: (fn) => { if (doorWasClosed) void fn().catch(() => {}); else afterDoorClosed.push(fn); }, place: () => { const s = place(); return s ? { origin: s.origin, workspace: s.workspace, station: s.station, name: s.name } : null; } });
       fenceOf = () => self.connectsFence;
       directoryOf = (ws) => self.workspaceConnects?.directoryView(ws) ?? [];
       // The admin API asks for the agents' side as a request comes (services.ts AgentsSide); its routes are a part.

@@ -218,7 +218,7 @@ fn cmft_dispatch(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, 
   match db.first("SELECT chat_key FROM cloud_channel_inbound WHERE id=?1 LIMIT 1", [base_codec::json_str(msg.id)]) {
     Ok(Some(r)) => {
       if text_column(r, "chat_key") != key { return Err("channel_inbound: duplicate id belongs to another session") }
-      cmft_wake_replayed(w, s, engine, db, owner, key, msg.id, mcp)
+      cmft_wake_replayed(w, s, engine, db, owner, key, msg.id)
       return Ok(ok)
     }
     Ok(None) => ()
@@ -326,15 +326,18 @@ fn cmft_dispatch(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, 
   })
   let inserted = match tx { Ok(v) => v; Err(e) => return Err(e.message) }
   if !inserted {
-    cmft_wake_replayed(w, s, engine, db, owner, key, msg.id, mcp)
+    cmft_wake_replayed(w, s, engine, db, owner, key, msg.id)
     return Ok(ok)
   }
   // (its instructions, runs or host isolation changed: its process opened again before the turn)
   if existed && (instr_changed || cfg_changed || mode_changed) { cmft_reopen(owner, key) }
+  if msg.session_mcp.is_some() { let _ = owner.cmft.hydrated_empty.remove(key) }
   match mcp {
-    Some(specs) => owner.cmft.mount(key, specs, owner.mono_ms())
-    None => if owner.cmft.has_failed(key) { let _ = cmft_hydrate_from_db(db, owner, key, owner.mono_ms()) }
+    Some(specs) => owner.cmft.mount(key, specs, owner.mono_ms(), existing=existed)
+    None => if !owner.cmft.mounted(key) || owner.cmft.has_failed(key) { let _ = cmft_hydrate_from_db(db, owner, key, owner.mono_ms()) }
   }
+  // (its servers' names changed: its warm process opened again before its turn is given it, never after)
+  for k in owner.cmft.take_reopen() { cmft_reopen(owner, k) }
   // (a new session asked of its first message after the answer: its tier, its listing, a Router's never hidden)
   if !existed { ask_new(w, db, owner, "cmft", key, prompt_text, auto, connect_visibility(cfg, cid, worker), targets, optional(target_ws), tid) }
   told_session(owner, key)
@@ -357,20 +360,54 @@ fn cmft_inbound_delivery_pending(db : sql_db::Db, key : String, msg_id : String)
 
 /// `wakePendingOnReplay`: a frame sent again wakes its delivery only when that inbound message still has a pending
 /// delivery; an already-completed duplicate dispatch is a pure no-op so it never overwrites newer committed MCP config.
-fn cmft_wake_replayed(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String, msg_id : String, mcp : Option[Array[CmftMcpSpec]]) -> Unit {
+/// A frame sent again whose delivery is still pending: woken with the servers the store keeps for it now, never the
+/// ones that old frame named (a newer frame may have changed them since).
+fn cmft_wake_replayed(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String, msg_id : String) -> Unit {
   if !cmft_inbound_delivery_pending(db, key, msg_id) { return }
-  match mcp {
-    Some(specs) if !owner.cmft.mounted(key) || owner.cmft.has_failed(key) => owner.cmft.mount(key, specs, owner.mono_ms())
-    None if !owner.cmft.mounted(key) || owner.cmft.has_failed(key) => { let _ = cmft_hydrate_from_db(db, owner, key, owner.mono_ms()) }
-    _ => ()
-  }
+  if !owner.cmft.mounted(key) || owner.cmft.has_failed(key) { let _ = cmft_hydrate_from_db(db, owner, key, owner.mono_ms()) }
   match deliver_pending(w, s, engine, db, owner) { Err(e) => io_eprintln(w, "cmft deliver_pending error: " + e); _ => () }
+}
+
+/// A session's server listed with no tools: its warm process, reopened here once they come, kept stale for a process
+/// after a hand-over, which would not know to, and the reopen owed said at the hand-over (`cmft_reopen_owed`).
+fn cmft_listed_empty(owner : TurnOwner, key : String, has_empty : Bool) -> Unit {
+  if !has_empty { return }
+  match owner.warm.get(key) {
+    Some(r) => {
+      owner.cmft.reopen_on_end.set(key, true)
+      cmft_mark_stale(owner, key, r)
+    }
+    None => ()
+  }
+}
+
+/// The sessions whose process is owed a reopen as this one hands over: reopened while a turn ran, a server listed to
+/// it with no tools, or handed over owed one (`left_snapshot` `reopen`). `reopen_on_end` alone says it: the servers are
+/// let go (`stop_all`) before the hand-over is written.
+fn cmft_reopen_owed(owner : TurnOwner) -> Map[String, Bool] {
+  let out : Map[String, Bool] = Map::new()
+  for key in owner.cmft.reopen_on_end.keys() { out.set(key, true) }
+  out
+}
+
+/// Session `key`'s warm process `r` kept stale beside its runner (`mark_who_stale`), once a process.
+fn cmft_mark_stale(owner : TurnOwner, key : String, r : WarmRunner) -> Unit {
+  if owner.cmft.stale_marked.get(key) == Some(r.stamp) { return }
+  owner.cmft.stale_marked.set(key, r.stamp)
+  mark_who_stale(station_drivers::runners_dir(owner.data, "/"), r.id)
 }
 
 /// `notifySessionChanged(key, true)`: the session's warm process ended when idle, else started anew before its next turn.
 fn cmft_reopen(owner : TurnOwner, key : String) -> Unit {
+  end_left_of(owner, key)
   match owner.warm.get(key) {
-    Some(r) => if r.idle_at >= 0L { host_runtime::cancel(r.stop) } else { r.signature = "" }
+    // (a process still in a turn ends after it: one followed from a process before has no signature to tell it by)
+    // (and its `.who` kept stale: a hand-over meanwhile forgets what is owed here, the next process never takes it up)
+    Some(r) => if r.idle_at >= 0L { host_runtime::cancel(r.stop) } else {
+      r.signature = ""
+      owner.cmft.reopen_on_end.set(key, true)
+      cmft_mark_stale(owner, key, r)
+    }
     None => ()
   }
 }

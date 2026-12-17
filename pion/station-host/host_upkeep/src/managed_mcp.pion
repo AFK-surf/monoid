@@ -397,7 +397,7 @@ fn ManagedMcp::connect(self : ManagedMcp, w : World, workers : Scope, slot : Slo
       Slot::{ ..next, stdio: Some(asks) }
     }
     station_tools::ManagedTransport::Http => {
-      let h = HttpMcp::new(name, slot.cfg_raw, egress=AGENT_EGRESS)
+      let h = HttpMcp::new(name, slot.cfg_raw, egress=AGENT_EGRESS, stop=stop)
       spawn(workers, fn() -> Unit {
         let changed = fn() -> Unit { let _ = told.send(McpTold::Changed(name, gen)) }
         match h.connect(w, stop, changed) {

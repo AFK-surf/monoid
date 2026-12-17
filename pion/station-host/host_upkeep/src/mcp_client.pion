@@ -636,21 +636,23 @@ pub struct HttpMcp {
   pub url : String
   // Its config's JSON, whose headers each request carries.
   cfg_raw : String
-  // Its `Mcp-Session-Id`, once the server gave one (key "id").
-  session : Mutex[Map[String, String]]
+  // Its `Mcp-Session-Id`, once the server gave one (mcp_session.pion).
+  session : McpSession
   next : AtomicInt
-  // The proxy agentEnv names, as the station holds it now (read at each request, as `profileFetch` reads it).
-  egress : Mutex[EgressProxy]
+  egress : Mutex[EgressProxy] // (the proxy agentEnv names as the station holds it now, read at each request: profileFetch)
+  stop : host_runtime::CancelToken // (the connection's own: what opens its session again)
 }
 
-pub fn HttpMcp::new(name : String, cfg_raw : String, egress : Mutex[EgressProxy] = Mutex::new(EgressProxy::none())) -> HttpMcp {
-  HttpMcp::{ name: name, url: server_config_of(cfg_raw).url, cfg_raw: cfg_raw, session: Mutex::new(Map::new()), next: AtomicInt::new(1), egress: egress }
+pub fn HttpMcp::new(name : String, cfg_raw : String, egress : Mutex[EgressProxy] = Mutex::new(EgressProxy::none()), stop : host_runtime::CancelToken = host_runtime::CancelToken::new()) -> HttpMcp {
+  HttpMcp::{ name: name, url: server_config_of(cfg_raw).url, cfg_raw: cfg_raw, session: McpSession::new(), next: AtomicInt::new(1), egress: egress, stop: stop }
 }
 
 struct HttpAnswer {
   status : Int
   head : String
   body : String
+  sent_sid : String
+  sent_gen : Int64
 }
 
 fn header_of(head : String, name : String) -> String {
@@ -661,9 +663,9 @@ fn header_of(head : String, name : String) -> String {
   ""
 }
 
-fn HttpMcp::send(self : HttpMcp, w : World, method : String, body : String, timeout_ms : Int64, stop : host_runtime::CancelToken) -> Result[HttpAnswer, String] {
+fn HttpMcp::send(self : HttpMcp, w : World, method : String, body : String, timeout_ms : Int64, stop : host_runtime::CancelToken, sid : Option[(String, Int64)] = None) -> Result[HttpAnswer, String] {
   let lines = StringBuilder()
-  let session = self.session.with_lock(fn(sid) { sid.get("id").unwrap_or("") })
+  let (session, gen) = sid.unwrap_or(self.session.current())
   let own : Array[(String, String)] = [("accept", "application/json, text/event-stream"), ("content-type", "application/json")]
   for h in server_config_of(self.cfg_raw).headers { own.push(h) }
   if session != "" { own.push(("mcp-session-id", session)) }
@@ -688,9 +690,8 @@ fn HttpMcp::send(self : HttpMcp, w : World, method : String, body : String, time
   ptr_free(out)
   ptr_free(raw)
   let head = all.slice(0, head_len).to_string()
-  let sid_now = header_of(head, "mcp-session-id")
-  if sid_now != "" { self.session.with_lock(fn(held) { held.set("id", sid_now) }) }
-  Ok(HttpAnswer::{ status: status, head: head, body: all.slice(head_len, head_len + body_len).to_string() })
+  if status >= 200 && status < 300 { self.session.took(gen, header_of(head, "mcp-session-id")) }
+  Ok(HttpAnswer::{ status: status, head: head, body: all.slice(head_len, head_len + body_len).to_string(), sent_sid: session, sent_gen: gen })
 }
 
 // `readSseStream`'s events of a whole body: (event, data) each.
@@ -716,10 +717,19 @@ pub fn sse_events(body : String) -> Array[(String, String)] {
   out
 }
 
-// One JSON-RPC request of the server (`request`): its result, or why not. `changed`: told once its tools changed.
-pub fn HttpMcp::request(self : HttpMcp, w : World, method : String, params : base_codec::Json, timeout_ms : Int64, stop : host_runtime::CancelToken, changed : () -> Unit) -> Result[Option[base_codec::Json], String] {
+// One JSON-RPC request of the server (`request`): its result, or why not. `changed`: told once its tools changed. A 404
+// for the session id it sent opens it again once (`McpSession::expired`, by `open_send`, never ended by one caller).
+fn HttpMcp::request_with(self : HttpMcp, method : String, params : base_codec::Json, timeout_ms : Int64, send_fn : (String, String, Int64, Option[(String, Int64)]) -> Result[HttpAnswer, String], changed : () -> Unit, allow_reinit : Bool, open_send : Option[(String, String, Int64, Option[(String, Int64)]) -> Result[HttpAnswer, String]] = None) -> Result[Option[base_codec::Json], String] {
+  let os = open_send.unwrap_or(send_fn)
+  let open = fn() -> Result[Unit, String] { mcp_open_session(fn() -> Result[Unit, String] { let _ = self.request_with("initialize", initialize_params(), MCP_HANDSHAKE_MS, os, changed, false)?; Ok(()) }, fn() -> Result[Int, String] { Ok(os("POST", notify_line("notifications/initialized", base_codec::json_obj([])), MCP_HANDSHAKE_MS, None)?.status) }) }
+  // (every request but an opening's own goes with the id `acquire` gives it, its retry after a 404 too)
+  let sid = if method != "initialize" { Some(self.session.acquire(open)?) } else { None }
   let id = self.next.fetch_add(1)
-  let a = self.send(w, "POST", rpc_line(id, method, params), timeout_ms, stop)?
+  let a = send_fn("POST", rpc_line(id, method, params), timeout_ms, sid)?
+  if a.status == 404 && allow_reinit && method != "initialize" && a.sent_sid != "" {
+    self.session.expired(a.sent_gen, open)?
+    return self.request_with(method, params, timeout_ms, send_fn, changed, false, open_send=open_send)
+  }
   if a.status < 200 || a.status > 299 {
     let b = a.body.to_bytes()
     let snippet = if b.length() > 300 { b.slice(0, 300).to_string() } else { a.body }
@@ -742,14 +752,17 @@ pub fn HttpMcp::request(self : HttpMcp, w : World, method : String, params : bas
   Ok(base_codec::json_get(m, "result"))
 }
 
-pub fn HttpMcp::notify(self : HttpMcp, w : World, method : String, stop : host_runtime::CancelToken) -> Unit {
-  let _ = self.send(w, "POST", notify_line(method, base_codec::json_obj([])), MCP_HANDSHAKE_MS, stop)
+pub fn HttpMcp::request(self : HttpMcp, w : World, method : String, params : base_codec::Json, timeout_ms : Int64, stop : host_runtime::CancelToken, changed : () -> Unit) -> Result[Option[base_codec::Json], String] {
+  self.request_with(method, params, timeout_ms, fn(m : String, b : String, t : Int64, sid : Option[(String, Int64)]) -> Result[HttpAnswer, String] { self.send(w, m, b, t, stop, sid=sid) }, changed, true, open_send=Some(fn(m : String, b : String, t : Int64, sid : Option[(String, Int64)]) -> Result[HttpAnswer, String] { self.send(w, m, b, t, self.stop, sid=sid) }))
+}
+
+pub fn HttpMcp::notify(self : HttpMcp, w : World, method : String, stop : host_runtime::CancelToken) -> Result[Int, String] {
+  Ok(self.send(w, "POST", notify_line(method, base_codec::json_obj([])), MCP_HANDSHAKE_MS, stop)?.status)
 }
 
 // `connect`: initialize, initialized, and its tools (`listTools`, 64 pages and MOST_TOOLS_PER_SERVER at most).
 pub fn HttpMcp::connect(self : HttpMcp, w : World, stop : host_runtime::CancelToken, changed : () -> Unit) -> Result[(Array[McpTool], Bool), String] {
-  let _ = self.request(w, "initialize", initialize_params(), MCP_HANDSHAKE_MS, stop, changed)?
-  self.notify(w, "notifications/initialized", stop)
+  mcp_open_session(fn() -> Result[Unit, String] { let _ = self.request(w, "initialize", initialize_params(), MCP_HANDSHAKE_MS, stop, changed)?; Ok(()) }, fn() -> Result[Int, String] { self.notify(w, "notifications/initialized", stop) })?
   self.list_tools(w, stop, changed)
 }
 
@@ -782,9 +795,5 @@ pub fn HttpMcp::call(self : HttpMcp, w : World, tool : String, args : base_codec
 
 // `close`: its session ended on the server (DELETE), two seconds at most.
 pub fn HttpMcp::close(self : HttpMcp, w : World, stop : host_runtime::CancelToken) -> Unit {
-  let had = self.session.with_lock(fn(held) {
-    let had = held.get("id").is_some()
-    had
-  })
-  if had { let _ = self.send(w, "DELETE", "", MCP_HTTP_CLOSE_MS.to_int64(), stop) }
+  if self.session.id() != "" { let _ = self.send(w, "DELETE", "", MCP_HTTP_CLOSE_MS.to_int64(), stop) }
 }

@@ -70,7 +70,9 @@ fn login_of(w : World, data : String, profile : String) -> (String, Option[Strin
 // set to take up what it cut off (config.json `resumeAfterCrash`, hub.ts `recover`).
 // `compacting`: the sessions handed over with their runner compacting their context (a snapshot's `compacting`, its
 // `turn` none), each followed as a compaction (actor_run_lifecycle.pion's snapshot `compacting`, `compacted_k`).
-fn adopt_left_turns(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, handed : Map[String, String], auto_resume_cut_off~ : Bool = false, crash_resume~ : Bool = false, stop_requested~ : Map[String, String] = Map::new(), has_snapshot~ : Bool = false, switching~ : Map[String, String] = Map::new(), interrupt_pending~ : Map[String, String] = Map::new(), afresh~ : Map[String, String] = Map::new(), mid_waiting~ : Map[String, (String, Int64, Int64, Int64)] = Map::new(), compacting~ : Map[String, Bool] = Map::new()) -> Unit {
+// `reopen`: the sessions handed over whose process no longer runs as the session would (a snapshot's `stale` or
+// `restart`): a turn followed on it ends it as it ends, and no later turn takes it up (`.who` kept stale).
+fn adopt_left_turns(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, handed : Map[String, String], auto_resume_cut_off~ : Bool = false, crash_resume~ : Bool = false, stop_requested~ : Map[String, String] = Map::new(), has_snapshot~ : Bool = false, switching~ : Map[String, String] = Map::new(), interrupt_pending~ : Map[String, String] = Map::new(), afresh~ : Map[String, String] = Map::new(), mid_waiting~ : Map[String, (String, Int64, Int64, Int64)] = Map::new(), compacting~ : Map[String, Bool] = Map::new(), reopen~ : Map[String, Bool] = Map::new()) -> Unit {
   register_adopted_served_sessions(w, db, owner)
   // (a turn a person's afresh is stopping is followed as a switching one is: stopped quietly, gone on with after)
   let quiet : Map[String, String] = Map::new()
@@ -79,10 +81,18 @@ fn adopt_left_turns(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
   let runners = station_drivers::runners_dir(owner.data, "/")
   let ids : Array[String] = []
   for id in owner.left.keys() { ids.push(id) }
+  // (CMFT sessions with a turn under way mounted first, the idle ones after: the handshake pool is theirs first)
+  let cmft_idle : Array[String] = []
+  let cmft_mount = fn(key : String) -> Unit {
+    if key.starts_with(station_connects::CLOUD_CHANNEL_CONNECT_PREFIX) && !owner.cmft.mounted(key) && !owner.cmft.hydrated_empty.contains(key) {
+      let _ = cmft_hydrate_from_db(db, owner, key, owner.mono_ms())
+    }
+  }
   for id in ids {
     let key = match owner.left.get(id) { Some(l) if l.key != "" => l.key; _ => continue }
     match turn_left_under_way(db, key, handed.get(key)) {
       Some(turn) => {
+        cmft_mount(key)
         let stop_this = stop_requested.get(key) == Some(turn)
         match follow_left_turn(w, s, db, owner, runners, id, key, turn, stop_requested=stop_this) {
           Ok(_) => ()
@@ -99,16 +109,20 @@ fn adopt_left_turns(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
       // (a compaction left under way: followed to its end as one, never a turn; one not followed is let go of below as
       // a session marked running with nothing under way, `adopt_cut_off_turns_with`)
       None if compacting.get(key) == Some(true) && !owner.active.contains(key) => {
+        cmft_idle.push(key)
         match follow_left_turn(w, s, db, owner, runners, id, key, new_id(w), compact=true) {
           Ok(_) => ()
           Err(why) => io_eprintln(w, "handover: a compaction left under way not taken up (" + why + ")")
         }
       }
-      None => ()
+      None => cmft_idle.push(key)
     }
   }
+  adopt_owed_reopens(owner, runners, reopen)
   // (each Codex app-server left with turns under way on it: taken up as its profile's, those turns followed)
   follow_codex_turns(w, s, e, db, owner, handed, crash_resume~, stop_requested=stop_requested, has_snapshot=has_snapshot, switching=quiet, interrupt_pending~)
+  for key in owner.active.keys() { cmft_mount(key) }
+  for key in cmft_idle { cmft_mount(key) }
   resume_handed_switching(owner, switching, stop_requested~)
   resume_handed_afresh(owner, afresh, stop_requested~, settle=fn(k : String, t : String, left : Option[(Int64, Int64, Int64)]) -> Unit { let _ = afresh_at_handover(Some(w), e, db, owner, k, t, owner.wall_ms(w), now_mono_ms=owner.mono_ms(), handed_wait=left) }, mid_waiting~)
   // A handed-over turn already marked `stopRequested` whose runner exited before adoption ends stopped (never cut off / auto-resumed).
@@ -126,6 +140,28 @@ fn adopt_left_turns(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
     crash_resume~,
   )
   register_adopted_served_sessions(w, db, owner)
+}
+
+// The sessions handed over owed a reopen: the process followed for a turn ended as it ends (`left_followed`), each one
+// left kept stale for no later turn to take up (a session's own runners alone: a Codex app-server its profile's
+// sessions share is never one of them).
+fn adopt_owed_reopens(owner : TurnOwner, runners : String, reopen : Map[String, Bool]) -> Unit {
+  for key in reopen.keys() {
+    match owner.warm.get(key) {
+      Some(r) => {
+        owner.cmft.reopen_on_end.set(key, true)
+        cmft_mark_stale(owner, key, r)
+      }
+      None => ()
+    }
+    for id in owner.left.keys() {
+      if owner.left[id].key == key {
+        mark_who_stale(runners, id)
+        // (said again if this process hands it over in turn)
+        owner.cmft.reopen_on_end.set(key, true)
+      }
+    }
+  }
 }
 
 // A turn left under way whose runner was found but could not be followed (`follow_left_turn`, codex_runner.pion
@@ -417,7 +453,7 @@ fn follow_left_turn(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, ru
     }
   }
   match planned {
-    Some(spec) if spec.runtime is Acp && !runs_as(runners,id,spec,"",profile_id=profile) => return Err("ACP runner no longer matches the profile command or environment")
+    Some(spec) if spec.runtime is Acp && !runs_as(runners,id,spec,"",profile_id=profile,allow_stale=true) => return Err("ACP runner no longer matches the profile command or environment")
     _ => ()
   }
   let said = match owner.left.get(id) { Some(l) => l.agent; None => "" }
@@ -461,6 +497,7 @@ fn follow_left_turn(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, ru
   // (Claude Code and ACP runtimes cancel a turn via their dedicated turn token, keeping the warm process alive)
   owner.failover.tools.note_warm_process_opened(key, text_column(on, "runtime"), true)
   owner.active.set(key, Running::{ progress_post: false, progress_seq: 0L, pending: None, tried: [profile], profile: profile, prompt: "", steerable: is_steerable_runtime(kind, text_column(on, "runtime"), compact), stop: if turn_cancels(kind) { turn_stop } else { slot.stop }, turn: turn, input: steer, unread: false, unread_threads: Map::new(), held: Map::new(), next_held: 0, thread_id: thread, trigger_ts: "", opening: false, direct_ack: 0, compact: compact })
+  if !compact { cmft_adopt_running_turn(w, db, owner, key, row) }
   owner.borrow.adopt_slot(w, owner.data, key, profile, ws=text_column(row, "ws"))
   owner.borrow.sync_local_active(owner)
   let stop = slot.stop
@@ -533,6 +570,12 @@ fn left_followed(owner : TurnOwner, key : String, stamp : String) -> Unit {
       let _ = owner.warm.remove(key)
       let said = match r.told.try_recv() { Ok(Some(t)) => t; _ => "" }
       owner.leave_runner(r.id, key, owner.mono_ms() + owner.warm_grace, agent=said)
+      // (a CMFT session reopened while this followed turn ran: its process ended now its turn ended, never taken up by
+      // the next turn; one left as this process hands over is the next's, the reopen owed with it)
+      if !host_runtime::cancelled(r.leave) && owner.cmft.reopen_on_end.contains(key) {
+        let _ = owner.cmft.reopen_on_end.remove(key)
+        end_left_of(owner, key)
+      }
     }
     _ => ()
   }

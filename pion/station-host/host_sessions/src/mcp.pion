@@ -280,7 +280,7 @@ fn mcp_finish_sync_tool_call(
   }
 }
 
-fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db::Db, jobs : station_jobs::JobManager, schedule : JobSchedule, owner : TurnOwner, auth : String, raw : String, plane : Option[host_mesh::PlaneInbox], upkeep : Option[host_upkeep::UpkeepHandle], vault : Option[host_vault::VaultDoor], remoting : Remoting, waits : WaitPool, grants : WaitPool, connect_pool : WaitPool, devices : Option[host_devices::DevicesService], connects : Option[host_connects::ConnectsHandle], moves : Option[MoveHandle], done : host_http::Pending, passwords : Option[host_passwords::PasswordsService] = None, app : String = "", traces : Option[host_mesh::Traces] = None, mcp_trace_done : Option[host_http::TraceObserver] = None, runs : Option[VaultRuns] = None, on_configured : Option[(String, ConfigureEffect) -> Unit] = None, mcp_scope : String = "") -> Option[host_http::Reply] {
+fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db::Db, jobs : station_jobs::JobManager, schedule : JobSchedule, owner : TurnOwner, auth : String, raw : String, plane : Option[host_mesh::PlaneInbox], upkeep : Option[host_upkeep::UpkeepHandle], vault : Option[host_vault::VaultDoor], remoting : Remoting, waits : WaitPool, grants : WaitPool, connect_pool : WaitPool, devices : Option[host_devices::DevicesService], connects : Option[host_connects::ConnectsHandle], moves : Option[MoveHandle], done : host_http::Pending, passwords : Option[host_passwords::PasswordsService] = None, app : String = "", traces : Option[host_mesh::Traces] = None, mcp_trace_done : Option[host_http::TraceObserver] = None, runs : Option[VaultRuns] = None, on_configured : Option[(String, ConfigureEffect) -> Unit] = None, mcp_scope : String = "", allow_cmft_wait : Bool = true) -> Option[host_http::Reply] {
   let token = station_tools::extract_bearer_token(Some(auth))
   let unauthorized = mcp_error(401,"unknown session token")
   if token == "" || token.starts_with("revoked:") { return Some(unauthorized) }
@@ -304,6 +304,27 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
   let external = is_external_plugin_session(db,session)
   let no_plugins = isolated || external || cmft_plugins_refused(db,session)
   let params = req.params.unwrap_or(base_codec::json_obj([]))
+  if allow_cmft_wait && (req.method == "tools/list" || req.method == "tools/call") && mcp_scope != "core" && mcp_scope != "plugins" && session.starts_with(station_connects::CLOUD_CHANNEL_CONNECT_PREFIX) {
+    let now_mono = owner.mono_ms()
+    if (!owner.cmft.mounted(session) && !owner.cmft.hydrated_empty.contains(session)) || (owner.cmft.has_failed(session) && !owner.cmft.holds(session, now_mono)) {
+      let _ = cmft_hydrate_from_db(db, owner, session, now_mono)
+    }
+    // (`/mcp/x/<server>` waits for that session server alone, and for none where it names no server of the session's)
+    let target : Option[String] = if mcp_scope.starts_with("x:") { cmft_session_server_of(owner.cmft.shadowed_servers(session), mcp_scope.slice(2, mcp_scope.length())) } else { Some("") }
+    match target { Some(t) if owner.cmft.is_settling_for(session, t) => {
+      owner.cmft.mcp_waiters.push(CmftMcpWaiter::{
+        key: session,
+        target: t,
+        deadline_mono: now_mono + CMFT_MCP_WAKE_MS,
+        auth,
+        raw,
+        mcp_scope,
+        done,
+      })
+      return None
+    }; _ => () }
+  }
+  match cmft_unreadable_reply(owner, session, req.method, params, mcp_scope, id) { Some(r) => return Some(r); None => () }
   mcp_note_method_heard(owner, session, req.method)
   let result = match req.method {
     "ping" => base_codec::json_obj([])
@@ -323,7 +344,7 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
           base_codec::json_obj([("tools", base_codec::json_arr([]))])
         } else if cmft_session_server_of(owner.cmft.shadowed_servers(session), srv) is Some(own) {
           let srv_tools = owner.cmft.tools_for_server(session, own)
-          if srv_tools.length() == 0 { owner.cmft.note_empty_list(session) } else { owner.cmft.clear_empty_list(session) }
+          cmft_listed_empty(owner, session, owner.cmft.note_listed(session, own))
           let tools : Array[base_codec::Json] = []
           for it__ in srv_tools { let (_, _, decl) = it__; tools.push(decl) }
           base_codec::json_obj([("tools", base_codec::json_arr(tools))])
@@ -354,12 +375,16 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
         listed_tools(mcp_merged_decls(owner, session, isolated, external, upkeep, vault, plane, devices, connects, passwords, remoting, false), runtime)
       } else {
         let cmft_tools = owner.cmft.tools(session)
-        if cmft_tools.length() == 0 { owner.cmft.note_empty_list(session) } else { owner.cmft.clear_empty_list(session) }
+        cmft_listed_empty(owner, session, owner.cmft.note_listed(session, ""))
         // (what other stations of the chat's workspace share is asked for off the actor: agents.ts `dynamicTools`)
         match owner.mcp {
-          Some(m) if !external && cmft_tools.length() == 0 => {
-            let native = mcp_merged_decls(owner, session, isolated, external, upkeep, vault, plane, devices, connects, passwords, remoting, false)
-            if m.list_later(waits, workspace.unwrap_or(home_workspace(w,owner.data).unwrap_or("")), runtime, native, id, done, plugins_too=!no_plugins, shadowed=owner.cmft.shadowed_servers(session)) { return None }
+          Some(m) if !external => {
+            let visible = mcp_merged_decls(owner, session, isolated, external, upkeep, vault, plane, devices, connects, passwords, remoting, false)
+            for it__ in cmft_tools {
+              let (_, _, _, decl) = it__
+              visible.push(station_tools::make_tool_decl(field(decl, "name"), field(decl, "description"), prop(decl, "inputSchema")))
+            }
+            if m.list_later(waits, workspace.unwrap_or(home_workspace(w,owner.data).unwrap_or("")), runtime, visible, id, done, plugins_too=!no_plugins, shadowed=owner.cmft.shadowed_servers(session)) { return None }
           }
           _ => ()
         }
@@ -417,6 +442,8 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
           }
           // (a session's own server's tool, which `/mcp` fits within its budget too: described, or run as called by name
           // below; never on `/mcp/core`, as mcp.ts reaches them)
+          // (a session server's tool reached indirectly is held as a direct call is: its servers unread, or it still opening)
+          if mcp_scope != "core" { match cmft_call_held(owner, session, target, id) { Some(r) => return Some(r); None => () } }
           let mut own_tool = false
           match cmft_indirect(if mcp_scope == "core" { [] } else { owner.cmft.tools(session) }, target, base_codec::json_get(call_args, "arguments")) {
             OwnIndirect::Said(text, err) => return Some(reply(200, RpcResult::{ jsonrpc: "2.0", id: id, result: text_result(text, err) }.to_json()))

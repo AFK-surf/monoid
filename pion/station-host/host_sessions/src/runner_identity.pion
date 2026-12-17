@@ -86,6 +86,18 @@ fn write_who(runners : String, id : String, runner : Int, spec : station_drivers
   }
 }
 
+// The agent of runner `id` no longer runs as its session would (its CMFT servers reopened or listed with no tools while
+// its turn ran): kept `stale`, so the turn under way is followed to its end, by the next process too, but no later turn
+// takes it up (`runs_as`). Its digest is kept where it is that runner's.
+fn mark_who_stale(runners : String, id : String) -> Unit {
+  let runner = pid_of(json_under(runners, id + ".json"), "runner")
+  if runner == 0 { return }
+  let who = json_under(runners, id + ".who")
+  let digest = if pid_of(who, "runner") == runner { field(who, "digest") } else { "" }
+  let doc = base_codec::json_obj([("runner", base_codec::json_int(runner)), ("digest", base_codec::json_str(digest)), ("stale", base_codec::json_bool(true))])
+  let _ = station_sys::write_atomic_under_nofollow(runners, id + ".who", base_codec::json_stringify(doc).to_bytes(), 384)
+}
+
 fn forget_who(runners : String, id : String) -> Unit {
   let _ = station_sys::unlink_under_nofollow(runners,id + ".who")
 }
@@ -164,12 +176,17 @@ fn agy_runner_transport(doc : base_codec::Json, spec : station_drivers::DriverLa
 // host started it) on the settings it was started for, as a warm process here is kept only for them. One that cannot be
 // told is not taken up, nor a DeepSeek Harness one with no digest of its own, nor an Antigravity CLI runner whose
 // recorded `program`/`args` transport (proxied vs direct) is unknown or differs from `spec`.
-fn runs_as(runners : String, id : String, spec : station_drivers::DriverLaunchSpec, signature : String, profile_id~ : String = "") -> Bool {
+// One kept `stale` (`mark_who_stale`) is taken up only to follow the turn under way (`allow_stale`).
+fn runs_as(runners : String, id : String, spec : station_drivers::DriverLaunchSpec, signature : String, profile_id~ : String = "", allow_stale~ : Bool = false) -> Bool {
   let doc = json_under(runners, id + ".json")
   let runner = pid_of(doc, "runner")
   if runner == 0 { return false }
   let who = json_under(runners,id + ".who")
-  if pid_of(who,"runner") == runner { return field(who,"digest") == identity_digest(spec,signature,profile_id=profile_id) }
+  if pid_of(who,"runner") == runner {
+    if !allow_stale && (prop(who, "stale") is Bool(true)) { return false }
+    let digest = field(who, "digest")
+    if digest != "" { return digest == identity_digest(spec,signature,profile_id=profile_id) }
+  }
   if spec.runtime is Acp { return false }
   // (DeepSeek Harness and GitHub Copilot are told their model and level in their open, which neither their environment
   // nor Node's snapshot says: one with no digest of this host's is not taken up, its session opened again on the settings

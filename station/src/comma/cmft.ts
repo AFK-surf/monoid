@@ -43,11 +43,16 @@ import {
   piMountName,
 } from "../tools/managed-mcp-config.ts";
 import { HOST_CHAT_TOOL_SET, type SessionToolsSnapshot, type Tool, type ToolReply } from "../tools/mcp.ts";
+import { parseMount } from "../tools/mcp-mounts.ts";
 
 type Json = any;
 
 export const CLOUD_CHANNEL_PREFIX = "channel:";
 export const CLOUD_CHANNEL_CONNECT_PREFIX = "channel:c:";
+// A turn's messages read for a call's `_meta` a page at a time (Pion `CMFT_META_PAGE`).
+const CMFT_META_PAGE = 256;
+// The CMFT sessions taken up after a handover, read a page at a time.
+const CMFT_TAKE_UP_PAGE = 64;
 const CMFT_MCP_WAKE_TIMEOUT_MS = 5_000;
 const CMFT_DRAFT_THROTTLE_MS = 1_000;
 /// A running turn repeats its `working` draft this often (Pion `CP_DRAFT_HEARTBEAT_MS`): Comma drops an external turn's
@@ -817,6 +822,9 @@ type SessionServerEntry = {
   failed: boolean;
   connectPromise: Promise<void> | null;
   generation: number;
+  /// A `tools/list` told the session none of its tools (it was still opening, or failed): its warm process is opened
+  /// again once it has some, a server at a time (Pion `CmftServer.empty_listed`).
+  emptyListed: boolean;
 };
 
 type UsageTotals = {
@@ -840,6 +848,8 @@ export const CMFT_USAGE_PENDING_MAX = 256;
 
 type ActiveTurn = {
   turnSeq: number;
+  /// Its `cmft.usage`'s id.
+  reportId: string;
   chatKey: string;
   threadKey: string;
   connectId: string;
@@ -868,6 +878,19 @@ type ActiveTurn = {
   stopHeartbeat: () => void;
 };
 
+/// What a turn ended is settled from, standing on its own.
+type SettlingTurn = Pick<
+  ActiveTurn,
+  "reportId" | "chatKey" | "threadKey" | "connectId" | "projectId" | "agentId" | "cftSessionId" | "role" | "conversationId" | "runtime" | "model" | "startedAtMs" | "batchAfterDeliveredAt" | "batchAfterRowid" | "baseUsage" | "baseBuckets" | "mcpToolCalls"
+>;
+
+const settlingOf = (t: ActiveTurn): SettlingTurn => ({
+  reportId: t.reportId, chatKey: t.chatKey, threadKey: t.threadKey, connectId: t.connectId, projectId: t.projectId, agentId: t.agentId,
+  cftSessionId: t.cftSessionId, role: t.role, conversationId: t.conversationId, runtime: t.runtime, model: t.model, startedAtMs: t.startedAtMs,
+  batchAfterDeliveredAt: t.batchAfterDeliveredAt, batchAfterRowid: t.batchAfterRowid, baseUsage: { ...t.baseUsage }, baseBuckets: new Map(t.baseBuckets),
+  mcpToolCalls: t.mcpToolCalls,
+});
+
 export type CmftRuntimeDeps = {
   hub: Hub;
   store: Store;
@@ -881,6 +904,9 @@ export type CmftRuntimeDeps = {
   fetchImpl?: FetchLike;
   /// Runs `f` every `ms` until the returned function is called (`wall.every`; a test drives it by hand).
   every?: (ms: number, f: () => void) => () => void;
+  /// The process before gone (the launcher's `previous.exited`): what it left in the store is taken up only after, so
+  /// no turn it ended or began in the overlap is missed. None: at once.
+  previousGone?: Promise<void>;
 };
 
 function cmftSessionWorkspaceDir(dataDir: string, chatKey: string): string {
@@ -1040,9 +1066,10 @@ export class CmftConnectRuntime {
   private closed = false;
   private turnSeq = 0;
   private readonly sessionServers = new Map<string, Map<string, SessionServerEntry>>();
-  /// Sessions whose MCP `tools/list` observed zero session-scoped tools while servers were mounted
-  /// (e.g. after a handover race or transient handshake failure) and must reopen once tools arrive.
-  private readonly emptySnapshotServed = new Set<string>();
+  /// Sessions with a server listed to their process with no tools and none yet: their process is said `stale` at a
+  /// handover (hub.ts `setHandoverReopen`), so the next station starts their next turn anew. Kept apart from
+  /// `sessionServers`, which `close` lets go before the handover is written (Pion `CmftState.reopen_on_end`).
+  private readonly handoverReopenSessions = new Set<string>();
   /// Negative cache for sessions with no persisted `session_mcp` so `resolveSessionToolsFor` skips repeated DB reads.
   private readonly hydratedEmpty = new Set<string>();
   private readonly instructionsCache = new Map<string, string>();
@@ -1051,7 +1078,11 @@ export class CmftConnectRuntime {
   private readonly activeTurns = new Map<string, ActiveTurn>();
   private readonly lastReportedUsage = new Map<string, UsageTotals>();
   private readonly pendingUsage: PendingUsage[] = [];
+  /// A turn's last draft (`idle`) its connect could not take, by session (Pion `pending_idle`).
+  private readonly pendingIdle = new Map<string, { connectId: string; payload: Record<string, unknown> }>();
   private readonly runningState = new Map<string, boolean>();
+  /// The server names a session's `session_mcp` declares that could not be mounted when last tried.
+  private readonly declaredServers = new Map<string, Set<string>>();
   private stopStore: (() => void) | null = null;
   private stopLive: (() => void) | null = null;
 
@@ -1063,7 +1094,11 @@ export class CmftConnectRuntime {
     if (this.closed) return;
     this.stopStore?.();
     this.stopLive?.();
-    this.hydrateRunningSessionMcps();
+    const takeUp = () => {
+      if (!this.closed) this.takeUpAfterHandover();
+    };
+    if (this.deps.previousGone) void this.deps.previousGone.then(takeUp, takeUp);
+    else takeUp();
     this.stopStore = this.deps.store.subscribe((change) => {
       if (change.type === "sessionRemoved") {
         if (change.key.startsWith(CLOUD_CHANNEL_CONNECT_PREFIX)) {
@@ -1116,45 +1151,82 @@ export class CmftConnectRuntime {
       }
     }
     this.sessionServers.clear();
-    this.emptySnapshotServed.clear();
     this.hydratedEmpty.clear();
     await Promise.all(closes);
   }
 
-  /// Rehydrates `session_mcp` for CMFT `/v1/connect` sessions already mid-turn (`running = 1`) or waking with
-  /// pending deliveries across a hot handover, validating same-origin against the owning connect's server URL.
-  private hydrateRunningSessionMcps(): void {
-    if (!this.deps.connectServerUrl || !this.hasTables()) return;
-    try {
-      const rows = this.deps.store.db
-        .prepare(
-          `SELECT c.chat_key, c.session_mcp_json, c.connect_id
-           FROM cloud_channel_sessions c
-           JOIN sessions s ON s.key = c.chat_key
-           WHERE c.transport = 'connect'
-             AND s.archived_at IS NULL
-             AND length(c.session_mcp_json) > 2
-             AND (s.running = 1 OR EXISTS (SELECT 1 FROM deliveries d WHERE d.session = c.chat_key AND d.delivered_at IS NULL))
-           LIMIT 64`,
-        )
-        .all() as { chat_key?: string; session_mcp_json?: string; connect_id?: string }[];
-      for (const r of rows) {
-        const chatKey = typeof r.chat_key === "string" ? r.chat_key : "";
-        const cid = typeof r.connect_id === "string" ? r.connect_id : "";
-        const raw = typeof r.session_mcp_json === "string" ? r.session_mcp_json : "";
-        if (chatKey === "" || cid === "" || raw === "") continue;
-        const serverUrl = this.deps.connectServerUrl(cid);
-        if (!serverUrl) continue;
-        try {
-          const parsed = JSON.parse(raw);
-          if (!isPlainObject(parsed) || Object.keys(parsed).length === 0) continue;
-          const validated = validateConnectSessionMcp(parsed, serverUrl);
-          if (validated.length > 0) {
-            void this.syncSessionServers(chatKey, validated, 0);
-          }
-        } catch {}
+  /// What the process before left, once it is gone (`previousGone`): `session_mcp` and the turn of each CMFT
+  /// `/v1/connect` session mid-turn (`running = 1`, its kept turn gone on with as it was) or waking with pending
+  /// deliveries, every one a page at a time by an index; a kept turn whose session runs no more ended as that process
+  /// would have; and every report it kept unsent settled or sent again under its id. Each session on its own: one that
+  /// fails is said and the rest go on.
+  private takeUpAfterHandover(): void {
+    if (!this.hasTables()) return;
+    const db = this.deps.store.db;
+    const hydrated = new Set<string>();
+    const hydrateRow = (r: { chat_key?: string; session_mcp_json?: string; connect_id?: string }) => {
+      const chatKey = typeof r.chat_key === "string" ? r.chat_key : "";
+      if (chatKey === "" || hydrated.has(chatKey)) return;
+      hydrated.add(chatKey);
+      if (!this.deps.connectServerUrl) return;
+      const cid = typeof r.connect_id === "string" ? r.connect_id : "";
+      const raw = typeof r.session_mcp_json === "string" ? r.session_mcp_json : "";
+      if (cid === "" || raw.length <= 2) return;
+      const serverUrl = this.deps.connectServerUrl(cid);
+      if (!serverUrl) return;
+      const parsed = JSON.parse(raw);
+      if (!isPlainObject(parsed) || Object.keys(parsed).length === 0) return;
+      const validated = validateConnectSessionMcp(parsed, serverUrl);
+      if (validated.length > 0) void this.syncSessionServers(chatKey, validated, 0);
+    };
+    const each = (what: string, key: string, f: () => void) => {
+      try {
+        f();
+      } catch (error) {
+        log.warn("comma", `a CMFT session could not be taken up (${what})`, { session: key, error: (error as Error).message });
       }
-    } catch {}
+    };
+    const page = (sql: string, f: (r: { chat_key?: string; session_mcp_json?: string; connect_id?: string }) => void) => {
+      const stmt = db.prepare(sql);
+      for (let after = ""; ; ) {
+        const rows = stmt.all(after, CMFT_TAKE_UP_PAGE) as { chat_key?: string; session_mcp_json?: string; connect_id?: string }[];
+        for (const r of rows) f(r);
+        if (rows.length < CMFT_TAKE_UP_PAGE) return;
+        after = String(rows[rows.length - 1]!.chat_key ?? "");
+      }
+    };
+    try {
+      page(
+        `SELECT c.chat_key, c.session_mcp_json, c.connect_id
+         FROM sessions s
+         JOIN cloud_channel_sessions c ON c.chat_key = s.key
+         WHERE s.key > ?1 AND s.archived_at IS NULL AND s.running = 1 AND c.transport = 'connect'
+         ORDER BY s.key ASC LIMIT ?2`,
+        (r) => {
+          const chatKey = typeof r.chat_key === "string" ? r.chat_key : "";
+          // (its servers and its turn each taken up on their own: servers that cannot be read keep no turn from it)
+          each("servers", chatKey, () => hydrateRow(r));
+          each("running", chatKey, () => {
+            const srow = this.deps.store.getSession(chatKey);
+            if (srow !== null && srow.archivedAt === null && srow.running === true && !this.activeTurns.has(chatKey)) {
+              this.runningState.set(chatKey, true);
+              this.onTurnStarted(srow, true);
+            }
+          });
+        },
+      );
+      page(
+        `SELECT DISTINCT c.chat_key, c.session_mcp_json, c.connect_id
+         FROM deliveries d INDEXED BY deliveries_pending
+         JOIN sessions s ON s.key = d.session
+         JOIN cloud_channel_sessions c ON c.chat_key = d.session
+         WHERE d.session > ?1 AND d.delivered_at IS NULL AND s.archived_at IS NULL AND c.transport = 'connect'
+         ORDER BY d.session ASC LIMIT ?2`,
+        (r) => each("waking", String(r.chat_key ?? ""), () => hydrateRow(r)),
+      );
+    } catch (error) {
+      log.warn("comma", "CMFT sessions could not be read as the station took over", { error: (error as Error).message });
+    }
   }
 
   /// Lazily creates `cloud_channel_sessions` and `cloud_channel_inbound` (exact Pion schema).
@@ -1263,28 +1335,32 @@ export class CmftConnectRuntime {
     if (this.sessionServers.has(chatKey) && !(retryFailed && this.hasFailedSessionServer(chatKey))) return;
     if (!this.deps.connectServerUrl || !this.hasTables()) return;
     const row = this.loadSessionRow(this.deps.store.db, chatKey);
-    if (!row || row.transport !== "connect" || row.connectId === "" || row.sessionMcpJson.length <= 2) {
+    if (row) this.outboundModeCache.set(chatKey, row.outboundMode);
+    if (!row || row.transport !== "connect" || row.connectId === "" || row.sessionMcpJson === "") {
       this.hydratedEmpty.add(chatKey);
       return;
     }
+    // (not read as an object of servers: which are its own is not known, never taken as none: `unreadable`)
+    const parsed: unknown = JSON.parse(row.sessionMcpJson);
+    if (!isPlainObject(parsed)) throw new Error("session_mcp is not an object of servers");
+    if (Object.keys(parsed).length === 0) {
+      this.hydratedEmpty.add(chatKey);
+      return;
+    }
+    // (its connect off or gone: the names it declared stay its own, a global server of one hidden from it and a call
+    // of one to be asked again: Pion `cmft_hydrate_from_db`'s `declared`)
     const serverUrl = this.deps.connectServerUrl(row.connectId);
-    if (!serverUrl) return;
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(row.sessionMcpJson);
-    } catch {
-      this.hydratedEmpty.add(chatKey);
+    if (!serverUrl) {
+      this.declaredServers.set(chatKey, new Set(Object.keys(parsed)));
       return;
     }
-    if (!isPlainObject(parsed) || Object.keys(parsed).length === 0) {
-      this.hydratedEmpty.add(chatKey);
-      return;
-    }
+    this.declaredServers.delete(chatKey);
     let validated: ValidatedSessionMcpServer[];
     try {
       validated = validateConnectSessionMcp(parsed, serverUrl);
     } catch {
-      this.hydratedEmpty.add(chatKey);
+      // (declared yet refused as it stands now: still its own, never a global one's)
+      this.declaredServers.set(chatKey, new Set(Object.keys(parsed)));
       return;
     }
     if (validated.length === 0) {
@@ -1297,33 +1373,64 @@ export class CmftConnectRuntime {
   /// Async per-session isolated MCP tools for `McpEndpoint.setSessionTools`: hydrates persisted `session_mcp` on
   /// first access after a handover and awaits any in-flight handshake up to `CMFT_MCP_WAKE_TIMEOUT_MS` so an agent's
   /// initial `tools/list` never caches an incomplete tool set (e.g. `station_tool` enum missing `cft__*`).
-  async resolveSessionToolsFor(sessionKey: string): Promise<SessionToolsSnapshot> {
+  async resolveSessionToolsFor(sessionKey: string, server?: string): Promise<SessionToolsSnapshot> {
+    try {
+      return await this.resolvingSessionTools(sessionKey, server);
+    } catch (error) {
+      // (its `session_mcp` not read: none of its asks of a server goes to a global one meanwhile: Pion `unreadable`)
+      if (!sessionKey.startsWith(CLOUD_CHANNEL_CONNECT_PREFIX)) throw error;
+      log.warn("comma", "a CMFT session's MCP servers could not be read", { session: sessionKey, error: (error as Error).message });
+      // (what it is withheld as its mode was last read, with no read again; its mode never read: withheld as isolated,
+      // and nothing of it answered until it is: `modeUnknown`)
+      const mode = this.outboundModeCache.get(sessionKey);
+      if (mode === undefined) return { tools: [], unreadable: true, modeUnknown: true, withheld: HOST_CHAT_TOOL_SET };
+      return mode === "mcp_only" ? { tools: [], unreadable: true, withheld: HOST_CHAT_TOOL_SET } : { tools: [], unreadable: true };
+    }
+  }
+
+  private async resolvingSessionTools(sessionKey: string, server?: string): Promise<SessionToolsSnapshot> {
+    // (a runtime let go as the station stops knows no session's servers: asked again, never told none or an unknown tool)
+    const closing = () => sessionKey.startsWith(CLOUD_CHANNEL_CONNECT_PREFIX) && this.closed;
+    if (closing()) throw new Error("station is closing");
     if (sessionKey.startsWith(CLOUD_CHANNEL_CONNECT_PREFIX)) {
       if (!this.sessionServers.has(sessionKey)) {
         await this.hydrateSessionMcpFromDb(sessionKey, CMFT_MCP_WAKE_TIMEOUT_MS);
       } else {
         const mounted = this.sessionServers.get(sessionKey);
         if (mounted) {
+          // (`/mcp/x/<server>` waits for that session server alone: a slow one holds no other back)
+          // (one naming no server of the session's waits for none of them)
+          const own = server === undefined ? undefined : mounted.has(server) ? server : parseMount(server).server;
+          const asked = own === undefined ? [...mounted.values()] : mounted.has(own) ? [mounted.get(own)!] : [];
           const pending: Promise<void>[] = [];
-          for (const entry of mounted.values()) {
+          let hasSettledFailed = false;
+          for (const entry of asked) {
             if (!entry.settled && entry.connectPromise) pending.push(entry.connectPromise);
+            else if (entry.settled && entry.failed) hasSettledFailed = true;
           }
           if (pending.length > 0) {
+            // (each request its own while from when it came, whatever the session's delivery hold says)
             await Promise.race([
               Promise.all(pending),
               wall.sleep(CMFT_MCP_WAKE_TIMEOUT_MS), // timer: bounded fail-open wait for in-flight session_mcp handshake on tools/list
             ]);
+          } else if (hasSettledFailed) {
+            await this.hydrateSessionMcpFromDb(sessionKey, CMFT_MCP_WAKE_TIMEOUT_MS, true);
           }
         }
       }
     }
+    if (closing()) throw new Error("station is closing");
     const snapshot = this.sessionToolsFor(sessionKey);
-    if (this.sessionServers.has(sessionKey) && snapshot.tools.length === 0) {
-      this.emptySnapshotServed.add(sessionKey);
-    } else if (snapshot.tools.length > 0) {
-      this.emptySnapshotServed.delete(sessionKey);
+    // (each server listed with none of its tools marked, to reopen the session once it has some; with some cleared)
+    for (const [name, entry] of this.sessionServers.get(sessionKey) ?? []) {
+      if (server === undefined || name === server || name === parseMount(server).server) entry.emptyListed = entry.tools.length === 0;
     }
-    return snapshot;
+    this.syncHandoverReopen(sessionKey);
+    const connecting = new Set<string>();
+    for (const [name, entry] of this.sessionServers.get(sessionKey) ?? []) if (!entry.settled && !entry.failed) connecting.add(name);
+    if (!this.sessionServers.has(sessionKey)) for (const name of this.declaredServers.get(sessionKey) ?? []) connecting.add(name);
+    return connecting.size > 0 ? { ...snapshot, connecting } : snapshot;
   }
 
   /// The station's own tools a session is withheld, at once and with no session server's handshake waited on (what
@@ -1337,7 +1444,11 @@ export class CmftConnectRuntime {
   sessionToolsFor(sessionKey: string): SessionToolsSnapshot {
     const withheld = this.withheldFor(sessionKey);
     const servers = this.sessionServers.get(sessionKey);
-    if (!servers || servers.size === 0) return withheld === undefined ? { tools: [] } : { tools: [], withheld };
+    if (!servers || servers.size === 0) {
+      const declared = this.declaredServers.get(sessionKey);
+      const shadow = declared && declared.size > 0 ? { shadowedServers: declared } : {};
+      return withheld === undefined ? { tools: [], ...shadow } : { tools: [], withheld, ...shadow };
+    }
     const shadowedServers = new Set<string>();
     const tools: Tool[] = [];
     for (const [srvName, entry] of servers) {
@@ -1386,23 +1497,31 @@ export class CmftConnectRuntime {
     if (threadKey === null || !this.hasTables()) return null;
     const db = this.deps.store.db;
     const turn = this.activeTurns.get(sessionKey);
-    // Collect ALL delivered inbound rows belonging to the active turn (after pre-turn watermark),
-    // unioning `source_message_id`s across steered deliveries in delivery order.
+    // Every delivered inbound row of the active turn (after its pre-turn watermark), a page at a time by the
+    // deliveries' order: `source_message_id`s unioned across steered deliveries in delivery order. A read that
+    // throws fails the call, never a guess from the last message (Pion's `cmft_call_meta`).
     let rows: { metadata_json: string }[] = [];
     if (turn) {
-      rows = db
-        .prepare(
-          `SELECT ci.metadata_json
-           FROM deliveries d
-           JOIN entries e ON e.thread = d.thread AND e.n = d.n
-           JOIN cloud_channel_inbound ci ON ci.id = e.ts AND ci.chat_key = d.session
-           WHERE d.session = ?1
-             AND d.delivered_at IS NOT NULL
-             AND (d.delivered_at > ?2 OR (d.delivered_at = ?2 AND d.rowid > ?3))
-           ORDER BY d.delivered_at ASC, d.rowid ASC
-           LIMIT 64`,
-        )
-        .all(sessionKey, turn.batchAfterDeliveredAt, turn.batchAfterRowid) as { metadata_json: string }[];
+      const page = db.prepare(
+        `SELECT ci.metadata_json, d.delivered_at, d.rowid AS rid
+         FROM deliveries d
+         JOIN entries e ON e.thread = d.thread AND e.n = d.n
+         JOIN cloud_channel_inbound ci ON ci.id = e.ts AND ci.chat_key = d.session
+         WHERE d.session = ?1
+           AND d.delivered_at IS NOT NULL
+           AND (d.delivered_at > ?2 OR (d.delivered_at = ?2 AND d.rowid > ?3))
+         ORDER BY d.delivered_at ASC, d.rowid ASC
+         LIMIT ${CMFT_META_PAGE}`,
+      );
+      let at = turn.batchAfterDeliveredAt;
+      let rid = turn.batchAfterRowid;
+      for (;;) {
+        const got = page.all(sessionKey, at, rid) as { metadata_json: string; delivered_at: number; rid: number }[];
+        rows.push(...got);
+        if (got.length < CMFT_META_PAGE) break;
+        at = got[got.length - 1]!.delivered_at;
+        rid = got[got.length - 1]!.rid;
+      }
     }
     if (rows.length === 0) {
       // Fallback to latest delivered inbound row (never undelivered messages).
@@ -1441,6 +1560,8 @@ export class CmftConnectRuntime {
     chatKey: string,
     validated: readonly ValidatedSessionMcpServer[],
     waitMs = CMFT_MCP_WAKE_TIMEOUT_MS,
+    // (a session already running its turns before, though none mounted here: its first server added is a change)
+    existingSession = false,
   ): Promise<void> {
     let map = this.sessionServers.get(chatKey);
     if (!map) {
@@ -1448,6 +1569,11 @@ export class CmftConnectRuntime {
       this.sessionServers.set(chatKey, map);
     }
     const desiredNames = new Set(validated.map((s) => s.name));
+    // (a session already mounted whose servers' names changed: its warm process mounts them anew; new headers alone
+    // keep it: Pion `CmftState::mount`)
+    const renamed = (map.size > 0 || existingSession) && (map.size !== desiredNames.size || [...desiredNames].some((n) => !map!.has(n)));
+    if (renamed) void this.deps.hub.notifySessionChanged(chatKey, true).catch(() => {});
+    this.declaredServers.delete(chatKey);
     const closes: Promise<void>[] = [];
     for (const [existingName, entry] of [...map.entries()]) {
       if (!desiredNames.has(existingName)) {
@@ -1493,6 +1619,8 @@ export class CmftConnectRuntime {
         failed: false,
         connectPromise: null,
         generation: (existing?.generation ?? 0) + 1,
+        // (a server listed empty before is still owed its reopen when the one replacing it has tools)
+        emptyListed: existing?.emptyListed ?? false,
       };
       const gen = entry.generation;
       const client: McpClient = this.deps.makeClient
@@ -1508,7 +1636,9 @@ export class CmftConnectRuntime {
                   .then((tools) => {
                     if (entry.generation === gen && entry.client === client) {
                       entry.tools = tools;
-                      if (tools.length > 0 && this.emptySnapshotServed.delete(chatKey)) {
+                      if (tools.length > 0 && entry.emptyListed) {
+                        entry.emptyListed = false;
+                        this.syncHandoverReopen(chatKey);
                         void this.deps.hub.notifySessionChanged(chatKey, true).catch(() => {});
                       }
                     }
@@ -1535,7 +1665,9 @@ export class CmftConnectRuntime {
           entry.tools = tools;
           entry.settled = true;
           entry.failed = false;
-          if (tools.length > 0 && this.emptySnapshotServed.delete(chatKey)) {
+          if (tools.length > 0 && entry.emptyListed) {
+            entry.emptyListed = false;
+            this.syncHandoverReopen(chatKey);
             await this.deps.hub.notifySessionChanged(chatKey, true).catch(() => {});
           }
         })
@@ -1554,10 +1686,8 @@ export class CmftConnectRuntime {
       map.set(srv.name, entry);
       pendingConnects.push(p);
     }
-    if (map.size === 0) {
-      this.sessionServers.delete(chatKey);
-      this.emptySnapshotServed.delete(chatKey);
-    }
+    if (map.size === 0) this.sessionServers.delete(chatKey);
+    this.syncHandoverReopen(chatKey);
     if (pendingConnects.length > 0 && waitMs > 0) {
       await Promise.race([
         Promise.all(pendingConnects),
@@ -1567,8 +1697,8 @@ export class CmftConnectRuntime {
   }
 
   removeSessionServers(chatKey: string): void {
-    this.emptySnapshotServed.delete(chatKey);
     this.hydratedEmpty.delete(chatKey);
+    this.handoverReopenSessions.delete(chatKey);
     const map = this.sessionServers.get(chatKey);
     if (!map) return;
     this.sessionServers.delete(chatKey);
@@ -1582,8 +1712,27 @@ export class CmftConnectRuntime {
     }
   }
 
+  /// Whether session `chatKey` has a server listed with no tools and none yet, kept for a handover.
+  private syncHandoverReopen(chatKey: string): void {
+    const listedEmpty = [...(this.sessionServers.get(chatKey)?.values() ?? [])].some((entry) => entry.emptyListed);
+    if (listedEmpty) this.handoverReopenSessions.add(chatKey);
+    else this.handoverReopenSessions.delete(chatKey);
+  }
+
+  /// Whether session `chatKey`'s process is to be said `stale` at a handover (hub.ts `setHandoverReopen`).
+  handoverReopen(chatKey: string): boolean {
+    return this.handoverReopenSessions.has(chatKey);
+  }
+
+  /// The sessions `handoverReopen` names, as of now: taken before `close`, read by the handover after it.
+  handoverReopenSnapshot(): Set<string> {
+    return new Set(this.handoverReopenSessions);
+  }
+
   private onSessionClosed(chatKey: string): void {
     this.removeSessionServers(chatKey);
+    this.declaredServers.delete(chatKey);
+    this.pendingIdle.delete(chatKey);
     this.activeTurns.get(chatKey)?.stopHeartbeat();
     this.activeTurns.delete(chatKey);
     this.runningState.delete(chatKey);
@@ -1736,7 +1885,6 @@ export class CmftConnectRuntime {
     msgId: string,
     formattedText: string,
     targetWs: string,
-    validatedMcp: readonly ValidatedSessionMcpServer[] | null,
   ): Promise<void> {
     // (a session still held for its tier is woken as its tier is put, never on `medium` by a frame sent again)
     if (this.tierHeld.has(chatKey)) return;
@@ -1747,10 +1895,9 @@ export class CmftConnectRuntime {
     const existingN = this.deps.store.messageNumberAt(thread.id, msgId);
     if (existingN === null) return;
     if (!this.deps.store.deliveryPending(thread.id, existingN, chatKey)) return;
+    // (the servers the store keeps for it now, never the ones the frame sent again named: a newer one may have changed them)
     const mounted = this.sessionServers.get(chatKey);
-    if (validatedMcp !== null && (!mounted || this.hasFailedSessionServer(chatKey))) {
-      await this.syncSessionServers(chatKey, validatedMcp, CMFT_MCP_WAKE_TIMEOUT_MS);
-    } else if (!mounted || this.hasFailedSessionServer(chatKey)) {
+    if (!mounted || this.hasFailedSessionServer(chatKey)) {
       await this.hydrateSessionMcpFromDb(chatKey, CMFT_MCP_WAKE_TIMEOUT_MS, true);
     } else {
       const pending: Promise<void>[] = [];
@@ -1933,7 +2080,7 @@ export class CmftConnectRuntime {
       .get(msg.id) as { chat_key?: string } | undefined;
     if (dupRow !== undefined) {
       if (dupRow.chat_key === chatKey) {
-        await this.wakePendingOnReplay(chatKey, msg.id, displayText, targetWs, validatedMcp);
+        await this.wakePendingOnReplay(chatKey, msg.id, displayText, targetWs);
         return { ok: true, chat_key: chatKey };
       }
       throw new Error("channel_inbound: duplicate id belongs to another session");
@@ -2254,7 +2401,7 @@ export class CmftConnectRuntime {
     } catch (error) {
       if (error instanceof DuplicateInboundError) {
         if (error.sameSession) {
-          await this.wakePendingOnReplay(chatKey, msg.id, displayText, targetWs, validatedMcp);
+          await this.wakePendingOnReplay(chatKey, msg.id, displayText, targetWs);
           return { ok: true, chat_key: chatKey };
         }
         throw new Error("channel_inbound: duplicate id belongs to another session");
@@ -2263,7 +2410,7 @@ export class CmftConnectRuntime {
     }
 
     if (!inserted) {
-      await this.wakePendingOnReplay(chatKey, msg.id, displayText, targetWs, validatedMcp);
+      await this.wakePendingOnReplay(chatKey, msg.id, displayText, targetWs);
       return { ok: true, chat_key: chatKey };
     }
     this.instructionsCache.set(chatKey, nextInstructions);
@@ -2279,7 +2426,7 @@ export class CmftConnectRuntime {
     // Mount/refresh per-session MCP BEFORE waking the actor so turn 1 has `cft__*` tools ready.
     if (validatedMcp !== null) {
       this.hydratedEmpty.delete(chatKey);
-      await this.syncSessionServers(chatKey, validatedMcp, CMFT_MCP_WAKE_TIMEOUT_MS);
+      await this.syncSessionServers(chatKey, validatedMcp, CMFT_MCP_WAKE_TIMEOUT_MS, existedBefore);
     } else if (!this.sessionServers.has(chatKey) || this.hasFailedSessionServer(chatKey)) {
       await this.hydrateSessionMcpFromDb(chatKey, CMFT_MCP_WAKE_TIMEOUT_MS, true);
     }
@@ -2339,13 +2486,14 @@ export class CmftConnectRuntime {
     return { totals, buckets };
   }
 
-  private readLatestTurnMeta(chatKey: string): { startedAt: number; kind: string } | null {
+  private readLatestTurnMeta(chatKey: string): { id: string; startedAt: number; kind: string } | null {
     try {
       const r = this.deps.store.db
-        .prepare("SELECT started_at, kind FROM turns WHERE session_key = ?1 ORDER BY started_at DESC, rowid DESC LIMIT 1")
-        .get(chatKey) as { started_at?: number; kind?: string } | undefined;
+        .prepare("SELECT id, started_at, kind FROM turns WHERE session_key = ?1 ORDER BY started_at DESC, rowid DESC LIMIT 1")
+        .get(chatKey) as { id?: string; started_at?: number; kind?: string } | undefined;
       if (!r) return null;
       return {
+        id: typeof r.id === "string" ? r.id : "",
         startedAt: typeof r.started_at === "number" ? r.started_at : 0,
         kind: typeof r.kind === "string" ? r.kind : "",
       };
@@ -2374,7 +2522,7 @@ export class CmftConnectRuntime {
     };
   }
 
-  private onTurnStarted(row: SessionRow): void {
+  private onTurnStarted(row: SessionRow, adopted = false): void {
     if (!this.hasTables()) return;
     const cc = this.loadSessionRow(this.deps.store.db, row.key);
     if (!cc || cc.transport !== "connect" || cc.connectId === "") return;
@@ -2401,8 +2549,10 @@ export class CmftConnectRuntime {
     const wm = this.readDeliveryWatermark(row.key, turnMeta && turnMeta.startedAt > 0 ? turnMeta.startedAt : -1);
     const role = strField(meta, "role").trim();
     const suppressDraft = turnMeta !== null && (turnMeta.kind === "title" || turnMeta.kind === "nudge");
+    const turnSeq = ++this.turnSeq;
     const turn: ActiveTurn = {
-      turnSeq: ++this.turnSeq,
+      turnSeq,
+      reportId: `${row.key}:${turnSeq}:${turnStartedAt}`,
       chatKey: row.key,
       threadKey: cc.threadKey || cmftThreadKeyOf(row.key) || "",
       connectId: cc.connectId,
@@ -2429,7 +2579,8 @@ export class CmftConnectRuntime {
     };
     this.activeTurns.get(row.key)?.stopHeartbeat();
     this.activeTurns.set(row.key, turn);
-    this.emitDraft(turn, "working", "", now);
+    this.pendingIdle.delete(row.key);
+    if (!adopted) this.emitDraft(turn, "working", "", now);
     if (!turn.suppressDraft) {
       const every = this.deps.every ?? wall.every;
       // timer: heartbeat; the turn's `working` report keeps its activity live in Comma while it runs tools in silence.
@@ -2487,20 +2638,26 @@ export class CmftConnectRuntime {
       this.emitDraft(turn, "working", turn.preview, endMs);
     }
     this.emitDraft(turn, "idle", "", endMs);
+    const settling = settlingOf(turn);
+    this.settle(settling, endMs);
+  }
 
+  /// A turn's `cmft.usage`, once the usage counter flushed what it spent.
+  private settle(turn: SettlingTurn, endMs: number): void {
     void this.deps.hub.live
-      .flushUsage(row.key)
+      .flushUsage(turn.chatKey)
       .catch(() => {})
       .then(() => {
         if (this.closed) return;
-        const end = this.readSessionUsage(row.key);
+        const row = this.deps.store.getSession(turn.chatKey);
+        const end = this.readSessionUsage(turn.chatKey);
         const endUsage = end.totals;
         const inp = clampDelta(endUsage.input, turn.baseUsage.input);
         const outp = clampDelta(endUsage.output, turn.baseUsage.output);
         const cr = clampDelta(endUsage.cacheRead, turn.baseUsage.cacheRead);
         const cw = clampDelta(endUsage.cacheWrite, turn.baseUsage.cacheWrite);
         const cwLong = clampDelta(endUsage.cacheWriteLong, turn.baseUsage.cacheWriteLong);
-        const prev = this.lastReportedUsage.get(row.key);
+        const prev = this.lastReportedUsage.get(turn.chatKey);
         const nextReported: UsageTotals = {
           input: Math.max(prev?.input ?? 0, endUsage.input),
           output: Math.max(prev?.output ?? 0, endUsage.output),
@@ -2508,8 +2665,8 @@ export class CmftConnectRuntime {
           cacheWrite: Math.max(prev?.cacheWrite ?? 0, endUsage.cacheWrite),
           cacheWriteLong: Math.max(prev?.cacheWriteLong ?? 0, endUsage.cacheWriteLong),
         };
-        this.lastReportedUsage.set(row.key, nextReported);
-        const nextTurn = this.activeTurns.get(row.key);
+        this.lastReportedUsage.set(turn.chatKey, nextReported);
+        const nextTurn = this.activeTurns.get(turn.chatKey);
         if (nextTurn) {
           nextTurn.baseUsage.input = Math.max(nextTurn.baseUsage.input, nextReported.input);
           nextTurn.baseUsage.output = Math.max(nextTurn.baseUsage.output, nextReported.output);
@@ -2526,15 +2683,15 @@ export class CmftConnectRuntime {
         const most = turnMost(turn.baseBuckets, end.buckets);
         const durationMs = Math.max(0, endMs - turn.startedAtMs);
         const payload = buildCmftUsagePayload({
-          id: `${turn.chatKey}:${turn.turnSeq}:${endMs}`,
+          id: turn.reportId,
           threadKey: turn.threadKey,
           chatKey: turn.chatKey,
           projectId: turn.projectId,
           agentId: turn.agentId,
           cftSessionId: turn.cftSessionId,
           role: turn.role,
-          runtime: row.runtime || turn.runtime,
-          model: most?.model || row.model || turn.model,
+          runtime: row?.runtime || turn.runtime,
+          model: most?.model || row?.model || turn.model,
           inputTokens: inp,
           outputTokens: outp,
           cacheReadTokens: cr,
@@ -2572,7 +2729,10 @@ export class CmftConnectRuntime {
   }
 
   /// Sends again, in order, the `cmft.usage` reports connect `connectId` could not take, until one is refused again.
-  private flushPendingUsage(connectId: string): void {
+  flushPendingUsage(connectId: string): void {
+    for (const [chatKey, idle] of this.pendingIdle) {
+      if (idle.connectId === connectId && this.deps.sendNotification(connectId, "cmft.draft", idle.payload)) this.pendingIdle.delete(chatKey);
+    }
     for (let i = 0; i < this.pendingUsage.length; ) {
       const p = this.pendingUsage[i]!;
       if (p.connectId !== connectId) {
@@ -2609,6 +2769,11 @@ export class CmftConnectRuntime {
       atMs,
       step,
     });
-    this.deps.sendNotification(turn.connectId, "cmft.draft", payload);
+    // (a newer draft of the session's in place of an `idle` still unsent; an `idle` its connect could not take kept, to
+    // go as Comma reaches the connect again: `flushPendingUsage`)
+    this.pendingIdle.delete(turn.chatKey);
+    if (!this.deps.sendNotification(turn.connectId, "cmft.draft", payload) && status === "idle" && this.pendingIdle.size < CMFT_USAGE_PENDING_MAX) {
+      this.pendingIdle.set(turn.chatKey, { connectId: turn.connectId, payload });
+    }
   }
 }

@@ -604,6 +604,7 @@ test("CommaSurface.ask cancels its timeout timer immediately when answered or cl
     // 1. Answered via response frame: long timeout must be scheduled then cleared immediately.
     let respond!: () => void;
     (surface as any).socket_ = {
+      readyState: 1,
       send: (raw: string) => {
         const f = JSON.parse(raw);
         respond = () => (surface as any).frame((surface as any).socket_, { type: "response", id: f.id, result: { ok: true } }, () => {});
@@ -618,7 +619,7 @@ test("CommaSurface.ask cancels its timeout timer immediately when answered or cl
     assert.equal(activeLong.size, 0, "answering ask() must cancel its pending timeout timer");
 
     // 2. Rejected via closed(): long timeout must also be cleared immediately.
-    (surface as any).socket_ = { send: () => {} };
+    (surface as any).socket_ = { readyState: 1, send: () => {} };
     const p2 = (surface as any).ask("task.post", { text: "bye" }, 60_000);
     await settle();
     assert.equal(activeLong.size, 1, "pending ask() should hold one timeout timer before close");
@@ -628,7 +629,7 @@ test("CommaSurface.ask cancels its timeout timer immediately when answered or cl
     assert.equal(activeLong.size, 0, "closed() rejecting ask() must cancel its pending timeout timer");
 
     // 3. Unanswered request still rejects when its timeout expires.
-    (surface as any).socket_ = { send: () => {} };
+    (surface as any).socket_ = { readyState: 1, send: () => {} };
     await assert.rejects(() => (surface as any).ask("task.post", { text: "late" }, 20), /Comma did not answer task\.post in time/);
   } finally {
     globalThis.setTimeout = realSetTimeout;

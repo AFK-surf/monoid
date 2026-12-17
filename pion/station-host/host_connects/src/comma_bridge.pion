@@ -26,7 +26,7 @@ pub fn CommaBridge::is_auth_failed(self : CommaBridge, connect_id : String, sig 
   matched
 }
 
-pub fn CommaBridge::register_worker(self : CommaBridge, connect_id : String, ch : Channel[CommaOutboundCmd]) -> Unit {
+pub fn CommaBridge::register_worker(self : CommaBridge, connect_id : String, ch : host_runtime::BoundedChan[CommaOutboundCmd]) -> Unit {
   self.workers.with_lock(fn(m) {
     m.set(connect_id, ch)
   })
@@ -58,6 +58,21 @@ pub fn CommaBridge::send_outbound(self : CommaBridge, connect_id : String, cmd :
   match ch_opt {
     Some(ch) => if ch.send(move cmd) { Ok(()) } else { Err("comma connect " + connect_id + " is closed") }
     None if connect_id.contains("@") => if self.relayed_out.send(CommaRelayedOut::{ connect_id: connect_id, cmd: move cmd }) { Ok(()) } else { Err("comma connect " + connect_id + " is closed") }
+    None => Err("comma connect " + connect_id + " is not connected")
+  }
+}
+
+/// `send_outbound` that never waits: a connect whose queue is full refuses at once (the sessions actor's notices, kept
+/// by it to send again, never hold it on a worker that waits on it).
+pub fn CommaBridge::try_send_outbound(self : CommaBridge, connect_id : String, cmd : CommaOutboundCmd) -> Result[Unit, String] {
+  let ch_opt = self.workers.with_lock(fn(m) {
+    let ch_opt = m.get(connect_id)
+    ch_opt
+  })
+  match ch_opt {
+    Some(ch) => if ch.try_send(move cmd) { Ok(()) } else { Err("comma connect " + connect_id + " queue is full") }
+    // (a relayed connect's station takes no notice: comma_relay.pion relays none)
+    None if connect_id.contains("@") => Err("comma relayed connect " + connect_id + " does not accept notices")
     None => Err("comma connect " + connect_id + " is not connected")
   }
 }
