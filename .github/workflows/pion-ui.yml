@@ -2209,7 +2209,8 @@ jobs:
             exit 0
           fi
           left=$(( JOB_END - $(date +%s) ))
-          if [ "$left" -ge 25 ]; then
+          # (25 s for sfreplay_flows 3/4 after the save and 20 s for the save and cleanup)
+          if [ "$left" -ge 45 ]; then
             # (pion-ui-check's `pionc cache pack-ci`: this run's obj/ + sig/ + ccver/ rows alone, failing closed)
             # (staging dirs first: pack-ci keeps a cut run's fresh ones; no build runs now)
             rm -rf "$HOME/.cache/pion/cas/ssa_tmp" "$HOME/.cache/pion/cas/ws_stage" 2>/dev/null || true
@@ -2221,7 +2222,7 @@ jobs:
               echo "ok=false" >> "$GITHUB_OUTPUT"
             fi
           else
-            echo "Skipping CAS cache save (${left}s before JOB_END, 25s reserve required)"
+            echo "Skipping CAS cache save (${left}s before JOB_END, 45s reserve required)"
             echo "ok=false" >> "$GITHUB_OUTPUT"
           fi
 
@@ -2233,6 +2234,15 @@ jobs:
         with:
           path: ~/.cache/pion/cas
           key: pion-ui-cas-ui-motion-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-${{ steps.pin.outputs.src_hash }}
+
+      - name: Run sfreplay_flows suite (3/4)
+        if: matrix.shard == '2/2'
+        run: |
+          export STILLFAIL_APP_MOD="$PWD/pion/app"
+          python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfreplay_flows \
+            --shard "3/4" \
+            --weights-file pion/app/scripts/replay-flows-weights.json \
+            --chunk-size 2 --jobs 4
 
       - name: Warn if job exceeded 60s budget
         if: always()
@@ -2596,8 +2606,8 @@ jobs:
             exit 0
           fi
           rem=$(( ${JOB_END:-0} - $(date +%s) ))
-          # Reserve 50 s for replay (3/4) + motion (2/2) and 25 s for the save and cleanup. Scheduled runs skip replay.
-          min_rem=75
+          # Reserve 30 s for the replay shard and 25 s for the save and cleanup. Scheduled runs skip replay.
+          min_rem=55
           if [ "$GITHUB_EVENT_NAME" = "schedule" ]; then
             min_rem=25
           fi
@@ -2628,9 +2638,9 @@ jobs:
 
       # (after the save: its tests' objects stay out of the realsize slot; pack-ci drops SSA, test binaries and links,
       # keeping the native objects this job used within PION_CACHE_MAX_MB, so the app packages sfapp_realsize built are reused here)
-      - name: Run replay tests (3/4) with motion at 60 and 120 fps (2/2)
+      - name: Run sfreplay_flows graduated motion judge at 60 & 120 fps (2/2)
         if: github.event_name != 'schedule'
-        run: sh pion/app/scripts/ci_run_replay_motion.sh --fused 3/4 2/2
+        run: sh pion/app/scripts/ci_run_replay_motion.sh 2/2
 
       - name: Warn if job exceeded 60s budget
         if: always()

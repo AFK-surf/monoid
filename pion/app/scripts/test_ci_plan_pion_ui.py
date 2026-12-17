@@ -1509,13 +1509,18 @@ class WorkflowTableTest(unittest.TestCase):
         self.assertIn("min_left=35", pages_test)
         self.assertIn('if [ "$GITHUB_EVENT_NAME" = "schedule" ]; then\n            min_left=25', pages_test)
         realsize = self.blocks["pion-app-realsize"]
-        second = "ci_run_replay_motion.sh --fused 3/4 2/2"
+        second = "ci_run_replay_motion.sh 2/2"
         self.assertEqual(self.text.count(second), 1)
         self.assertLess(realsize.index("uses: actions/cache/save@"), realsize.index(second))
-        self.assertIn("min_rem=75", realsize)
-        self.assertIn('if [ "$GITHUB_EVENT_NAME" = "schedule" ]; then\n            min_rem=25', realsize)
-        # (every regular shard of sfreplay_flows runs once: 1,2/4 here and in replay-flows, 4/4 in pages-test)
-        self.assertEqual(self.text.count("--fused 3/4 "), 1)
+        # (sfreplay_flows 3/4 rides on ui-motion 2/2 after its save, as 4/4 does on pages-test)
+        motion = self.blocks["pion-app-ui-motion"]
+        third = motion[motion.index("Run sfreplay_flows suite (3/4)"):]
+        self.assertIn("if: matrix.shard == '2/2'", third)
+        self.assertIn("pion/app/packages/sfreplay_flows", third)
+        self.assertIn('--shard "3/4"', third)
+        self.assertLess(motion.index("uses: actions/cache/save@"), motion.index("Run sfreplay_flows suite (3/4)"))
+        self.assertIn('if [ "$left" -ge 45 ]; then', motion)
+        self.assertEqual(self.text.count('--shard "3/4"'), 1)
         for job in ("pion-app-pages-motion", "pion-app-ui-motion", "pion-app-replay-flows"):
             self.assertIn("            pion-ui-cas-realsize-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-\n", self.blocks[job], job)
 
