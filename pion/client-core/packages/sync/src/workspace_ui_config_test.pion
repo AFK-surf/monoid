@@ -291,6 +291,21 @@ test "chats_mine_only: its archive and the archive's filters show the viewer's o
   uc_must(names(filters(false)) == names(all_f) && names(all_f).contains("project:Ops"), "filters of every chat's as before")
 }
 
-test "chats_mine_only: the archive is read again as the cloud's word on the workspace changes" {
-  uc_must(topics_for_refresh(RefreshCause::CloudCommit).contains("archive"), "a cloud commit reads the archive again")
+test "chats_mine_only: its archive is read again only as the switch turns, never at every cloud commit" {
+  let rt = effect::Runtime::new()
+  let st = FileStation::new()
+  let core = uc_core(rt, st, 1, [])
+  uc_must(core.take_ui_config_changed_ws().length() == 0, "none at first")
+  uc_must(core.commit_cloud_me(uc_me(""), req_seq=1L) is Ok(_), "me")
+  uc_must(core.commit_cloud_workspace(uc_ws(""), req_seq=2L) is Ok(_), "view")
+  uc_must(core.take_ui_config_changed_ws().length() == 0, "commits that turn nothing: the archive not read again")
+  uc_must(core.commit_cloud_me(uc_me(",\"ui_config\":{\"chats_mine_only\":true}"), req_seq=3L) is Ok(_), "me on")
+  uc_must(core.take_ui_config_changed_ws() == [OPS_WS], "turned on: its archive read again")
+  uc_must(core.take_ui_config_changed_ws().length() == 0, "taken once")
+  uc_must(core.commit_cloud_me(uc_me(",\"ui_config\":{\"chats_mine_only\":true}"), req_seq=4L) is Ok(_), "me on again")
+  uc_must(core.commit_cloud_workspace(uc_ws(",\"ui_config\":{\"chats_mine_only\":true}"), req_seq=5L) is Ok(_), "view on")
+  uc_must(core.take_ui_config_changed_ws().length() == 0, "the same again: nothing")
+  uc_must(core.commit_cloud_workspace(uc_ws(""), req_seq=6L) is Ok(_), "view off")
+  uc_must(core.take_ui_config_changed_ws() == [OPS_WS], "turned off: its archive read again")
+  uc_must(!topics_for_refresh(RefreshCause::CloudCommit).contains("archive"), "never with every cloud commit")
 }

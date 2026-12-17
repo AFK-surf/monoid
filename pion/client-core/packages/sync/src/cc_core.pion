@@ -106,6 +106,9 @@ pub struct ClientCore {
   // what searches shown found on each station (`stationSearch`, cc_station_search.pion)
   station_searches : StationSearches
   mut cloud_me_changes : CloudMeChanges
+  // the workspaces whose `ui_config.chats_mine_only` turned as a cloud commit wrote their rows, for the runtime to read
+  // their archive again (`take_ui_config_changed_ws`): never every commit's, the archive reading all it holds
+  mut ui_config_changed_ws : Array[String]
   // the stations whose down cause moved as the cloud's socket went or came (`recause_station_links`), for the runtime's
   // own subscriptions to be told as a link moving tells them (`take_links_recaused`)
   links_recaused : Array[String]
@@ -683,6 +686,7 @@ pub fn ClientCore::new(
     peek_db: None,
     station_searches: station_searches,
     cloud_me_changes: CloudMeChanges::{ account: false, workspaces: [] },
+    ui_config_changed_ws: [],
     links_recaused: [],
     archives: Map::new(),
     view_refresh: ViewRefresh::new(),

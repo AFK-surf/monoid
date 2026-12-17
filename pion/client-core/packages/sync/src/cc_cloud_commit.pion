@@ -13,6 +13,24 @@ pub struct CloudMeChanges {
   pub workspaces : Array[String]
 }
 
+/// The workspaces whose `ui_config.chats_mine_only` turned since last asked (`note_ui_config`), each once; none
+/// almost always.
+pub fn ClientCore::take_ui_config_changed_ws(self : ClientCore) -> Array[String] {
+  if self.ui_config_changed_ws.length() == 0 {
+    return self.ui_config_changed_ws
+  }
+  let out = self.ui_config_changed_ws
+  self.ui_config_changed_ws = []
+  out
+}
+
+/// Holds what a committed row of workspace `ws` says of its `ui_config`, noting the workspace where it turned.
+fn ClientCore::note_ui_config_of(self : ClientCore, ws : String, row : base_codec::Json) -> Unit {
+  if self.membership.note_ui_config(ws, row) && !self.ui_config_changed_ws.contains(ws) {
+    self.ui_config_changed_ws.push(ws)
+  }
+}
+
 pub fn ClientCore::take_cloud_me_changes(self : ClientCore) -> CloudMeChanges {
   let changes = self.cloud_me_changes
   self.cloud_me_changes = CloudMeChanges::{ account: false, workspaces: [] }
@@ -396,7 +414,7 @@ pub fn ClientCore::commit_cloud_me(
   // (what a workspace's operator turned off of its app, as its row now says, once the rows dropped and rejoined have let
   // go of what was held of them: a change of it is in `changed_ws` already, its row having moved)
   for upserted in ws_upserted_rows {
-    let _ = self.membership.note_ui_config(upserted.0, upserted.1)
+    self.note_ui_config_of(upserted.0, upserted.1)
   }
   let cred_refresh_ws : Array[String] = []
   let cred_refresh_seen : Map[String, Bool] = Map::new()
@@ -760,7 +778,7 @@ pub fn ClientCore::commit_cloud_workspace(
       self.ws_inventory_clean.set(ws.id, InventoryClean::{ db_id: self.db.id, wanted: clean[0], local_gens: local_station_gens(self.db) })
     }
   }
-  let _ = self.membership.note_ui_config(ws.id, ws.raw)
+  self.note_ui_config_of(ws.id, ws.raw)
   // (a write's answer is ordered by its fence and `rev`, never by a seq: it moves none, so a read sent before it and
   // answered after it is still taken where it is newer)
   if full_read {
