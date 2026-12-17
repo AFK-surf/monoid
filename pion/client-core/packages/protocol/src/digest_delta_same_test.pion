@@ -292,11 +292,14 @@ test "two keys have one text exactly where JSON writes them the same, and an ite
   pairs.push(base_codec::json_arr([base_codec::json_arr([base_codec::json_str("a")]), base_codec::json_str("b")]))
   pairs.push(base_codec::json_arr([base_codec::json_str("a"), base_codec::json_arr([base_codec::json_str("b")])]))
   pairs.push(base_codec::json_arr([base_codec::json_str("a"), base_codec::json_str("b"), base_codec::json_str("c")]))
-  for a in pairs {
-    for b in pairs {
-      let same_json = de_said(a) == de_said(b)
+  // Each key has the same JSON in every pair. Keep both key_text calls for each comparison.
+  let json : Array[String] = []
+  for key in pairs { json.push(de_said(key)) }
+  for i, a in pairs {
+    for j, b in pairs {
+      let same_json = json[i] == json[j]
       if (key_text(a) == key_text(b)) != same_json {
-        panic("key texts of " + de_said(a) + " and " + de_said(b))
+        panic("key texts of " + json[i] + " and " + json[j])
       }
     }
   }

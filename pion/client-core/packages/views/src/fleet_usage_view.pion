@@ -859,13 +859,12 @@ pub fn collect_chat_jobs(
     sql::SqlResult::Ok(None) => if target_session == "" { [] } else { [target_session] }
   }
   if !authoritative_jobs && !keys.is_empty() {
-    let cards = if trusted { store::session_agent_cards_many(db, station, keys) } else { Map::new() }
+    let jobs_by_key = store::session_jobs_many(db, station, keys)
     let append = fn(agents : Array[String], check_order : Bool) -> Bool {
       for key in agents {
-        let jobs = if trusted {
-          match cards.get(key) { Some(card) => card.session_jobs; None => None }
-        } else {
-          store::session_jobs(db, station, key)
+        let jobs = match jobs_by_key.get(key) {
+          Some(js) => js
+          None => store::session_jobs(db, station, key)
         }
         for job in jobs.unwrap_or([]) {
           let id = j_str(job, "id")

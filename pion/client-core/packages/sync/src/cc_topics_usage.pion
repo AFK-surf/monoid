@@ -1072,8 +1072,8 @@ fn ClientCore::evaluate_chat_jobs_topic(self : ClientCore, id : Int64, topic : p
     return Some(protocol::CoreEvent::Waiting(id))
   }
   let resolved_sess = match final_sess_opt {
-    Some(s) => if s.length() > 0 { Some(s) } else { self.lookup_session_for_thread(final_st, eff_th) }
-    None => self.lookup_session_for_thread(final_st, eff_th)
+    Some(s) if s.length() > 0 => Some(s)
+    _ => None
   }
   // (the chat's agents' jobs as their details hold them, a job's event putting it in place: `views.ts` `chatJobs` of
   // the `chat` topic's agents, `jobs.ts` `chatJobs`)

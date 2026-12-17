@@ -754,9 +754,12 @@ pub fn profiles_first_node(v : view::View, core : settings::Core, here : () -> s
   }
   let profiles = fn() { (core.topic)("profiles", ({ let pairs : Array[(String, codec::Json)] = [("scope", settings::str(here().workspace))]; collections::ordered_map_from_array(pairs) })).get().value }
   sf::page_node(v, fn() { "Profile" }, on_back=on_back, frame=frame, said?=said, width?=width, tips?=tips, fn() { ["first"] }, fn(b, _) {
-    sf::first_one_node(b, fn() { sf::t("web-pages.settings.profiles.addFirst") }, lead=fn() { sf::t("web-pages.settings.profiles.lead", args=[("name", sf::product())]) }, art=fn(a) { a.pick(fn() { sf::theme().dark }, fn(x, dark) { sf::drawable_node(x, if dark { "illus_no_profile_dark" } else { "illus_no_profile" }, pf_first_art_w, loc="src/sfpages/new_profile.pion@stillfail") |> ignore }, loc="src/sfpages/new_profile.pion@stillfail") }, fn(a) {
+    profile_first_scene_node(b, fn(a) {
       a.box(fn(l) {
         sf::style_node(l, fn() { pf_first_stations() }, loc="src/sfpages/new_profile.pion@stillfail")
+        l.show(fn() { settings::stations_of(core, here()).value is Some(codec::Json::Array(xs)) && xs.is_empty() }, fn(p) {
+          station_needed_node(p, core, here)
+        }, loc="src/sfpages/new_profile.pion@stillfail")
         l.each(stations, fn(st) { settings::text(Some(st), "station") }, fn(row, st) {
           let address = signals::untracked(fn() { settings::text(Some(st.get()), "station") })
           let sv = fn() { Some(st.get()) }
@@ -787,8 +790,19 @@ pub fn profiles_first_node(v : view::View, core : settings::Core, here : () -> s
         }, loc="src/sfpages/new_profile.pion@stillfail")
       }, loc="src/sfpages/new_profile.pion@stillfail")
       |> ignore
-    }, loc="src/sfpages/new_profile.pion@stillfail")
+    })
   })
+}
+
+///|
+fn profile_first_scene_node(b : view::View, actions : (view::View) -> Unit) -> Unit {
+  sf::first_one_node(b, fn() { sf::t("web-pages.settings.profiles.addFirst") }, lead=fn() {
+    sf::t("web-pages.settings.profiles.lead", args=[("name", sf::product())])
+  }, art=fn(a) {
+    a.pick(fn() { sf::theme().dark }, fn(x, dark) {
+      sf::drawable_node(x, if dark { "illus_no_profile_dark" } else { "illus_no_profile" }, pf_first_art_w, loc="src/sfpages/new_profile.pion@stillfail") |> ignore
+    }, loc="src/sfpages/new_profile.pion@stillfail")
+  }, actions, loc="src/sfpages/new_profile.pion@stillfail")
 }
 
 // ── styles ─────────────────────────────────────────
@@ -869,4 +883,14 @@ fn profile_made(core : settings::Core, station : String, id : String) -> Unit {
   } else {
     (core.in_place)(.Profile(station, id))
   }
+}
+
+///|
+fn station_needed_node(p : view::View, core : settings::Core, here : () -> settings::Here) -> Unit {
+  p.box(fn(col) {
+    sf::style_node(col, fn() { ui::style(w=.Full, align=.ACenter, gap=.S3) }, loc="src/sfpages/new_profile.pion@stillfail")
+    sf::words_node(col, fn() { sf::t("web-pages.connects.stationFirst") }, fn() { cn_note }, loc="src/sfpages/new_profile.pion@stillfail").words_centered(.Is(true), loc="src/sfpages/new_profile.pion@stillfail") |> ignore
+    first_station_acts_node(col, core, here, secondary_tone=.Plain, secondary_label=fn() { sf::t("web-pages.settings.stations.addOtherShort") })
+  }, loc="src/sfpages/new_profile.pion@stillfail")
+  |> ignore
 }

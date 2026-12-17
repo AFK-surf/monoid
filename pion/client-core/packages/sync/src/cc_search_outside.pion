@@ -176,7 +176,7 @@ fn with_outside(local : Array[base_codec::Json], outside : Array[base_codec::Jso
   let firsts : Array[base_codec::Json] = []
   let rest : Array[base_codec::Json] = []
   for i in outside {
-    if !search_titled(i, words) {
+    if search_title_rank(i, words) == 0 {
       continue
     }
     if shared(i) { firsts.push(i) } else { rest.push(i) }
@@ -190,13 +190,13 @@ fn with_outside(local : Array[base_codec::Json], outside : Array[base_codec::Jso
   }
   let all : Array[base_codec::Json] = []
   for i in local {
-    if search_titled(i, words) { all.push(i) }
+    if search_title_rank(i, words) > 0 { all.push(i) }
   }
   for i in offered {
     all.push(i)
   }
   for i in local {
-    if !search_titled(i, words) { all.push(i) }
+    if search_title_rank(i, words) == 0 { all.push(i) }
   }
   match limit {
     Some(n) => search_take(all, n)

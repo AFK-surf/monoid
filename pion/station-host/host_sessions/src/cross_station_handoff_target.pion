@@ -92,6 +92,19 @@ fn handoff_submit_verify_prepared(db : sql_db::Db, data : String, owner : TurnOw
   if here == "" { return false }
   let meta = match handoff_read_json(handoff_in_path(data, session_key)) { Some(m) => m; None => return false }
   let ws = field(meta, "workspace")
+  if field(meta, "kind") == "chat" {
+    let origin_st = field(prop(meta, "origin"), "station")
+    let hid = field(meta, "handoffId")
+    if origin_st == "" { return false }
+    owner.failover.handoff_verify_in_flight.set(session_key, true)
+    if !pool.submit(Job::HandoffWork(HandoffPoolJob::VerifyPreparedChat(HandoffVerifyPreparedChatJob::{
+      data, here, ws, session_key, origin_station: origin_st, handoff_id: hid, stop: owner.stop, plane, box: owner.box,
+    }))) {
+      let _ = owner.failover.handoff_verify_in_flight.remove(session_key)
+      return false
+    }
+    return true
+  }
   let rows = match db.all(
     "SELECT m.connect, t.channel, t.thread_ts FROM thread_sessions m JOIN threads t ON t.id=m.thread WHERE m.session=?1 AND m.left_at IS NULL LIMIT 20",
     [base_codec::json_str(session_key)],
@@ -160,6 +173,7 @@ fn handle_handoff_prepared_verified(
   session_key : String,
   all_on_here : Bool,
   none_on_here : Bool,
+  remoting~ : Option[Remoting] = None,
 ) -> Unit {
   let _ = owner.failover.handoff_verify_in_flight.remove(session_key)
   let meta = match handoff_read_json(handoff_in_path(data, session_key)) { Some(m) => m; None => return }
@@ -172,6 +186,10 @@ fn handle_handoff_prepared_verified(
     return
   }
   if all_on_here {
+    if field(meta, "kind") == "chat" {
+      let _ = handoff_chat_self_activate(w, s, engine, db, owner, data, session_key, meta, remoting~)
+      return
+    }
     // P1-A: keep `activatedByOrigin: false` so origin's delayed `activate` can still deliver `triggeringMessages`.
     let _ = handoff_write_json(handoff_in_path(data, session_key), with_key(meta, "state", base_codec::json_str("active")))
     let _ = owner.failover.handoff_prepared.remove(session_key)
@@ -188,7 +206,11 @@ fn handle_handoff_prepared_verified(
   let now_ms = owner.wall_ms(w)
   let exp = match base_codec::json_get(meta, "expiresAt") { Some(Num(n, _)) => n.to_int64(); _ => 0L }
   if none_on_here && exp > 0L && now_ms >= exp {
-    handoff_cleanup_prepared(db, owner, data, session_key, field(meta, "handoffId"))
+    if field(meta, "kind") == "chat" {
+      handoff_chat_cleanup_prepared(db, owner, data, session_key, meta)
+    } else {
+      handoff_cleanup_prepared(db, owner, data, session_key, field(meta, "handoffId"))
+    }
     if owner.failover.handoff_prepared.length() == 0 {
       owner.failover.handoff_sweep_next_mono = 0L
       owner.failover.handoff_sweep_backoff_ms = 0L
@@ -204,12 +226,17 @@ fn handoff_sweep_stale_files(db : sql_db::Db, owner : TurnOwner, data : String, 
   let verified_or_cleaned : Array[String] = []
   let dir = handoff_dir(data)
   let names = match station_sys::read_dir(dir) { Some(ns) => ns; None => return verified_or_cleaned }
+  let mut earliest_future_exp = 0L
+  let mut any_verify_busy = false
   for name in names {
     let fpath = dir + "/" + name
-    if name.starts_with("id-") && name.ends_with(".json") {
+    if (name.starts_with("id-") || name.starts_with("abandoned-")) && name.ends_with(".json") {
       match handoff_read_json(fpath) {
         Some(idx) => {
-          let at = match base_codec::json_get(idx, "createdAt") { Some(Num(n, _)) => n.to_int64(); _ => 0L }
+          let at = match base_codec::json_get(idx, "createdAt") {
+            Some(Num(n, _)) => n.to_int64()
+            _ => match base_codec::json_get(idx, "at") { Some(Num(n, _)) => n.to_int64(); _ => 0L }
+          }
           if at > 0L && now_ms - at >= HANDOFF_ID_STALE_MS {
             let _ = station_sys::unlink(fpath)
             verified_or_cleaned.push(name)
@@ -232,12 +259,28 @@ fn handoff_sweep_stale_files(db : sql_db::Db, owner : TurnOwner, data : String, 
       }
     }
     if field(meta, "state") != "prepared" { continue }
+    if field(meta, "kind") == "chat" && field(prop(meta, "origin"), "station") == "" && sk != "" {
+      handoff_chat_cleanup_prepared(db, owner, data, sk, meta)
+      verified_or_cleaned.push(sk)
+      continue
+    }
     let exp = match base_codec::json_get(meta, "expiresAt") { Some(Num(n, _)) => n.to_int64(); _ => 0L }
     if exp > 0L && now_ms >= exp && sk != "" {
       if handoff_submit_verify_prepared(db, data, owner, sk) {
         verified_or_cleaned.push(sk)
+      } else if !owner.failover.handoff_verify_in_flight.contains(sk) {
+        any_verify_busy = true
+      }
+    } else if exp > now_ms && sk != "" && owner.failover.handoff_prepared.contains(sk) {
+      if earliest_future_exp == 0L || exp < earliest_future_exp {
+        earliest_future_exp = exp
       }
     }
+  }
+  if any_verify_busy {
+    handoff_schedule_prepared_sweep_backoff(owner, owner.mono_ms())
+  } else if earliest_future_exp > now_ms {
+    handoff_arm_prepared_sweep(owner, owner.mono_ms() + (earliest_future_exp - now_ms))
   }
   verified_or_cleaned
 }
@@ -594,12 +637,13 @@ fn handoff_handle_abort(
   if expected_origin != "" && expected_origin != peer {
     return Err("origin station mismatch")
   }
-  if handoff_id != "" && field(meta, "handoffId") != handoff_id {
-    return Err("handoffId mismatch")
-  }
-  if field(meta, "state") == "active" {
+  if field(meta, "state") == "active" || (handoff_id != "" && field(meta, "handoffId") != handoff_id) {
     return Ok(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("aborted", base_codec::json_bool(false))]))
   }
-  handoff_cleanup_prepared(db, owner, data, session_key, field(meta, "handoffId"))
+  if field(meta, "kind") == "chat" {
+    handoff_chat_cleanup_prepared(db, owner, data, session_key, meta)
+  } else {
+    handoff_cleanup_prepared(db, owner, data, session_key, field(meta, "handoffId"))
+  }
   Ok(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("aborted", base_codec::json_bool(true))]))
 }

@@ -155,6 +155,7 @@ enum Job {
   PeerConnectForward(PeerConnectForward)
   PeerConnectRoute(PeerConnectRouteJob)
   HandoffWork(HandoffPoolJob)
+  HandoffFileProxy(HandoffFileProxyJob)
   PeerConnectBots(PeerConnectBotsBroadcast)
   RigDelegate(RigDelegateJob)
   RemoteMetaLookup(RemoteMetaLookupJob)
@@ -476,6 +477,7 @@ fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultR
           Some(PeerConnectForward(job)) => job.run(w)
           Some(PeerConnectRoute(job)) => job.run(w, sched_cache)
           Some(HandoffWork(job)) => run_handoff_pool_job(w, job, sched_cache)
+          Some(HandoffFileProxy(job)) => job.run()
           Some(PeerConnectBots(job)) => job.run(w)
           Some(RigDelegate(job)) => run_rig_delegate_job(job)
           Some(RemoteMetaLookup(job)) => run_remote_meta_lookup_job(job)
@@ -638,6 +640,7 @@ fn refuse_wait_job(job : Job) -> Unit {
       let _ = thread_route_finish(j.route_key)
     }
     HandoffWork(j) => refuse_handoff_pool_job(j)
+    HandoffFileProxy(j) => j.refuse()
     Tool(c) => answer(c.id, Err("station stopping"), c.done)
     Grant(j) => j.refuse("station stopping")
     ConnectApi(j) => answer(j.rid, Err("station stopping"), j.done)

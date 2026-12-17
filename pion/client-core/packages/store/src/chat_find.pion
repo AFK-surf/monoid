@@ -982,6 +982,15 @@ pub fn sql_chat_find_walk(
   (sb.to_string(), params)
 }
 
+/// Read a bounded recent window without looking up any message or chat body.
+pub fn chat_find_recent_titles(
+  db : sql::Sql, key : String, stations : Array[String], leave_out : Int, max_scan : Int, project : Option[String] = None,
+) -> sql::SqlResult[Array[ChatFound]] {
+  if max_scan <= 0 || stations.is_empty() { return sql::SqlResult::Ok([]) }
+  chat_find_walk(db, ChatFindWhich::Titled, key, stations, [], "", leave_out, if max_scan > 512 { 512 } else { max_scan },
+    drive=Some(ChatFindDrive::Recent), project=project)
+}
+
 /// One walk (`sql_chat_find_walk`), of the rows of `span`.
 pub fn chat_find_walk(
   db : sql::Sql, which : ChatFindWhich, key : String, stations : Array[String], words : Array[String], exclude : String,

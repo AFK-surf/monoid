@@ -437,7 +437,7 @@ fn Server::has_flushing(self : Server) -> Bool {
   false
 }
 
-fn Server::drain(self : Server, w : World, workers : Scope, status : () -> String, drain_ms : Int64) -> Unit {
+fn Server::drain(self : Server, w : World, workers : Scope, status : () -> String, grace_deadline_us : Int64, hard_deadline_us : Int64) -> Unit {
   self.closing = true
   if !self.has_held() { return }
   let drain_token = host_runtime::CancelToken::new()
@@ -493,9 +493,8 @@ fn Server::drain(self : Server, w : World, workers : Scope, status : () -> Strin
       }
     }
   }
-  let deadline_us = clock_monotonic_us() + drain_ms * 1000L
   while self.has_held() || self.has_flushing() {
-    let left_ms = ((deadline_us - clock_monotonic_us() + 999L) / 1000L).to_int()
+    let left_ms = ((grace_deadline_us - (self.now)() + 999L) / 1000L).to_int()
     if left_ms <= 0 { break }
     match self.reactor.wait(w, left_ms) {
       Err(_) => break
@@ -526,9 +525,10 @@ fn Server::drain(self : Server, w : World, workers : Scope, status : () -> Strin
     }
   }
   if any_503 {
-    let flush_deadline_us = clock_monotonic_us() + 500000L
+    let cap_us = (self.now)() + 500_000L
+    let flush_deadline_us = if hard_deadline_us > 0L && hard_deadline_us < cap_us { hard_deadline_us } else { cap_us }
     while self.clients.length() > 0 {
-      let left_ms = ((flush_deadline_us - clock_monotonic_us() + 999L) / 1000L).to_int()
+      let left_ms = ((flush_deadline_us - (self.now)() + 999L) / 1000L).to_int()
       if left_ms <= 0 { break }
       match self.reactor.wait(w, left_ms) {
         Err(_) => break
@@ -556,7 +556,7 @@ pub fn serve(w : World, carry : Option[String], token : host_runtime::CancelToke
 // connections here), taken as this door's authority too.
 // `unix_socket`: when true, `listener` is a station-owned `0600` AF_UNIX socket (such as `<data>/run/mcp.sock`) so
 // TCP loopback port checks are skipped and only the caller's explicitly registered routes are served.
-pub fn serve_routes(w : World, carry : Option[String], token : host_runtime::CancelToken, listener : Int, door : Door, inbox : host_runtime::Mailbox[Publication], status : () -> String, ready : Channel[Bool], routes : Routes, shown : Int = -1, unix_socket : Bool = false, drain_ms : Int64 = 0L, clock : () -> Int64 = fn() -> Int64 { clock_monotonic_us() }) -> Result[Unit, String] {
+pub fn serve_routes(w : World, carry : Option[String], token : host_runtime::CancelToken, listener : Int, door : Door, inbox : host_runtime::Mailbox[Publication], status : () -> String, ready : Channel[Bool], routes : Routes, shown : Int = -1, unix_socket : Bool = false, drain_ms : Int64 = 0L, drain_deadlines : Option[Mutex[(Int64, Int64)]] = None, clock : () -> Int64 = fn() -> Int64 { clock_monotonic_us() }) -> Result[Unit, String] {
   let history = match carry {
     Some(path) => if fs_exists(w,path) {
       let loaded = match fs_read(w,path) { Ok(text) => from_snapshot(text); Err(_) => Err("cannot read event snapshot") }
@@ -596,7 +596,21 @@ pub fn serve_routes(w : World, carry : Option[String], token : host_runtime::Can
   scope(w, fn(workers : Scope) -> Unit {
     let s = Server::{ reactor: reactor, answers: answers, serial: 0L, clients: Map::new(), routes: routes, history: history, port: port, shown: shown, token: token, active_hijacks: AtomicInt::new(0), last_overview: None, status_dirty: false, status_due_us: 0L, last_status_sent: "", closing: false, close_on_eof: door is Agents, now: clock, write_idle_us: client_idle_us }
     result = s.run(w, workers, listener, inbox, status, ready)
-    if drain_ms > 0L { s.drain(w, workers, status, drain_ms) }
+    let (grace_us, hard_us) = match drain_deadlines {
+      Some(cell) => {
+        let pair = cell.lock()
+        cell.unlock()
+        pair
+      }
+      None => if drain_ms > 0L {
+        let now = (s.now)()
+        let g = now + drain_ms * 1000L
+        (g, g + 500_000L)
+      } else {
+        (0L, 0L)
+      }
+    }
+    if grace_us > 0L || hard_us > 0L { s.drain(w, workers, status, grace_us, hard_us) }
     for fd in s.clients.keys() { s.drop_client(w, fd) }
     answers.stop()
     host_runtime::cancel(token)

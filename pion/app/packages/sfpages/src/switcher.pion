@@ -1,3 +1,4 @@
+import "words"
 import "codec"
 import "collections"
 import "dmath"
@@ -414,17 +415,13 @@ fn search_of(src : sfbase::Source, scope_ : String, query : String) -> Option[sf
 
 ///|
 fn finder_cmd_is_strong(words : Array[String], l : Listed, o : Offered) -> Bool {
-  let lower = collections::arr_map(words, fn(w) { utf16::to_lower(w) })
-  let q = lower.join(" ")
-  let label = utf16::to_lower(l.label)
-  let id = utf16::to_lower(o.id)
-  label == q || id == q || (q.contains(".") && id.starts_with(q)) || collections::arr_iter(lower).any(fn(w) { label.contains(w) })
+  words::cmd_is_strong(words, l.label, o.id, folded_label=Some(utf16::to_lower(l.label)))
 }
 
 fn finder_line_is_strong_cmd(query : String, line : FindLine) -> Bool {
   match line {
     Command(l, o) => {
-      let words = finder_query_words(query)
+      let words = words::search_query_words(utf16::to_lower(query))
       !words.is_empty() && finder_cmd_is_strong(words, l, o)
     }
     _ => false
@@ -824,7 +821,7 @@ pub fn finder_list_node(v : view::View, combo : sf::SearchCombo, src : sfbase::S
   v.reacts(fn() { finder.field.text() }, fn(words) { finder_typed(words) })
   // non-ui: query separators, including full-width and nonbreaking spaces
   let query = signals::computed(fn(_) { utf16::trim(finder.field.text(), chars=" \t\n\r\u{3000}\u{00A0}") }, loc="src/sfpages/switcher.pion@stillfail")
-  let query_words = signals::computed(fn(_) { finder_query_words(query.get()) }, loc="src/sfpages/switcher.pion@stillfail")
+  let query_words = signals::computed(fn(_) { words::search_query_words(utf16::to_lower(query.get())) }, loc="src/sfpages/switcher.pion@stillfail")
   // what can be done by its name: the core's `commands.find` of what is offered, asked as what is asked changes;
   // while pending, match the offered commands against the last resolved labels
   finder_src.v = Some(src)
@@ -1042,8 +1039,8 @@ pub fn finder_list_node(v : view::View, combo : sf::SearchCombo, src : sfbase::S
     let cmds_done = (key.kind != "" && key.kind != "command") || signals::untracked(offered).is_empty() || finder.listed_for.get() == asked.get()
     let current = finder.kept.get()
     let search_failed = finder.failed.get() && finder.failed_of == key
-    let search_ready = key.kind == "command" || search_failed || (finder.kept_of.1 == key && current.is_some())
-    let search_local_done = key.kind == "command" || search_failed || (match current {
+    let search_ready = key.kind == "command" || search_failed || signals::untracked(workspace).is_none() || (finder.kept_of.1 == key && current.is_some())
+    let search_local_done = key.kind == "command" || search_failed || signals::untracked(workspace).is_none() || (match current {
       Some(result) => finder.kept_of.1 == key && !result.local_reading
       None => signals::untracked(workspace).is_none()
     })
@@ -1618,7 +1615,7 @@ fn found_line_node(b : view::View, src : sfbase::Source, combo : sf::SearchCombo
                 }
               }, fn() {
                 match now() {
-                  FindLine::Chat(c) => if c.found.is_some() { c.marks } else { finder_merged_marks(c.item.title, query_words.get()) }
+                  FindLine::Chat(c) => if c.found.is_some() { c.marks } else { words::match_text_ranges(c.item.title, query_words.get(), folded=Some(utf16::to_lower(c.item.title))) }
                   _ => []
                 }
               }, fn() { if found() { f().words } else { f().title } }, fn() { if found() { sf::theme().p.text } else { sf::theme().p.accent_text } }, strokes=found, loc="src/sfpages/switcher.pion@stillfail")
@@ -2120,37 +2117,9 @@ fn finder_filters_node(v : view::View, src : sfbase::Source, workspace : () -> O
   }, loc="src/sfpages/switcher.pion@stillfail")
 }
 
-fn finder_query_words(s : String) -> Array[String] {
-  let out : Array[String] = []
-  let mut start = 0
-  let mut at = 0
-  while at < s.length() {
-    let (c, next) = utf16::cursor_step(s, at)
-    if c == ' ' || c == '\t' || c == '\n' || c == '\r' || c.to_int() == 0xA0 || c.to_int() == 0x3000 {
-      if at > start { out.push(s.slice(start, at)) }
-      start = next
-    }
-    at = next
-  }
-  if start < s.length() { out.push(s.slice(start, s.length())) }
-  out
-}
-
-fn finder_merged_marks(value : String, words : Array[String]) -> Array[(Int, Int)] {
-  let merged : Array[(Int, Int)] = []
-  for m in sf::find_words(value, words) {
-    if m.1 <= m.0 { continue }
-    let last = merged.length() - 1
-    if last >= 0 && m.0 <= merged[last].1 {
-      if m.1 > merged[last].1 { merged[last] = (merged[last].0, m.1) }
-    } else { merged.push(m) }
-  }
-  merged
-}
-
 fn finder_highlight_runs(value : String, words : Array[String], ink : Int64) -> Array[text::Run] {
   if words.is_empty() || value == "" { return [text::plain(value)] }
-  let merged = finder_merged_marks(value, words)
+  let merged = words::match_text_ranges(value, words, folded=Some(utf16::to_lower(value)))
   if merged.is_empty() { return [text::plain(value)] }
   let out : Array[text::Run] = []
   let mut at = 0
@@ -2164,29 +2133,8 @@ fn finder_highlight_runs(value : String, words : Array[String], ink : Int64) -> 
 }
 
 // Mirror commands.find while the response is in flight.
-fn finder_cmd_score(tokens : Array[String], q : String, label : String, id : String, words : String) -> Int {
-  let l = utf16::to_lower(label)
-  let d = utf16::to_lower(id)
-  let w = utf16::to_lower(words)
-  let mut all_in_label = true
-  let mut any_in_label = false
-  for tok in tokens {
-    if l.contains(tok) {
-      any_in_label = true
-    } else {
-      if !d.contains(tok) && !w.contains(tok) { return 0 }
-      all_in_label = false
-    }
-  }
-  if l == q || d == q { return 400 }
-  if l.starts_with(q) || (all_in_label && l.starts_with(tokens[0])) || (q.contains(".") && d.starts_with(q)) { return 300 }
-  if all_in_label { return 250 }
-  if any_in_label { return 200 }
-  100
-}
-
 fn finder_local_commands(query : String, all : Array[Offered]) -> Array[(Listed, Offered)] {
-  let tokens = finder_query_words(utf16::to_lower(query))
+  let tokens = words::search_query_words(utf16::to_lower(query))
   let q = tokens.join(" ")
   let matches : Array[(Int, Int, Listed, Offered)] = []
   for i, o in all {
@@ -2201,7 +2149,7 @@ fn finder_local_commands(query : String, all : Array[Offered]) -> Array[(Listed,
       }, label: o.label }
       _ => continue
     }
-    let score = if tokens.is_empty() { if o.typed { 0 } else { 1 } } else { finder_cmd_score(tokens, q, l.label, o.id, o.words) }
+    let score = if tokens.is_empty() { if o.typed { 0 } else { 1 } } else { words::cmd_match_score(tokens, q, l.label, o.id, o.words, folded_label=Some(utf16::to_lower(l.label))) }
     if score > 0 { matches.push((score, i, l, o)) }
   }
   collections::arr_sort_by(matches, fn(a, b) { if a.0 == b.0 { a.1 - b.1 } else { b.0 - a.0 } })

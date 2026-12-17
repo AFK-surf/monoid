@@ -55,8 +55,9 @@ pub fn band_row_node(parent : view::View, on : () -> Bool, label : () -> String,
     }), loc="src/controls/side_rows_node.pion@ui")
     |> ignore
     if comma_look_set.untracked() {
-      // (in Comma's look a sidebar item's, rounded-xl, as nav_item_node's)
-      comma_ui::sidebar_row_decorate(r, active=on, radius=comma_float_corner).focus_ring_theme(loc="src/controls/side_rows_node.pion@ui") |> ignore
+      // (in Comma's look a sidebar item's, rounded-xl, as nav_item_node's; its hover and selected grounds the theme's,
+      // which stand apart from the sidebar's and the page's ground in the dark: lit_grounds)
+      comma_ui::sidebar_row_decorate(r, active=on, radius=comma_float_corner, hover_ground=fn() { theme().p.hover }, active_ground=fn() { theme().p.selected }).focus_ring_theme(loc="src/controls/side_rows_node.pion@ui") |> ignore
     } else {
       r.radius(.By(fn() { ui::tree_theme().corner(side_row_radius) }), loc="src/controls/side_rows_node.pion@ui") |> ignore
       nav_ground_node(r, on)

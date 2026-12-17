@@ -1,5 +1,6 @@
 import "comma_tokens"
 import "comma_ui"
+import "comma_icons"
 import "signals"
 import "codec"
 import "hostapi"
@@ -46,44 +47,6 @@ fn segments(n : view::View, a : App, title : String, keys : Array[String], label
   n.reacts(fn() { let _ = updates.get(); index() }, fn(i) { selected.set(i) }, at_start=false)
 }
 
-fn matrix(n : view::View, a : App) -> Unit {
-  let c = page_colors()
-  let capable = str(a.item, "org_capable") == "true"
-  if !capable { caution(n, tr(a, "upgrade")) }
-  for w in a.spaces {
-    let id = str(w, "id")
-    let access = fn() { str(binding(a, id), "access") }
-    line(n,a,fn(row){
-      row.gap(4.0)
-      row.box(fn(name){if !a.narrow {name.fill()};text(name,str(w,"name"),c.text_primary,weight=500)})
-      let modes = if capable || access() == "oneway" { ["", "full", "oneway"] } else { ["", "full"] }
-      let labels : Array[String] = []
-      for mode in modes { labels.push(tr(a, if mode == "" { "unbound" } else { mode })) }
-      segments(row, a, str(w, "name"), modes, labels, access, fn(mode) {
-        if mode != "oneway" || capable { change_binding(a, id, mode, ["tasks"]) }
-      }, stretch=a.narrow, in_dialog=true)
-    })
-    n.show(fn() { let _ = a.form_tick.get(); access() == "oneway" }, fn(group) {
-      if a.narrow {group.gap(4.0)} else {group.row(true).lines_up(view::Along::Middle).gap(12.0).wrap_on(line_gap=4.0)}
-      for key in ["tasks", "devices", "forward"] {
-        option_row(group, a, tr(a,key), fn() { has(caps_of(binding(a, id)), key) }, fn() {
-          change_binding(a, id, "oneway", toggle(caps_of(binding(a, id)), key))
-        })
-      }
-    })
-    n.show(fn(){let _=a.form_tick.get();access()=="oneway" && caps_of(binding(a,id)).length()==0},fn(hint){
-      text(hint,tr(a,"needCap"),c.text_error_primary,role=comma_tokens::type_mini)
-    })
-  }
-  if external_count(a.item) > 0 { text(n, external_label(a, a.item).trim(), c.text_tertiary) }
-  text(n, tr(a, "boundary"), c.text_tertiary, role=comma_tokens::type_mini)
-  n.show(fn() { let _ = a.form_tick.get(); shared(a) }, fn(group) {
-    group.gap(comma_tokens::space_lg)
-    caution(group, tr(a, "risk"))
-    option_row(group, a, tr(a, "accept"), fn() { a.checked }, fn() { a.checked = !a.checked; draw(a) })
-  })
-}
-
 fn inventory_option(n : view::View, a : App, id : String, name : String) -> Unit {
   compact(n, fn(row) {
     let pick = fn() { if !a.busy { a.option = id; draw(a) } }
@@ -109,22 +72,22 @@ fn form(n : view::View, a : App) -> Unit {
   let c = page_colors()
   let key = a.dialog
   let label = str(a.item, "name")
-  if key=="matrix" || key=="offboard" {
+  if key=="offboard" {
     let _=n.box(fn(summary){
       summary.rigid().pad(12.0).gap(4.0).ground(if a.dark {c.main_panel_bg}else{c.bg_secondary}).edge((0.5,c.border_primary)).radius(comma_tokens::radius_md)
       if label!="" {text(summary,label,c.text_primary,weight=500)}
-      mono(summary,a,str(a.item,if key=="matrix" {"id"}else{"email"}))
+      mono(summary,a,str(a.item,"email"))
     })
   } else {
     if label != "" && key != "org" && key != "menu" && !has(["create","add","newKey","adopt","enroll"],key) { text(n, label, c.text_tertiary) }
-    if str(a.item, "email") != "" { text(n, str(a.item, "email"), c.text_primary) }
+    if str(a.item, "email") != "" && key != "arrange" { text(n, str(a.item, "email"), c.text_primary) }
   }
   match key {
     "password" => {
       entry(n, a, a.fields[0], tr(a, "email"))
       entry(n,a,a.fields[1],tr(a,"password"),secret=true)
     }
-    "create" | "adopt" | "rename" | "stationDetails" | "join" | "newKey" | "enroll" => {
+    "create" | "adopt" | "join" | "newKey" | "enroll" => {
       if key == "join" { text(n,tr(a,"notify"),c.text_tertiary) }
       if key == "adopt" || key == "create" { text(n,tr(a,"managed"),c.text_tertiary) }
       let field = match key { "join" => "reason", "adopt" => "wsId", "enroll" => "stationName", _ => "name" }
@@ -134,9 +97,17 @@ fn form(n : view::View, a : App) -> Unit {
         n.pick(fn() { valid_days(a.fields[1].text().trim()) },fn(slot,ok) { if !ok { caution(slot, tr(a,"dayRange")) } })
       }
     }
-    "add" | "arrange" => {
-      if key=="arrange" {text(n,tr(a,"arrangeHint"),c.text_secondary)}
-      entry(n,a,a.fields[0],tr(a,"emails"),multi=true)
+    "add" => entry(n,a,a.fields[0],tr(a,"emails"),multi=true)
+    "arrange" => {
+      text(n,tr(a,"arrangeHint"),c.text_secondary)
+      segments(n, a, tr(a, "arrange"), ["pick", "email"], [tr(a, "orgMembers"), tr(a, "byEmail")], fn() { a.option }, fn(mode) {
+        a.option = mode
+        draw(a)
+      }, in_dialog=true, stretch=true)
+      n.pick(fn() { let _ = a.form_tick.get(); a.option }, fn(slot, mode) {
+        slot.gap(comma_tokens::space_lg)
+        if mode == "email" { entry(slot,a,a.fields[0],tr(a,"emails"),multi=true) } else { picker(slot, a) }
+      })
     }
     _ => ()
   }
@@ -154,10 +125,6 @@ fn choices(n : view::View, a : App) -> Unit {
   let key = a.dialog
   match key {
     "password" | "create" | "adopt" | "newKey" | "join" => ()
-    "rename" | "stationDetails" => {
-      if key == "stationDetails" { text(n,tr(a,"isolationNote"),c.text_tertiary) }
-      option_row(n,a,tr(a,if key=="rename" { "hub" } else { "isolate" }),fn() { a.flag },fn(){ a.flag = !a.flag; draw(a) })
-    }
     "enroll" => {
       text(n,tr(a,"bindingScope"),c.text_primary,weight=500)
       n.box(fn(options){
@@ -166,12 +133,7 @@ fn choices(n : view::View, a : App) -> Unit {
         for w in a.spaces { inventory_option(options, a, str(w, "id"), str(w, "name")) }
       })
     }
-    "matrix" => matrix(n, a)
-    "events" => {
-      for key in ["actor_email","target_label"] { text(n,str(a.item,key),c.text_primary) }
-      mono(n,a,timestamp(a.item,"created_at"))
-      event_detail(n,a,a.item)
-    }
+    "events" => event_body(n,a,a.item)
     "once" => {
       caution(n, tr(a, "once"))
       if str(a.item, "key") != "" {
@@ -194,7 +156,22 @@ fn choices(n : view::View, a : App) -> Unit {
         text(n,tr(a,"pionEngineHint"),c.text_secondary)
       }
     }
-    "role" | "add" | "arrange" => {
+    "assign" => {
+      text(n, tr(a, "assignHint"), c.text_secondary)
+      n.box(fn(list) {
+        list.rigid()
+        for w in free_spaces(a, a.item) {
+          let id = str(w, "id")
+          option_row(list, a, str(w, "name"), fn() { has(a.selected, id) }, fn() { a.selected = toggle(a.selected, id); draw(a) })
+        }
+      })
+      let available = ["member", "admin", "owner"]
+      let labels : Array[String] = []
+      for role in available { labels.push(tr(a, role)) }
+      text(n,tr(a,"workspaceRole"),c.text_primary,weight=500)
+      segments(n, a, tr(a, "workspaceRole"), available, labels, fn() { a.role }, fn(role) { a.role = role; draw(a) }, in_dialog=true)
+    }
+    "add" | "arrange" => {
       let available : Array[String] = []
       let labels : Array[String] = []
       for role in roles {
@@ -263,9 +240,9 @@ fn dialog(n : view::View, a : App, layer : comma_ui::Layer, menus : comma_ui::La
     }
   }
   n.reacts(fn(){opened.get()},fn(on){ if !on { dismiss() } },at_start=false)
-  let title=if key=="menu" { "title" } else if key=="once" { "copy" } else { key }
+  let title=if key=="menu" { "title" } else if key=="once" { "copy" } else if key=="assign" { "assignSpace" } else { key }
   comma_ui::dialog_node(layer,opened,fn(){tr(a,title)},owner=n,
-    width=if (key=="once" || key=="matrix") && !a.narrow {524.0}else{444.0},
+    width=if key=="once" && !a.narrow {524.0}else{444.0},
     dismiss_while=fn(){ !a.writing },
     body=fn(group){
       group.takes_back(dismiss)
@@ -284,16 +261,41 @@ fn dialog(n : view::View, a : App, layer : comma_ui::Layer, menus : comma_ui::La
         comma_ui::dialog_action_node(row,fn(){tr(a,"close")},dismiss,shortcut=None,disabled=fn() { let _ = a.form_tick.get(); locked(a) }).min_height(if a.narrow {44.0}else{32.0})
       } else {
         comma_ui::dialog_action_node(row,fn(){tr(a,"cancel")},dismiss,shortcut=None,disabled=fn(){let _=a.form_tick.get(); locked(a)}).min_height(if a.narrow {44.0}else{32.0})
-        comma_ui::dialog_action_node(row,fn(){
+        let label=fn(){
           let _=a.form_tick.get()
           let label=if a.writing { "saving" } else if a.busy { "loading" } else if key=="offboard" {if a.mode=="suspend" {"suspendNow"}else{"removeNow"}} else if risky { key } else if key=="password" { "signin" } else if key=="adopt" { "preview" } else { match key {
             "enroll"=>"generate"
-            "matrix"=>"saveAccess"
+            "arrange"=>"add"
+            "assign"=>"assignSpace"
             "newKey"|"create"|"add"|"join"|"claim"|"restore"=>key
             _=>"save"
           } }
           tr(a,label)
-        },fn(){ if allowed(a) {submit(a)} },shortcut=None,disabled=fn(){let _=a.form_tick.get(); !allowed(a)},hierarchy=if risky { comma_ui::Hierarchy::Destructive } else { comma_ui::Hierarchy::Primary }).min_height(if a.narrow {44.0}else{32.0})
+        }
+        if risky {
+          comma_ui::dialog_action_node(row,label,fn(){ if allowed(a) {submit(a)} },shortcut=None,disabled=fn(){let _=a.form_tick.get(); !allowed(a)},hierarchy=comma_ui::Hierarchy::Destructive).min_height(if a.narrow {44.0}else{32.0}) |> ignore
+        } else {
+          ink_button(row,a,label,fn(){ if allowed(a) {submit(a)} },disabled=fn(){let _=a.form_tick.get(); !allowed(a)},height=if a.narrow {44.0}else{32.0}) |> ignore
+        }
       }
+  })
+}
+
+// The organization's members not yet in the workspace, found by name or email, each a checkbox.
+fn picker(n : view::View, a : App) -> Unit {
+  let c = page_colors()
+  let pool = candidates(a, str(a.item, "id"))
+  if pool.length() == 0 { text(n, tr(a, "noCandidates"), c.text_tertiary); return }
+  comma_ui::input_node(n, a.fields[1], placeholder=tr(a, "search"), label=tr(a, "search"), leading=comma_icons::outlined_magnifying_glass, size=comma_ui::ControlSize::ControlSm, edited=fn(_) { draw(a) }) |> ignore
+  n.pick(fn() { let _ = a.form_tick.get(); fold_query(a.fields[1].text().trim()) }, fn(list, query) {
+    list.rigid()
+    let mut any = false
+    for m in pool {
+      let email = str(m, "email")
+      if query != "" && !fold_query(email + " " + str(m, "name")).contains(query) { continue }
+      any = true
+      option_row(list, a, if str(m, "name") == "" { email } else { str(m, "name") + " " + email }, fn() { has(a.selected, email) }, fn() { a.selected = toggle(a.selected, email); draw(a) })
+    }
+    if !any { text(list, tr(a, "noMatch"), c.text_tertiary) }
   })
 }

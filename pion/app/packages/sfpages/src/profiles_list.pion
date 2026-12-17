@@ -297,7 +297,7 @@ pub fn profiles_list_node(v : view::View, core : settings::Core, here : () -> se
         out.push("add")
       }
       if list.length() == 0 {
-        out.push("none")
+        out.push(if stations_topic().value is Some(codec::Json::Array(xs)) && xs.is_empty() { "station" } else { "none" })
       }
     } else {
       match one() {
@@ -397,6 +397,7 @@ pub fn profiles_list_node(v : view::View, core : settings::Core, here : () -> se
           |> ignore
         }, loc="src/sfpages/profiles_list.pion@stillfail")
       }
+      "station" => profile_first_scene_node(b, fn(a) { station_needed_node(a, core, here) })
       "none" => {
         sf::group_node(b, fn(g) {
           sf::link_row_node(g, fn() { sf::t("web-pages.settings.profiles.none") }, fn() { }, goes=false, loc="src/sfpages/profiles_list.pion@stillfail")

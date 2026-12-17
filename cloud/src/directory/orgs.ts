@@ -118,7 +118,9 @@ export function orgPoolFull(db: DirectoryDb, workspace: string, kind: "stations"
   const org = orgOfWorkspace(db, workspace);
   if (!org) return false;
   if (kind === "rigs") return orgRigCount(db, org.id as string) >= (org.max_rigs as number);
-  if (station !== null && orgStationCount(db, org.id as string) !== orgStationCount(db, org.id as string, station)) return false;
+  // (a station the pool counts already takes no more room in it)
+  if (station !== null && db.one(`SELECT 1 AS x FROM org_stations WHERE org = ? AND station = ?
+    UNION ALL SELECT 1 FROM station_members m JOIN workspaces w ON w.id = m.workspace WHERE w.org = ? AND m.station = ? AND m.rig IS NULL LIMIT 1`, org.id, station, org.id, station)) return false;
   return orgStationCount(db, org.id as string) >= (org.max_stations as number);
 }
 
@@ -129,8 +131,12 @@ export function orgPoolFull(db: DirectoryDb, workspace: string, kind: "stations"
  */
 export function multiWorkspaceWarning(db: DirectoryDb, station: string, org: string): MultiWorkspaceWarning | null {
   if (db.one("SELECT isolated FROM org_stations WHERE station = ?", station)?.isolated === 1) return null;
-  const rows = db.rows(`SELECT m.workspace, w.name, w.org, m.rig, m.access FROM station_members m JOIN workspaces w ON w.id = m.workspace
-    WHERE m.station = ? ORDER BY (m.rig IS NOT NULL), m.enrolled_at, m.rowid`, station);
+  return warningOf(db.rows(`SELECT m.workspace, w.name, w.org, m.rig, m.access FROM station_members m JOIN workspaces w ON w.id = m.workspace
+    WHERE m.station = ? ORDER BY (m.rig IS NOT NULL), m.enrolled_at, m.rowid`, station), org);
+}
+
+/** The warning of a station not isolated, from its bindings (every workspace's, in `multiWorkspaceWarning`'s order). */
+function warningOf(rows: Row[], org: string): MultiWorkspaceWarning | null {
   if (rows.length < 2) return null;
   return {
     shared_count: rows.length,
@@ -213,8 +219,9 @@ export class DirectoryOrgs {
 
   #view(row: Row, role?: OrgRole): OrgView {
     const id = row.id as string;
-    const stations = this.#db.rows("SELECT station AS id FROM org_stations WHERE org = ?", id).map((r) => r.id as string);
-    const warnings = stations.filter((s) => multiWorkspaceWarning(this.#db, s, id) !== null).length;
+    // (the org's stations `multiWorkspaceWarning` warns of: not isolated, serving two workspaces or more)
+    const warnings = this.#db.one(`SELECT COUNT(*) AS n FROM org_stations o WHERE o.org = ? AND o.isolated IS NOT 1
+      AND (SELECT COUNT(*) FROM station_members m JOIN workspaces w ON w.id = m.workspace WHERE m.station = o.station) >= 2`, id)!.n as number;
     return {
       id, name: row.name as string, status: row.status as OrgStatus,
       max: { seats: row.max_seats as number, workspaces: row.max_workspaces as number, stations: row.max_stations as number, rigs: row.max_rigs as number },
@@ -339,21 +346,44 @@ export class DirectoryOrgs {
 
   orgWorkspaces(sub: string, id: string): OrgWorkspaceView[] {
     this.#role(sub, id, ORG_READERS);
-    return this.#db.rows("SELECT id FROM workspaces WHERE org = ? ORDER BY created_at, id", id).map((r) => this.#workspaceView(r.id as string));
+    return this.#workspaceViews(id);
   }
 
-  #workspaceView(ws: string): OrgWorkspaceView {
-    const w = this.#db.one("SELECT id, name, created_at, max_members, max_stations, hub_enabled FROM workspaces WHERE id = ?", ws)!;
-    const count = (sql: string) => this.#db.one(sql, ws)!.n as number;
-    return {
-      id: ws, name: w.name as string, created_at: w.created_at as number,
-      members: count("SELECT COUNT(*) AS n FROM members WHERE workspace = ?"),
-      stations: count("SELECT COUNT(*) AS n FROM station_members WHERE workspace = ? AND rig IS NULL"),
-      rigs: count("SELECT COUNT(*) AS n FROM station_members WHERE workspace = ? AND rig = 1 AND access IS NOT 'oneway'"),
-      max_members: (w.max_members as number | null) ?? null, max_stations: (w.max_stations as number | null) ?? null,
-      hub_enabled: w.hub_enabled === 1,
-      owners: this.#db.rows("SELECT m.sub, COALESCE(u.email, '') AS email, COALESCE(u.name, '') AS name FROM members m LEFT JOIN users u ON u.sub = m.sub WHERE m.workspace = ? AND m.role = 'owner' ORDER BY m.added_at", ws) as unknown as OrgWorkspaceView["owners"],
-    };
+  #workspaceView(org: string, ws: string): OrgWorkspaceView {
+    return this.#workspaceViews(org, ws)[0]!;
+  }
+
+  /** The org's workspaces as its readers see them (or the one `only`), in four reads whatever their number. */
+  #workspaceViews(org: string, only: string | null = null): OrgWorkspaceView[] {
+    const pick = only === null ? "" : " AND w.id = ?";
+    const args = only === null ? [org] : [org, only];
+    const members = new Map<string, number>();
+    for (const r of this.#db.rows(`SELECT m.workspace, COUNT(*) AS n FROM members m JOIN workspaces w ON w.id = m.workspace WHERE w.org = ?${pick} GROUP BY m.workspace`, ...args)) members.set(r.workspace as string, r.n as number);
+    const stations = new Map<string, { stations: number; rigs: number }>();
+    for (const r of this.#db.rows(`SELECT m.workspace, COALESCE(SUM(CASE WHEN m.rig IS NULL THEN 1 ELSE 0 END), 0) AS stations,
+        COALESCE(SUM(CASE WHEN m.rig = 1 AND m.access IS NOT 'oneway' THEN 1 ELSE 0 END), 0) AS rigs
+      FROM station_members m JOIN workspaces w ON w.id = m.workspace WHERE w.org = ?${pick} GROUP BY m.workspace`, ...args)) {
+      stations.set(r.workspace as string, { stations: r.stations as number, rigs: r.rigs as number });
+    }
+    const owners = new Map<string, OrgWorkspaceView["owners"]>();
+    for (const r of this.#db.rows(`SELECT m.workspace, m.sub, COALESCE(u.email, '') AS email, COALESCE(u.name, '') AS name FROM members m JOIN workspaces w ON w.id = m.workspace
+      LEFT JOIN users u ON u.sub = m.sub WHERE w.org = ?${pick} AND m.role = 'owner' ORDER BY m.workspace, m.added_at, m.sub`, ...args)) {
+      const list = owners.get(r.workspace as string) ?? [];
+      list.push({ sub: r.sub as string, email: r.email as string, name: r.name as string });
+      owners.set(r.workspace as string, list);
+    }
+    return this.#db.rows(`SELECT w.id, w.name, w.created_at, w.max_members, w.max_stations, w.hub_enabled FROM workspaces w WHERE w.org = ?${pick} ORDER BY w.created_at, w.id`, ...args).map((w) => {
+      const ws = w.id as string;
+      return {
+        id: ws, name: w.name as string, created_at: w.created_at as number,
+        members: members.get(ws) ?? 0,
+        stations: stations.get(ws)?.stations ?? 0,
+        rigs: stations.get(ws)?.rigs ?? 0,
+        max_members: (w.max_members as number | null) ?? null, max_stations: (w.max_stations as number | null) ?? null,
+        hub_enabled: w.hub_enabled === 1,
+        owners: owners.get(ws) ?? [],
+      };
+    });
   }
 
   /** A workspace's sub-limits within its org's pool (null: none of its own). */
@@ -384,18 +414,18 @@ export class DirectoryOrgs {
     let joinedSubs: string[] = [];
     let joined: string[] = [];
     this.#db.ctx.storage.transactionSync(() => {
-      this.#db.run("INSERT INTO workspaces (id, name, created_by, created_at, org, max_members, max_stations) VALUES (?, ?, ?, ?, ?, ?, ?)", ws, name, sub, now, id, limits.max_members ?? null, limits.max_stations ?? null);
+      this.#db.run("INSERT INTO workspaces (id, name, created_by, created_at, org, max_members, max_stations, hub_enabled) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", ws, name, sub, now, id, limits.max_members ?? null, limits.max_stations ?? null, flag(row.hub_default) ? 1 : null);
       if (owners === null) this.#db.run("INSERT INTO members (workspace, sub, role, added_at) VALUES (?, ?, 'owner', ?)", ws, sub, now);
       else ({ joined, joinedSubs } = this.#host.addEmailsTx(sub, ws, "owner", owners));
       this.#audit(id, sub, "org.workspace.create", { kind: "workspace", id: ws, label: name }, { ...limits, ...(owners ? { owners } : {}) });
     });
-    if (flag(row.hub_default)) this.#host.enableHub(ws);
+    if (flag(row.hub_default)) this.#host.hubChanged(ws);
     if (owners === null) this.#host.tell([sub], LIST);
     else this.#host.notifyEmailsAdded(ws, "owner", joined, joinedSubs);
     this.#host.adminChanged("workspaces");
     this.#pushPolicy(id);
     this.#told(id, "overview", "workspaces");
-    return this.#workspaceView(ws);
+    return this.#workspaceView(id, ws);
   }
 
   /** A workspace of the org renamed, its sub-limits or Hub changed. */
@@ -409,13 +439,14 @@ export class DirectoryOrgs {
     this.#db.ctx.storage.transactionSync(() => {
       if (name !== undefined) this.#db.run("UPDATE workspaces SET name = ? WHERE id = ?", name, ws);
       for (const [column, value] of Object.entries(limits)) this.#db.run(`UPDATE workspaces SET ${column} = ? WHERE id = ?`, value, ws);
+      if (hub !== undefined) this.#db.run("UPDATE workspaces SET hub_enabled = ? WHERE id = ?", hub === 1 ? 1 : null, ws);
       this.#audit(id, sub, "org.workspace.update", { kind: "workspace", id: ws, label: name ?? (this.#workspace(id, ws).name as string) }, { ...(name !== undefined ? { name } : {}), ...limits, ...(hub !== undefined ? { hub_enabled: hub === 1 } : {}) });
     });
-    if (hub !== undefined) this.#host.setWorkspaceHub(ws, hub === 1);
+    if (hub !== undefined) this.#host.hubChanged(ws);
     this.#host.changed(ws, true, name !== undefined ? this.#db.invitees(ws) : [], null, "all", name !== undefined && this.#db.peerWorkspaces(ws).length > 0);
     if (name !== undefined) this.#host.notifyStationPeers(ws);
     this.#told(id, "workspaces");
-    return this.#workspaceView(ws);
+    return this.#workspaceView(id, ws);
   }
 
   /** A workspace of the org deleted as its owner would (its serverless stations first: directory/l4es.ts `managedGuard`). */
@@ -677,7 +708,7 @@ export class DirectoryOrgs {
   }
 
   /** An org member's role changed, or their membership suspended or active again; an org keeps an active owner. */
-  updateOrgMember(sub: string, id: string, target: string, input: Record<string, unknown>): OrgMemberView {
+  async updateOrgMember(sub: string, id: string, target: string, input: Record<string, unknown>): Promise<OrgMemberView> {
     const { role: mine, row } = this.#write(sub, id);
     const current = this.#db.one("SELECT role, status FROM org_members WHERE org = ? AND sub = ?", id, target) ?? fail(404, "member_not_found");
     const role = input.role === undefined ? undefined : ORG_ROLES.includes(input.role as OrgRole) ? (input.role as OrgRole) : fail(400, "invalid_role");
@@ -687,22 +718,26 @@ export class DirectoryOrgs {
     const losesOwner = current.role === "owner" && current.status === "active" && ((role !== undefined && role !== "owner") || status === "suspended");
     if (losesOwner) this.#keepAnOwner(id);
     const revoked: string[] = [];
+    const shared = new Set<string>();
     this.#db.ctx.storage.transactionSync(() => {
       if (role !== undefined) this.#db.run("UPDATE org_members SET role = ? WHERE org = ? AND sub = ?", role, id, target);
       if (status !== undefined) this.#db.run("UPDATE org_members SET status = ? WHERE org = ? AND sub = ?", status, id, target);
       if (status === "suspended" && current.status !== "suspended") {
+        // (suspended, their credentials there are revoked and their rigs there gone, as offboarding does)
         for (const m of this.#db.rows("SELECT m.workspace FROM members m JOIN workspaces w ON w.id = m.workspace WHERE w.org = ? AND m.sub = ?", id, target)) {
           const ws = m.workspace as string;
           this.#host.revoke(ws, "sub", target);
+          if (this.#host.rigsGone(ws, target)) shared.add(ws);
           revoked.push(ws);
         }
       }
       if (status === "active" && current.status === "suspended" && orgSeats(this.#db, id) > (row.max_seats as number)) fail(429, "org_seats_full");
       this.#audit(id, sub, "org.member.update", { kind: "member", id: target, label: (this.#db.one("SELECT email FROM users WHERE sub = ?", target)?.email as string | undefined) ?? target }, { ...(role !== undefined ? { role, was: current.role } : {}), ...(status !== undefined ? { status } : {}) });
     });
-    for (const ws of revoked) this.#host.changed(ws, true, [target], null, "all");
+    for (const ws of revoked) this.#host.changed(ws, true, [target], null, "all", shared.has(ws));
     this.#host.tell([target], { type: "org", id, lists: ["overview"] });
-    this.#told(id, "members");
+    this.#told(id, "members", ...(revoked.length > 0 ? ["stations" as const] : []));
+    await this.#host.delivered();
     return this.#memberView(id, target);
   }
 
@@ -822,15 +857,39 @@ export class DirectoryOrgs {
 
   // ── its stations ────────────────────────────────────────────────────
 
-  #stationView(station: string): OrgStationView {
-    const s = this.#db.one("SELECT s.id, o.org, o.name AS org_name, o.enrolled_at AS org_enrolled_at, o.enrolled_by AS org_enrolled_by, s.last_seen, s.version, o.isolated FROM org_stations o JOIN stations s ON s.id = o.station WHERE o.station = ?", station)!;
-    const id = s.org as string;
-    const bindings = this.#db.rows(`SELECT m.workspace, w.name, m.name AS station_name, m.rig, m.access, m.caps FROM station_members m JOIN workspaces w ON w.id = m.workspace
-      WHERE m.station = ? AND w.org IS (SELECT org FROM org_stations WHERE station = ?) ORDER BY (m.rig IS NOT NULL), m.enrolled_at, m.rowid`, station, station);
-    const warning = multiWorkspaceWarning(this.#db, station, id);
+  #stationView(org: string, station: string): OrgStationView {
+    return this.#stationViews(org, station)[0]!;
+  }
+
+  /**
+   * The org's stations (or the one `only`) as its readers see them, in three reads whatever their number: each with
+   * its bindings in the org's workspaces and the warning of every workspace it serves (`multiWorkspaceWarning`).
+   */
+  #stationViews(org: string, only: string | null = null): OrgStationView[] {
+    const pick = only === null ? "" : " AND o.station = ?";
+    const args = only === null ? [org] : [org, only];
+    const served = new Map<string, Row[]>();
+    for (const r of this.#db.rows(`SELECT m.station, m.workspace, w.name, w.org, m.name AS station_name, m.rig, m.access, m.caps
+      FROM org_stations o JOIN station_members m ON m.station = o.station JOIN workspaces w ON w.id = m.workspace
+      WHERE o.org = ?${pick} ORDER BY m.station, (m.rig IS NOT NULL), m.enrolled_at, m.rowid`, ...args)) {
+      const list = served.get(r.station as string) ?? [];
+      list.push(r);
+      served.set(r.station as string, list);
+    }
+    const capable = new Set(this.#db.rows(`SELECT c.station FROM org_stations o JOIN station_caps c ON c.station = o.station
+      WHERE o.org = ?${pick} AND c.caps = 'org-oneway'`, ...args).map((r) => r.station as string));
+    return this.#db.rows(`SELECT s.id, o.name AS org_name, o.enrolled_at AS org_enrolled_at, o.enrolled_by AS org_enrolled_by, s.last_seen, s.version, o.isolated
+      FROM org_stations o JOIN stations s ON s.id = o.station WHERE o.org = ?${pick} ORDER BY o.enrolled_at, o.station`, ...args)
+      .map((s) => this.#stationOf(s, org, served.get(s.id as string) ?? [], capable.has(s.id as string)));
+  }
+
+  #stationOf(s: Row, id: string, served: Row[], capable: boolean): OrgStationView {
+    const station = s.id as string;
+    const bindings = served.filter((b) => b.org === id);
+    const warning = s.isolated === 1 ? null : warningOf(served, id);
     return {
       id: station,
-      org_capable: this.#db.stationHasOrgOneway(station),
+      org_capable: capable,
       name: (s.org_name as string | null) ?? (bindings[0]?.station_name as string | undefined) ?? "",
       org_enrolled_at: (s.org_enrolled_at as number | null) ?? null, org_enrolled_by: (s.org_enrolled_by as string | null) ?? null,
       last_seen: (s.last_seen as number | null) ?? null, version: (s.version as string | null) ?? null, isolated: s.isolated === 1,
@@ -845,7 +904,7 @@ export class DirectoryOrgs {
   /** The org's stations (those it holds), and the stations of its workspaces it may claim yet. */
   orgStations(sub: string, id: string): { stations: OrgStationView[]; unclaimed: { id: string; name: string; workspaces: { id: string; name: string }[] }[] } {
     this.#role(sub, id, ORG_READERS);
-    const stations = this.#db.rows("SELECT station AS id FROM org_stations WHERE org = ? ORDER BY enrolled_at, id", id).map((r) => this.#stationView(r.id as string));
+    const stations = this.#stationViews(id);
     const unclaimed = new Map<string, { id: string; name: string; workspaces: { id: string; name: string }[] }>();
     for (const r of this.#db.rows(`SELECT m.station, m.name AS station_name, w.id, w.name FROM station_members m JOIN workspaces w ON w.id = m.workspace
       LEFT JOIN org_stations s ON s.station = m.station WHERE w.org = ? AND m.rig IS NULL AND s.org IS NULL ORDER BY m.enrolled_at, m.rowid`, id)) {
@@ -864,7 +923,7 @@ export class DirectoryOrgs {
   claimStation(sub: string, id: string, station: string): OrgStationView {
     this.#write(sub, id);
     const s = this.#db.one("SELECT o.org FROM stations s LEFT JOIN org_stations o ON o.station = s.id WHERE s.id = ?", station) ?? fail(404, "station_not_found");
-    if (s.org === id) return this.#stationView(station);
+    if (s.org === id) return this.#stationView(id, station);
     if (s.org !== null) fail(409, "station_in_other_org");
     const orgs = this.#db.rows("SELECT DISTINCT w.org FROM station_members m JOIN workspaces w ON w.id = m.workspace WHERE m.station = ?", station).map((r) => r.org as string | null);
     if (!orgs.includes(id)) fail(404, "station_not_found");
@@ -877,7 +936,7 @@ export class DirectoryOrgs {
     });
     this.#host.sendState(station, true);
     this.#told(id, "stations", "overview");
-    return this.#stationView(station);
+    return this.#stationView(id, station);
   }
 
   /** A station of the org renamed in its inventory, or said to be isolated (each workspace in a sandbox of its own) or not. */
@@ -896,7 +955,7 @@ export class DirectoryOrgs {
       for (const ws of this.#db.memberships(station)) this.#host.changed(ws, false, [], null, "none", true);
     }
     this.#told(id, "stations", "overview");
-    return this.#stationView(station);
+    return this.#stationView(id, station);
   }
 
   /**
@@ -927,7 +986,7 @@ export class DirectoryOrgs {
   async removeStationBinding(sub: string, id: string, station: string, ws: string): Promise<OrgStationView> {
     this.#write(sub, id);
     this.#db.one("SELECT 1 AS x FROM org_stations WHERE station = ? AND org = ?", station, id) ?? fail(404, "station_not_found");
-    const wanted = new Map(this.#stationView(station).bindings.map((b) => [b.workspace, b]));
+    const wanted = new Map(this.#stationView(id, station).bindings.map((b) => [b.workspace, b]));
     if (!wanted.delete(ws)) fail(404, "binding_not_found");
     return this.#bind(sub, id, station, wanted, "org.station.binding_remove");
   }
@@ -938,7 +997,7 @@ export class DirectoryOrgs {
   }
 
   async #bind(sub: string, id: string, station: string, wanted: Map<string, OrgBindingView>, action: string): Promise<OrgStationView> {
-    const before = new Map(this.#stationView(station).bindings.map((b) => [b.workspace, b]));
+    const before = new Map(this.#stationView(id, station).bindings.map((b) => [b.workspace, b]));
     const named = this.#db.one("SELECT name AS org_name FROM org_stations WHERE station = ?", station)?.org_name ?? this.#db.one("SELECT name FROM station_members WHERE station = ? LIMIT 1", station)?.name;
     const name = typeof named === "string" && named ? named : "Station";
     const by = orgActor(id);
@@ -975,7 +1034,7 @@ export class DirectoryOrgs {
       for (const other of this.#db.memberships(station)) if (!affected.has(other)) this.#host.changed(other, false, [], null, "none", true);
     }
     this.#told(id, "stations", "workspaces", "overview");
-    return this.#stationView(station);
+    return this.#stationView(id, station);
   }
 
   /** A station out of the org: its bindings in the org's workspaces gone, the org's hold of it let go. */

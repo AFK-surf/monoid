@@ -626,14 +626,7 @@ pub fn reset() -> Unit {
   profile_forms.v = 0
   machine_sessions.clear(loc="src/sfapp/settings/core.pion@stillfail")
   machine_sessions_asked.clear()
-  adding.existing.set(false)
-  adding.made.set(Option::None)
-  adding.run_tab.set("")
-  adding.error.set("")
-  adding.known.set([])
-  adding.took.clear(loc="src/sfapp/settings/core.pion@stillfail")
-  adding.order.clear(loc="src/sfapp/settings/core.pion@stillfail")
-  adding.picked.set("")
+  adding_reset([], false)
   adding.serial.set(0)
   mark_pictures.v = 0
   env_form.v = 0

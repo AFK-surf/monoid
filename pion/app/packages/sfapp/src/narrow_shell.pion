@@ -297,7 +297,7 @@ fn narrow_takes_back() -> Bool {
 /// confirmed in the workspace's safe mode (its Home is the wait: lock_gate).
 fn narrow_bar_shown(src : sfbase::Source, w : sfbase::Workspace) -> Bool {
   let root = sfbase::app.nav.top()
-  let waiting = root == .Home && settings::lock_waiting(sfbase::settings_core(src, w), w.id)
+  let waiting = narrow_gate_kind(src, w, root) != .None
   sfbase::app.nav.depth() == 1 && place_of(root) is Some(_) && !sfpages::search_bar_away() && !waiting
 }
 
@@ -479,10 +479,13 @@ fn narrow_made_as(src : sfbase::Source, page : sfbase::Page, place : Bool) -> Op
           let home_waiting : signals::Signal[Bool] = signals::signal(false)
           v.pick(fn() {
             sfbase::workspace_owners_version.get() |> ignore
-            collections::opt_map(sfbase::workspace_in_view(src).0, fn(w) { (w.id, sfbase::workspace_explicit_owner_of(w.id)) })
+            collections::opt_map(sfbase::workspace_in_view(src).0, fn(w) {
+              let gate = if place && under is None && kind != "home" { narrow_gate_kind(src, w, page()) } else { sfbase::PaneGate::None }
+              (w.id, sfbase::workspace_explicit_owner_of(w.id), gate)
+            })
           }, fn(p, id) {
             match id {
-              Some((ws_id, _)) => sfbase::record_entry_identity(serial, ws_id)
+              Some((ws_id, _, _)) => sfbase::record_entry_identity(serial, ws_id)
               None => ()
             }
             let last_gen = signals::ref_new(0)
@@ -511,19 +514,34 @@ fn narrow_made_as(src : sfbase::Source, page : sfbase::Page, place : Bool) -> Op
                   let tips = sf::TipLayer::new(fn() { Option::None })
                   p.grow(.Is(1.0), loc="src/sfapp/narrow_shell.pion@stillfail").shrink(.Is(1.0), loc="src/sfapp/narrow_shell.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfapp/narrow_shell.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfapp/narrow_shell.pion@stillfail") |> ignore
                   bar_built_node(p, fn() { .Home })
-                  p.pick(fn() { collections::opt_map(sfbase::workspace_in_view(src).0, fn(ws) { settings::lock_waiting(core, ws.id) }).unwrap_or(false) }, fn(q, waiting) {
+                  p.pick(fn() { narrow_gate_kind(src, w, page()) }, fn(q, gate) {
+                    let waiting = gate != .None
                     if home_waiting.untracked() != waiting {
                       home_waiting.set(waiting)
                     }
                     q.grow(.Is(1.0), loc="src/sfapp/narrow_shell.pion@stillfail").shrink(.Is(1.0), loc="src/sfapp/narrow_shell.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfapp/narrow_shell.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfapp/narrow_shell.pion@stillfail") |> ignore
                     if waiting {
-                      lock_gate_node(q, src, core)
+                      workspace_gate_node(q, src, core, gate)
                     } else {
                       home_node(q, src, tips, stint, serial=serial, shown=fn() { sfbase::app.nav.shows(serial) })
                     }
                   }, loc="src/sfapp/narrow_shell.pion@stillfail")
                 } else {
-                  f(p, core, here, frame, stint, acts, serial)
+                  let gate = match id { Some((_, _, g)) => g, None => sfbase::PaneGate::None }
+                  if home_waiting.untracked() != (gate != .None) {
+                    home_waiting.set(gate != .None)
+                  }
+                  if gate == .None {
+                    f(p, core, here, frame, stint, acts, serial)
+                  } else {
+                    p.grow(.Is(1.0), loc="src/sfapp/narrow_shell.pion@stillfail").shrink(.Is(1.0), loc="src/sfapp/narrow_shell.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfapp/narrow_shell.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfapp/narrow_shell.pion@stillfail") |> ignore
+                    workspace_gate_node(p, src, core, gate)
+                    p.box(fn(bar) {
+                      bar.over(.Is(true), loc="src/sfapp/narrow_shell.pion@stillfail").lies_along(.Is(.Start), loc="src/sfapp/narrow_shell.pion@stillfail") |> ignore
+                      home_top_bar_node(bar, src, sf::TipLayer::new(fn() { Option::None }), fn() { sfbase::workspace_in_view(src).0 }, fn() { Option::None }, bell=fn() { false }, shown=fn() { sfbase::app.nav.shows(serial) })
+                    }, loc="src/sfapp/narrow_shell.pion@stillfail")
+                    |> ignore
+                  }
                 }
               }
               Option::None => ()
@@ -588,6 +606,7 @@ fn narrow_made_as(src : sfbase::Source, page : sfbase::Page, place : Bool) -> Op
             outer.box(fn(o) {
               o
               .over(.Is(true), loc="src/sfapp/narrow_shell.pion@stillfail")
+              .laid_nowhere(.By(fn() { home_waiting.get() }), loc="src/sfapp/narrow_shell.pion@stillfail")
               .alpha(.By(fn() { if sfbase::app.nav.is_swapping_out(serial) { 0.0 } else { 1.0 } }), loc="src/sfapp/narrow_shell.pion@stillfail")
               |> ignore
               place_top_bar_node(o, fn() {
@@ -630,10 +649,7 @@ fn narrow_made_as(src : sfbase::Source, page : sfbase::Page, place : Bool) -> Op
       })
       |> ignore
     }),)
-    // the chats' lists under Home's top bar (home_node); a device waiting to be confirmed in the workspace's safe mode
-    // sees that instead (lock_gate_node)
-    // the chats' lists under Home's top bar (home_node); a device waiting to be confirmed in the workspace's safe mode
-    // sees that instead (lock_gate_node)
+    // Home shows chats under its top bar unless workspace_gate_node shows confirmation or first-station setup.
     sfbase::Page::Home => made_at("home", place, fn(_p, _core, _here, _frame, _stint, _acts, _serial) { () })
     .Settings | .Setting(settings::Route::Home) =>
     made("settings", fn(p, core, here, frame, stint, _acts) {
@@ -1067,4 +1083,15 @@ fn place_top_bar_glass(v : view::View, title : () -> String, actions : () -> Opt
 fn next_place_actions_gen() -> Int {
   place_actions_made.v += 1
   place_actions_made.v
+}
+
+///|
+fn narrow_gate_kind(src : sfbase::Source, w : sfbase::Workspace, root : sfbase::Page) -> sfbase::PaneGate {
+  if place_of(root) is None || (root == .Place("attention") && sfbase::inbox_on(src)) {
+    .None
+  } else if root == .Home || sfbase::workspace_station_count(src, w.id) == Some(0) {
+    sfbase::workspace_gate(src, w)
+  } else {
+    .None
+  }
 }

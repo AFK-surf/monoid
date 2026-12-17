@@ -705,6 +705,21 @@ pub fn workspace_stations_hint(ws : String) -> Int {
 }
 
 ///|
+/// Read the live count from the shared roster. A missing count must not start onboarding.
+pub fn workspace_station_count(src : Source, ws : String) -> Option[Int] {
+  guard src.topic("workspaces", collections::ordered_map_new()).get().value is Some(codec::Json::Array(accounts)) else { return Option::None }
+  for account in accounts {
+    for w in settings::items(Some(account), "workspaces") {
+      if settings::text(Some(w), "id") == ws {
+        guard settings::field(Some(w), "stations") is Some(codec::Json::Number(_, _)) else { return Option::None }
+        return Some(count(Some(w), "stations"))
+      }
+    }
+  }
+  Option::None
+}
+
+///|
 /// Every account's workspaces as workspaces_of says them, read out of the `workspaces` value.
 fn workspaces_read(v : Option[codec::Json]) -> (Array[Workspace], Bool, Bool) {
   let all : Array[Workspace] = []

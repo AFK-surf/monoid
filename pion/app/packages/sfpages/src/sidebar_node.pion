@@ -1784,7 +1784,7 @@ fn list_empty_node(v : view::View, src : sfbase::Source, workspace : String, rea
         // (the one thing to do about it, pressed here: the stations' page adds the first by who may)
         b.box(fn(a) {
           a.padding(.Is((0.0, ui::Space::px(.S2), 0.0, 0.0)), loc="src/sfpages/sidebar_node.mbt:1460:11-1460:40@stillfail") |> ignore
-          first_station_acts_node(a, core, w)
+          first_station_acts_node(a, core, fn() { settings::here_of(core, w.id, w.name) })
         }, loc="src/sfpages/sidebar_node.mbt:1460:91-1460:99@stillfail")
         |> ignore
       }, loc="src/sfpages/sidebar_node.mbt:1455:9-1460:11@stillfail")

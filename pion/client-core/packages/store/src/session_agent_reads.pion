@@ -194,7 +194,7 @@ fn card_part(sb : StringBuilder, text : String) -> Unit {
   }
 }
 
-fn card_field(text : String, start : Int) -> (String, Int) {
+fn card_bounds(text : String, start : Int) -> (Int, Int) {
   let mut pos = start
   let mut n = 0
   while text[pos].to_int() != 58 {
@@ -202,7 +202,35 @@ fn card_field(text : String, start : Int) -> (String, Int) {
     pos += 1
   }
   pos += 1
-  (text.slice(pos, pos + n), pos + n)
+  (pos, pos + n)
+}
+
+fn card_field(text : String, start : Int) -> (String, Int) {
+  let (pos, end) = card_bounds(text, start)
+  (text.slice(pos, end), end)
+}
+
+// Skip the summary. A missing session or a non-object with an overlay
+// cannot answer the jobs query. The separate jobs row takes precedence.
+fn card_session_jobs_text(text : String) -> Option[Option[String]] {
+  if text == "" { return None }
+  let at = card_bounds(text, 0).1
+  if text.length() == at + 2 {
+    match text[at + 1].to_int() {
+      42 => return None
+      43 => return Some(Some("[]"))
+      _ => return Some(None)
+    }
+  }
+  let first = card_field(text, at + 1).0
+  if first == "" { return Some(None) }
+  if first.starts_with("\"") {
+    return match parsed_opt(Some(first)) {
+      Some(base_codec::Json::Str(inner)) => Some(Some(inner))
+      _ => Some(None)
+    }
+  }
+  Some(Some(first))
 }
 
 fn card_take(text : String, start : Int) -> (Option[base_codec::Json], Int) {
@@ -233,6 +261,7 @@ fn card_text(value : Option[base_codec::Json]) -> String {
 }
 
 fn card_detail(value : Option[String], overlay : Bool) -> String {
+  if value.is_none() && overlay { return "0*" }
   let raw = value.unwrap_or("")
   if raw == "" || raw == "[]" {
     return if raw == "[]" { "1+" } else if value.is_some() { "1-" } else { "0-" }
@@ -355,7 +384,10 @@ fn agent_reuse(r : sql::SqlRow, i : Int, cached : Option[String]) -> Option[Agen
       None => None
     }
   }
-  if !exists { return Some(agent_projection(sm, listed, sc, false, "", "", "0-", None)) }
+  if !exists {
+    let detail = if r.col_opt_text(i + 4).is_some() { "0*" } else { "0-" }
+    return Some(agent_projection(sm, listed, sc, false, "", "", detail, None))
+  }
   if meta.starts_with("1") && (sc.is_none() || sm.to_bytes().length() >= 1026) { return None }
   let (connect, at) = card_field(meta, offset)
   let (ids, end) = card_field(meta, at)

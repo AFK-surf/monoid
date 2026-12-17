@@ -82,6 +82,8 @@ pub enum Request {
   // thread to be pinned and marked before the job hands it the message (connect_route_intents.pion).
   ConnectRouteChosen(String, String, String, String, String, Int)
   CrossStationHandoffDone(CrossStationHandoffOutcome)
+  NativeChatHandoffPrepared(NativeChatHandoffOutcome)
+  HandoffChatActivateDone(String, String, String, String, Int64, Int64, String, Bool, Option[host_http::Pending])
   CrossStationHandoffRecovered(ImmArray[String], ImmArray[String], Int)
   HandoffLocalRouteCas(String, String, String, String, String, Channel[Result[Unit, String]])
   HandoffPreparedVerified(String, Bool, Bool)

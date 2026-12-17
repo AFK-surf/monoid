@@ -998,7 +998,8 @@ fn preturn_prepare_turn(
   let home = failover_home_ws(w_opt, owner.data)
   let (rt, prof_next) = maybe_failover_before_turn_with_config(w_opt, db, owner, cfg, home, now_ms, row, key, rt_in, prof_in, pinned)
   // Turn-start local exhaustion trigger: O(1) eligibility + 30s failure cooldown fast-path before exhaustion check.
-  let can_preturn_handoff = owner.failover.handoff_pool.is_some() && !pinned && parse_session_profiles(row).length() == 0 && handoff_connect_is_routed(owner.data, text_column(row, "connect"))
+  let row_conn = text_column(row, "connect")
+  let can_preturn_handoff = owner.failover.handoff_pool.is_some() && !pinned && parse_session_profiles(row).length() == 0 && (handoff_connect_is_routed(owner.data, row_conn) || row_conn == "chat" || row_conn == "stillfail" || row_conn == "ember")
   let recent_handoff_fail = match owner.failover.handoff_failed_at.get(key) {
     Some(at) if now_ms - at < 30000L => true
     Some(_) => { let _ = owner.failover.handoff_failed_at.remove(key); false }

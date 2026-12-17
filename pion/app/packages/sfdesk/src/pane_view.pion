@@ -1,7 +1,6 @@
 import "collections"
 import "dmath"
 import "motion"
-import "settings"
 import "sf"
 import "sfbase"
 import "signals"
@@ -249,8 +248,9 @@ fn place_side_w(src : sfbase::Source, ww : Double) -> Double {
 
 ///|
 fn pane_room_now(src : sfbase::Source, w : sfbase::Workspace, ww : Double) -> PaneRoom {
-  let gated = lit_place() != "settings" && settings::lock_waiting(sfbase::settings_core(src, w), w.id)
-  let bare = place_bare_now(lit_place())
+  let gate = pane_gate_kind(src, w)
+  let gated = gate != .None
+  let bare = !gated && place_bare_now(lit_place())
   let own = !gated && !bare
   let eff_w = place_side_w(src, ww)
   let crowded = own &&
@@ -258,7 +258,7 @@ fn pane_room_now(src : sfbase::Source, w : sfbase::Workspace, ww : Double) -> Pa
   ww - rail_left() - side_on_fold().unwrap_or(eff_w) < page_beside_least
   let folded = (side_folds() && !wide.tape.get()) || crowded
   let on_fold = if folded { None } else { side_on_fold() }
-  let bar = (own && folded) || bare
+  let bar = (own && folded) || bare || gate == .NoStation
   let s = if gated { 0.0 } else { on_fold.unwrap_or(eff_w) }
   let foot = pane_foot()
   PaneRoom::{
@@ -279,6 +279,7 @@ fn pane_room_now(src : sfbase::Source, w : sfbase::Workspace, ww : Double) -> Pa
 /// (shell.css.ts and brand.css.ts as the frame had them: frame.mbt's dock and its bars' room).
 fn fold_look_of(r : PaneRoom, shift : Double) -> FoldLook {
   let bar = r.bar
+  let no_rail = r.gated && bar && !sf::native_on()
   let peek = r.peek
   let s = r.s
   let inset = ui::window_inset()
@@ -299,7 +300,7 @@ fn fold_look_of(r : PaneRoom, shift : Double) -> FoldLook {
   }
   FoldLook::{
     x: 0.0,
-    col: rail_left() + (if bar { 0.0 } else { s }),
+    col: if no_rail { 0.0 } else { rail_left() + (if bar { 0.0 } else { s }) },
     aside: shift,
     bar_pl: if !bar || over_bars {
       bar_in
@@ -338,7 +339,7 @@ fn fold_look_of(r : PaneRoom, shift : Double) -> FoldLook {
     glass: if bar && peek { 1.0 } else { 0.0 },
     ground: dock_ground(bar),
     side_w: if bar || sf::native_on() { s } else { s + side_into_rail - rail_extra },
-    rail_w: if bar { rail_closed_w } else { rail_shown_w + rail_extra },
+    rail_w: if no_rail { 0.0 } else if bar { rail_closed_w } else { rail_shown_w + rail_extra },
     rail_pl: if bar { rail_closed_pad } else { rail_in_px + rail_extra },
     rail_pt: if bar { rail_closed_pad } else { 0.0 },
     rail_pb: if bar { rail_closed_pad } else { rail_in_px + rail_extra + (if side_full_height(bar) { r.foot } else { 0.0 }) },
@@ -1303,4 +1304,14 @@ fn pane_edge(n : view::View, holder : view::View, src : sfbase::Source, tips : s
     |> ignore
   }, loc="src/sfdesk/pane_view.pion@stillfail")
   |> ignore
+}
+
+///|
+fn pane_gate_kind(src : sfbase::Source, w : sfbase::Workspace) -> sfbase::PaneGate {
+  let place = lit_place()
+  if place == "settings" || (place == "attention" && sfbase::inbox_on(src)) {
+    .None
+  } else {
+    sfbase::workspace_gate(src, w)
+  }
 }

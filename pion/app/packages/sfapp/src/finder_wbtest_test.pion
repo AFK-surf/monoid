@@ -1670,15 +1670,18 @@ fn finder_ranked(query : String) -> ui::Tester {
   let value = match codec::parse_json(
     #|{"items":[{"station":"ws1/st1","session":"one","id":"one","title":"修复设置页"}],"messages":[{"chat":{"session":"two","title":"登录修复记录"},"station":"ws1/st1","seq":1,"text":"测试通过"}],"groups":[{"kind":"file","title":"文件","items":[{"kind":"file","key":"report","title":"📄修复说明.md"}]}]}
   ) { Ok(v) => v, Err(_) => panic("search fixture") }
+  let extra = match codec::parse_json(
+    #|{"items":[{"station":"ws1/st1","session":"three","id":"three","title":"整理发布清单"},{"station":"ws1/st1","session":"four","id":"four","title":"修复登录页的闪退问题"}],"groups":[{"kind":"file","title":"文件","items":[{"kind":"file","key":"source","title":"switcher.pion"}]}]}
+  ) { Ok(v) => v, Err(_) => panic("search fixture") }
   let src = sfbase::Source::{ ..base, topic_read: fn(name, params) {
     if name != "search" { return (base.topic_read)(name, params) }
     let q = settings::text(Some(codec::Json::Object(params)), "query")
-    sfbase::Topic::{ value: Some(if q == "修复" || q == "设置" || q == "" { value } else { settings::obj([]) }), version: 1, error: None }
+    sfbase::Topic::{ value: Some(if q == "fbqd" || q == "登录闪退" || q == "swp" { extra } else if q == "修复" || q == "设置" || q == "sz" || q == "" { value } else { settings::obj([]) }), version: 1, error: None }
   }, call: fn(name, params, done) {
     if name != "commands.find" { return (base.call)(name, params, done) }
     let q = settings::text(Some(params), "query")
     let answer = match q {
-      "设置" => "{\"groups\":[{\"group\":\"global\",\"title\":\"全局\",\"commands\":[{\"id\":\"settings\",\"label\":\"设置\"}]},{\"group\":\"settings\",\"title\":\"设置\",\"commands\":[{\"id\":\"settings.about\",\"label\":\"关于\"}]}]}"
+      "sz" | "设置" => "{\"groups\":[{\"group\":\"global\",\"title\":\"全局\",\"commands\":[{\"id\":\"settings\",\"label\":\"设置\"}]},{\"group\":\"settings\",\"title\":\"设置\",\"commands\":[{\"id\":\"settings.about\",\"label\":\"关于\"}]}]}"
       "check update" => "{\"groups\":[{\"group\":\"update\",\"title\":\"更新\",\"commands\":[{\"id\":\"update.check\",\"label\":\"检查更新\"}]}]}"
       _ => return
     }
@@ -1847,4 +1850,20 @@ test "finder reply order: a recycled excerpt highlights its title without a stro
   if t.find("正在修复").is_some() { panic("Excerpt stayed on screen") }
   finder_marked("修复设置页", "修复")
   if stroked() { panic("Recycled title retained the excerpt stroke") }
+}
+
+test "finder ranked initials select settings and highlight chat" {
+  let t = finder_ranked("sz")
+  finder_ranked_selected(t, "设置")
+  finder_marked("设置", "设置")
+  finder_marked("修复设置页", "设置")
+}
+
+test "finder ranked pinyin, split terms and file initials" {
+  let _ = finder_ranked("fbqd")
+  finder_marked("整理发布清单", "发布清单")
+  let _ = finder_ranked("登录闪退")
+  finder_marked("修复登录页的闪退问题", "登录闪退")
+  let _ = finder_ranked("swp")
+  finder_marked("switcher.pion", "swp")
 }
