@@ -440,8 +440,13 @@ test("blackbox HTTP: Slack auth.test invalid_auth stops reconnect after 1 call a
             if (line.startsWith("event:")) evName = line.slice(6).trim();
             else if (line.startsWith("data:")) dataLines.push(line.slice(5).trim());
           }
-          if (evName === "overview" && dataLines.length > 0) {
-            try { overviewFrames.push(JSON.parse(dataLines.join("\n"))); } catch {}
+          // (a patch after the baseline says `connects` in its `set` only where they moved)
+          if ((evName === "overview" || evName === "overview-patch") && dataLines.length > 0) {
+            try {
+              const parsed = JSON.parse(dataLines.join("\n"));
+              const frame = evName === "overview" ? parsed : parsed.set;
+              if (evName === "overview" || (frame !== undefined && "connects" in frame)) overviewFrames.push(frame);
+            } catch {}
           }
         }
       }

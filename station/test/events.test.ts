@@ -81,8 +81,11 @@ function toldOverviews(got: { id?: string; event?: string; data?: any }[]) {
     else if (e.event === "overview-patch") {
       now = { ...(now ?? {}), ...(e.data.set ?? {}) };
       for (const k of e.data.del ?? []) delete now[k];
-      for (const row of e.data.profilesPatch?.set ?? []) {
-        const at = (now.profiles ?? []).findIndex((p: any) => p?.id === row.id);
+      const rows = e.data.profilesPatch?.set ?? [];
+      // (a copy: the snapshot before keeps its own rows)
+      if (rows.length > 0) now.profiles = [...(now.profiles ?? [])];
+      for (const row of rows) {
+        const at = now.profiles.findIndex((p: any) => p?.id === row.id);
         if (at >= 0) now.profiles[at] = row;
       }
     } else continue;
@@ -4041,15 +4044,15 @@ test("a counts tick on a busy station is told as its counts alone, the readings 
   }
 });
 
-test("a profilePatch stream beside a full stream of its device is told one account that moved, not the whole table", async () => {
+test("a profilePatch stream beside a table stream of its device is told one account that moved, not the whole table", async () => {
   const time = testClock();
   const { events } = setup(time.clock);
   const state = busyOverview(77);
   events.follow({ overview: async () => structuredClone(state) });
   const device = { ...viewer("a@x"), device: "dev-mixed" };
   const rows = reader((await events.open(device, "zh", false, [], [], null, false, [], false, null, { profilePatch: true })).body as AsyncIterable<Buffer>);
-  // A stream of the same device whose overview is told whole (an older app, or one opening as the round runs).
-  const whole = reader((await events.open(device, "zh", false, [], [], null, false, [], false, null)).body as AsyncIterable<Buffer>);
+  // A stream of the same device that says no `profilePatch=1` (told `set.profiles`).
+  const table = reader((await events.open(device, "zh", false, [], [], null, false, [], false, null)).body as AsyncIterable<Buffer>);
   const applied = (got: readonly { event?: string; data?: any }[]) => {
     let cur: any = null;
     for (const f of got) {
@@ -4080,7 +4083,7 @@ test("a profilePatch stream beside a full stream of its device is told one accou
     assert.equal(after, 321);
     assert.equal(before, 23_044);
 
-    // Reset stamps far from now drift on one account alone while counts move: the whole stream takes them, the rows
+    // Reset stamps far from now drift on one account alone while counts move: the table stream takes them, the rows
     // stream the one row, so both end on the station's bytes and a later bounce back reaches both.
     state.counts.running = 9;
     state.profiles[7]!.quota.windows[0]!.resetsAt += 5_000;
@@ -4093,10 +4096,10 @@ test("a profilePatch stream beside a full stream of its device is told one accou
     events.overviewChanged();
     await settle();
     assert.deepEqual(applied(rows.got), state);
-    assert.deepEqual(applied(whole.got), state);
+    assert.deepEqual(applied(table.got), state);
   } finally {
     await rows.close();
-    await whole.close();
+    await table.close();
   }
 });
 
@@ -4176,46 +4179,44 @@ for (const bounce of [true, false]) {
   });
 }
 
-for (const whole of [false, true]) {
-  test(`row and ${whole ? "whole" : "table patch"} streams of one device both take a row whose bytes alone moved`, async () => {
-    const { events } = setup(testClock().clock);
-    const state: any = {
-      counts: { running: 0 },
-      profiles: [
-        { id: "p1", runtime: "claude", usage: { turns: 1 }, quota: { state: "ok", checkedAt: 1_000, windows: [] } },
-        { id: "p2", runtime: "claude", usage: { turns: 1 }, quota: { state: "ok", checkedAt: 1_000, windows: [] } },
-        { id: "p3", runtime: "claude", usage: { turns: 1 }, quota: { state: "ok", checkedAt: 1_000, windows: [] } },
-      ],
-    };
-    events.follow({ overview: async () => structuredClone(state) });
-    const device = { ...viewer("a@x"), device: "dev-two" };
-    const rows = reader((await events.open(device, "zh", false, [], [], null, false, [], false, null, { profilePatch: true })).body as AsyncIterable<Buffer>);
-    const other = reader((await events.open(device, "zh", false, [], [], null, false, [], false, null)).body as AsyncIterable<Buffer>);
-    try {
-      events.overviewChanged();
-      await settle();
-      // Counts move while p2's `checkedAt` moves alone (compared as nothing).
-      state.counts.running = 1;
-      state.profiles[1].quota.checkedAt = 2_000;
-      events.overviewChanged();
-      await settle();
-      assert.deepEqual(rows.got.filter((e) => e.event === "overview-patch").at(-1)!.data.profilesPatch.set.map((p: any) => p.id), ["p2"]);
-      assert.deepEqual(appliedOverview(rows.got), state);
-      assert.deepEqual(appliedOverview(other.got), state);
-      // An account's use moves beside another's `checkedAt`: both rows.
-      state.profiles[0].usage.turns = 2;
-      state.profiles[2].quota.checkedAt = 3_000;
-      events.overviewChanged();
-      await settle();
-      assert.deepEqual(rows.got.filter((e) => e.event === "overview-patch").at(-1)!.data.profilesPatch.set.map((p: any) => p.id), ["p1", "p3"]);
-      assert.deepEqual(appliedOverview(rows.got), state);
-      assert.deepEqual(appliedOverview(other.got), state);
-    } finally {
-      await rows.close();
-      await other.close();
-    }
-  });
-}
+test("row and table patch streams of one device both take a row whose bytes alone moved", async () => {
+  const { events } = setup(testClock().clock);
+  const state: any = {
+    counts: { running: 0 },
+    profiles: [
+      { id: "p1", runtime: "claude", usage: { turns: 1 }, quota: { state: "ok", checkedAt: 1_000, windows: [] } },
+      { id: "p2", runtime: "claude", usage: { turns: 1 }, quota: { state: "ok", checkedAt: 1_000, windows: [] } },
+      { id: "p3", runtime: "claude", usage: { turns: 1 }, quota: { state: "ok", checkedAt: 1_000, windows: [] } },
+    ],
+  };
+  events.follow({ overview: async () => structuredClone(state) });
+  const device = { ...viewer("a@x"), device: "dev-two" };
+  const rows = reader((await events.open(device, "zh", false, [], [], null, false, [], false, null, { profilePatch: true })).body as AsyncIterable<Buffer>);
+  const other = reader((await events.open(device, "zh", false, [], [], null, false, [], false, null)).body as AsyncIterable<Buffer>);
+  try {
+    events.overviewChanged();
+    await settle();
+    // Counts move while p2's `checkedAt` moves alone (compared as nothing).
+    state.counts.running = 1;
+    state.profiles[1].quota.checkedAt = 2_000;
+    events.overviewChanged();
+    await settle();
+    assert.deepEqual(rows.got.filter((e) => e.event === "overview-patch").at(-1)!.data.profilesPatch.set.map((p: any) => p.id), ["p2"]);
+    assert.deepEqual(appliedOverview(rows.got), state);
+    assert.deepEqual(appliedOverview(other.got), state);
+    // An account's use moves beside another's `checkedAt`: both rows.
+    state.profiles[0].usage.turns = 2;
+    state.profiles[2].quota.checkedAt = 3_000;
+    events.overviewChanged();
+    await settle();
+    assert.deepEqual(rows.got.filter((e) => e.event === "overview-patch").at(-1)!.data.profilesPatch.set.map((p: any) => p.id), ["p1", "p3"]);
+    assert.deepEqual(appliedOverview(rows.got), state);
+    assert.deepEqual(appliedOverview(other.got), state);
+  } finally {
+    await rows.close();
+    await other.close();
+  }
+});
 
 test("machine coming or going alone is told as a patch, never lost", async () => {
   const { events } = setup(testClock().clock);

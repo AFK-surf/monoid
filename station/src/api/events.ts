@@ -1983,8 +1983,6 @@ export class Events {
       vk: string;
       device: string;
       missed?: readonly Client[];
-      /// Nothing moved as compared: only `missed` streams come back to be told whole (`overviewMissed`).
-      resumeOnly?: boolean;
     }[],
     cache: OverviewJsonCache,
     roundNow: number,
@@ -2414,7 +2412,6 @@ export class Events {
         vk: string;
         device: string;
         missed?: readonly Client[];
-        resumeOnly?: boolean;
       }[] = [];
       let suppressed = 0;
       let initial = 0;
@@ -2452,7 +2449,7 @@ export class Events {
                   // A stream that came back is told whole, as it is now: its device's other streams take what of the
                   // profile rows moved since in the same round (`emitOverviewBatch`, mixed), so all of them, and the
                   // memo, stay on one baseline, under a fresh id above what was replayed.
-                  prepared.push({ value, prevMemo, nextMemo: next, changedKeys: [], ok, vk, device: viewer.device, missed: active, resumeOnly: true });
+                  prepared.push({ value, prevMemo, nextMemo: next, changedKeys: [], ok, vk, device: viewer.device, missed: active });
                   return;
                 }
                 this.overviewMemo.set(ok, prevMemo !== undefined ? { ...next, profileStamps: prevMemo.profileStamps, profileRaws: prevMemo.profileRaws } : next);
