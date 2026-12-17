@@ -168,17 +168,18 @@ fn held_longest(entries : base_codec::Json, most : Int) -> base_codec::Json {
   base_codec::json_arr(out)
 }
 
-/// The meter's `entries` as `core.held` says them: fingerprint, text, calls, steps and µs.
-fn held_entries(entries : base_codec::Json, most : Int) -> base_codec::Json {
+/// Keep fingerprint, text and calls with `kb` and `bytes` for writes or `steps` and `us` for the SQL window.
+fn held_entries(entries : base_codec::Json, most : Int, writes : Bool = false) -> base_codec::Json {
   let out : Array[base_codec::Json] = []
   let list = match entries {
     base_codec::Json::Arr(l) => l
     _ => []
   }
+  let keys = if writes { ["fp", "text", "calls", "kb", "bytes"] } else { ["fp", "text", "calls", "steps", "us"] }
   for e in list {
     if out.length() >= most { break }
     let pick : Array[(String, base_codec::Json)] = []
-    for k in ["fp", "text", "calls", "steps", "us"] {
+    for k in keys {
       match base_codec::json_get(e, k) {
         Some(v) => pick.push((k, v))
         None => ()
@@ -287,10 +288,12 @@ fn held_count(
     Some(at) if now - at < HELD_TOLD_EVERY_MS => return None
     _ => ()
   }
-  let window = match sql::meter(sh, take=true) {
-    sql::SqlResult::Ok(j) => held_entries(held_longest(base_codec::json_get(j, "entries").unwrap_or(base_codec::json_arr([])), HELD_WINDOW_MOST), HELD_WINDOW_MOST)
-    sql::SqlResult::Err(_) => base_codec::json_arr([])
+  let meter_j = match sql::meter(sh, take=true) {
+    sql::SqlResult::Ok(j) => j
+    sql::SqlResult::Err(_) => base_codec::json_null()
   }
+  let entries = base_codec::json_get(meter_j, "entries").unwrap_or(base_codec::json_arr([]))
+  let window = held_entries(held_longest(entries, HELD_WINDOW_MOST), HELD_WINDOW_MOST)
   let attrs = [
     ("stillfail.rounds", base_codec::json_int(h.rounds)),
     ("stillfail.rounds_ms", base_codec::json_int64(h.ms)),
@@ -302,6 +305,10 @@ fn held_count(
     ("stillfail.sql.turn", base_codec::json_str(base_codec::json_stringify(h.worst_top))),
     ("stillfail.sql.window", base_codec::json_str(base_codec::json_stringify(window))),
   ]
+  if base_codec::json_get(meter_j, "writeTop") is Some(base_codec::Json::Arr(items)) && items.length() > 0 {
+    let wt = held_entries(base_codec::json_arr(items), 4, writes=true)
+    attrs.push(("stillfail.sql.write_top", base_codec::json_str(base_codec::json_stringify(wt))))
+  }
   if h.worst_wal is Some(wal) {
     for pair in [("walKb", "wal_kb"), ("walWrittenKb", "wal_written_kb"), ("commitDbGrowthKb", "commit_db_growth_kb"), ("commitMs", "commit_ms")] {
       match base_codec::json_get(wal, pair.0) {
