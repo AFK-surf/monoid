@@ -19,7 +19,7 @@ fn read_persisted_rig_adds_for_ws(store : station_cloud::CloudStore, ws : String
     Ok(d) => d
     Err(e) => return Err(e.message)
   }
-  let _ = db.exec("PRAGMA query_only = ON")
+  let _ = db.set_query_only(true)
   let res = match db.all("SELECT rig, body FROM rig_adds WHERE ws = ?1", [base_codec::json_str(ws)]) {
     Ok(rows) => {
       for row in rows {

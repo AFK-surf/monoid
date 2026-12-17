@@ -698,7 +698,7 @@ fn open_db(path : String, extra_flags : Int, wait_ms : Int) -> Result[Db, SqlErr
   }
   // Connection-local setup cannot change table contents. Going through Db::exec would invalidate
   // every shared generation on each attach because it treats an unknown write target conservatively.
-  match db.raw.exec("PRAGMA synchronous = NORMAL;") {
+  match db.set_synchronous_normal() {
     Ok(_) => Ok(db)
     Err(e) => {
       db.close()
@@ -1077,6 +1077,63 @@ pub fn Db::set_journal_wal(self : Db) -> Result[Unit, SqlError] {
 /// Refuses (`on`) or lets again this connection's writes (`PRAGMA query_only`), moving no write generation.
 pub fn Db::set_query_only(self : Db, on : Bool) -> Result[Unit, SqlError] {
   self.conn_pragmas(if on { "PRAGMA query_only = ON" } else { "PRAGMA query_only = OFF" })
+}
+
+/// Syncs at a WAL checkpoint, not every commit (`PRAGMA synchronous = NORMAL`), moving no write generation.
+pub fn Db::set_synchronous_normal(self : Db) -> Result[Unit, SqlError] {
+  self.conn_pragmas("PRAGMA synchronous = NORMAL")
+}
+
+/// Truncates the journal left after a checkpoint to at most `bytes` (`PRAGMA journal_size_limit`, -1 none), moving no
+/// write generation.
+pub fn Db::set_journal_size_limit(self : Db, bytes : Int64) -> Result[Unit, SqlError] {
+  if bytes < -1L {
+    return Err(sql_error(1, "journal size limit must not be below -1"))
+  }
+  self.conn_pragmas("PRAGMA journal_size_limit = " + bytes.to_string())
+}
+
+/// A secondary writer uses the same checkpoint policy as the resident writer.
+pub fn Db::set_writer_wal_pragmas(self : Db) -> Result[Unit, SqlError] {
+  self.conn_pragmas(WRITER_WAL_PRAGMAS)
+}
+
+/// Configure the store in one call so an error stops the remaining settings.
+pub fn Db::set_store_open_pragmas(
+  self : Db,
+  wait_ms : Int,
+  cache_kib : Int,
+  wal_pages : Int,
+  journal_size_limit : Int,
+) -> Result[Unit, SqlError] {
+  if wait_ms < 0 || cache_kib <= 0 || wal_pages < 0 || journal_size_limit < -1 {
+    return Err(sql_error(1, "invalid store connection settings"))
+  }
+  self.conn_pragmas(
+    "PRAGMA busy_timeout = " +
+    wait_ms.to_string() +
+    "; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON;" +
+    " PRAGMA cache_size = -" +
+    cache_kib.to_string() +
+    "; PRAGMA wal_autocheckpoint = " +
+    wal_pages.to_string() +
+    "; PRAGMA journal_size_limit = " +
+    journal_size_limit.to_string() +
+    ";",
+  )
+}
+
+/// A file written once and thrown away if anything fails (a replica's export): no journal, no sync, a page cache of
+/// `cache_kib` KiB (above 0) and temporary b-trees on disk, moving no write generation.
+pub fn Db::set_offline_export_pragmas(self : Db, cache_kib : Int) -> Result[Unit, SqlError] {
+  if cache_kib <= 0 {
+    return Err(sql_error(1, "cache size must be above 0 KiB"))
+  }
+  self.conn_pragmas(
+    "PRAGMA journal_mode = OFF; PRAGMA synchronous = OFF; PRAGMA cache_size = -" +
+    cache_kib.to_string() +
+    "; PRAGMA temp_store = FILE;",
+  )
 }
 
 // Matches `station/mb/src/sql/sql.mbt:286-302` 1:1.

@@ -54,7 +54,7 @@ fn wal_checkpoint_db(w : World, db_path : String, token : host_runtime::CancelTo
   while !host_runtime::cancelled(token) {
     match sql_db::Db::attach(db_path, wait_ms=250) {
       Ok(db) => {
-        let _ = db.exec("PRAGMA journal_size_limit = 67108864;")
+        let _ = db.set_journal_size_limit(67108864L)
         return Some(db)
       }
       Err(e) => {

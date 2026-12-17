@@ -329,7 +329,7 @@ fn resolve_session_place(w : World, data : String, names : Map[String, String], 
     Ok(d) => d
     Err(e) => return Err(said(503, e.message))
   }
-  match db.exec("PRAGMA query_only = ON") {
+  match db.set_query_only(true) {
     Ok(_) => ()
     Err(e) => { db.close(); return Err(said(500, e.message)) }
   }

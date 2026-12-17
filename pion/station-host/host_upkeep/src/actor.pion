@@ -47,7 +47,7 @@ fn open_journal(path : String) -> Result[sql_db::Db,String] {
   match recover_handed(db) {
     Err(e) => { db.close(); Err("upkeep journal: " + e.message) }
     Ok(_) => {
-      let _ = db.exec("PRAGMA busy_timeout = " + UPKEEP_RUNTIME_BUSY_TIMEOUT_MS.to_string())
+      let _ = db.set_busy_timeout_ms(UPKEEP_RUNTIME_BUSY_TIMEOUT_MS)
       Ok(db)
     }
   }
@@ -210,7 +210,7 @@ pub fn PatrolWorker::run(self : PatrolWorker, p : Patrol, machine : (World, Stri
     Ok(db) => db
     Err(e) => { let _ = ready.send(Err("upkeep patrol: " + e.message)); return }
   }
-  let _ = db.exec("PRAGMA busy_timeout = " + UPKEEP_RUNTIME_BUSY_TIMEOUT_MS.to_string())
+  let _ = db.set_busy_timeout_ms(UPKEEP_RUNTIME_BUSY_TIMEOUT_MS)
   let opened : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, token)
   let poll = match opened {
     Ok(r) => r

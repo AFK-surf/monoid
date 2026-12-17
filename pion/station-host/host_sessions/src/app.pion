@@ -41,7 +41,7 @@ fn attach_host_db(path : String) -> Result[sql_db::Db, sql_db::SqlError] {
   match sql_db::Db::attach(path, HOST_DB_BUSY_TIMEOUT_MS) {
     Ok(db) => {
       // (set before the timing, so the heartbeat's window counts the store's statements alone)
-      let _ = db.exec(sql_db::WRITER_WAL_PRAGMAS)
+      let _ = db.set_writer_wal_pragmas()
       db.enable_global_timing(true)
       Ok(db)
     }

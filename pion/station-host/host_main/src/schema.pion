@@ -226,7 +226,7 @@ fn open_schema_db(path : String, now_ms : Int64) -> Result[Option[String], Strin
   }
   if check.is_ok() {
     if !fresh_schema {
-      let _ = db.exec("PRAGMA busy_timeout = " + SCHEMA_NONFATAL_BUSY_TIMEOUT_MS.to_string())
+      let _ = db.set_busy_timeout_ms(SCHEMA_NONFATAL_BUSY_TIMEOUT_MS)
     }
     let _ = station_store::ensure_job_ran_at_column(db)
     let _ = station_store::ensure_job_runs(db)

@@ -65,6 +65,13 @@ test "mesh records cache: repeated reads hit the store once, every write and ros
     if sql == "PRAGMA data_version" { checks += 1 }
     if sql.starts_with("SELECT") { reads += 1 }
   }))
+  // Exercise the timeout change and restore separately from the first device build's schema writes.
+  let previous = read_busy_timeout(writer)
+  debug_assert(writer.set_busy_timeout_ms(1000).is_ok() && read_busy_timeout(writer) == 1000L, "temporary timeout")
+  debug_assert(writer.set_busy_timeout_ms(previous.to_int()).is_ok() && read_busy_timeout(writer) == previous, "restore timeout")
+  debug_assert(writer.set_writer_wal_pragmas().is_ok() && writer.set_journal_size_limit(67108864L).is_ok(), "WAL settings")
+  debug_assert(sql_db::mesh_announcements_write_gen() == mesh_gen, "connection settings preserve announcements")
+  debug_assert(mrc_rev(st.dir, sid, p2) == 2L && checks == 0 && reads == 0, "no SQL after connection settings")
   let e = st.dir.records_cache[sid]
   st.dir.records_cache.set(sid, KeptAnnouncements::{ ..e, at_ms: e.at_ms - MESH_ANNOUNCEMENTS_NON_LOCAL_TTL_MS })
   debug_assert(mrc_rev(st.dir, sid, p2) == 2L, "same revision at expiry")

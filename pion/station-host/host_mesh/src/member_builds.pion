@@ -117,7 +117,7 @@ fn DeviceBuilds::ensure_loaded_checked(self : DeviceBuilds, store : station_clou
     }
     None => {
       let prev_timeout = read_busy_timeout(db)
-      let _ = db.exec("PRAGMA busy_timeout = 1000")
+      let _ = db.set_busy_timeout_ms(1000)
       let write_res : Result[Unit, String] = match ensure_builds_tables(db) {
         Err(e) => Err(e)
         Ok(_) => match db.tx_err(
@@ -133,7 +133,7 @@ fn DeviceBuilds::ensure_loaded_checked(self : DeviceBuilds, store : station_clou
           Err(e) => Err(e)
         }
       }
-      let _ = db.exec("PRAGMA busy_timeout = " + prev_timeout.to_string())
+      let _ = db.set_busy_timeout_ms(prev_timeout.to_int())
       match write_res {
         Err(e) => {
           db.close()

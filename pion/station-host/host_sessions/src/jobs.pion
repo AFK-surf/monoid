@@ -824,15 +824,20 @@ fn JobUpkeepJob::run_with(
 }
 
 fn JobUpkeepJob::run(self : JobUpkeepJob) -> Unit {
-  self.run_opening(fn() -> Result[sql_db::Db, String] {
-    match sql_db::Db::attach(self.db_path, wait_ms=250) {
-      Ok(ro) => match ro.exec("PRAGMA query_only = ON;") {
-        Ok(_) => Ok(ro)
-        Err(e) => { ro.close(); Err(e.message) }
-      }
-      Err(e) => Err(e.message)
+  let db_path = self.db_path
+  self.run_opening(fn() -> Result[sql_db::Db, String] { job_upkeep_reader(db_path) })
+}
+
+// The pass's own read-only connection to the store, its writes refused by its own setting (`Db::set_query_only`),
+// which lets go no cache the process keeps by its shared write generations.
+fn job_upkeep_reader(db_path : String) -> Result[sql_db::Db, String] {
+  match sql_db::Db::attach(db_path, wait_ms=250) {
+    Ok(ro) => match ro.set_query_only(true) {
+      Ok(_) => Ok(ro)
+      Err(e) => { ro.close(); Err(e.message) }
     }
-  })
+    Err(e) => Err(e.message)
+  }
 }
 
 // The reader is opened on the pass's first lookup only (`open` at most once), then reused by its later batches.
