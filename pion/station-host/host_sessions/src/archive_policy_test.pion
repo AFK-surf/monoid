@@ -34,7 +34,7 @@ test "archived_workspace policy changed while both leases are held" (w : World) 
     debug_assert(station_sys::write_file_atomic(path, standard.to_bytes()), "initial policy")
     let mut changed = false
     db.set_query_observer(Some(fn(sql : String, _args : Array[base_codec::Json], _rows : Int, _vm : Int) -> Unit {
-      if sql.contains("SELECT key,workspace,cwd FROM sessions") && !changed {
+      if sql == SESSION_PATHS_PAGE && !changed {
         debug_assert(owner.rooms.held("first") && owner.rooms.held(room), "key and path")
         changed = true
         if value == "" {

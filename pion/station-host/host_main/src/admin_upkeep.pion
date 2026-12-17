@@ -65,7 +65,7 @@ fn archived_workspace_ttl_ms(w : World, data : String) -> Int64 {
 
 fn with_upkeep_db[T](data : String, f : (sql_db::Db) -> Result[T, String]) -> Result[T, String] {
   let db = match sql_db::Db::attach(data + "/stillfail.db") {
-    Ok(d) => d
+    Ok(d) => { let _ = d.set_read_pragmas(); d }
     Err(e) => return Err(e.message)
   }
   let res = f(db)

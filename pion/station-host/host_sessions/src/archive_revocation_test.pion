@@ -38,8 +38,8 @@ fn archive_revoke_case(w : World, action : String) -> Unit {
     marks.push("shown")
   }
   reader.set_query_observer(Some(fn(sql : String, _args : Array[base_codec::Json], rows : Int, _vm : Int) -> Unit {
-    if sql.contains("SELECT key,workspace,cwd FROM sessions") {
-      debug_assert(rows == 1 && owner.rooms.held(key) && owner.rooms.held(room), "both leases")
+    if sql == SESSION_PATHS_PAGE {
+      debug_assert(rows == 2 && owner.rooms.held(key) && owner.rooms.held(room), "both leases")
       debug_assert(!lock_free(room), "lock already held while checking")
       marks.push("checked")
       if action == "cancel" { host_runtime::cancel(token) }

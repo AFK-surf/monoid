@@ -242,7 +242,7 @@ fn visit_archive(
   lease : (String, Int64, String, String) -> Option[ImmArray[String]],
   release : (String, String) -> Unit,
   empty : (String, String, String) -> Unit,
-  age : Int64, policy_changed : () -> Unit = fn() -> Unit {},
+  age : Int64, policy_changed : () -> Unit = fn() -> Unit {}, cache : Option[SessionPathsCache] = None,
 ) -> Bool {
   let room = match archived_room(data, ws) { Some(p) => p; None => return false }
   if !contents(key, room) || host_runtime::cancelled(stop) { return false }
@@ -256,7 +256,7 @@ fn visit_archive(
     for path in paths {
       if archive_conflict(path, room) { return false }
     }
-    if !exclusive_paths(db, key, stop=Some(stop), archive_room=Some(room)) { return false }
+    if !exclusive_paths_cached(db, key, cache=cache, stop=Some(stop), archive_room=Some(room)) { return false }
     if host_runtime::cancelled(stop) { return false }
     if !archive_policy_current(data, age) { policy_changed(); return false }
     if host_runtime::cancelled(stop) { return false }
@@ -376,9 +376,10 @@ fn EmptyWorkspaceJob::inspect(self : EmptyWorkspaceJob, w : World, db : sql_db::
     if let Some(ch) = self.on_done { let _ = ch.try_send(key) }
   }
   let mut changed = false
+  let paths_cache = SessionPathsCache::new()
   let result = scan.page(db, self.stop, disk, fn(key : String, at : Int64, ws : String, low : Bool) -> Bool {
     visit_archive(db, self.stop, self.data, key, at, ws, low, disk, holds, lease, release, empty,
-      self.age, fn() -> Unit { changed = true }) || changed || retry
+      self.age, fn() -> Unit { changed = true }, cache=Some(paths_cache)) || changed || retry
   })
   // Discard this page and its cutoff before recomputing the policy.
   if changed { return ArchiveStep::Done(Some(clock_now_ms(w) + ARCHIVE_RETRY_MS)) }
