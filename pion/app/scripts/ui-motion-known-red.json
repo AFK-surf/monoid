@@ -1,14 +1,4 @@
 {
-  "description": "sfapp's motion judge at 120fps (pion-app-ui-motion 1/2): one test fails at 120fps alone, its 60fps pass held to passing. The menu's body grows by View::resizes as its items are given anew, and keys in that frame have Invar's focus reveal scroll the focused row into the body's height on its way (54.6pt) rather than the height it comes to (120pt); the scroll clamped back each frame as the body grows stops dead. Root cause in AFK-surf/invar (focus reveal against a resizing ancestor), not this app: remove this entry once the invar pin carries the fix (a pass prints a ::notice:: to remove it).",
-  "tests": {
-    "大屏, keyboard and mouse: a menu's items given anew as it is open (one, then three, the second not to be chosen, as a row's menu as what is chosen comes): its rows as they are now, its focus and its way in as they were; Down twice past the one not to be chosen, Enter: the one lit done, of the new": {
-      "fps": [
-        120
-      ],
-      "expected_lines": [
-        "sizes not steady (sizes_steady.pion, sizes_steady), on a frame drawn 1280×800 at 2058.333333333333, the Tester made at src/sfapp/menu_node_wbtest.mbt:13:11-13:89@stillfail: col \"\": its place stopped dead from 6.610513857835888 a frame (6.06031513616114 before; slowing -0.550198721674745 then 6.920773647655555) at 2058.333333333333 seen=[(2033.3333333333333, 2033.3333333333333, 322.5596689048278), (2041.6666666666667, 2041.6666666666667, 328.61998404098904), (2050, 2050, 335.23049789882486), (2058.333333333333, 2058.333333333333, 334.92023810900537)]; 1 now, 0 known in src/sfapp/menu_node_wbtest.mbt",
-        "at sizes_steady.pion:1133:7"
-      ]
-    }
-  }
+  "description": "sfapp's motion judge (pion-app-ui-motion, 60/120fps): tests known to fail for a cause upstream, each with the lines it fails with and the frame rates it fails at; a pass prints a ::notice:: to remove it. None now: the menu whose items are given anew as it is open passes at 120fps since the invar pin carries the fix of focus reveal against a resizing ancestor.",
+  "tests": {}
 }
