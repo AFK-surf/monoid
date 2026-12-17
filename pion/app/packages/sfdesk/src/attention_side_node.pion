@@ -3,6 +3,7 @@ import "collections"
 import "settings"
 import "sf"
 import "sfbase"
+import "sfpages"
 import "signals"
 import "ui"
 import "view"
@@ -30,54 +31,6 @@ fn attention_line_shape(k : String) -> Int {
   } else {
     4
   }
-}
-
-///|
-/// The space part of the filter menu (shown only where more than one workspace is heard of): 全部空间, 当前空间, then
-/// every other space (已静音 where it is turned off).
-fn attention_space_menu_items(src : sfbase::Source, w : sfbase::Workspace) -> Array[Option[sf::MenuItem]] {
-  let ws = wide.attention_ws.get()
-  let out : Array[Option[sf::MenuItem]] = [
-    Some(sf::menu_item_of(sf::t("web-main.attention.space.all"), chosen=ws == "", fn() { wide.attention_ws.set("") })),
-    Some(sf::menu_item_of(sf::t("web-main.attention.space.current"), chosen=ws == w.id, fn() { wide.attention_ws.set(w.id) })),
-  ]
-  let mut ruled = false
-  for s in attention_spaces(src, w) {
-    if s.0 == w.id {
-      continue
-    }
-    if !ruled {
-      ruled = true
-      out.push(Option::None)
-    }
-    let (id, name, muted) = s
-    out.push(Some(sf::menu_item_of(if muted { sf::t("web-main.attention.space.muted", args=[("name", name)]) } else { name }, chosen=ws == id, fn() { wide.attention_ws.set(id) })))
-  }
-  out
-}
-
-///|
-/// The inbox's one filter menu (desktop header & mobile top bar): its state (全部, 仅未读, 仅需处理, one chosen), its
-/// spaces where more than one is heard of, then 最近通知记录 (pressed again: back to 全部). Each part apart by one rule,
-/// none at its ends.
-fn attention_filter_menu_items(src : sfbase::Source, w : sfbase::Workspace) -> Array[Option[sf::MenuItem]] {
-  let tab = wide.attention_tab.get()
-  let out : Array[Option[sf::MenuItem]] = [
-    Some(sf::menu_item_of(sf::t("web-main.attention.filter.all"), chosen=tab == "all", fn() { wide.attention_tab.set("all") })),
-    Some(sf::menu_item_of(sf::t("web-main.attention.filter.unread"), chosen=tab == "unread", fn() { wide.attention_tab.set("unread") })),
-    Some(sf::menu_item_of(sf::t("web-main.attention.filter.action"), chosen=tab == "action", fn() { wide.attention_tab.set("action") })),
-  ]
-  if attention_spaces(src, w).length() > 1 {
-    out.push(Option::None)
-    for item in attention_space_menu_items(src, w) {
-      out.push(item)
-    }
-  }
-  out.push(Option::None)
-  out.push(Some(sf::menu_item_of(sf::t("web-main.attention.filter.history"), chosen=tab == "history", fn() {
-    wide.attention_tab.set(if wide.attention_tab.untracked() == "history" { "all" } else { "history" })
-  })))
-  out
 }
 
 ///|
@@ -112,16 +65,205 @@ fn attention_unread_in(flat : Array[(String, String, codec::Json)]) -> Array[cod
 }
 
 ///|
-/// The inbox's filter icon button + its anchored menu (attention_filter_menu_items; desktop header & mobile top bar),
-/// always there, lit while the inbox is filtered.
+/// The inbox's filter icon button (desktop header & mobile top bar), always there, lit while the inbox is filtered:
+/// pressed, its filter panel (attention_filter_panel) opens beside it, or closes where it is open.
 fn attention_filter_key_node(parent : view::View, src : sfbase::Source, w : sfbase::Workspace, tips? : sf::TipLayer, size~ : Double = 28.0, icon_size~ : Double = 15.0) -> Unit {
-  let open = signals::signal(false, same=fn(a, b) { a == b })
-  let btn = sf::icon_button_node(parent, "filter", fn() { sf::t("web-main.attention.filter") }, fn() { open.set(!open.untracked()) }, tips?=tips, size=size, icon_size=icon_size, on=attention_filtered, loc="src/sfdesk/attention_side_node.pion@stillfail")
-  let holder = parent.tree.root().box(fn(h) { h.over(.Is(true), loc="src/sfdesk/attention_side_node.pion@stillfail") |> ignore }, loc="src/sfdesk/attention_side_node.pion@stillfail").lives_with(btn)
-  sf::menu_node(holder, fn() { open.get() }, fn(_) { btn }, fn() { attention_filter_menu_items(src, w) }, "", .End, 6.0, false, false, fn(item) {
-    (item.select)()
-    open.set(false)
-  }, fn() { open.set(false) })
+  let serial = signals::ref_new(-1)
+  let key : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let btn = sf::icon_button_node(parent, "filter", fn() { sf::t("web-main.attention.filter") }, fn() {
+    if serial.v != -1 && signals::untracked(fn() { sf::presented_open_chain_of(serial.v) }) {
+      sf::close_all_presented()
+      return
+    }
+    guard key.v is Some(k) else { return }
+    attention_filter_panel(src, w, .Node(k))
+    serial.v = sf::last_presented()
+  }, tips?=tips, size=size, icon_size=icon_size, on=attention_filtered, loc="src/sfdesk/attention_side_node.pion@stillfail")
+  key.v = Some(btn)
+}
+
+///|
+/// The inbox's spaces as its filter panel offers them (key, words): 全部空间 (""), then each space heard of, the one in
+/// view first by its name and said as the current one, 已静音 where it is turned off.
+fn attention_space_options(src : sfbase::Source, w : sfbase::Workspace) -> Array[(String, String)] {
+  let out : Array[(String, String)] = [("", sf::t("web-main.attention.space.all"))]
+  for s in attention_spaces(src, w) {
+    let (id, name, muted) = s
+    let words = if id == w.id {
+      sf::t(if muted { "web-main.attention.space.currentMuted" } else { "web-main.attention.space.currentNamed" }, args=[("name", name)])
+    } else if muted {
+      sf::t("web-main.attention.space.muted", args=[("name", name)])
+    } else {
+      name
+    }
+    out.push((id, words))
+  }
+  out
+}
+
+///|
+/// The inbox back to unfiltered: 全部 of every space.
+fn attention_filter_clear() -> Unit {
+  signals::start_batch()
+  wide.attention_tab.set("all")
+  wide.attention_ws.set("")
+  signals::end_batch()
+}
+
+///|
+/// 清除筛选 in `h` while the inbox is filtered (nothing, 0px, while it is not).
+fn attention_filter_clear_node(h : view::View) -> Unit {
+  h.show(at_once=true, attention_filtered, fn(slot) {
+    sf::panel_link_button_node(slot, fn() { sf::t("web-main.projects.filter_clear") }, attention_filter_clear, tone=.Accent, loc="src/sfdesk/attention_side_node.pion@stillfail") |> ignore
+  }, loc="src/sfdesk/attention_side_node.pion@stillfail")
+}
+
+///|
+/// The inbox's filter panel beside `from` (a popover on desktop, a sheet on a phone), as the chats list's
+/// (sfpages::chats_view_panel): its state (全部, 仅未读, 仅需处理) as one row of chips, chosen in place with the panel left
+/// open; its space where more than one is heard of (a select on desktop, a row a step further in on a phone); then
+/// 最近通知记录, a view of its own, as a row checked while shown (pressed: shown or back to 全部, the panel closed).
+/// 清除筛选 while the inbox is filtered.
+fn attention_filter_panel(src : sfbase::Source, w : sfbase::Workspace, from : sf::Anchor, along? : view::Along) -> Unit {
+  let along = along.unwrap_or(.End)
+  let spaces = fn() { attention_space_options(src, w) }
+  sf::panel_nodes(sf::t("web-main.attention.filter"), fn(pv, close) {
+    pv.box(fn(col) {
+      let fit = sfpages::filter_panel_fit(pv, col)
+      let in_pop = fit.in_pop
+      let comma = fit.comma
+      let body_px = fit.body_px
+      // (its state)
+      col.box(fn(sec) {
+        sec.row(.Is(false), loc="src/sfdesk/attention_side_node.pion@stillfail").gap(.Is(6.0), loc="src/sfdesk/attention_side_node.pion@stillfail").padding(.Is((body_px, 0.0, body_px, 0.0)), loc="src/sfdesk/attention_side_node.pion@stillfail").width_share(.Is(1.0), loc="src/sfdesk/attention_side_node.pion@stillfail") |> ignore
+        if !comma {
+          sec.box(fn(t) {
+            t.row(.Is(true), loc="src/sfdesk/attention_side_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfdesk/attention_side_node.pion@stillfail").width_share(.Is(1.0), loc="src/sfdesk/attention_side_node.pion@stillfail").padding(.Is((sfpages::filter_panel_head_in(), 2.0, sfpages::filter_panel_head_in(), 2.0)), loc="src/sfdesk/attention_side_node.pion@stillfail") |> ignore
+            sf::words_node(t, fn() { sf::t("web-main.attention.filter.status") }, fn() { sfpages::filter_panel_head_look() }, loc="src/sfdesk/attention_side_node.pion@stillfail")
+            .grow(.Is(1.0), loc="src/sfdesk/attention_side_node.pion@stillfail")
+            .shrink(.Is(1.0), loc="src/sfdesk/attention_side_node.pion@stillfail")
+            .min_width(.Is(Some(0.0)), loc="src/sfdesk/attention_side_node.pion@stillfail")
+            |> ignore
+            if in_pop {
+              // (as tall as 清除筛选's press target and the head's padding round it, whether it shows or not: the chips
+              // under it stay where they are as it comes and goes)
+              t.min_height(.By(fn() { Some(sf::theme().items.least + 4.0) }), loc="src/sfdesk/attention_side_node.pion@stillfail") |> ignore
+              attention_filter_clear_node(t)
+            }
+          }, loc="src/sfdesk/attention_side_node.pion@stillfail")
+          |> ignore
+        }
+        sfpages::filter_radio_row_node(sec, fn() { sf::t("web-main.attention.filter.status") }, [
+          ("all", fn() { sf::t("web-main.attention.filter.all") }),
+          ("unread", fn() { sf::t("web-main.attention.filter.unread") }),
+          ("action", fn() { sf::t("web-main.attention.filter.action") }),
+        ], fn() { wide.attention_tab.get() }, fn(k) { wide.attention_tab.set(k) })
+      }, loc="src/sfdesk/attention_side_node.pion@stillfail")
+      |> ignore
+      // (its space, where more than one is heard of: a section of its own)
+      col.show(at_once=true, fn() { attention_spaces(src, w).length() > 1 }, fn(sp) {
+        sp.row(.Is(false), loc="src/sfdesk/attention_side_node.pion@stillfail").gap(.Is(if comma { 8.0 } else { 10.0 }), loc="src/sfdesk/attention_side_node.pion@stillfail").width_share(.Is(1.0), loc="src/sfdesk/attention_side_node.pion@stillfail") |> ignore
+        sfpages::filter_panel_rule_node(sp, bleed?=fit.rule_bleed)
+        sp.box(fn(sec) {
+          sec.row(.Is(false), loc="src/sfdesk/attention_side_node.pion@stillfail").padding(.Is((body_px, 0.0, body_px, 0.0)), loc="src/sfdesk/attention_side_node.pion@stillfail").width_share(.Is(1.0), loc="src/sfdesk/attention_side_node.pion@stillfail") |> ignore
+          attention_space_row_node(sec, in_pop, spaces, from, along, close)
+        }, loc="src/sfdesk/attention_side_node.pion@stillfail")
+        |> ignore
+      }, loc="src/sfdesk/attention_side_node.pion@stillfail")
+      // (Comma's 清除筛选 in a popover: at the end of the line over the rule, while the inbox is filtered)
+      if comma && in_pop {
+        col.show(at_once=true, attention_filtered, fn(cl) {
+          cl.row(.Is(true), loc="src/sfdesk/attention_side_node.pion@stillfail").lies_along(.Is(.End), loc="src/sfdesk/attention_side_node.pion@stillfail").padding(.Is((body_px, 0.0, body_px, 0.0)), loc="src/sfdesk/attention_side_node.pion@stillfail").width_share(.Is(1.0), loc="src/sfdesk/attention_side_node.pion@stillfail") |> ignore
+          sf::panel_link_button_node(cl, fn() { sf::t("web-main.projects.filter_clear") }, attention_filter_clear, tone=.Accent, loc="src/sfdesk/attention_side_node.pion@stillfail") |> ignore
+        }, loc="src/sfdesk/attention_side_node.pion@stillfail")
+      }
+      sfpages::filter_panel_rule_node(col, bleed?=fit.rule_bleed)
+      // (最近通知记录: a view of its own)
+      col.box(fn(nav) {
+        let nav_px = if comma { 0.0 } else { body_px }
+        nav.row(.Is(false), loc="src/sfdesk/attention_side_node.pion@stillfail").padding(.Is((nav_px, 0.0, nav_px, 0.0)), loc="src/sfdesk/attention_side_node.pion@stillfail").width_share(.Is(1.0), loc="src/sfdesk/attention_side_node.pion@stillfail") |> ignore
+        sfpages::filter_panel_nav_row_node(nav, "clock", fn() { sf::t("web-main.attention.filter.history") }, fn() { wide.attention_tab.get() == "history" }, fn() {
+          wide.attention_tab.set(if wide.attention_tab.untracked() == "history" { "all" } else { "history" })
+          close()
+        }, comma=comma)
+      }, loc="src/sfdesk/attention_side_node.pion@stillfail")
+      |> ignore
+    }, loc="src/sfdesk/attention_side_node.pion@stillfail")
+    |> ignore
+  }, from=from, w=sfpages::filter_panel_w(), heads_itself=true, hugs=true, along=along, head_end=fn(h) {
+    // (a sheet's head as tall whether it shows or not)
+    h.min_height(.Is(Some(44.0)), loc="src/sfdesk/attention_side_node.pion@stillfail") |> ignore
+    attention_filter_clear_node(h)
+  })
+}
+
+///|
+/// The inbox filter panel's space row: on desktop (`in_pop`) its words and a select of the spaces; on a phone its words,
+/// the space chosen and a chevron, pressed: the spaces a step further in (sfpages::filter_choice_sheet), chosen: back.
+fn attention_space_row_node(parent : view::View, in_pop : Bool, spaces : () -> Array[(String, String)], from : sf::Anchor, along : view::Along, close : () -> Unit) -> Unit {
+  let label = fn() { sf::t("web-main.attention.space.label") }
+  let now = fn() { wide.attention_ws.get() }
+  let pick = fn(id : String) { wide.attention_ws.set(id) }
+  let chosen = fn() -> String {
+    let ws = now()
+    for o in spaces() {
+      if o.0 == ws { return o.1 }
+    }
+    sf::t("web-main.attention.space.all")
+  }
+  // (the space asked for, or 全部空间 where it is no longer heard of: the select never says nothing)
+  let effective_now = fn() -> String {
+    let ws = now()
+    if ws != "" && !collections::arr_iter(spaces()).any(fn(o) { o.0 == ws }) { "" } else { ws }
+  }
+  let lead = fn(row : view::View) {
+    sf::words_node(row, label, fn() { sfpages::filter_panel_nav_words() }, loc="src/sfdesk/attention_side_node.pion@stillfail")
+    .grow(.Is(1.0), loc="src/sfdesk/attention_side_node.pion@stillfail")
+    .shrink(.Is(1.0), loc="src/sfdesk/attention_side_node.pion@stillfail")
+    .basis(.Is(Some(0.0)), loc="src/sfdesk/attention_side_node.pion@stillfail")
+    .min_width(.Is(Some(0.0)), loc="src/sfdesk/attention_side_node.pion@stillfail")
+    .cuts(.Is(true), loc="src/sfdesk/attention_side_node.pion@stillfail")
+    .allow_ellipsis(.Is(true), loc="src/sfdesk/attention_side_node.pion@stillfail")
+    |> ignore
+  }
+  if in_pop {
+    parent.box(fn(row) {
+      row
+      .row(.Is(true), loc="src/sfdesk/attention_side_node.pion@stillfail")
+      .lines_up(.Is(Some(.Middle)), loc="src/sfdesk/attention_side_node.pion@stillfail")
+      .min_height(.By(fn() { Some(sf::theme().items.least) }), loc="src/sfdesk/attention_side_node.pion@stillfail")
+      .gap(.Is(8.0), loc="src/sfdesk/attention_side_node.pion@stillfail")
+      .width_share(.Is(1.0), loc="src/sfdesk/attention_side_node.pion@stillfail")
+      |> ignore
+      lead(row)
+      sf::select_node(row, effective_now, spaces, pick, label=label, whole=false, search=false, loc="src/sfdesk/attention_side_node.pion@stillfail")
+    }, loc="src/sfdesk/attention_side_node.pion@stillfail")
+    |> ignore
+  } else {
+    sf::action_box_node(parent, fn() { label() + ", " + chosen() }, fn(_) {
+      close()
+      sfpages::filter_choice_sheet(from, along, label(), spaces, now, pick)
+    }, fn(row) {
+      row
+      .row(.Is(true), loc="src/sfdesk/attention_side_node.pion@stillfail")
+      .width_share(.Is(1.0), loc="src/sfdesk/attention_side_node.pion@stillfail")
+      .min_height(.By(fn() { Some(sf::theme().items.least) }), loc="src/sfdesk/attention_side_node.pion@stillfail")
+      .gap(.Is(8.0), loc="src/sfdesk/attention_side_node.pion@stillfail")
+      .lines_up(.Is(Some(.Middle)), loc="src/sfdesk/attention_side_node.pion@stillfail")
+      |> ignore
+      sf::concentric_radius_node(row, fn() { sf::quiet_row_corner }, loc="src/sfdesk/attention_side_node.pion@stillfail")
+      sf::hover_ground_node(row)
+      lead(row)
+      sf::words_node(row, chosen, fn() { sfpages::filter_panel_head_look() }, loc="src/sfdesk/attention_side_node.pion@stillfail")
+      .shrink(.Is(1.0), loc="src/sfdesk/attention_side_node.pion@stillfail")
+      .min_width(.Is(Some(0.0)), loc="src/sfdesk/attention_side_node.pion@stillfail")
+      .cuts(.Is(true), loc="src/sfdesk/attention_side_node.pion@stillfail")
+      .allow_ellipsis(.Is(true), loc="src/sfdesk/attention_side_node.pion@stillfail")
+      |> ignore
+      sf::icon_node(row, "chevron-right", 14.0, .By(fn() { sf::theme().p.muted }), loc="src/sfdesk/attention_side_node.pion@stillfail") |> ignore
+    }, loc="src/sfdesk/attention_side_node.pion@stillfail")
+    |> ignore
+  }
 }
 
 ///|

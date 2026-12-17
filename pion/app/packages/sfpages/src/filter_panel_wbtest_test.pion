@@ -897,3 +897,40 @@ test "chats_view_panel in Comma look uses compact left-right rows, scope dropdow
   tm.run_for_exact(ui::move_most_ms)
   cleanup()
 }
+
+///|
+test "filter_panel_radio_row: none chosen while now is none of its keys, a pick chosen at once, words never cut as it wraps at 200pt and 1.3x" {
+  sf::set_words(sfbase::fill)
+  let now = signals::signal("history")
+  let picked : Array[String] = []
+  let items : Array[(String, () -> String)] = [("all", fn() { "All" }), ("unread", fn() { "Unread only" }), ("action", fn() { "Needs attention" })]
+  for wide in [312.0, 200.0] {
+    now.set("history")
+    let t = ui::Tester::new(fn(_) { }, tree=fp_tree(fn(root) {
+      root.box(fn(b) {
+        b.width(.Is(Some(wide))) |> ignore
+        filter_radio_row_node(b, fn() { "Status" }, items, fn() { now.get() }, fn(k) {
+          picked.push(k)
+          now.set(k)
+        })
+      }) |> ignore
+    }), w=400.0, h=400.0)
+    t.set_font_scale(1.3)
+    t.run_for(ui::move_most_ms)
+    for it in items {
+      if t.get(.Radio, label=(it.1)()).check != Some(view::Check::Off) { panic("\{(it.1)()} chosen while none is") }
+      if !collections::arr_iter(t.words()).any(fn(w) { w.0 == (it.1)() }) { panic("\{(it.1)()} not said whole at \{dmath::format_double_shortest(wide)}") }
+    }
+    t.click(.Radio, label="Unread only")
+    t.run_for(ui::move_most_ms)
+    if now.get() != "unread" || t.get(.Radio, label="Unread only").check != Some(view::Check::On) { panic("Unread only not chosen") }
+    if !(t.audit() == []) { panic("audit at \{dmath::format_double_shortest(wide)}: " + t.audit().join("; ")) }
+    if !(t.corner_faults() == []) { panic("corners at \{dmath::format_double_shortest(wide)}: " + t.corner_faults().join("; ")) }
+    // (at 200pt the row wraps: its last chip under its first)
+    let a = t.get(.Radio, label="All").rect
+    let c = t.get(.Radio, label="Needs attention").rect
+    if wide < 300.0 && c.1 <= a.1 + 1.0 { panic("not wrapped at \{dmath::format_double_shortest(wide)}") }
+    t.set_font_scale(1.0)
+    ui::run_let_go()
+  }
+}

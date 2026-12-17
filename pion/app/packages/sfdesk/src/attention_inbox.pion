@@ -372,20 +372,20 @@ fn attention_spaces(src : sfbase::Source, w : sfbase::Workspace) -> Array[(Strin
 }
 
 ///|
-/// What the space pill says now: 全部空间, 当前空间 (the one in view), or the one asked for by its name (已静音 where it is
+/// What the space pill says now: 全部空间, or the space asked for by its name (the one in view's too; 已静音 where it is
 /// turned off).
 fn attention_space_words(src : sfbase::Source, w : sfbase::Workspace) -> String {
   let ws = wide.attention_ws.get()
   if ws == "" {
     return sf::t("web-main.attention.space.all")
   }
-  if ws == w.id {
-    return sf::t("web-main.attention.space.current")
-  }
   for s in attention_spaces(src, w) {
     if s.0 == ws {
       return if s.2 { sf::t("web-main.attention.space.muted", args=[("name", s.1)]) } else { s.1 }
     }
+  }
+  if ws == w.id && w.name != "" {
+    return w.name
   }
   sf::t("web-main.attention.space.all")
 }
