@@ -16,12 +16,11 @@ test("each change reaches the org's own log once, by the outbox, and leaves noth
     assert.deepEqual(await rows(h, "SELECT COUNT(*) AS n FROM outbox WHERE kind = 'org_audit'"), [{ n: 0 }]);
     const log = await h.object("ORG_AUDIT", org);
     const kept = (await log.list({ limit: 200 })).events as any[];
-    assert.deepEqual(kept.map((e) => e.action).reverse(), ["org.create", "org.member.add", "org.member.add", "org.member.add", "org.workspace.create"]);
+    // (the operator's making of the org is the platform's record alone: none of its people did it)
+    assert.deepEqual(kept.map((e) => e.action).reverse(), ["org.member.add", "org.member.add", "org.member.add", "org.workspace.create"]);
     const made = kept[0];
     assert.deepEqual([made.actor_sub, made.actor_email, made.target_kind, made.target_label], [sub.olga, "olga@example.test", "workspace", "Team"]);
-    // The operator's own: their account's sub and email.
-    assert.equal(kept.at(-1).actor_email, "alice@example.test");
-    assert.equal(JSON.parse(kept.at(-1).detail).owner_email, "olga@example.test");
+    assert.ok(kept.every((e) => e.actor_email !== "alice@example.test"));
 
     // Delivered again (a delivery the outbox could not see arrive): kept once.
     assert.equal((await log.deliver(org, { audit: [made, made] })).live, true);
@@ -46,7 +45,7 @@ test("the log is read a page at a time, filtered, and exported, by the org's rea
 
     // Pages of two, newest first, each after the last's cursor, together the whole log.
     const all = (await json(aud("GET", `/v1/orgs/${org}/audit?limit=200`))).events as any[];
-    assert.equal(all.length, 6);
+    assert.equal(all.length, 5);
     const paged: any[] = [];
     let cursor: string | null = null;
     do {
@@ -126,6 +125,55 @@ test("only the org or operator deletes a managed workspace, clearing unused toke
     await h.settled();
     const events = (await json(olga("GET", `/v1/orgs/${org}/audit?action=org.workspace.delete`))).events;
     assert.deepEqual(events.map((e: any) => e.target_id).sort(), ids.sort());
+  } finally {
+    await h.close();
+  }
+});
+
+test("the operator's acts on an org are the platform's record alone, and those written here before are never read", async () => {
+  const h = await harness();
+  try {
+    const { org, olga, operator } = await orgSetUp(h);
+    // The operator renames the org, changes its pool, suspends it and lets it be again; its owner renames it after.
+    for (const change of [{ name: "Acme Inc" }, { max_seats: 30 }, { status: "suspended" }, { status: "active" }]) {
+      assert.equal((await operator("PATCH", `/v1/admin/orgs/${org}`, change)).status, 200);
+    }
+    assert.equal((await olga("PATCH", `/v1/orgs/${org}`, { name: "Acme Robotics" })).status, 200);
+    await orgWorkspace(olga, org, "Team");
+    await h.settled();
+    const log = await h.object("ORG_AUDIT", org);
+    const kept = (await log.list({ limit: 200 })).events as any[];
+    assert.deepEqual(kept.map((e) => e.action).reverse(), ["org.member.add", "org.member.add", "org.member.add", "org.update", "org.workspace.create"]);
+    assert.ok(kept.every((e) => e.actor_email !== "alice@example.test"));
+    // The platform's record has each of them.
+    const platform = JSON.stringify(await json(operator("GET", "/v1/admin/audit")));
+    assert.match(platform, /org\.create/);
+    assert.equal(platform.match(/"org\.update"/g)?.length, 4);
+
+    // Written before the operator's acts were kept apart: delivered, kept, never listed nor exported.
+    const [first] = kept.slice(-1);
+    const old = ["org.create", "org.suspend", "org.resume"].map((action, i) => ({ ...first, id: `old${i}`, action, actor_email: "ops@example.test", created_at: first.created_at + i }));
+    await log.deliver(org, { audit: old });
+    assert.deepEqual((await log.list({ limit: 200 })).events.map((e: any) => e.id), kept.map((e) => e.id));
+    // Paged, filtered by one of them, and exported: none of them, and no page cut short by them.
+    const paged: string[] = [];
+    let cursor: string | null = null;
+    do {
+      const page: any = await log.list({ limit: 2, cursor });
+      assert.ok(page.events.length === 2 || page.next_cursor === null);
+      paged.push(...page.events.map((e: any) => e.id));
+      cursor = page.next_cursor;
+    } while (cursor);
+    assert.deepEqual(paged, kept.map((e) => e.id));
+    assert.deepEqual((await log.list({ action: "org.create" })).events, []);
+    assert.deepEqual((await json(olga("GET", `/v1/orgs/${org}/audit?action=org.suspend`))).events, []);
+    const lines = await (await olga("GET", `/v1/orgs/${org}/audit/export`)).text();
+    const csv = await (await olga("GET", `/v1/orgs/${org}/audit/export?format=csv`)).text();
+    for (const text of [lines, csv]) {
+      assert.ok(!text.includes("ops@example.test"));
+      assert.ok(!/org\.(create|suspend|resume)/.test(text));
+    }
+    assert.equal(lines.trimEnd().split("\n").length, kept.length);
   } finally {
     await h.close();
   }

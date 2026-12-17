@@ -221,6 +221,7 @@ export function bridge(page = globalThis) {
       if (body.org) history.replaceState(null,"","/?"+new URLSearchParams({org:body.org,tab:body.tab}));
       prefs.setItem("org.lang",body.lang);
       prefs.setItem("org.dark",String(body.dark));
+      page.document?.documentElement?.classList?.toggle("dark",Boolean(body.dark));
       return;
     }
     if (op==="copy") {

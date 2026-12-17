@@ -160,7 +160,7 @@ export async function orgAdminApi(env: Env, path: string, method: string, input:
   if (method === "GET") return directory(() => dir.adminGetOrg(org));
   if (method === "PATCH" || method === "POST") {
     const detail = ["name", "status", "max_seats", "max_workspaces", "max_stations", "max_rigs"].filter((k) => input[k] !== undefined).map((k) => `${k}=${String(input[k])}`).join(" ");
-    return audited(env, by, "org.update", `org:${org}`, detail, () => directory(() => dir.adminUpdateOrg(actor, org, input)));
+    return audited(env, by, "org.update", `org:${org}`, detail, () => directory(() => dir.adminUpdateOrg(org, input)));
   }
   return null;
 }

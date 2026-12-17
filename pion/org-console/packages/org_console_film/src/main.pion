@@ -15,6 +15,8 @@ fn main() -> Unit {
   let narrow = env("ORG_NARROW") == "1"
   let movie = env("ORG_MOVIE") == "1"
   let path = env("ORG_OUT")
+  // (a drive script run before the picture is taken, `hover <words>` to show a row's hover; lines split by `;`)
+  let script = env("ORG_SCRIPT").replace(";", "\n")
   let w = if narrow { 390.0 } else { 1440.0 }
   let h = if narrow { 844.0 } else { 900.0 }
   let mut faults = 0
@@ -33,7 +35,7 @@ fn main() -> Unit {
     let script = org_console::binding_script()
     film::film(tree, script=script, out=path, w=w, h=h, scale=3.0, fps=60, dark=dark, corners_held=true)
   } else {
-    film::picture(tree, path=path, w=w, h=h, scale=3.0, dark=dark, at=250.0, corners_held=true)
+    film::picture(tree, path=path, w=w, h=h, scale=3.0, dark=dark, script=script, at=250.0, corners_held=true)
   }
   film::say("faults " + faults.to_string())
   c_exit(if ok && faults == 0 { 0 } else { 1 })
