@@ -57,7 +57,7 @@ if [ "$with_normal" -eq 1 ]; then
   echo "Phase sfreplay_flows (1/1) + motion 60+120fps ($shard): $(( $(date +%s) - start ))s"
 else
   set -- --shard "$shard" \
-    --fps 60,120 \
+    --fps 60,120 --judge \
     --weights-file pion/app/scripts/replay-motion-weights.json \
     --chunk-size 1 --jobs 4 \
     "$@"

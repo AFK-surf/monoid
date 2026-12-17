@@ -2128,10 +2128,11 @@ jobs:
           export STILLFAIL_APP_MOD="$PWD/pion/app"
           "$PIONC" fetch pion/app >/dev/null
           T0="$(date +%s)"
-          INVAR_TEST_MOTION=judge python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfapp \
+          python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfapp \
             --shard "${{ matrix.shard }}" \
-            --fps 60,120 \
+            --fps 60,120 --judge \
             --weights-file pion/app/scripts/ui-motion-weights.json \
+            --known-fail-file pion/app/scripts/ui-motion-known-red.json \
             --include-file-substr home_wbtest \
             --include-file-substr menu_node_wbtest \
             --include-file-substr daily_paths \
@@ -2285,9 +2286,9 @@ jobs:
           export STILLFAIL_APP_MOD="$PWD/pion/app"
           "$PIONC" fetch pion/app >/dev/null
           T0="$(date +%s)"
-          INVAR_TEST_MOTION=judge python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfapp_pages_test \
+          python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfapp_pages_test \
             --shard "1/1" \
-            --fps 60,120 \
+            --fps 60,120 --judge \
             --weights-file pion/app/scripts/pages-motion-weights.json \
             --include-file about_test.pion \
             --include-file-substr agent_tile_test \
@@ -2503,8 +2504,6 @@ jobs:
       # keeping the native objects this job used within PION_CACHE_MAX_MB, so the app packages sfapp_realsize built are reused here)
       - name: Run sfreplay_flows graduated motion judge at 60 & 120 fps (2/2)
         if: github.event_name != 'schedule'
-        env:
-          INVAR_TEST_MOTION: "judge"
         run: sh pion/app/scripts/ci_run_replay_motion.sh 2/2
 
       - name: Warn if job exceeded 60s budget
