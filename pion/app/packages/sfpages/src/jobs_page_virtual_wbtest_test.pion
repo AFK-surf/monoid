@@ -3,12 +3,15 @@ import "collections"
 import "dmath"
 import "sf"
 import "sfbase"
+import "signals"
 import "ui"
+import "view"
 
-// 后台任务 a block a heading, a note or a job's row (jobs_page.pion): a row made only as it comes into view and given to
-// another job as one goes and another comes, so a workspace of a hundred jobs opens and scrolls doing what one of
-// twenty does; every row reached down the page, each pressed opening its own job, a stop gone at once and back where it
-// could not be done, its group's count said again each way; Comma's card one hairline where two rows meet.
+// 后台任务 a block a heading, a chat's head or a job's row (jobs_page.pion): a row made only as it comes into view and
+// given to another job as one goes and another comes, so a workspace of a hundred jobs opens and scrolls doing what one
+// of twenty does; every row reached down the page, each pressed opening its own job, a stop gone at once and back where
+// it could not be done, what runs for no chat counted again each way; a chat's 全部停止 stopping its jobs together;
+// Comma's card one hairline where two rows meet.
 
 ///|
 /// A job `name` on station `st`, leading (`goes`) to its chat (0), a screen (1), a terminal (2), its web page (3) or
@@ -18,7 +21,7 @@ fn jpv_job(st : String, name : String, goes : Int) -> codec::Json {
   let fields : Array[(String, codec::Json)] = [("station", s("ws1/" + st)), ("id", s(name)), ("name", s(name)), ("tone", s("running")), ("whereText", s(st)), ("age", s("3 分钟"))]
   match goes {
     // (a chat's job its chat at work)
-    0 => fields.push(("chat", so_obj([("id", s("c-" + name)), ("title", s(name)), ("working", codec::Json::True)])))
+    0 => fields.push(("chat", so_obj([("id", s("c-" + name)), ("title", s("对话 " + name)), ("working", codec::Json::True)])))
     1 => fields.push(("stop", so_obj([("call", s("screen.close")), ("screen", s("s-" + name))])))
     2 => {
       fields.push(("stop", so_obj([("call", s("terminal.close")), ("terminal", s("t-" + name))])))
@@ -61,9 +64,26 @@ fn jpv_view(n : Int) -> codec::Json {
 }
 
 ///|
+/// `longJobs` of `n` jobs of the viewer's own five a chat (`c-gK`, the `K`th five), each leading where jpv_view's do.
+fn jpv_view_chats(n : Int) -> codec::Json {
+  let s = fn(x : String) { codec::Json::String(x) }
+  let own = collections::arr_makei(n, fn(i) {
+    match jpv_job("m\{i % 3}", jpv_name(i), i % 5) {
+      codec::Json::Object(m) => {
+        let m = m.copy()
+        m.set("chat", so_obj([("id", s("c-g\{i / 5}")), ("title", s("对话 \{i / 5 + 1}")), ("working", if i / 5 % 2 == 0 { codec::Json::True } else { codec::Json::False })]))
+        codec::Json::Object(m)
+      }
+      j => j
+    }
+  })
+  so_obj([("groups", codec::Json::Array([jpv_group("jobs", "后台任务", own)])), ("otherGroups", codec::Json::Array([]))])
+}
+
+///|
 /// 后台任务 `w` by `h` over `jpv_view(n)`, pointed at as `platform` says, every call the core is asked kept in `calls`
 /// with what it is answered by (none answered until the test does), what its frames did kept from its making.
-fn jpv_open(n : Int, w : Double, h : Double, platform : Int, calls? : Array[(String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit)], comma? : Bool, view? : codec::Json) -> ui::Tester {
+fn jpv_open(n : Int, w : Double, h : Double, platform : Int, calls? : Array[(String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit)], comma? : Bool, view? : codec::Json, view_now? : signals::Signal[codec::Json]) -> ui::Tester {
   let view = view.unwrap_or(jpv_view(n))
   let comma = comma.unwrap_or(false)
   let t = setting_tester(.Jobs, w, platform=platform, h=h, host=fn(t) {
@@ -74,7 +94,12 @@ fn jpv_open(n : Int, w : Double, h : Double, platform : Int, calls? : Array[(Str
       ..base,
       topic_read: fn(name, params) {
         if name == "longJobs" {
-          sfbase::Topic::{ value: Some(view), error: Option::None, version: 1 }
+          // (as the test says it now, where it changes it)
+          let v = match view_now {
+            Some(sig) => sig.get()
+            Option::None => view
+          }
+          sfbase::Topic::{ value: Some(v), error: Option::None, version: 1 }
         } else {
           (base.topic_read)(name, params)
         }
@@ -232,16 +257,17 @@ test "后台任务 of 30 jobs, phone and wide: every row reached down the page, 
     for i in 0..<30 {
       if !seen.contains(jpv_name(i)) { panic(at + ": " + jpv_name(i) + " never made down the page") }
     }
-    // (each heading its kind and how many at its end, none of them a middle dot)
-    for x in ["后台任务|30", "网页服务|2", "svc-a", "svc-b", "其他运行中|6", "Lin 的后台任务|3", "lin-a-1", "lin-a-3", "Lin 的定时监控|3", "lin-b-1"] {
+    // (each chat its head over its job, what runs for no chat under 独立运行 and how many at its end, the others' under
+    // their heading, none of them a middle dot)
+    for x in ["对话 job-001", "对话 job-026", "独立运行|26", "svc-a", "svc-b", "其他运行中|6", "对话 lin-a-1", "lin-a-3", "独立运行|3", "lin-b-1"] {
       if !seen.contains(x) { panic(at + ": no " + x + " down the page") }
     }
     for x in seen.keys() {
       if x.contains("·") { panic(at + ": a middle dot drawn: " + x) }
     }
     if held_most > 24 { panic(at + ": \{held_most} rows held at once") }
-    if !(jpv_y(t, "Lin 的后台任务") < jpv_y(t, "lin-a-3") && jpv_y(t, "lin-a-3") < jpv_y(t, "Lin 的定时监控") && jpv_y(t, "Lin 的定时监控") < jpv_y(t, "lin-b-1")) {
-      panic(at + ": the others' groups out of order")
+    if !(jpv_y(t, "其他运行中") < jpv_y(t, "对话 lin-a-1") && jpv_y(t, "对话 lin-a-1") < jpv_y(t, "lin-a-3") && jpv_y(t, "lin-a-3") < jpv_y(t, "lin-b-1")) {
+      panic(at + ": the others' chats out of order")
     }
     let faults = collections::arr_filter(t.audit(), fn(f) { !f.starts_with("info:") })
     if !(faults.is_empty()) { panic(at + ": " + faults.join(" | ")) }
@@ -281,20 +307,21 @@ test "后台任务 of 60 jobs: a row given to another job far down opens that on
 }
 
 ///|
-test "后台任务: a stop leaves its row at once and counts its group again; refused, back with its count; a far row's stop stops that one" {
+test "后台任务: a stop leaves its row at once and counts what runs for no chat again; refused, back with its count; a far row's stop stops that one" {
   for case in [(351.0, 805.0, 2), (1000.0, 800.0, 0)] {
     let (w, h, platform) = case
     let at = dmath::format_double_shortest(w)
     let calls : Array[(String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit)] = []
     let t = jpv_open(40, w, h, platform, calls=calls)
+    jpv_to(t, w, h, "job-005")
     jpv_tap_stop(t, "job-005")
     if calls.length() != 1 || calls[0].0 != "job.stop" || jpv_text(calls[0].1, "id") != "job-005" { panic(at + ": job-005's stop asked \{calls.length()} calls") }
     if !(t.find("job-005") is Option::None) { panic(at + ": job-005 still drawn after its stop") }
-    if !jpv_counted(t, "后台任务", "39") { panic(at + ": the group not counted again as 39") }
+    if !jpv_counted(t, "独立运行", "33") { panic(at + ": what runs for no chat not counted again as 33") }
     (calls[0].2)(Err(so_obj([("message", codec::Json::String("refused"))])))
     t.run_for(ui::move_most_ms)
     if t.find("job-005") is Option::None { panic(at + ": job-005 not back after its stop was refused") }
-    if !jpv_counted(t, "后台任务", "40") { panic(at + ": the group not counted 40 again") }
+    if !jpv_counted(t, "独立运行", "34") { panic(at + ": what runs for no chat not counted 34 again") }
     // (far down, a row made again of one let go above: its stop that job's)
     jpv_to(t, w, h, "job-038")
     jpv_tap_stop(t, "job-038")
@@ -306,7 +333,7 @@ test "后台任务: a stop leaves its row at once and counts its group again; re
     // (the others' last row stopped: their last card's foot is another's, the page's foot as it was)
     jpv_to(t, w, h, "lin-b-3")
     jpv_tap_stop(t, "lin-b-3")
-    if !(t.find("lin-b-3") is Option::None) || !jpv_counted(t, "Lin 的定时监控", "2") { panic(at + ": lin-b-3 not gone, or Lin's watches not counted 2") }
+    if !(t.find("lin-b-3") is Option::None) || !jpv_counted(t, "独立运行", "2") { panic(at + ": lin-b-3 not gone, or the others' of no chat not counted 2") }
     let faults = collections::arr_filter(t.audit(), fn(f) { !f.starts_with("info:") })
     if !(faults.is_empty()) { panic(at + ": " + faults.join(" | ")) }
   }
@@ -330,7 +357,8 @@ test "后台任务 of 100 jobs on a phone opens and scrolls as 20 do: its frames
   let opened : Array[(JpvCost, Int, Int)] = []
   let walked : Array[(JpvCost, Int)] = []
   for n in [20, 100] {
-    let t = jpv_open(n, w, h, 2)
+    // (its jobs five a chat: a card a chat, its head and its five rows, as many to a screen at 20 as at 100)
+    let t = jpv_open(n, w, h, 2, view=jpv_view_chats(n))
     let held = jpv_held(t, n)
     let bindings = collections::opt_unwrap(ui::view_tree()).bindings_held()
     opened.push((jpv_cost(t), held, bindings))
@@ -388,23 +416,28 @@ test "后台任务 on a phone in Comma's look: one hairline where two rows meet,
 }
 
 ///|
-test "后台任务 wide: whose to list over it, how many machines; a heading's count close after its words" {
+test "后台任务 wide: whose to list over it, how many machines; a head's count at its end where its rows' stops' words end" {
   let (w, h) = (1000.0, 800.0)
   let t = jpv_open(30, w, h, 0)
   for x in ["全部 38", "我的 32", "其他成员 6", "4 台机器"] {
     if t.find(x) is Option::None { panic("no " + x + ": " + collections::arr_map(t.words(), fn(x) { x.0 }).join("|")) }
   }
-  // (its count close after its words, not at the line's far end)
-  if !jpv_counted(t, "后台任务", "30") { panic("后台任务 not counted 30") }
-  match collections::arr_iter(t.words()).find_first(fn(x) { x.0 == "30" && x.5 > 0.0 }) {
-    Some(c) =>
-    match collections::arr_iter(t.words()).find_first(fn(x) { x.0 == "后台任务" && x.5 > 0.0 && x.1 < c.1 && (x.2 + x.4 / 2.0 - (c.2 + c.4 / 2.0)).abs() < 4.0 }) {
-      Some(x) => if !(c.1 - (x.1 + x.3) <= 12.0) { panic("its count \{dmath::format_double_shortest(c.1 - (x.1 + x.3))} after its words") }
-      _ => panic("no heading on its count's line")
-    }
-    _ => panic("no count 30")
-  }
+  jpv_to(t, w, h, "独立运行")
+  if !jpv_counted(t, "独立运行", "26") { panic("独立运行 not counted 26") }
+  // (the head of what runs for no chat pressed by nothing, said as no link; a chat's head a link to it)
+  let said = t.semantics()
+  if collections::arr_iter(said).any(fn(r) { !r.hidden && r.label == "独立运行" && (r.role == view::Role::Link || r.role == view::Role::Button) }) { panic("独立运行's head pressable") }
+  let before = sfbase::app.nav.pages().length()
+  t.tap_text("独立运行")
+  t.run_for(ui::move_most_ms)
+  if sfbase::app.nav.pages().length() != before { panic("独立运行's head pressed led somewhere") }
+  let c = collections::opt_unwrap(collections::arr_iter(t.words()).find_first(fn(x) { x.0 == "26" && x.5 > 0.0 }))
+  let stops = collections::arr_filter(t.words(), fn(x) { x.0 == "停止" && x.5 > 0.0 && x.2 > c.2 })
+  if stops.length() == 0 { panic("no stop under 独立运行") }
+  if !((c.1 + c.3 - (stops[0].1 + stops[0].3)).abs() <= 0.5) { panic("its count ends at \{dmath::format_double_shortest(c.1 + c.3)}, a stop's word at \{dmath::format_double_shortest(stops[0].1 + stops[0].3)}") }
   // (the others' alone: the viewer's own gone; the viewer's own alone: the others' gone)
+  t.wheel(w / 2.0, h / 2.0, -10000.0)
+  t.run_for(ui::move_most_ms)
   t.tap_text("其他成员 6")
   t.run_for(ui::move_most_ms)
   if !(t.find("svc-a") is Option::None) || t.find("lin-a-1") is Option::None { panic("其他成员 picked, the viewer's own still listed") }
@@ -418,25 +451,28 @@ test "后台任务 wide: whose to list over it, how many machines; a heading's c
 }
 
 ///|
-test "后台任务 wide: a row's lines under its name start where its name does, its dot before them all" {
+test "后台任务 wide: a row's lines under its name start where its name does, its dot where its chat's head's title starts" {
   let (w, h) = (1000.0, 800.0)
   let t = jpv_open(30, w, h, 0)
-  // (job-003 a terminal's: when it last wrote under its name, where it runs under that; never what it runs)
   let word = fn(x : String, below : Double) -> (Double, Double, Double, Double) {
     match collections::arr_iter(t.words()).find_first(fn(y) { y.0 == x && y.5 > 0.0 && y.2 > below }) {
       Some(y) => (y.1, y.2, y.3, y.4)
       _ => panic("no " + x + ": " + collections::arr_map(t.words(), fn(y) { y.0 }).join("|"))
     }
   }
-  let (nx, ny, _, nh) = word("job-003", 0.0)
-  let (cx, cy, _, _) = word("2 分钟前有输出", ny)
-  let (sx, _, _, _) = word("m2", cy)
-  if !((cx - nx).abs() <= 0.5 && (sx - nx).abs() <= 0.5) { panic("lines start at \{dmath::format_double_shortest(nx)} / \{dmath::format_double_shortest(cx)} / \{dmath::format_double_shortest(sx)}") }
-  if t.find("run job-003") is Some(_) { panic("what it runs said") }
+  // (job-001 its chat's: its head's title, its dot under the title's start, its name past it)
+  let (tx, ty, _, _) = word("对话 job-001", 0.0)
+  let (nx, ny, _, nh) = word("job-001", ty)
   match collections::arr_iter(t.boxes_held()).find_first(fn(b) { b.kind != "text" && b.w == 6.0 && b.h == 6.0 && (b.y + b.h / 2.0 - (ny + nh / 2.0)).abs() <= 1.0 }) {
-    Some(d) => if !(d.x + d.w < nx) { panic("its dot not before its name") }
-    _ => panic("no dot on job-003's line")
+    Some(d) => if !((d.x - tx).abs() <= 0.5 && d.x + d.w < nx) { panic("its dot at \{dmath::format_double_shortest(d.x)}, its chat's title at \{dmath::format_double_shortest(tx)}, its name at \{dmath::format_double_shortest(nx)}") }
+    _ => panic("no dot on job-001's line")
   }
+  // (job-003 a terminal of no chat: where it runs under its name, never what it runs)
+  jpv_to(t, w, h, "job-003")
+  let (mx, my, _, _) = word("job-003", 0.0)
+  let (sx, _, _, _) = word("m2", my)
+  if !((sx - mx).abs() <= 0.5) { panic("lines start at \{dmath::format_double_shortest(mx)} / \{dmath::format_double_shortest(sx)}") }
+  if t.find("run job-003") is Some(_) { panic("what it runs said") }
   if !(t.corner_faults() == []) { panic("corners: " + t.corner_faults().join(" | ")) }
 }
 
@@ -478,21 +514,21 @@ test "a job where it runs: its station's name where the core says it, never its 
 }
 
 ///|
-test "后台任务 wide: what a job's chat is doing at its last line's end, where its stop's word ends, in both looks" {
+test "后台任务 wide: what a chat is doing at its head's end, where its jobs' stops' words end, in both looks" {
   let (w, h) = (1000.0, 800.0)
   for comma in [false, true] {
     let t = jpv_open(30, w, h, 0, comma=comma)
-    // (job-001 a chat's, its chat at work)
-    let (_, ny, _, _) = match collections::arr_iter(t.words()).find_first(fn(y) { y.0 == "job-001" && y.5 > 0.0 }) {
+    let (_, ty, _, th) = match collections::arr_iter(t.words()).find_first(fn(y) { y.0 == "对话 job-001" && y.5 > 0.0 }) {
       Some(y) => (y.1, y.2, y.3, y.4)
-      _ => panic("no job-001")
+      _ => panic("no 对话 job-001")
     }
-    let said = collections::arr_filter(t.words(), fn(y) { y.0 == "对话进行中" && y.5 > 0.0 && y.2 > ny && y.2 < ny + 60.0 })
-    let stops = collections::arr_filter(t.words(), fn(y) { y.0 == "停止" && y.5 > 0.0 && (y.2 - ny).abs() < 12.0 })
-    if said.length() == 0 || stops.length() == 0 { panic("no 对话进行中 or stop by job-001") }
+    let said = collections::arr_filter(t.words(), fn(y) { y.0 == "进行中" && y.5 > 0.0 && (y.2 + y.4 / 2.0 - (ty + th / 2.0)).abs() < 2.0 })
+    let stops = collections::arr_filter(t.words(), fn(y) { y.0 == "停止" && y.5 > 0.0 && y.2 > ty && y.2 < ty + 80.0 })
+    if said.length() == 0 || stops.length() == 0 { panic("no 进行中 on its head or no stop under it") }
+    if collections::arr_iter(t.words()).any(fn(y) { y.0 == "对话进行中" }) { panic("a row says its chat is at work") }
     let end = said[0].1 + said[0].3
     let stop_end = stops[0].1 + stops[0].3
-    if !((end - stop_end).abs() <= 0.5) { panic("对话进行中 ends at \{dmath::format_double_shortest(end)}, its stop's word at \{dmath::format_double_shortest(stop_end)}") }
+    if !((end - stop_end).abs() <= 0.5) { panic("进行中 ends at \{dmath::format_double_shortest(end)}, its stop's word at \{dmath::format_double_shortest(stop_end)}") }
     let faults = collections::arr_filter(t.audit(), fn(f) { !f.starts_with("info:") })
     if !(faults.is_empty()) {
       sf::set_comma_look(false)
@@ -503,7 +539,7 @@ test "后台任务 wide: what a job's chat is doing at its last line's end, wher
 }
 
 ///|
-test "后台任务 wide: a station's name too long for its line cut, what its chat is doing kept whole at the line's end" {
+test "后台任务 wide: a station's name too long for a chat's head cut, its title kept beside it, what it is doing whole at its end" {
   let s = fn(x : String) { codec::Json::String(x) }
   let host = "build-farm-" + collections::arr_makei(40, fn(i) { "rack\{i}" }).join("-")
   let job = so_obj([
@@ -514,20 +550,141 @@ test "后台任务 wide: a station's name too long for its line cut, what its ch
   let view = so_obj([("groups", codec::Json::Array([jpv_group("jobs", "后台任务", [job])])), ("otherGroups", codec::Json::Array([]))])
   let w = 900.0
   let t = jpv_open(1, w, 700.0, 0, view~)
-  let said = match collections::arr_iter(t.words()).find_first(fn(y) { y.0 == "对话进行中" && y.5 > 0.0 }) {
+  let said = match collections::arr_iter(t.words()).find_first(fn(y) { y.0 == "进行中" && y.5 > 0.0 }) {
     Some(y) => y
-    _ => panic("对话进行中 pushed off its line: " + collections::arr_map(t.words(), fn(y) { y.0 }).join("|"))
+    _ => panic("进行中 pushed off its line: " + collections::arr_map(t.words(), fn(y) { y.0 }).join("|"))
   }
   let hosts = collections::arr_filter(t.words(), fn(y) { y.0.starts_with("build-farm-") && y.5 > 0.0 })
   if hosts.length() != 1 { panic("its station's name not on one line") }
   let hw = hosts[0]
-  if !((hw.2 - said.2).abs() <= 1.0) { panic("its station's name and its chat's word on two lines") }
-  if !(hw.1 + hw.3 <= said.1) { panic("its station's name at \{dmath::format_double_shortest(hw.1 + hw.3)} over 对话进行中 at \{dmath::format_double_shortest(said.1)}") }
-  if !(said.1 + said.3 <= w) { panic("对话进行中 past the page's end") }
-  // (its chat's title kept beside it, the two cut alike: never the name's alone)
-  match collections::arr_iter(t.words()).find_first(fn(y) { y.0.starts_with("发布") && y.5 > 0.0 }) {
-    Some(y) => if !(y.3 >= 40.0 && y.1 >= hw.1 + hw.3 && y.1 + y.3 <= said.1) { panic("its chat's title squeezed: \{y.1} w=\{y.3}, the name's end \{hw.1 + hw.3}") }
-    _ => panic("its chat's title gone")
+  if !((hw.2 - said.2).abs() <= 1.0) { panic("its station's name and its state on two lines") }
+  if !(hw.1 + hw.3 <= said.1) { panic("its station's name at \{dmath::format_double_shortest(hw.1 + hw.3)} over 进行中 at \{dmath::format_double_shortest(said.1)}") }
+  if !(said.1 + said.3 <= w) { panic("进行中 past the page's end") }
+  // (its chat's title whole before it: the head's anchor)
+  match collections::arr_iter(t.words()).find_first(fn(y) { y.0 == "发布 · 周报" && y.5 > 0.0 }) {
+    Some(y) => if !(y.1 + y.3 <= hw.1) { panic("its chat's title under its station's name") }
+    _ => panic("its chat's title cut or gone: " + collections::arr_map(t.words(), fn(y) { y.0 }).join("|"))
   }
   if !(t.corner_faults() == []) { panic("corners: " + t.corner_faults().join(" | ")) }
+}
+
+///|
+test "后台任务: a chat's jobs together on its card, the chats at work first, then the archived, then the rest; 全部停止 where its stops' words end stops them all at once, one refused back alone" {
+  let s = fn(x : String) { codec::Json::String(x) }
+  let chat = fn(id : String, title : String, working : Bool, archived : Bool) {
+    so_obj([("id", s(id)), ("title", s(title)), ("working", if working { codec::Json::True } else { codec::Json::False }), ("archived", if archived { codec::Json::True } else { codec::Json::False })])
+  }
+  let job = fn(name : String, c : codec::Json, service : Bool) {
+    so_obj([("station", s("ws1/m0")), ("id", s(name)), ("name", s(name)), ("tone", s("running")), ("stationName", s("Willow")), ("whereText", s("Willow")), ("age", s("3 分钟")), ("service", if service { codec::Json::True } else { codec::Json::False }), ("chat", c)])
+  }
+  let idle = chat("c-idle", "闲置的对话", false, false)
+  let gone = chat("c-gone", "归档的对话", false, true)
+  let busy = chat("c-busy", "忙着的对话", true, false)
+  // (as the core sends them, by kind: a chat's jobs scattered across its groups)
+  let view = so_obj([
+    ("groups", codec::Json::Array([
+      jpv_group("services", "网页服务", [job("idle-web", idle, true), job("gone-web", gone, true), job("busy-web", busy, true)]),
+      jpv_group("jobs", "后台任务", [job("idle-job", idle, false), job("gone-job", gone, false), job("gone-job-2", gone, false), job("busy-job", busy, false)]),
+    ])),
+    ("otherGroups", codec::Json::Array([])),
+  ])
+  let (w, h) = (1000.0, 800.0)
+  let calls : Array[(String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit)] = []
+  let t = jpv_open(1, w, h, 0, view~, calls=calls)
+  let ys = collections::arr_map(["忙着的对话", "busy-web", "busy-job", "归档的对话", "gone-web", "gone-job", "gone-job-2", "闲置的对话", "idle-web", "idle-job"], fn(x) { jpv_y(t, x) })
+  for i in 1..<ys.length() {
+    if !(ys[i] > ys[i - 1]) { panic("the chats and their jobs out of order at \{i}") }
+  }
+  // (全部停止 on each chat's head, its word's end where its rows' 停止 end)
+  let alls = collections::arr_filter(t.words(), fn(x) { x.0 == "全部停止" && x.5 > 0.0 })
+  if alls.length() != 3 { panic("\{alls.length()} 全部停止 drawn") }
+  let stops = collections::arr_filter(t.words(), fn(x) { x.0 == "停止" && x.5 > 0.0 })
+  if !((alls[0].1 + alls[0].3 - (stops[0].1 + stops[0].3)).abs() <= 0.5) { panic("全部停止 ends at \{dmath::format_double_shortest(alls[0].1 + alls[0].3)}, 停止 at \{dmath::format_double_shortest(stops[0].1 + stops[0].3)}") }
+  // (the archived chat's: its three stops asked at once, its rows and head gone)
+  let gy = jpv_y(t, "归档的对话")
+  let g = collections::opt_unwrap(collections::arr_iter(alls).find_first(fn(x) { (x.2 - gy).abs() < 12.0 }))
+  t.tap(g.1 + g.3 / 2.0, g.2 + g.4 / 2.0)
+  t.run_for(ui::move_most_ms)
+  if calls.length() != 3 { panic("全部停止 asked \{calls.length()} stops") }
+  for x in ["归档的对话", "gone-web", "gone-job", "gone-job-2"] {
+    if !(t.find(x) is Option::None) { panic(x + " still drawn after its chat's 全部停止") }
+  }
+  // (one refused: that one back under its chat's head, the others gone)
+  (calls[1].2)(Err(so_obj([("message", codec::Json::String("refused"))])))
+  (calls[0].2)(Ok(codec::Json::Null))
+  (calls[2].2)(Ok(codec::Json::Null))
+  t.run_for(ui::move_most_ms)
+  if t.find("归档的对话") is Option::None || t.find("gone-job") is Option::None { panic("the refused job not back under its chat") }
+  if !(t.find("gone-web") is Option::None) || !(t.find("gone-job-2") is Option::None) { panic("a stopped job back") }
+  // (a chat of one job left: its own stop alone, no 全部停止 on an archived chat's head but where it holds one up)
+  let faults = collections::arr_filter(t.audit(), fn(f) { !f.starts_with("info:") })
+  if !(faults.is_empty()) { panic(faults.join(" | ")) }
+  if !(t.corner_faults() == []) { panic("corners: " + t.corner_faults().join(" | ")) }
+}
+
+///|
+/// A job `name` of chat `c-q` (its station `ws1/m0`), up in group `key`.
+fn jpv_queued_view(queued : Bool) -> codec::Json {
+  let s = fn(x : String) { codec::Json::String(x) }
+  let chat = so_obj([("id", s("c-q")), ("station", s("ws1/m0")), ("title", s("排队的对话")), ("working", codec::Json::True)])
+  let job = fn(name : String) { so_obj([("station", s("ws1/m0")), ("id", s(name)), ("name", s(name)), ("tone", s("live")), ("whereText", s("m0")), ("age", s("3 分钟")), ("chat", chat)]) }
+  let groups = if queued {
+    [jpv_group("queued", "排队中", [job("waits")]), jpv_group("jobs", "后台任务", [job("runs")])]
+  } else {
+    [jpv_group("jobs", "后台任务", [job("waits"), job("runs")])]
+  }
+  so_obj([("groups", codec::Json::Array(groups)), ("otherGroups", codec::Json::Array([]))])
+}
+
+///|
+test "后台任务: a job waiting for room under its chat says 排队中, read out so, its dot still and quiet; once it runs, as the others" {
+  // (job_chats says it waits on the job itself, its group gone once it is under its chat)
+  let chats = job_chats(settings_items_of(jpv_queued_view(true)))
+  if chats.length() != 1 || !job_is_queued(Some(chats[0].jobs[0])) && !job_is_queued(Some(chats[0].jobs[1])) { panic("the waiting job not said so under its chat") }
+  let (w, h) = (1000.0, 800.0)
+  // (one page: the job waiting, then the same job running, in place)
+  let now : signals::Signal[codec::Json] = signals::signal(jpv_queued_view(true))
+  let t = jpv_open(1, w, h, 0, view_now=now)
+  for queued in [true, false] {
+    let at = "queued=\{queued}"
+    now.set(jpv_queued_view(queued))
+    t.run_for(ui::move_most_ms)
+    let (_, ny, _, nh) = match collections::arr_iter(t.words()).find_first(fn(y) { y.0 == "waits" && y.5 > 0.0 }) {
+      Some(y) => (y.1, y.2, y.3, y.4)
+      _ => panic(at + ": no waits: " + collections::arr_map(t.words(), fn(y) { y.0 }).join("|"))
+    }
+    let said = collections::arr_iter(t.words()).any(fn(y) { y.0 == "排队中" && y.5 > 0.0 && (y.2 + y.4 / 2.0 - (ny + nh / 2.0)).abs() < 4.0 })
+    // (read out as it shows: its 排队中 a word of its row's, on its name's line)
+    let read = collections::arr_iter(t.semantics()).any(fn(r) { !r.hidden && (r.label == "waits 排队中" || r.label == "排队中" && (r.rect.1 + r.rect.3 / 2.0 - (ny + nh / 2.0)).abs() < 4.0) })
+    let dot = collections::arr_iter(t.boxes_held()).find_first(fn(b) { b.kind != "text" && b.w == 6.0 && b.h == 6.0 && (b.y + b.h / 2.0 - (ny + nh / 2.0)).abs() <= 1.0 })
+    let running = ui::tree_theme().color(ui::Color::Positive)
+    match dot {
+      Some(d) => if queued == (d.bg == running) { panic(at + ": its dot \{d.bg}, running's \{running}") }
+      _ => panic(at + ": no dot on its line")
+    }
+    if said != queued || read != queued { panic(at + ": 排队中 drawn \{said}, read out \{read}") }
+    let faults = collections::arr_filter(t.audit(), fn(f) { !f.starts_with("info:") })
+    if !(faults.is_empty()) { panic(at + ": " + faults.join(" | ")) }
+  }
+}
+
+///|
+/// The viewer's own groups of a `longJobs` value.
+fn settings_items_of(v : codec::Json) -> Array[codec::Json] {
+  match v {
+    codec::Json::Object(m) =>
+    match m.get("groups") {
+      Some(codec::Json::Array(a)) => a
+      _ => []
+    }
+    _ => []
+  }
+}
+
+///|
+test "后台任务: each chat's 全部停止 read out by its chat's title" {
+  let t = jpv_open(1, 1000.0, 800.0, 0, view=jpv_queued_view(false))
+  if !collections::arr_iter(t.semantics()).any(fn(r) { !r.hidden && r.role == view::Role::Button && r.label == "停止「排队的对话」的全部运行项" }) {
+    panic("全部停止 not read out by its chat: " + collections::arr_map(collections::arr_filter(t.semantics(), fn(r) { r.role == view::Role::Button }), fn(r) { r.label }).join("|"))
+  }
 }

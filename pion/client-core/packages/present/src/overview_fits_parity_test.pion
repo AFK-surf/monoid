@@ -218,3 +218,22 @@ test "overview_fits with its stamps' words unsaid matches overview_shown: times,
   ofp_must(base_codec::json_stringify(said).length() > base_codec::json_stringify(unsaid).length(), "stamps said in words")
   ofp_must(conforms_shape("Overview", said) == conforms_shape("Overview", unsaid), "the same verdict")
 }
+
+test "overview_fits replaces login display fields without changing offers" {
+  let c = PresentClock::{ now: 0L, offset_min: 0, lang: "zh", origin: "" }
+  let base = ofp_base_overview()
+  let login = cj_arr(base, "machineLogins")[0]
+  let free = cj_with(cj_with(login, "offered", base_codec::json_str("bad")), "planText", base_codec::json_bool(false))
+  let bound = cj_with(cj_with(free, "runtime", base_codec::json_str("claude")), "email", base_codec::json_str(" A@example.com "))
+  let v = cj_with(base, "machineLogins", base_codec::json_arr([free, bound]))
+  ofp_assert_same("overwritten fields and bound account", v, true)
+  let shown = cj_arr(overview_shown(v, c, "ws/st"), "machineLogins")
+  ofp_must(shown.length() == 2 && cj_true(shown[0], "offered") && cj_string(shown[0], "planText") == Some("Pro 200"), "free Codex login")
+  ofp_must(cj_false(shown[1], "offered") && cj_string(shown[1], "planText") == Some("Pro"), "bound Claude login")
+  let ps = cj_arr(base, "profiles")
+  let taken = cj_with(v, "profiles", base_codec::json_arr([ps[0], cj_with(ps[1], "machine", base_codec::json_bool(true))]))
+  ofp_assert_same("occupied runtime", taken, true)
+  let occupied = cj_arr(overview_shown(taken, c, "ws/st"), "machineLogins")
+  ofp_must(cj_false(occupied[0], "offered") && cj_false(occupied[1], "offered"), "occupied and bound")
+  ofp_assert_same("non-object login", cj_with(v, "machineLogins", base_codec::json_arr([free, base_codec::Json::Null])), false)
+}

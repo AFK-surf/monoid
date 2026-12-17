@@ -1114,6 +1114,43 @@ let PATCH_SKIP_OPT_OBJ_FIT_FIELDS : Array[String] = [
   "archiving", "permissions", "elevation", "screenService", "copies", "move", "drive", "search", "network", "context", "diagnostics", "disk", "mesh", "autoChats",
 ]
 
+/// Each item fits independently. After a shift, use the id only to find candidates.
+/// Duplicate and missing ids share a bucket and still require a full match.
+fn diff_validated_array(prev : Array[base_codec::Json], next : Array[base_codec::Json]) -> Array[base_codec::Json] {
+  let changed : Array[base_codec::Json] = []
+  let mut index : Option[Map[String, Array[base_codec::Json]]] = None
+  for i in 0..<next.length() {
+    let item = next[i]
+    if i < prev.length() && present::cj_eq(prev[i], item) { continue }
+    let by_id = match index {
+      Some(m) => m
+      None => {
+        let m : Map[String, Array[base_codec::Json]] = Map::new()
+        for p in prev {
+          let id = present::cj_string(p, "id").unwrap_or("")
+          match m.get(id) {
+            Some(items) => items.push(p)
+            None => m.set(id, [p])
+          }
+        }
+        index = Some(m)
+        m
+      }
+    }
+    let mut found = false
+    if by_id.get(present::cj_string(item, "id").unwrap_or("")) is Some(items) {
+      for p in items {
+        if present::cj_eq(p, item) {
+          found = true
+          break
+        }
+      }
+    }
+    if !found { changed.push(item) }
+  }
+  changed
+}
+
 /// Strip the keys `Overview` does not say and (when `prior_fit == true`) already-validated unchanged
 /// `profiles` / `machineLogins` and untouched patch fields before `present::overview_fits`. A key `Overview` does not
 /// say counts for nothing in it: `conforms_shape` passes it by, `present_overview` reads only keys it says, and what
@@ -1129,27 +1166,6 @@ fn overview_for_fit_check(
 ) -> base_codec::Json {
   match value {
     base_codec::Json::Obj(fields) => {
-      let ml_edited = match (edited, prev_fields) {
-        (Some(ed), _) if !ed.contains("machineLogins") => false
-        (_, Some(prev)) if prior_fit && !profiled_unchanged =>
-        match (base_codec::json_obj_get(prev, "machineLogins"), base_codec::json_obj_get(fields, "machineLogins")) {
-          (None, None) => false
-          (Some(base_codec::Json::Arr(a)), Some(base_codec::Json::Arr(b))) => !present::cj_eq(base_codec::json_arr(a), base_codec::json_arr(b))
-          _ => true
-        }
-        _ => true
-      }
-      let prev_profiles_opt = if prior_fit && !profiled_unchanged && !ml_edited {
-        match prev_fields {
-          Some(pfs) => match base_codec::json_obj_get(pfs, "profiles") {
-            Some(base_codec::Json::Arr(pa)) => Some(pa)
-            _ => None
-          }
-          None => None
-        }
-      } else {
-        None
-      }
       let said = present::shape_field_names("Overview")
       let out : Array[(String, base_codec::Json)] = []
       for pair in fields {
@@ -1157,37 +1173,22 @@ fn overview_for_fit_check(
         if !said.contains(k) {
           continue
         }
-        if k == "profiles" {
-          if prior_fit && profiled_unchanged {
-            match pair.1 {
-              base_codec::Json::Arr(_) => out.push(("profiles", base_codec::json_arr([])))
-              _ => return value
-            }
+        if prior_fit && (k == "profiles" || k == "machineLogins") {
+          let next = match pair.1 {
+            base_codec::Json::Arr(items) => items
+            _ => return value
+          }
+          if profiled_unchanged || (edited is Some(ed) && !ed.contains(k)) {
+            out.push((k, base_codec::json_arr([])))
           } else {
-            match (prev_profiles_opt, pair.1) {
-              (Some(prev_ps), base_codec::Json::Arr(next_ps)) => {
-                // Keep only profile entries that differ from the previously validated array.
-                let changed_ps : Array[base_codec::Json] = []
-                for i in 0..<next_ps.length() {
-                  let item = next_ps[i]
-                  if i < prev_ps.length() && present::cj_eq(prev_ps[i], item) {
-                    continue
-                  }
-                  changed_ps.push(item)
-                }
-                out.push(("profiles", base_codec::json_arr(changed_ps)))
-              }
+            let previous = match prev_fields {
+              Some(prev) => base_codec::json_obj_get(prev, k)
+              None => None
+            }
+            match previous {
+              Some(base_codec::Json::Arr(items)) => out.push((k, base_codec::json_arr(diff_validated_array(items, next))))
               _ => out.push(pair)
             }
-          }
-        } else if k == "machineLogins" {
-          if prior_fit && (profiled_unchanged || !ml_edited) {
-            match pair.1 {
-              base_codec::Json::Arr(_) => out.push(("machineLogins", base_codec::json_arr([])))
-              _ => return value
-            }
-          } else {
-            out.push(pair)
           }
         } else {
           match edited {

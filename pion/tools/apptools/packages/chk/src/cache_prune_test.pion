@@ -68,6 +68,9 @@ test "a rolling cache's kind" {
   let apk_hash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
   k("android-apk-linux-x64-v1-" + apk_hash, "Some(android-apk-linux-x64-v1)")
   k("android-apk-linux-x64-v2-" + apk_hash, "Some(android-apk-linux-x64-v2)")
+  k("android-apk-linux-x64-v3-" + apk_hash, "Some(android-apk-linux-x64-v3)")
+  // a release that built still.fail's app but not monoid's saves by run, the exact key's kind: superseded by it
+  k("android-apk-linux-x64-v3-50076105075-1", "Some(android-apk-linux-x64-v3)")
   k("mbui-apk-09b758a048c406bf0db415ad3709264632d1cb5b", "Some(mbui-apk)")
   k("mbui-linux-store-lto-app-00b78fb4840fdc3e", "Some(mbui-linux-store-lto-app)")
   // A Mac runner image changes its compiler launcher. Each launcher's store must retain its own newest cache.
@@ -563,6 +566,23 @@ test "sub-1MB per-run check caches prune when superseded while content markers a
   ]
   let gone = select_prune_targets(caches, "refs/heads/main", heads, t + 60.0, never_missing)
   cache_prune_must(ids_opt(gone) == "Some([sc-old, cl-old])", ids_opt(gone))
+}
+
+test "a release's APK cache saved by run without monoid's goes once the exact key that finished it is saved" {
+  let heads = heads_of(["refs/heads/main"])
+  let t = iso_s("2026-12-17T16:00:00Z")
+  let h = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+  let c = Cache::{ id: "0", key: "", ref_: "refs/heads/main", size: 400000000L, created: t, accessed: t }
+  let caches = [
+    Cache::{ ..c, id: "seed", key: "android-apk-linux-x64-v3-50076105075-1", created: t - 600.0, accessed: t - 300.0 },
+    Cache::{ ..c, id: "exact", key: "android-apk-linux-x64-v3-" + h, created: t, accessed: t },
+    Cache::{ ..c, id: "v2", key: "android-apk-linux-x64-v2-" + h, created: t - 900.0, accessed: t - 300.0 },
+  ]
+  let gone = select_prune_targets(caches, "refs/heads/main", heads, t + 60.0, never_missing)
+  cache_prune_must(ids_opt(gone) == "Some([seed])", ids_opt(gone))
+  // the seed alone is the newest of its kind, kept for the next release to restore
+  let alone = select_prune_targets([caches[0]], "refs/heads/main", heads, t + 60.0, never_missing)
+  cache_prune_must(ids_opt(alone) == "Some([])", ids_opt(alone))
 }
 
 test "versioned and toolchain-keyed Pion caches share a family and retire once superseded" {

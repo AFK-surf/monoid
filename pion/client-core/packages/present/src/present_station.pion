@@ -347,7 +347,10 @@ fn present_overview_inner(value : base_codec::Json, c : PresentClock, station : 
     _ => []
   }
   match cj_get(v, "machineLogins") {
-    Some(base_codec::Json::Arr(ls)) => v = cj_with(v, "machineLogins", base_codec::json_arr(logins_offered(ls, profiles)))
+    Some(base_codec::Json::Arr(ls)) => {
+      let shown = if fit_only { logins_offered_for_fit(ls) } else { logins_offered(ls, profiles) }
+      v = cj_with(v, "machineLogins", base_codec::json_arr(shown))
+    }
     _ => ()
   }
   v
