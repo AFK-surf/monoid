@@ -885,8 +885,13 @@ pub fn ClientCore::chat_sub_matches_changed_scope(
           Some((made_sk, made_th)) => sc.batch_sessions.get(made_sk).is_some() || (made_th > 0 && sc.batch_threads.get(made_th).is_some())
           None => true
         }
+      } else if sk.length() == 0 || sc.batch_sessions.get(sk).is_some() {
+        true
+      } else if sc.batch_sessions.length() > 0 {
+        let conv = views::conversation_of_session(self.db, res_st, sk)
+        conv != sk && sc.batch_sessions.get(conv).is_some()
       } else {
-        sk.length() == 0 || sc.batch_sessions.get(sk).is_some()
+        false
       }
     }
     None => eff_tst == sc.canon_st

@@ -31,6 +31,7 @@ pub fn project_pending_chat(
   origin : String = "",
   made_key : Option[String] = None,
   title : Option[String] = None,
+  project : Option[String] = None,
 ) -> base_codec::Json {
   let outbox : Array[base_codec::Json] = []
   for i in 0..<queue.length() {
@@ -61,6 +62,9 @@ pub fn project_pending_chat(
     ("pending", base_codec::json_bool(made_key.is_none())),
     ("link", base_codec::json_obj([("state", base_codec::json_str(if online { "online" } else { "offline" }))])),
   ]
+  if project is Some(p) && p.length() > 0 {
+    out.push(("project", base_codec::json_str(p)))
+  }
   match made_key {
     Some(k) => out.push(("key", base_codec::json_str(k)))
     None => ()
