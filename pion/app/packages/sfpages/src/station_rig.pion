@@ -61,19 +61,9 @@ fn rig_station_node(v : view::View, core : settings::Core, here : () -> settings
     }, fn(b, key) {
       match key {
         "second-device" => settings::second_device_node(b, core, fn() { here().sub })
+        // An organization's compute node: one way, its pool named beside it where the cloud says one.
         "org" => sf::group_node(b, fn(g) {
-          sf::link_row_node(g, fn() { sf::t("web-pages.rigs.mode.org") }, fn() {}, goes=false, chevron=false, loc="src/sfpages/station_rig.pion@stillfail")
-          for cap in ["tasks", "devices", "forward"] {
-            g.show(fn() { settings::items(rig(), "caps").contains(codec::Json::String(cap)) }, fn(o) {
-              sf::link_row_node(o, fn() {
-                match cap {
-                  "tasks" => sf::t("web-pages.rigs.capTasks")
-                  "devices" => sf::t("web-pages.rigs.capDevices")
-                  _ => sf::t("web-pages.rigs.capForward")
-                }
-              }, fn() {}, lead=.LeadIcon("check"), goes=false, chevron=false, loc="src/sfpages/station_rig.pion@stillfail")
-            }, loc="src/sfpages/station_rig.pion@stillfail")
-          }
+          sf::link_row_node(g, fn() { sf::t("web-pages.rigs.mode.org") }, fn() {}, value=fn() { settings::text(rig(), "poolName") }, goes=false, chevron=false, loc="src/sfpages/station_rig.pion@stillfail")
         }, loc="src/sfpages/station_rig.pion@stillfail")
         "mode" => rig_mode_node(b, core, here, rig, id)
         "use" => rig_use_node(b, core, here, rig, id, tips)

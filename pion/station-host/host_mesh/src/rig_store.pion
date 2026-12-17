@@ -233,6 +233,15 @@ fn update_rig_ips_from_json(out : Map[String, Array[String]], doc : base_codec::
   }
 }
 
+// An organization's compute node as the cloud tells it: its pool, how it is kept apart, whether it takes secrets.
+fn org_rig_fields(r : station_cloud::Rig, fields : Array[(String, base_codec::Json)]) -> Unit {
+  fields.push(("managed", base_codec::json_str("org")))
+  match r.pool_id { Some(v) => fields.push(("pool_id", base_codec::json_str(v))); None => () }
+  match r.pool_name { Some(v) => fields.push(("pool_name", base_codec::json_str(v))); None => () }
+  match r.isolation_mode { Some(v) => fields.push(("isolation_mode", base_codec::json_str(v))); None => () }
+  fields.push(("vault_allow", base_codec::json_bool(r.vault_allow)))
+}
+
 fn rig_roster_json(r : station_cloud::Rig) -> base_codec::Json {
   let fields : Array[(String, base_codec::Json)] = [
     ("id", base_codec::json_str(r.id)),
@@ -242,8 +251,7 @@ fn rig_roster_json(r : station_cloud::Rig) -> base_codec::Json {
     ("owner_name", base_codec::json_str(r.owner_name)),
   ]
   if r.managed == Some("org") {
-    fields.push(("managed", base_codec::json_str("org")))
-    fields.push(("caps", station_common::json_str_arr(r.caps)))
+    org_rig_fields(r, fields)
   }
   match r.version {
     Some(v) if v != "" => fields.push(("version", base_codec::json_str(v)))
@@ -262,8 +270,7 @@ fn rig_directory_row(r : station_cloud::Rig, waiting : Bool) -> base_codec::Json
   if r.owner_email != "" { fields.push(("owner_email", base_codec::json_str(r.owner_email))) }
   if r.owner_name != "" { fields.push(("owner_name", base_codec::json_str(r.owner_name))) }
   if r.managed == Some("org") {
-    fields.push(("managed", base_codec::json_str("org")))
-    fields.push(("caps", station_common::json_str_arr(r.caps)))
+    org_rig_fields(r, fields)
   }
   match r.version {
     Some(v) if v != "" => fields.push(("version", base_codec::json_str(v)))

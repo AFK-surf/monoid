@@ -23,7 +23,7 @@ fn credential_by(seed : Bytes, kid : String, claims : Array[(String, base_codec:
 }
 
 fn membership(ws : String, revoked : Array[station_cloud::Revocation]) -> station_cloud::Membership {
-  station_cloud::Membership::{ access: "full", caps: [], workspace: ws, workspace_name: ws, workspace_emoji: None, workspace_icon: None, name: "here", peers: [], revocations: revoked, locked: false, rigs: None, ways: None, rig: None, home: ws == "w1" }
+  station_cloud::Membership::{ access: "full", vault_allow: false, workspace: ws, workspace_name: ws, workspace_emoji: None, workspace_icon: None, name: "here", peers: [], revocations: revoked, locked: false, rigs: None, ways: None, rig: None, home: ws == "w1" }
 }
 
 test "member credentials: forged, another key's, another workspace's, another device's, expired and revoked ones refused" {
@@ -531,17 +531,20 @@ test "organization management removes station control from workspace managers" {
   }
 }
 
-test "one-way service permissions are independent" {
-  for cap in ["tasks", "forward", "devices"] {
-    for method in ["describe", "session.close", "session.size"] {
-      debug_assert(org_oneway_method([cap], method) && !org_oneway_method([], method), method)
+test "one-way service serves tasks, files, devices and forwards; secrets only with vault_allow; nothing back" {
+  for vault_allow in [false, true] {
+    for method in ["describe", "session.close", "session.size", "rig.describe", "rig.devices", "task.run", "task.prepare", "sync.open", "sync.put", "file.put", "file.get"] {
+      debug_assert(org_oneway_method(vault_allow, method), method)
     }
-    for method in ["task.run", "file.put", "file.get", "sync.open"] { debug_assert(org_oneway_method([cap], method) == (cap == "tasks"), method) }
-    debug_assert(org_oneway_method([cap], "rig.describe") == (cap != "forward"), "describe")
-    debug_assert(org_oneway_method([cap], "rig.devices") == (cap == "devices"), "devices")
-    for method in ["vault.run", "vault.used", "vault.capabilities", "file.delete", "lock.get", "marks.sync", "ways.get"] {
-      debug_assert(!org_oneway_method([cap], method), method)
+    for method in ["vault.run", "vault.capture", "vault.capabilities", "vault.revoke"] {
+      debug_assert(org_oneway_method(vault_allow, method) == vault_allow, method)
     }
+    for method in ["vault.used", "vault.done", "file.delete", "lock.get", "lock.put", "marks.sync", "memory.get", "skills.list", "ways.get", "share.take", "connect.event"] {
+      debug_assert(!org_oneway_method(vault_allow, method), method)
+    }
+    debug_assert(org_oneway_notify(vault_allow, "task.changed"), "completion")
+    for method in ["vault.used", "vault.done"] { debug_assert(org_oneway_notify(vault_allow, method) == vault_allow, method) }
+    for method in ["rig.hello", "rig.changed", "task.start", "file.get"] { debug_assert(!org_oneway_notify(vault_allow, method), method) }
   }
 }
 
@@ -553,7 +556,7 @@ test "organization claim closes old member and Hub credentials and refuses works
   let door = Door::{ conn: 10L, device: "dev1", state: mesh_door::DoorConn::new(10L), control: 1L, writing: false, queue: station_common::FifoQueue::new(), viewer: Some(old.viewer), lock_id: None, named: "owner", exp: 1000L, iat: 1L, sid: "sid" }
   let free = base_codec::json_obj(p.workspaces_view(Viewer::{ ..old.viewer, role: "owner" }, 10L))
   debug_assert(base_codec::json_get(free, "managedByOrg") is None && base_codec::json_get(free, "canJoin") is Some(Bool(true)), "unmanaged owners keep the original workspace response")
-  s.org = Some(station_cloud::OrgPolicy::{ id: "org", name: "Team", managed: true, allow_external_xshare: false, workspaces: ["w1"] })
+  s.org = Some(station_cloud::OrgPolicy::{ id: "org", name: "Team", managed: true, mode: "agent", allow_external_xshare: false, workspaces: ["w1"] })
   debug_assert(p.member_gone(door, 10L) is Close(_, _), "old credential closed")
   p.hub_recheck(10L)
   debug_assert(!p.hub.streams.contains(1L), "old Hub membership closed")
@@ -573,13 +576,19 @@ test "directional workspace rejects reverse requests and revokes active forward 
   let p = stream_test_plane("/org-forward", peer, true)
   let store = p.client.store
   let s = match store.state { Some(st) => st; None => panic("state") }
-  s.org = Some(station_cloud::OrgPolicy::{ id: "org", name: "Team", managed: true, allow_external_xshare: false, workspaces: ["w1"] })
+  let compute = station_cloud::OrgPolicy::{ id: "org", name: "Team", managed: true, mode: "compute", allow_external_xshare: false, workspaces: ["w1"] }
+  s.org = Some(compute)
   s.access = "oneway"
-  s.caps = ["tasks", "forward", "devices"]
+  s.vault_allow = false
   debug_assert(resolve_ask_target(store, s.station, None, peer, "task.changed", 1L, false, false) is Ok(_), "completion notification")
   for method in ["rig.hello", "rig.changed", "vault.used", "vault.done", "task.start", "file.get"] {
     debug_assert(resolve_ask_target(store, s.station, Some("w1"), peer, method, 1L, false, true) is Err(_), method)
   }
+  s.vault_allow = true
+  for method in ["vault.used", "vault.done"] {
+    debug_assert(resolve_ask_target(store, s.station, Some("w1"), peer, method, 1L, false, true) is Ok(_), method + " with vault_allow")
+  }
+  s.vault_allow = false
   for method in ["file.put", "sync.put"] {
     let q = exchange_for(peer, "", Bytes::new(0), None, None, None, 40L, Read, 90000L)
     q.workspace = "w1"
@@ -589,16 +598,16 @@ test "directional workspace rejects reverse requests and revokes active forward 
     q.call_id = -401L
     p.net.active.set(-401L, q)
     debug_assert(exchange_admitted(store, s.station, q, 1L), method)
-    s.caps = ["forward", "devices"]
+    s.org = Some(station_cloud::OrgPolicy::{ ..compute, mode: "agent" })
     p.peer_exchanges_check(1L)
     debug_assert(!exchange_admitted(store, s.station, q, 1L) && !p.net.active.contains(-401L), "upload withdrawn")
-    s.caps = ["tasks", "forward", "devices"]
+    s.org = Some(compute)
   }
-  s.caps = ["forward", "devices"]
   debug_assert(eligible_peer_http(store, "w1", peer, 1L).is_some(), "device stream")
   debug_assert(forward_allowed(store, "w1", peer, 1L, true) && !forward_allowed(store, "w1", peer, 1L, false), "inbound TCP only")
   debug_assert(eligible(store, "w1", peer, 1L).is_none() && store.full_memberships(1.0).length() == 0, "no HTTP or full workspace")
-  for method in ["task.changed", "rig.hello", "vault.used", "task.prepare", "file.get", "vault.run", "marks.sync", "memory.get", "skills.list", "ways.get", "lock.get"] {
+  debug_assert(resolve_ask_target(store, s.station, Some("w1"), peer, "task.changed", 1L, true, true) is Ok(_), "completion told")
+  for method in ["rig.hello", "vault.used", "task.prepare", "file.get", "vault.run", "marks.sync", "memory.get", "skills.list", "ways.get", "lock.get"] {
     debug_assert(resolve_ask_target(store, s.station, Some("w1"), peer, method, 1L, true, true) is Err(_), method)
   }
   let queue : DuplexQueue[MemberDuplexOpen] = DuplexQueue::new(2, 2)
@@ -614,24 +623,26 @@ test "directional workspace rejects reverse requests and revokes active forward 
   p.forwards.calls.set(10L, ForwardCall::UpRead(pump))
   p.recheck_forwards(1L)
   debug_assert(pump.failed == "", "kept")
-  s.caps = ["tasks"]
+  s.org = Some(station_cloud::OrgPolicy::{ ..compute, mode: "agent" })
   p.peer_duplex_check(2L)
   debug_assert(!p.members.duplex.contains(device.token), "device stream cut")
   p.recheck_forwards(2L)
   debug_assert(pump.failed != "" && pump.up && pump.down && eligible_peer_http(store, "w1", peer, 2L).is_none(), "revoked")
 }
 
-test "organization consumer accepts only completion notifications from a tasks rig" (w : World) {
+test "organization consumer accepts completions from a compute node, and its secrets' uses only with vault_allow" (w : World) {
   station_sys::set_world(w)
   let peer = times("b", 64)
   let store = stream_test_plane("/org-notify", peer, true).client.store
   let st = match store.state { Some(x) => x; None => panic("state") }
-  let rig = station_cloud::Rig::{ managed: Some("org"), caps: ["tasks"], id: peer, name: "remote", owner: "org:team", owner_email: "", owner_name: "team", version: None }
+  let rig = station_cloud::Rig::{ managed: Some("org"), pool_id: Some("p1"), pool_name: Some("GPU"), isolation_mode: Some("shared_os"), vault_allow: false, id: peer, name: "remote", owner: "org:team", owner_email: "", owner_name: "team", version: None }
   st.rigs = [rig]
   debug_assert(accepts_rig_notification(store, "w1", peer, "task.changed", 1L), "task completion")
   for method in ["vault.used", "vault.done", "rig.hello", "rig.changed", "task.start", "file.get"] {
     debug_assert(!accepts_rig_notification(store, "w1", peer, method, 1L), method)
   }
-  st.rigs = [station_cloud::Rig::{ ..rig, caps: ["devices"] }]
-  debug_assert(!accepts_rig_notification(store, "w1", peer, "task.changed", 1L), "tasks revoked")
+  debug_assert(org_forward_rig_peer(store, "w1", peer, 1L), "forwards to the node")
+  st.rigs = [station_cloud::Rig::{ ..rig, isolation_mode: Some("sandboxed"), vault_allow: true }]
+  for method in ["task.changed", "vault.used", "vault.done"] { debug_assert(accepts_rig_notification(store, "w1", peer, method, 1L), method) }
+  for method in ["rig.hello", "rig.changed", "task.start", "file.get"] { debug_assert(!accepts_rig_notification(store, "w1", peer, method, 1L), method) }
 }

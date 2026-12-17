@@ -97,6 +97,8 @@ pub struct OrgPolicy {
   pub id : String
   pub name : String
   pub managed : Bool
+  // `agent`: a station serving its one workspace; `compute`: a node of a pool, serving workspaces one way; "" before modes.
+  pub mode : String
   pub allow_external_xshare : Bool
   pub workspaces : Array[String]
 }
@@ -104,7 +106,7 @@ pub struct OrgPolicy {
 // Enrollment returns only the owner id. Deny external sharing until its first complete policy arrives.
 pub fn enrolled_org(id : String) -> Option[OrgPolicy] {
   if id == "" { return None }
-  Some(OrgPolicy::{ id, name: "", managed: true, allow_external_xshare: false, workspaces: [] })
+  Some(OrgPolicy::{ id, name: "", managed: true, mode: "", allow_external_xshare: false, workspaces: [] })
 }
 
 fn parse_org(raw : Option[base_codec::Json]) -> Option[OrgPolicy] {
@@ -113,6 +115,7 @@ fn parse_org(raw : Option[base_codec::Json]) -> Option[OrgPolicy] {
       id: json_str_or(base_codec::json_get(v, "id"), ""),
       name: json_str_or(base_codec::json_get(v, "name"), ""),
       managed: true,
+      mode: json_str_or(base_codec::json_get(v, "mode"), ""),
       allow_external_xshare: station_common::json_bool_field(v, "allow_external_xshare").unwrap_or(false),
       workspaces: json_str_array(base_codec::json_get(v, "workspaces")),
     })
@@ -132,11 +135,32 @@ pub fn CloudStore::managed_by_org(self : CloudStore) -> Bool {
 
 pub fn Membership::is_oneway(self : Membership) -> Bool { self.access == "oneway" }
 pub fn Membership::is_restricted(self : Membership) -> Bool { self.rig.is_some() || self.is_oneway() }
-pub fn Membership::has_cap(self : Membership, cap : String) -> Bool { self.caps.contains(cap) }
+
+/// Whether an organization's station keeps a workspace it is told (RFD §4): an agent station its one home
+/// workspace alone, in full; a compute node only the workspaces its pool serves one way. Whatever else a frame
+/// says is not taken, and a mode this station does not know keeps nothing.
+pub fn org_admits(org : Option[OrgPolicy], access : String, rig : Bool, home : Bool) -> Bool {
+  match org {
+    Some(o) if o.managed && o.mode != "" => match o.mode {
+      "agent" => home && access != "oneway" && !rig
+      "compute" => access == "oneway" && !rig
+      _ => false
+    }
+    _ => true
+  }
+}
+
+pub fn CloudStore::org_mode(self : CloudStore) -> String {
+  match self.org_policy() { Some(o) if o.managed => o.mode; _ => "" }
+}
 
 pub struct Rig {
   pub managed : Option[String]
-  pub caps : Array[String]
+  // An organization's compute node: its pool, how it is kept apart and whether it may take the workspace's secrets.
+  pub pool_id : Option[String]
+  pub pool_name : Option[String]
+  pub isolation_mode : Option[String]
+  pub vault_allow : Bool
   pub id : String
   pub name : String
   pub owner : String
@@ -169,7 +193,7 @@ pub struct Joined {
   pub rigs : Option[Array[Rig]]
   pub ways : Option[WaysSaid]
   pub access : String
-  pub caps : Array[String]
+  pub vault_allow : Bool
   pub rig : Option[RigSelf]
 }
 
@@ -185,7 +209,7 @@ pub struct Membership {
   pub rigs : Option[Array[Rig]]
   pub ways : Option[WaysSaid]
   pub access : String
-  pub caps : Array[String]
+  pub vault_allow : Bool
   pub rig : Option[RigSelf]
   pub home : Bool
 }
@@ -193,7 +217,7 @@ pub struct Membership {
 pub struct CloudState {
   pub mut org : Option[OrgPolicy]
   pub mut access : String
-  pub mut caps : Array[String]
+  pub mut vault_allow : Bool
   pub mut provider : Option[Provider]
   pub mut origin : String
   pub mut station : String
@@ -582,7 +606,10 @@ pub fn parse_rigs(j : Option[base_codec::Json]) -> Array[Rig] {
             owner_name: json_str_or(base_codec::json_get(r, "owner_name"), ""),
             version: ver,
             managed: station_common::json_str_field(r, "managed"),
-            caps: json_str_array(base_codec::json_get(r, "caps")),
+            pool_id: station_common::json_str_field(r, "pool_id"),
+            pool_name: station_common::json_str_field(r, "pool_name"),
+            isolation_mode: station_common::json_str_field(r, "isolation_mode"),
+            vault_allow: station_common::json_bool_field(r, "vault_allow").unwrap_or(false),
           })
         }
         i = i + 1
@@ -639,7 +666,7 @@ pub fn parse_joined(j : Option[base_codec::Json]) -> Array[Joined] {
             locked: locked,
             rigs: rigs_opt,
             access: json_str_or(base_codec::json_get(item, "access"), "full"),
-            caps: json_str_array(base_codec::json_get(item, "caps")),
+            vault_allow: station_common::json_bool_field(item, "vault_allow").unwrap_or(false),
             ways: parse_ways_said(base_codec::json_get(item, "ways")),
             rig: parse_rig_self(base_codec::json_get(item, "rig")),
           })
@@ -908,7 +935,7 @@ pub fn parse_cloud_state(text : String) -> Result[CloudState, String] {
   Ok(CloudState::{
     org: parse_org(base_codec::json_obj_get(fields, "org")),
     access: json_str_or(base_codec::json_obj_get(fields, "access"), "full"),
-    caps: json_str_array(base_codec::json_obj_get(fields, "caps")),
+    vault_allow: match base_codec::json_obj_get(fields, "vault_allow") { Some(base_codec::Json::Bool(b)) => b; _ => false },
     provider: provider,
     origin: json_str_or(base_codec::json_obj_get(fields, "origin"), ""),
     station: json_str_or(base_codec::json_obj_get(fields, "station"), ""),
@@ -978,7 +1005,10 @@ fn rig_to_json(r : Rig) -> base_codec::Json {
     ("owner_name", base_codec::json_str(r.owner_name)),
   ]
   match r.managed { Some(m) => fields.push(("managed", base_codec::json_str(m))); None => () }
-  if r.caps.length() > 0 { fields.push(("caps", str_arr_to_json(r.caps))) }
+  match r.pool_id { Some(v) => fields.push(("pool_id", base_codec::json_str(v))); None => () }
+  match r.pool_name { Some(v) => fields.push(("pool_name", base_codec::json_str(v))); None => () }
+  match r.isolation_mode { Some(v) => fields.push(("isolation_mode", base_codec::json_str(v))); None => () }
+  if r.vault_allow { fields.push(("vault_allow", base_codec::json_bool(true))) }
   match r.version {
     Some(v) => fields.push(("version", base_codec::json_str(v)))
     None => ()
@@ -1018,7 +1048,7 @@ fn joined_to_json(j : Joined) -> base_codec::Json {
     ("workspace_name", base_codec::json_str(j.workspace_name)),
   ]
   if j.access != "full" { fields.push(("access", base_codec::json_str(j.access))) }
-  if j.caps.length() > 0 { fields.push(("caps", str_arr_to_json(j.caps))) }
+  if j.vault_allow { fields.push(("vault_allow", base_codec::json_bool(true))) }
   match j.workspace_emoji {
     Some(e) => if e != "" { fields.push(("workspace_emoji", base_codec::json_str(e))) }
     None => ()
@@ -1122,13 +1152,18 @@ pub fn serialize_cloud_state(s : CloudState) -> String {
     fields.push(("joined", base_codec::json_arr(j_arr)))
   }
   if s.access != "full" { fields.push(("access", base_codec::json_str(s.access))) }
-  if s.caps.length() > 0 { fields.push(("caps", str_arr_to_json(s.caps))) }
+  if s.vault_allow { fields.push(("vault_allow", base_codec::json_bool(true))) }
   match s.org {
-    Some(o) => fields.push(("org", base_codec::json_obj([
-      ("id", base_codec::json_str(o.id)), ("name", base_codec::json_str(o.name)),
-      ("managed", base_codec::json_bool(o.managed)), ("allow_external_xshare", base_codec::json_bool(o.allow_external_xshare)),
-      ("workspaces", str_arr_to_json(o.workspaces)),
-    ])))
+    Some(o) => {
+      let org_fields : Array[(String, base_codec::Json)] = [
+        ("id", base_codec::json_str(o.id)), ("name", base_codec::json_str(o.name)),
+        ("managed", base_codec::json_bool(o.managed)),
+      ]
+      if o.mode != "" { org_fields.push(("mode", base_codec::json_str(o.mode))) }
+      org_fields.push(("allow_external_xshare", base_codec::json_bool(o.allow_external_xshare)))
+      org_fields.push(("workspaces", str_arr_to_json(o.workspaces)))
+      fields.push(("org", base_codec::json_obj(org_fields)))
+    }
     None => ()
   }
   if s.rigs.length() > 0 {
@@ -3322,12 +3357,13 @@ pub fn CloudStore::rig_in(self : CloudStore, ws : String) -> Option[RigSelf] {
     return None
   }
   if ws == s.workspace {
-    return s.rig
+    return if org_admits(s.org, s.access, s.rig.is_some(), true) { s.rig } else { None }
   }
   let mut i = 0
   while i < s.joined.length() {
-    if s.joined[i].workspace == ws {
-      return s.joined[i].rig
+    let j = s.joined[i]
+    if j.workspace == ws {
+      return if org_admits(s.org, j.access, j.rig.is_some(), false) { j.rig } else { None }
     }
     i = i + 1
   }
@@ -3345,16 +3381,21 @@ pub fn CloudStore::rigs_named(self : CloudStore, ws : Option[String] = None) -> 
   if s.workspace == "" || self.removed() {
     return out
   }
+  // (what an organization's mode does not let the station serve lists none: `org_admits`)
+  let home_rigs = fn() -> Array[Rig] {
+    if s.access == "oneway" || !org_admits(s.org, s.access, s.rig.is_some(), true) { [] } else { s.rigs }
+  }
   let raw = match ws {
-    None => if s.access == "oneway" { [] } else { s.rigs }
+    None => home_rigs()
     Some(w) => if w == s.workspace {
-      if s.access == "oneway" { [] } else { s.rigs }
+      home_rigs()
     } else {
       let mut found : Array[Rig] = []
       let mut i = 0
       while i < s.joined.length() {
-        if s.joined[i].workspace == w {
-          found = if s.joined[i].access == "oneway" { [] } else { s.joined[i].rigs.unwrap_or([]) }
+        let j = s.joined[i]
+        if j.workspace == w {
+          found = if j.access == "oneway" || !org_admits(s.org, j.access, j.rig.is_some(), false) { [] } else { j.rigs.unwrap_or([]) }
           break
         }
         i = i + 1
@@ -3458,7 +3499,7 @@ fn home_membership(s : CloudState, peers : Array[base_codec::Json]) -> Membershi
     locked: false,
     rigs: if s.rigs.length() > 0 { Some(s.rigs) } else { None },
     ways: s.ways,
-    access: s.access, caps: s.caps, rig: s.rig,
+    access: s.access, vault_allow: s.vault_allow, rig: s.rig,
     home: true,
   }
 }
@@ -3507,7 +3548,7 @@ fn CloudStore::joined_membership(
     locked: j.locked,
     rigs: j.rigs,
     ways: j.ways,
-    access: j.access, caps: j.caps, rig: j.rig,
+    access: j.access, vault_allow: j.vault_allow, rig: j.rig,
     home: false,
   })
 }
@@ -3521,11 +3562,13 @@ pub fn CloudStore::memberships(self : CloudStore, now_secs : Double) -> Array[Me
     return []
   }
   let (home_peers, _) = self.filtered(s, now_secs)
-  let out : Array[Membership] = [home_membership(s, home_peers)]
+  let out : Array[Membership] = []
+  let home = home_membership(s, home_peers)
+  if org_admits(s.org, home.access, home.rig.is_some(), true) { out.push(home) }
   let mut i = 0
   while i < s.joined.length() {
     match self.joined_membership(s.joined[i], s.workspace, now_secs) {
-      Some(m) => out.push(m)
+      Some(m) => if org_admits(s.org, m.access, m.rig.is_some(), false) { out.push(m) }
       None => ()
     }
     i = i + 1
@@ -3546,6 +3589,8 @@ pub fn CloudStore::membership(self : CloudStore, ws : String, now_secs : Double)
 }
 
 pub fn CloudStore::full_memberships(self : CloudStore, now_secs : Double) -> Array[Membership] {
+  // A compute node is no workspace's full station, whatever it is told.
+  if self.org_mode() == "compute" { return [] }
   let ms = self.memberships(now_secs)
   let out : Array[Membership] = []
   let mut i = 0
@@ -4885,7 +4930,7 @@ pub fn apply_join_workspace_response(
           Some(_) => None
         },
         ways: now.ways,
-        access: now.access, caps: now.caps, rig: now.rig,
+        access: now.access, vault_allow: now.vault_allow, rig: now.rig,
       }
       let next_joined : Array[Joined] = [demoted]
       let mut ji = 0
@@ -4907,7 +4952,7 @@ pub fn apply_join_workspace_response(
       now.rigs = []
       now.ways = None
       now.access = "full"
-      now.caps = []
+      now.vault_allow = false
       now.rig = rig_self
       match write_state(data, now, fs, sep=sep) {
         Ok(_) => ()
@@ -4985,7 +5030,7 @@ pub fn apply_join_workspace_response(
         locked: false,
         rigs: None,
         ways: None,
-        access: "full", caps: [], rig: rig_self,
+        access: "full", vault_allow: false, rig: rig_self,
       })
       let _ = write_state(data, now, fs, sep=sep)?
     } else {
@@ -5003,7 +5048,7 @@ pub fn apply_join_workspace_response(
             locked: ex.locked,
             rigs: ex.rigs,
             ways: ex.ways,
-            access: "full", caps: [], rig: Some(rs),
+            access: "full", vault_allow: false, rig: Some(rs),
           }
           let _ = write_state(data, now, fs, sep=sep)?
         }

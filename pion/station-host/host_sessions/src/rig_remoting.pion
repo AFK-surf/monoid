@@ -19,7 +19,8 @@ let RIG_SERVED : ImmArray[String] = ["rig.", "task.", "sync.", "file.put", "file
 pub enum WorkspaceRole {
   Full(String)
   Rig(String)
-  OrgOneway(String, Array[String])
+  // A workspace an organization's compute node serves one way: the station, and whether it may take the workspace's secrets.
+  OrgOneway(String, Bool)
   Unknown(String)
 }
 
@@ -62,9 +63,9 @@ fn classify_rig_field(raw : Option[base_codec::Json], station_id : String) -> Wo
   }
 }
 
-fn classify_binding(cloud : base_codec::Json, row : base_codec::Json, station : String) -> WorkspaceRole {
-  match host_devices::org_device_binding(cloud, row) {
-    Ok(Some(caps)) => WorkspaceRole::OrgOneway(station, caps)
+fn classify_binding(cloud : base_codec::Json, row : base_codec::Json, station : String, home : Bool) -> WorkspaceRole {
+  match host_devices::org_device_binding(cloud, row, home) {
+    Ok(Some(vault_allow)) => WorkspaceRole::OrgOneway(station, vault_allow)
     Ok(None) => classify_rig_field(base_codec::json_get(row, "rig"), station)
     Err(e) => WorkspaceRole::Unknown(e)
   }
@@ -94,7 +95,7 @@ pub fn rig_workspace_role(data : String, ws : String) -> WorkspaceRole {
     _ => ""
   }
   if home_ws == ws {
-    return classify_binding(cloud, cloud, station_id)
+    return classify_binding(cloud, cloud, station_id, true)
   }
   match base_codec::json_obj_get(fs, "joined") {
     Some(base_codec::Json::Arr(items)) => {
@@ -106,7 +107,7 @@ pub fn rig_workspace_role(data : String, ws : String) -> WorkspaceRole {
               _ => ""
             }
             if jws == ws {
-              return classify_binding(cloud, item, station_id)
+              return classify_binding(cloud, item, station_id, false)
             }
           }
           _ => ()
@@ -157,8 +158,8 @@ pub fn check_rig_peer_gate(
       method == "vault.used" || method == "vault.done" { return Ok(false) }
       sid
     }
-    WorkspaceRole::OrgOneway(_, caps) => {
-      if !host_mesh::org_oneway_method(caps, method) { return Err("organization permission denied: " + method) }
+    WorkspaceRole::OrgOneway(_, vault_allow) => {
+      if !host_mesh::org_oneway_method(vault_allow, method) { return Err("organization permission denied: " + method) }
       return Ok(true)
     }
     WorkspaceRole::Rig(sid) => sid
@@ -226,7 +227,7 @@ fn Remoting::reconcile_rig_revocations(self : Remoting, w : World) -> Unit {
       None => { let r = rig_workspace_role(self.data, ws); roles.set(ws, r); r }
     }
     match role {
-      WorkspaceRole::OrgOneway(_, caps) => caps.contains("tasks")
+      WorkspaceRole::OrgOneway(_, _) => true
       WorkspaceRole::Full(_) => true
       WorkspaceRole::Unknown(_) => false
       WorkspaceRole::Rig(station_id) =>
@@ -277,7 +278,7 @@ fn spawn_rig_spool_checker_worker(
         None => break
         Some((ws, peer, session, ans)) => {
           let res = match rig_workspace_role(data, ws) {
-            WorkspaceRole::OrgOneway(_, caps) => if caps.contains("tasks") { Ok(()) } else { Err("organization permission denied") }
+            WorkspaceRole::OrgOneway(_, _) => Ok(())
             WorkspaceRole::Unknown(why) => Err("cannot verify workspace role: " + why)
             WorkspaceRole::Full(sid) => check_rig_session_grant_auth(devs, sid, ws, peer, session, false)
             WorkspaceRole::Rig(sid) => check_rig_session_grant_auth(devs, sid, ws, peer, session, false)

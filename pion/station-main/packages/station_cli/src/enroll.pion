@@ -184,7 +184,7 @@ pub fn enroll_station(
     Some(o) => station_cloud::enrolled_org(cli_json_str(base_codec::json_get(o, "id"), ""))
     None => None
   }
-  let state = station_cloud::CloudState::{ org, access: "full", caps: [],
+  let state = station_cloud::CloudState::{ org, access: "full", vault_allow: false,
     hub: None,
     provider: if is_comma { Some(provider) } else { None },
     origin: origin,
