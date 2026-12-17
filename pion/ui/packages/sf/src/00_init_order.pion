@@ -164,6 +164,19 @@ let quiet_chevron : Double = 14.0
 // origin: agent_stats_node.mbt:259:5:33:33
 pub let reveal_least : Double = 44.0
 
+///|
+/// What folds open and shut (a control's part: fold_part_node, a card's: reveal_part_node) comes into focus as
+/// it opens and goes out of it as it shuts, by how far open it is: blurred this far (points) shut, sharp open.
+pub let fold_blur : Double = 6.0
+
+///|
+/// And as big as this shut, whole open, about its top's middle (it grows from under its heading).
+pub let fold_zoom : Double = 0.96
+
+///|
+/// And this far (points) up shut, in its place open.
+pub let fold_rise : Double = 8.0
+
 // origin: align.mbt:112:5:29:29
 pub let columns : Columns = Columns::{
   model_control: 11.0,

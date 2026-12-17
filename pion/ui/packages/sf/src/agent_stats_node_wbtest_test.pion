@@ -198,3 +198,48 @@ test "quiet_card_node: flat with no card fill inside small floating panel, card 
   if !(sheet_cards.length() >= 1) { panic("assertion failed at agent_stats_node_wbtest.mbt:192: bottom sheet must keep card fill with quiet_card_corner") }
   if !(t_sheet.audit() == []) { panic("assert_eq failed at agent_stats_node_wbtest.mbt:193") }
 }
+
+///|
+/// The widest blur anything on the screen is drawn at.
+fn u13_blur(t : ui::Tester) -> Double {
+  let mut most = 0.0
+  for d in t.drawn() {
+    if d.blur > most { most = d.blur }
+  }
+  most
+}
+
+///|
+test "what folds open: nothing of it while shut; opening, out of focus on its way and sharp at rest; shut again the same way back, then let go" {
+  let open = signals::signal(false)
+  let t = u13_case(fn(root) {
+    fold_part_node(root, fn() { open.get() }, fn(p) { words_node(p, fn() { "折起来的内容" }, fn() { u13_value }, loc="src/controls/agent_stats_node_wbtest_test.pion@ui") |> ignore }, loc="src/controls/agent_stats_node_wbtest_test.pion@ui")
+    words_node(root, fn() { "下面的行" }, fn() { u13_value }, loc="src/controls/agent_stats_node_wbtest_test.pion@ui") |> ignore
+  })
+  let below = fn() { collections::opt_unwrap(t.rect_of("下面的行")).1 }
+  if !(t.rect_of("折起来的内容") is Option::None) { panic("shut: nothing of it made") }
+  let y0 = below()
+  open.set(true)
+  t.run_for(48.0)
+  let (b_in, y_in) = (u13_blur(t), below())
+  let drawn_y = fn() { collections::arr_filter(t.words(), fn(w) { w.0 == "折起来的内容" })[0].2 }
+  let up_in = drawn_y()
+  if !(b_in > 0.0 && b_in < fold_blur) { panic("opening, out of focus on its way: \{dmath::format_double_shortest(b_in)}") }
+  t.run_for(ui::move_most_ms)
+  let y1 = below()
+  if !(t.rect_of("折起来的内容") is Some(_) && u13_blur(t) == 0.0) { panic("open: sharp at rest, \{dmath::format_double_shortest(u13_blur(t))}") }
+  // (on its way it is drawn a little up, by points, never by its own height: fold_rise at most)
+  let rest = drawn_y()
+  if !(up_in < rest && up_in >= rest - fold_rise - 0.001) { panic("opening, a little up on its way: \{dmath::format_double_shortest(up_in)} to \{dmath::format_double_shortest(rest)}") }
+  if !(y0 < y_in && y_in < y1) { panic("what is under it goes down with its room: \{dmath::format_double_shortest(y0)} \{dmath::format_double_shortest(y_in)} \{dmath::format_double_shortest(y1)}") }
+  if !(t.audit() == []) { panic("open: \{t.audit().join("; ")}") }
+  open.set(false)
+  t.run_for(48.0)
+  let (b_out, y_out) = (u13_blur(t), below())
+  if !(b_out > 0.0 && b_out < fold_blur) { panic("closing, out of focus on its way: \{dmath::format_double_shortest(b_out)}") }
+  if !(y0 < y_out && y_out < y1) { panic("closing, its room on its way: \{dmath::format_double_shortest(y_out)}") }
+  t.run_for(ui::move_most_ms)
+  if !(t.rect_of("折起来的内容") is Option::None) { panic("shut again: let go") }
+  if !(below() == y0) { panic("shut again: what is under it back, \{dmath::format_double_shortest(below())}") }
+  if !(t.audit() == []) { panic("shut: \{t.audit().join("; ")}") }
+}

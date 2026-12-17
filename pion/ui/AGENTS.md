@@ -23,6 +23,7 @@ Every app is built on it (`pion/app/AGENTS.md`): component and performance work 
 - `packages/sf_assets_data/src/math_glyphs.gz` holds MathJax's TeX font outlines, written once by the TypeScript core's script (`git show fc6fef1bae:client/core-ts/scripts/math-font.ts`) and changed only with the font, together with the core's `math_font_gen.pion` (`pion/client-core/scripts/gen-math-font.mjs --check` holds every glyph to an outline here); the other carried files are kept as they are.
 - Single repo-wide `AFK-surf/invar` pin: every `pion/**/pion.toml` and `pion/**/pion.lock` pins the exact same 40-char `invar` commit SHA (`sh pion/app/scripts/check-invar-pin.sh`).
 - Components follow the component theme, not the app's tint: in the dark palette only page grounds (`bg`, `list`, `sidebar`) and inks carry the slate, and every ground a component stands on stays neutral grey like the sheets' and panels' glass (a tinted one reads off-colour there).
+- What folds open and shut under a control (an accordion's panel, a group's choices, a card's part) goes through `fold_part_node` or `reveal_part_node`, never a bare `View::show`: one look both ways (`fold_look_node`), so opening and closing never read as two animations.
 - Verify with:
   - `sh pion/app/scripts/check-invar-pin.sh`
   - `pionc fmt --check pion/ui`
