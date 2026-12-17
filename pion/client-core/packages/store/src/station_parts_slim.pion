@@ -158,7 +158,7 @@ fn chat_gpus_sql(slim : String) -> String {
   "WHEN json_type(profiles) <> 'object' THEN profiles " +
   "ELSE coalesce((SELECT json_group_object(p.key, CASE " +
   "WHEN p.type <> 'object' THEN json('{}') ELSE " + chat_gpus_profile_sql("p.value") + " END) FROM json_each(profiles) AS p), '{}') END " +
-  "FROM station_part_profiles WHERE address = ?"
+  "FROM station_part_profiles WHERE address = ?1"
 }
 
 /// One profile's value as `chatGpus` reads it (`STATION_CHAT_GPUS_SQL`), of `v` its JSON.
@@ -172,15 +172,16 @@ fn chat_gpus_profile_sql(v : String) -> String {
   "ELSE json('{}') END"
 }
 
-/// `STATION_CHAT_GPUS_SQL` where `station_profile` is known made: of a part kept slim, its station's profiles that name
-/// `"machines"` alone (and those saying their ids again, so a parse keeps the same of them), by `station_profile`'s key,
-/// none of the others' JSON read; none where its profiles are not read of `station_profile`, as many as its part names
-/// and each JSON (the overview read whole instead).
+/// Check all slots in one pass. If none name machines, skip the second read. Otherwise bind the station
+/// directly in the list so SQLite builds it once. Read all slots of each matching id in order, including
+/// those without machines: a later slot with the same id can replace an earlier one.
 let STATION_CHAT_GPUS_SLIM_SQL : String = chat_gpus_sql(
   "CASE WHEN profiles_rev IS NOT NULL THEN CASE WHEN " + cold_slim("station_part_profiles") +
-  " THEN CASE WHEN (SELECT count(*)=json_extract(station_part_profiles.profiled,'$.profiles') AND coalesce(sum(json_valid(c.json)),0)=count(*) FROM station_profile c WHERE c.address = station_part_profiles.address)" +
-  " THEN (SELECT json_group_object(g.pid, CASE WHEN json_valid(g.json) THEN " + chat_gpus_profile_sql("g.json") + " ELSE json('{}') END) FROM (SELECT pid, json FROM station_profile " +
-  "WHERE address = station_part_profiles.address AND pid IN (SELECT pid FROM station_profile WHERE address = station_part_profiles.address AND pid IS NOT NULL AND instr(json, '\"machines\"') > 0) ORDER BY ord) AS g) END END END",
+  " THEN (SELECT CASE WHEN cnt = json_extract(station_part_profiles.profiled,'$.profiles') AND ok = cnt THEN CASE WHEN has_m = 0 THEN '{}' " +
+  "ELSE (SELECT json_group_object(g.pid, CASE WHEN json_valid(g.json) THEN " + chat_gpus_profile_sql("g.json") + " ELSE json('{}') END) FROM (SELECT pid, json FROM station_profile " +
+  "WHERE address = ?1 AND pid IN (SELECT pid FROM station_profile WHERE address = ?1 AND pid IS NOT NULL AND instr(json, '\"machines\"') > 0) ORDER BY ord) AS g) END END " +
+  "FROM (SELECT count(*) AS cnt, coalesce(sum(json_valid(c.json)),0) AS ok, coalesce(sum(c.pid IS NOT NULL AND instr(c.json, '\"machines\"') > 0),0) AS has_m " +
+  "FROM station_profile c WHERE c.address = ?1)) END END",
 )
 
 /// A station's `profiles` part as `chatGpus` reads it (`STATION_CHAT_GPUS_SQL`), and whether it came of the kept part,

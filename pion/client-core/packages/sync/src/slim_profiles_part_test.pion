@@ -242,3 +242,58 @@ test "slim profiles part: a slot written outside the writer lets the accounts' r
   spp_must(owf_profile_rows(core).contains("Renamed"), "made again of the slot as read")
   sh.dispose()
 }
+
+/// Explain the statement the reader actually ran. Count only that read, before checking the whole part.
+fn spp_gpu_steps(n : Int, machines : Bool) -> Int64 {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = or_core(rt, sh, "spp-scale")
+  let db = core.db
+  let ps : Array[base_codec::Json] = []
+  for i in 0..<n {
+    ps.push(if machines && i == 0 { spp_machine_profile(1) } else { sab_profile(i, 5, "ok") })
+  }
+  owf_whole(core, sab_fields(ps))
+  spp_reference(core)
+  spp_must(spp_presence(core) == (if n == 0 { 0 } else { 1 }), "slim fixture")
+  let at = sh.ran.length()
+  let (text, kept) = pcb_ok(store::station_chat_gpus_source(db, "ws/a"))
+  spp_must(kept && sh.ran.length() == at + 1 && sh.ran_steps[at] > 0L, "one measured read")
+  let rows = pcb_ok(db.all("EXPLAIN QUERY PLAN " + sh.ran[at], params=[base_codec::json_str("ws/a")]))
+  spp_must(rows.length() > 0, "missing plan")
+  for row in rows {
+    let detail = sql::col_text(row, 3)
+    spp_must(!detail.contains("CORRELATED LIST SUBQUERY") && !detail.contains("TEMP B-TREE"), detail)
+  }
+  if machines {
+    spp_must(text.unwrap_or("").contains("\"s1\""), "machine missing")
+  } else {
+    spp_must(text == Some("{}"), "no machines")
+  }
+  spp_must(spp_gpus(db, "ws/a") == spp_gpus(db, "ws/ref"), "chatGpus differs from whole part")
+  sh.ran_steps[at]
+}
+
+test "slim profiles part: chatGpus reads ten times the profiles in at most twelve times the steps" {
+  ignore(spp_gpu_steps(0, false))
+  for machines in [false, true] {
+    let small = spp_gpu_steps(10, machines)
+    let large = spp_gpu_steps(100, machines)
+    spp_must(large <= 12L * small, "VM steps: " + small.to_string() + " to " + large.to_string())
+  }
+}
+
+test "slim profiles part: chatGpus keeps duplicate ids in order and reads escaped names" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = or_core(rt, sh, "spp-duplicate")
+  let db = core.db
+  let other = base_codec::json_obj([("id", base_codec::json_str("m-1"))])
+  owf_whole(core, sab_fields([spp_machine_profile(1), other, spp_machine_profile(2)]))
+  spp_reference(core)
+  let (text, kept) = pcb_ok(store::station_chat_gpus_source(db, "ws/a"))
+  spp_must(kept && text.is_some() && text == pcb_ok(store::station_chat_gpus_source(db, "ws/ref")).0, "duplicate order")
+  mt_run(db, "UPDATE station_profile SET json = replace(json, 'Pool 2', '\\u0050ool 2') WHERE address = 'ws/a' AND ord = 2")
+  let read = spp_gpus(db, "ws/a")
+  spp_must(read.contains("Pool 2") && read == spp_gpus(db, "ws/ref"), "escaped name")
+}
