@@ -482,6 +482,8 @@ test "Comma Studio standalone appearance reveals theme and scheme changes only a
     t.draw()
     t.run_for(ui::move_most_ms)
     if t.find("主题色").is_some() || t.find("背景着色").is_some() { panic("original controls in Comma") }
+    // (Comma's frame is solid whatever 界面材质 says: no row for it)
+    if t.find("界面材质").is_some() || t.query(.Radio, label="液态玻璃") is Some(_) { panic("a glass row in Comma") }
     let check_spread = fn(expected : Bool, action : String) {
       t.draw()
       t.run_for(50.0)

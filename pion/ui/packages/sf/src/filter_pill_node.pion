@@ -330,18 +330,18 @@ pub fn filter_toggle_chip_node(parent : view::View, label : () -> String, on : (
           ) |> ignore
         } else {
           pill
-          .radius(.By(fn() { if comma_look() { comma_menu_row_corner } else { ui::tree_theme().corner(.Full) } }), loc="src/controls/filter_pill_node.pion@ui")
+          .radius(.By(fn() { ui::tree_theme().corner(.Full) }), loc="src/controls/filter_pill_node.pion@ui")
           .edge(.By(fn() {
             let t = theme()
-            let on_e = if comma_look() { t.p.line_strong } else { alpha(t.p.accent, 0.35) }
+            let on_e = alpha(t.p.accent, 0.35)
             let p = on_w.shown(pill)
             let c = if p <= 0.0 { t.p.line } else if p >= 1.0 { on_e } else { mix_seen(on_e, p, t.p.line) }
             (control_edge_now(), c)
           }), loc="src/controls/filter_pill_node.pion@ui")
           .ground(.By(fn() {
             let t = theme()
-            let on_bg = if comma_look() { t.p.selected } else { alpha(t.p.accent, if t.dark { 0.18 } else { 0.11 }) }
-            let off_bg = if comma_look() { t.p.raised } else { ui::tree_theme().color(.Tint) }
+            let on_bg = alpha(t.p.accent, if t.dark { 0.18 } else { 0.11 })
+            let off_bg = ui::tree_theme().color(.Tint)
             let p = on_w.shown(pill)
             if p <= 0.0 {
               off_bg
@@ -354,12 +354,8 @@ pub fn filter_toggle_chip_node(parent : view::View, label : () -> String, on : (
           |> ignore
         }
       }
-      // Comma fixes the radius and edge width at mount. Replace them when the look changes.
-      if comma_look_set.untracked() {
-        pill.reacts(comma_look, decorate)
-      } else {
-        decorate(false)
-      }
+      // (each look's paint made again as the look changes, either way: neither reads the look as it draws)
+      pill.reacts(comma_look, decorate)
       hover_ground_node(pill, on=fn() { !on() }, lit=Some(fn() { b.open() || b.hovered() || b.pressed() || b.focus_shown() }))
       motion::press_feel(chip, hovers=false, loc="src/controls/filter_pill_node.pion@ui") |> ignore
       words_node(pill, label, fn() { if on() { toggle_chip_words_on } else { count_chip_words } }, loc="src/controls/filter_pill_node.pion@ui")

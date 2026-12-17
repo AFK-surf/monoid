@@ -1516,3 +1516,48 @@ test "mobile: only a chat's drawers take the page's ground and the compact head:
     Option::None => panic("the things' sheet drawn with its grabber")
   }
 }
+
+///|
+test "mobile: the notice drawer's head stands on a progressive blur at the sheet's top, its chat scrolling on under it, in either look" {
+  for look in [(false, false), (false, true), (true, false), (true, true)] {
+    let (comma, dark) = look
+    new_run()
+    let src = sffixture::fixture("home")
+    let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, dark=dark, env=if comma { [("STILLFAIL_LOOK", "comma")] } else { [] }, loc="src/sfapp/mobile_notice_stack_wbtest_test.pion@stillfail")
+    t.check_looks(false)
+    t.run_for(ui::move_most_ms)
+    mns_tap_notice(t, "mns-blur", "模糊通知", "/o/ws1/st1/s-c1\n2")
+    if !(notice_drawer_open.v is Some(_)) {
+      panic("comma=\{comma} dark=\{dark}: expected the notice drawer open")
+    }
+    let top = match mns_sheet_grounds(t) {
+      Some((y, _)) => y
+      Option::None => panic("comma=\{comma} dark=\{dark}: the drawer drawn with its grabber")
+    }
+    // (a progressive blur from under the grabber down past the head (its ↗ 47pt under the sheet's top), as wide as
+    // the sheet)
+    let blur = collections::arr_filter(t.drawn_glass(), fn(g) { g.4 == 5 && g.1 >= top - 0.5 && g.1 <= top + 20.0 && g.2 >= 350.0 })
+    if blur.length() == 0 {
+      panic("comma=\{comma} dark=\{dark}: no progressive blur at the drawer's top (\{top})")
+    }
+    let (_, by, _, bh, _, _) = blur[0]
+    let ends = t.all(.Button, label=sf::t("web-main.board.full"))
+    if ends.length() != 1 {
+      panic("comma=\{comma} dark=\{dark}: one ↗ in the head")
+    }
+    let (_, ey, _, eh) = ends[0].rect
+    if by + bh < ey + eh + 8.0 || by + bh > ey + eh + 30.0 {
+      panic("comma=\{comma} dark=\{dark}: the blur \{by}..\{by + bh} reaches a little past the head's ↗ ending \{ey + eh}")
+    }
+    if mns_large_live_glass(t, 390.0, 844.0) != 0 {
+      panic("comma=\{comma} dark=\{dark}: no live glass over 40% of the window")
+    }
+    if !(t.corner_faults() == []) {
+      panic("comma=\{comma} dark=\{dark}: corner faults: " + t.corner_faults().join("; "))
+    }
+    if !(t.audit() == []) {
+      panic("comma=\{comma} dark=\{dark}: audit faults: " + t.audit().join("; "))
+    }
+    sf::set_comma_look(false)
+  }
+}

@@ -4546,6 +4546,14 @@ let sheet_win_h : ui::WindowSlot[Double] = ui::WindowSlot::new(fn() { 0.0 }, sam
 // origin: presenters.mbt:2161:1:49:49
 let sheet_win_lent : view::Lent[() -> Double] = view::Lent::new()
 
+// (how tall a sheet's compact head drawn over what it holds stands over it: sheet_head_cover_of)
+let sheet_head_cover_lent : view::Lent[() -> Double] = view::Lent::new()
+
+// (a compact head's end key (a chat's ↗) as tall as it stands, and how far its blur goes on past it)
+let sheet_compact_head_end_h : Double = 32.0
+
+let sheet_head_blur_past : Double = 16.0
+
 let sheet_solid_ground_lent : view::Lent[() -> Option[Int64]] = view::Lent::new()
 
 // origin: presenters.mbt:2191:1:38:38

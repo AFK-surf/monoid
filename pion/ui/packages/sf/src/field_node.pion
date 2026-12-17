@@ -212,30 +212,16 @@ fn field_frame(parent : view::View, field : ui::Field, disabled : () -> Bool, in
     let has_editor = signals::signal(false)
     let writing = fn() { has_editor.get() && live() && collections::opt_unwrap(made.v).focus_shown() }
     let bad = invalid.unwrap_or(fn() { false })
-    let frame : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
-    // (its edge input_frame_node's, but at rest under the hand with Increase Contrast on the field's hover ink, as the
-    // default look's field is: comma_ui::field_edge's `high_contrast`)
-    let edge = fn() {
-      let c = comma_ui::colors()
-      match (bad(), writing()) {
-        (true, true) => (2.0, c.border_error_solid)
-        (true, false) => (comma_tokens::border_width_default, c.border_error)
-        (false, true) => (2.0, c.border_brand)
-        (false, false) => {
-          let hot = has_editor.get() && live() && collections::opt_unwrap(frame.v).pointed_in()
-          comma_ui::field_edge(hot~, high_contrast=ui::more_contrast(), high_contrast_ink=ui::tree_theme().color(.FieldHover))
-        }
-      }
-    }
+    // (at rest under the hand with Increase Contrast on, its edge the field's hover ink, as the default look's is)
     comma_ui::input_frame_node(parent, writing, disabled=disabled, invalid=bad, multiline=!row, active=comma_look,
-      shadow_outside=true, edge~, loc=loc,
+      shadow_outside=true, high_contrast=ui::more_contrast, high_contrast_ink=fn() { ui::tree_theme().color(.FieldHover) },
+      made_for=loc, loc="src/controls/field_node.pion@ui",
       radius_by=fn() {
         match corner {
           Some(k) => look_corner(k)
           None => if small_corner { comma_menu_row_corner } else { field_round() }
         }
       }, fn(f) {
-        frame.v = Some(f)
         ui::field_backdrop(f, field, enabled=live)
         // (its padding the field's to a press, as field_backdrop has it, but lit under the hand and showing the frame's
         // cursor disabled too: not-allowed, where field_backdrop's would show none)
