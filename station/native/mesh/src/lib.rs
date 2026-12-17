@@ -67,11 +67,11 @@ fn failed(error: impl std::fmt::Display) -> napi::Error {
 }
 
 /// How often each primary (`Available`) path of a connection is kept alive, and how long one may hear nothing before
-/// it is given up: 3 s / 10 s cuts primary idle PING+ACK packets 3x vs 1 s / 6 s, tolerates two consecutive lost
-/// keep-alives on lossy links, and bounds blackhole failover onto another open path (another relay, direct) to ~10 s.
+/// it is given up: 2 s / 6 s cuts primary idle PING+ACK packets 2x vs 1 s / 6 s, tolerates two consecutive lost
+/// keep-alives, and preserves ~6 s blackhole failover onto another open path (another relay, direct).
 /// Backup paths may be slowed further via `backup_path_timing` (15 s / 45 s).
-const PATH_KEEP_ALIVE: Duration = Duration::from_secs(3);
-const PATH_IDLE: Duration = Duration::from_secs(10);
+const PATH_KEEP_ALIVE: Duration = Duration::from_secs(2);
+const PATH_IDLE: Duration = Duration::from_secs(6);
 /// How long a connection may hear nothing before it is given up: with iroh's 30 s, a phone's app frozen in the background
 /// that long came back to every link timed out and dialled each anew (2026-11-08). The peers take the lower of theirs.
 const CONNECTION_IDLE_MS: u32 = 10 * 60_000;

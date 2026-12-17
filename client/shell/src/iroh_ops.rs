@@ -286,18 +286,18 @@ fn chosen_way(ways: &[(bool, bool, u64)]) -> Option<usize> {
 }
 
 /// How often each primary (`Available`) path is kept alive and how long it may stay silent before being given up
-/// (matching `station/native/mesh/src/lib.rs` `PATH_KEEP_ALIVE` / `PATH_IDLE`). 3 s / 10 s cuts primary idle PING+ACK
-/// traffic 3x vs 1 s / 6 s while tolerating two consecutive lost keep-alives and bounding blackhole failover to ~10 s;
-/// Backup paths slow further via `backup_path_timing` (15 s / 45 s).
-const PATH_KEEP_ALIVE: std::time::Duration = std::time::Duration::from_secs(3);
-const PATH_IDLE: std::time::Duration = std::time::Duration::from_secs(10);
+/// (matching `station/native/mesh/src/lib.rs` `PATH_KEEP_ALIVE` / `PATH_IDLE`). 2 s / 6 s cuts primary idle PING+ACK
+/// traffic 2x vs 1 s / 6 s while preserving the ~6 s blackhole failover latency and tolerating two consecutive lost
+/// keep-alives; Backup paths slow further via `backup_path_timing` (15 s / 45 s).
+const PATH_KEEP_ALIVE: std::time::Duration = std::time::Duration::from_secs(2);
+const PATH_IDLE: std::time::Duration = std::time::Duration::from_secs(6);
 
 /// The connections' transport (the station's addon's `transport`): the congestion controller named, Cubic or BBR (opt
 /// in; noq-proto includes fixes for n0-computer/noq#852 idle max_bw collapse and n0-computer/noq#802 initial startup
 /// pacing rate, and BBR uses `loss_thresh(0.30)` + `gate_lower_bounds_on_loss_thresh(true)` so cross-border 10–25%
 /// random loss does not collapse long-lived connections to `min_pipe_cwnd` while keeping steady-state zero
 /// retransmissions under shallow-buffer congestion), each with a 256 KiB initial window; a 4 MiB per-stream receive
-/// window matching 4 MiB transfer chunks; primary paths kept alive per `PATH_KEEP_ALIVE` / `PATH_IDLE` (3 s / 10 s)
+/// window matching 4 MiB transfer chunks; primary paths kept alive per `PATH_KEEP_ALIVE` / `PATH_IDLE` (2 s / 6 s)
 /// with optional slower `backup_path_timing` on Backup paths; a link kept 10 minutes in silence (an app frozen in the
 /// background past iroh's 30 s came back to every link timed out).
 fn transport(congestion: &str) -> Result<QuicTransportConfig, String> {
@@ -735,7 +735,7 @@ impl Inner {
                 .secret_key(key)
                 .alpns(alpns.clone())
                 .relay_mode(if relays.is_empty() { RelayMode::Disabled } else { RelayMode::Custom(relay_map.clone()) })
-                // Home on every relay at once, primary paths kept alive per `PATH_KEEP_ALIVE` / `PATH_IDLE` (3 s / 10 s)
+                // Home on every relay at once, primary paths kept alive per `PATH_KEEP_ALIVE` / `PATH_IDLE` (2 s / 6 s)
                 // with optional slower `backup_path_timing` on Backup paths: one
                 // connection to a station goes through every relay it is on, and on through another as one goes (the
                 // station's mesh addon: PATH_KEEP_ALIVE, PATH_IDLE). Every relay has its own home transport, so

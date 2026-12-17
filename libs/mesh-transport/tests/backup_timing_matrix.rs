@@ -25,8 +25,8 @@ use std::{
 use tokio::sync::mpsc;
 
 const ALPN: &[u8] = b"s3-matrix/1";
-const PATH_KEEP_ALIVE: Duration = Duration::from_secs(3);
-const PATH_IDLE: Duration = Duration::from_secs(10);
+const PATH_KEEP_ALIVE: Duration = Duration::from_secs(2);
+const PATH_IDLE: Duration = Duration::from_secs(6);
 const BACKUP_KEEP_ALIVE_MS: u32 = 15_000;
 const BACKUP_IDLE_MS: u32 = 45_000;
 
@@ -528,14 +528,14 @@ async fn s3_matrix_1_and_5_steady_state_60s_and_off_switch() {
     );
 
     println!(
-        "S3_MATRIX Scenario 1 & 5 (60s idle):\n  15s/45s ON : primary c2s={on_p_c2s} total={on_p_tot} | standby c2s={on_s_c2s} total={on_s_tot} | backup c2s={on_b_c2s} total={on_b_tot}\n  3s/10s OFF : primary c2s={off_p_c2s} total={off_p_tot} | standby c2s={off_s_c2s} total={off_s_tot} | backup c2s={off_b_c2s} total={off_b_tot}"
+        "S3_MATRIX Scenario 1 & 5 (60s idle):\n  15s/45s ON : primary c2s={on_p_c2s} total={on_p_tot} | standby c2s={on_s_c2s} total={on_s_tot} | backup c2s={on_b_c2s} total={on_b_tot}\n  2s/6s OFF  : primary c2s={off_p_c2s} total={off_p_tot} | standby c2s={off_s_c2s} total={off_s_tot} | backup c2s={off_b_c2s} total={off_b_tot}"
     );
 
-    // Primary stays on 3s keep-alive cadence (~20 one-way keep-alives / 60s) in both modes.
-    assert!(on_p_c2s >= 14 && on_p_c2s <= 30, "15s/45s primary keeps 3s cadence: {on_p_c2s}");
-    assert!(off_p_c2s >= 14 && off_p_c2s <= 30, "3s/10s primary keeps 3s cadence: {off_p_c2s}");
+    // Primary stays on 2s keep-alive cadence (~30 local PINGs + ~30 ACKs to peer PINGs ≈ 60 c2s pkts / 60s) in both modes.
+    assert!((45..=75).contains(&on_p_c2s), "15s/45s primary keeps 2s PING+ACK cadence (expected 45..=75): {on_p_c2s}");
+    assert!((45..=75).contains(&off_p_c2s), "2s/6s primary keeps 2s PING+ACK cadence (expected 45..=75): {off_p_c2s}");
 
-    // Backup paths drop ~5x with 15s/45s enabled (~4 one-way keep-alives / 60s vs ~20 / 60s).
+    // Backup paths drop ~7.5x with 15s/45s enabled (~8 c2s PING+ACK pkts / 60s vs ~60 / 60s).
     assert!(on_s_c2s * 2 < off_s_c2s, "standby c2s reduced cleanly: on={on_s_c2s} vs off={off_s_c2s}");
     assert!(on_b_c2s * 2 < off_b_c2s, "backup c2s reduced cleanly: on={on_b_c2s} vs off={off_b_c2s}");
     assert!(on_s_tot * 2 < off_s_tot, "standby total reduced cleanly: on={on_s_tot} vs off={off_s_tot}");
@@ -570,19 +570,19 @@ async fn s3_matrix_2_mixed_endpoints_interop() {
         ),
     );
 
-    for round in 0..4 {
+    for round in 0..9 {
         echo_roundtrip(&c_on_s_off.conn, format!("mixed-a-{round}").as_bytes()).await;
         echo_roundtrip(&c_off_s_on.conn, format!("mixed-b-{round}").as_bytes()).await;
         tokio::time::sleep(Duration::from_secs(6)).await;
     }
 
-    assert!(c_on_s_off.conn.close_reason().is_none(), "client=5/15+15/45 server=1/6 remained open");
-    assert!(c_off_s_on.conn.close_reason().is_none(), "client=1/6 server=5/15+15/45 remained open");
+    assert!(c_on_s_off.conn.close_reason().is_none(), "client=2/6+15/45 server=1/6 remained open");
+    assert!(c_off_s_on.conn.close_reason().is_none(), "client=1/6 server=2/6+15/45 remained open");
     assert_eq!(c_on_s_off.conn.paths().len(), 3, "all 3 paths kept on mixed pair A");
     assert_eq!(c_off_s_on.conn.paths().len(), 3, "all 3 paths kept on mixed pair B");
 
     println!(
-        "S3_MATRIX Scenario 2 (24s mixed interop): pairA(new<->old1/6) paths={} standby_tot={} | pairB(old1/6<->new) paths={} standby_tot={}",
+        "S3_MATRIX Scenario 2 (54s mixed interop): pairA(2/6+15/45<->1/6) paths={} standby_tot={} | pairB(1/6<->2/6+15/45) paths={} standby_tot={}",
         c_on_s_off.conn.paths().len(),
         c_on_s_off.standby.total_tx(),
         c_off_s_on.conn.paths().len(),
@@ -650,16 +650,16 @@ async fn measure_primary_failover(
 #[ignore = "real sockets: S3 backup_timing matrix (Scenario 3: one-way & two-way primary blackhole failover)"]
 async fn s3_matrix_3_primary_blackhole_one_way_and_two_way() {
     let (on_twoway, off_twoway) = tokio::join!(
-        measure_primary_failover(50, 0x5333_0000, Some((BACKUP_KEEP_ALIVE_MS, BACKUP_IDLE_MS)), true, true, "3s/10s+15s/45s two-way"),
-        measure_primary_failover(54, 0x5333_1000, None, true, true, "3s/10s-only two-way"),
+        measure_primary_failover(50, 0x5333_0000, Some((BACKUP_KEEP_ALIVE_MS, BACKUP_IDLE_MS)), true, true, "2s/6s+15s/45s two-way"),
+        measure_primary_failover(54, 0x5333_1000, None, true, true, "2s/6s-only two-way"),
     );
     let (on_c2s, off_c2s) = tokio::join!(
-        measure_primary_failover(58, 0x5333_2000, Some((BACKUP_KEEP_ALIVE_MS, BACKUP_IDLE_MS)), true, false, "3s/10s+15s/45s one-way-c2s"),
-        measure_primary_failover(62, 0x5333_3000, None, true, false, "3s/10s-only one-way-c2s"),
+        measure_primary_failover(58, 0x5333_2000, Some((BACKUP_KEEP_ALIVE_MS, BACKUP_IDLE_MS)), true, false, "2s/6s+15s/45s one-way-c2s"),
+        measure_primary_failover(62, 0x5333_3000, None, true, false, "2s/6s-only one-way-c2s"),
     );
     let (on_s2c, off_s2c) = tokio::join!(
-        measure_primary_failover(66, 0x5333_4000, Some((BACKUP_KEEP_ALIVE_MS, BACKUP_IDLE_MS)), false, true, "3s/10s+15s/45s one-way-s2c"),
-        measure_primary_failover(70, 0x5333_5000, None, false, true, "3s/10s-only one-way-s2c"),
+        measure_primary_failover(66, 0x5333_4000, Some((BACKUP_KEEP_ALIVE_MS, BACKUP_IDLE_MS)), false, true, "2s/6s+15s/45s one-way-s2c"),
+        measure_primary_failover(70, 0x5333_5000, None, false, true, "2s/6s-only one-way-s2c"),
     );
 
     for (name, dur) in [
@@ -670,7 +670,7 @@ async fn s3_matrix_3_primary_blackhole_one_way_and_two_way() {
         ("on_s2c", on_s2c),
         ("off_s2c", off_s2c),
     ] {
-        assert!(dur <= Duration::from_secs(13), "{name} failover exceeded 13s: {dur:?}");
+        assert!(dur <= Duration::from_secs(8), "{name} failover exceeded 8s: {dur:?}");
     }
     assert!(on_twoway <= off_twoway + Duration::from_millis(1500), "two-way regression: {on_twoway:?} vs {off_twoway:?}");
     assert!(on_c2s <= off_c2s + Duration::from_millis(1500), "one-way-c2s regression: {on_c2s:?} vs {off_c2s:?}");
@@ -729,11 +729,11 @@ async fn measure_double_blackhole(
 #[ignore = "real sockets: S3 backup_timing matrix (Scenario 4: primary + standby both blackholed -> slow backup)"]
 async fn s3_matrix_4_primary_and_standby_both_blackholed_falls_back_to_slow_backup() {
     let (on_double, off_double) = tokio::join!(
-        measure_double_blackhole(80, 0x5334_0000, Some((BACKUP_KEEP_ALIVE_MS, BACKUP_IDLE_MS)), "3s/10s+15s/45s double-blackhole"),
-        measure_double_blackhole(84, 0x5334_1000, None, "3s/10s-only double-blackhole"),
+        measure_double_blackhole(80, 0x5334_0000, Some((BACKUP_KEEP_ALIVE_MS, BACKUP_IDLE_MS)), "2s/6s+15s/45s double-blackhole"),
+        measure_double_blackhole(84, 0x5334_1000, None, "2s/6s-only double-blackhole"),
     );
-    println!("S3_MATRIX Scenario 4 summary: 15s/45s={on_double:?} | 3s/10s={off_double:?}");
-    assert!(on_double <= Duration::from_secs(13), "15s/45s double blackhole took too long: {on_double:?} (vs 3s/10s {off_double:?})");
+    println!("S3_MATRIX Scenario 4 summary: 15s/45s={on_double:?} | 2s/6s={off_double:?}");
+    assert!(on_double <= Duration::from_secs(13), "15s/45s double blackhole took too long: {on_double:?} (vs 2s/6s {off_double:?})");
 }
 
 #[tokio::test]
@@ -785,15 +785,15 @@ async fn track_e_ab_idle_30s_120s_and_failover() {
     println!("TRACK_E_AB 30s IDLE (3 paths: primary + standby + backup):");
     let (os30, _, os30_b, _) = snapshot("old_stable(1/6)", &old_stable);
     let (ob30, _, ob30_b, _) = snapshot("old_beta(1/6+5/15)", &old_beta);
-    let (ns30, _, ns30_b, _) = snapshot("new_stable(3/10)", &new_stable);
-    let (nb30, _, nb30_b, _) = snapshot("new_beta(3/10+15/45)", &new_beta);
+    let (ns30, _, ns30_b, _) = snapshot("new_stable(2/6)", &new_stable);
+    let (nb30, _, nb30_b, _) = snapshot("new_beta(2/6+15/45)", &new_beta);
 
     tokio::time::sleep(Duration::from_secs(90)).await;
     println!("TRACK_E_AB 120s IDLE (3 paths: primary + standby + backup):");
     let (os120, _, os120_b, _) = snapshot("old_stable(1/6)", &old_stable);
     let (ob120, _, ob120_b, _) = snapshot("old_beta(1/6+5/15)", &old_beta);
-    let (ns120, _, ns120_b, _) = snapshot("new_stable(3/10)", &new_stable);
-    let (nb120, _, nb120_b, _) = snapshot("new_beta(3/10+15/45)", &new_beta);
+    let (ns120, _, ns120_b, _) = snapshot("new_stable(2/6)", &new_stable);
+    let (nb120, _, nb120_b, _) = snapshot("new_beta(2/6+15/45)", &new_beta);
 
     for (name, pair) in [
         ("old_stable", &old_stable),
@@ -806,13 +806,14 @@ async fn track_e_ab_idle_30s_120s_and_failover() {
         echo_roundtrip(&pair.conn, b"post-120s").await;
     }
 
-    // Verify large deterministic reductions at both 30s and 120s.
-    assert!(ns30 * 2 < os30 && ns30_b * 2 < os30_b, "30s new_stable << old_stable");
+    // Verify large deterministic reductions at both 30s and 120s:
+    // new_stable (2s/6s) cuts >40% vs old_stable (1s/6s); new_beta (2s/6s+15s/45s) cuts >50% vs old_beta (1s/6s+5s/15s).
+    assert!(ns30 * 10 < os30 * 6 && ns30_b * 10 < os30_b * 6, "30s new_stable << old_stable");
     assert!(nb30 * 2 < ob30 && nb30_b * 2 < ob30_b, "30s new_beta << old_beta");
-    assert!(ns120 * 2 < os120 && ns120_b * 2 < os120_b, "120s new_stable << old_stable");
+    assert!(ns120 * 10 < os120 * 6 && ns120_b * 10 < os120_b * 6, "120s new_stable << old_stable");
     assert!(nb120 * 2 < ob120 && nb120_b * 2 < ob120_b, "120s new_beta << old_beta");
 
-    // Active-traffic failover comparison: old_beta (1/6+5/15) vs new_beta (3/10+15/45).
+    // Active-traffic failover comparison: old_beta (1/6+5/15) vs new_beta (2/6+15/45).
     async fn failover_active(pair: &MatrixPair) -> Duration {
         let (mut send, mut recv) = pair.conn.open_bi().await.unwrap();
         send.write_all(b"ping").await.unwrap();
@@ -822,7 +823,7 @@ async fn track_e_ab_idle_30s_120s_and_failover() {
         pair.primary.drop_c2s.store(true, Ordering::Relaxed);
         pair.primary.drop_s2c.store(true, Ordering::Relaxed);
         send.write_all(b"fail").await.unwrap();
-        tokio::time::timeout(Duration::from_secs(14), recv.read_exact(&mut buf))
+        tokio::time::timeout(Duration::from_secs(12), recv.read_exact(&mut buf))
             .await
             .expect("active stream failed over")
             .unwrap();
@@ -838,7 +839,7 @@ async fn track_e_ab_idle_30s_120s_and_failover() {
         let started = Instant::now();
         pair.primary.drop_c2s.store(true, Ordering::Relaxed);
         pair.primary.drop_s2c.store(true, Ordering::Relaxed);
-        tokio::time::timeout(Duration::from_secs(14), async {
+        tokio::time::timeout(Duration::from_secs(12), async {
             while path_is_selected(&pair.conn, pair.primary_id) {
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
@@ -856,10 +857,14 @@ async fn track_e_ab_idle_30s_120s_and_failover() {
         failover_idle(&new_stable),
     );
     println!(
-        "TRACK_E_AB FAILOVER:\n  active old_beta(1/6+5/15)   = {old_beta_active_fo:?}\n  active new_beta(3/10+15/45) = {new_beta_active_fo:?}\n  idle   new_stable(3/10)     = {new_stable_idle_fo:?}"
+        "TRACK_E_AB FAILOVER:\n  active old_beta(1/6+5/15)  = {old_beta_active_fo:?}\n  active new_beta(2/6+15/45) = {new_beta_active_fo:?}\n  idle   new_stable(2/6)     = {new_stable_idle_fo:?}"
     );
-    assert!(new_beta_active_fo <= Duration::from_secs(13), "new_beta active failover <= 13s: {new_beta_active_fo:?}");
-    assert!(new_stable_idle_fo <= Duration::from_secs(13), "new_stable idle failover <= 13s: {new_stable_idle_fo:?}");
+    assert!(new_beta_active_fo <= Duration::from_secs(8), "new_beta active failover <= 8s: {new_beta_active_fo:?}");
+    assert!(
+        new_beta_active_fo <= old_beta_active_fo + Duration::from_millis(1500),
+        "zero-regression guard failed: new_beta={new_beta_active_fo:?} vs old_beta={old_beta_active_fo:?}"
+    );
+    assert!(new_stable_idle_fo <= Duration::from_secs(8), "new_stable idle failover <= 8s: {new_stable_idle_fo:?}");
 
     tokio::join!(
         old_stable.close(),
