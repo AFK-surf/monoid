@@ -705,3 +705,24 @@ test("a full client metrics week fits in the topic budget", () => {
   assert.ok(bytes < 28 * 1024, `${bytes} bytes`);
   if (process.env.TOPIC_BYTES_PRINT === "1") console.log(`adminClientMetrics: ${bytes} bytes`);
 });
+
+test("a_workspaces_page_says_whether_its_chat_lists_show_only_each_members_own_chats_and_the_change_is_said_in_words", () => {
+  const input = workspaces();
+  assert.equal(workspace("w1", input, users(), NOW).uiConfig, undefined, "a cloud from before (no hub_enabled) shows no switch");
+  input.workspaces[0].hub_enabled = false;
+  assert.deepEqual(workspace("w1", input, users(), NOW).uiConfig, { chatsMineOnly: false });
+  input.workspaces[0].ui_config = { chats_mine_only: true };
+  assert.deepEqual(workspace("w1", input, users(), NOW).uiConfig, { chatsMineOnly: true });
+  const audit = {
+    audit: [
+      { id: "u2", created_at: NOW - 10, actor: "ops@x.io", action: "workspace.ui_config", target: "产品", detail: "chats_mine_only=off" },
+      { id: "u1", created_at: NOW - 20, actor: "ops@x.io", action: "workspace.ui_config", target: "产品", detail: "chats_mine_only=on" },
+    ],
+  };
+  const shown = list("audit", audit, "", "workspaces", null, null, NOW);
+  assert.deepEqual(ids(shown), ["u2", "u1"]);
+  assert.deepEqual(shown.rows.map((r: J) => [r.title, r.line]), [
+    ["修改 Workspace 界面配置 · 产品", "ops@x.io · 对话列表仅显示本人参与：关闭"],
+    ["修改 Workspace 界面配置 · 产品", "ops@x.io · 对话列表仅显示本人参与：开启"],
+  ]);
+});

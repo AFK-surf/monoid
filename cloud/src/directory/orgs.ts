@@ -501,7 +501,7 @@ export class DirectoryOrgs {
    * one who manages both its parent and the new one, and all the new parent brings it (`#guardInherit`), never under
    * itself (`team_cycle`) nor deeper than MAX_TEAM_DEPTH with all under it (`team_depth_exceeded`).
    */
-  updateTeam(sub: string, id: string, team: string, input: Record<string, unknown>): OrgTeamView {
+  async updateTeam(sub: string, id: string, team: string, input: Record<string, unknown>): Promise<OrgTeamView> {
     const c = this.#writer(sub, id);
     const t = this.#team(id, team);
     const name = input.name === undefined ? undefined : cleanName(input.name) ?? fail(400, "invalid_name");
@@ -525,7 +525,8 @@ export class DirectoryOrgs {
       const after = new Set(parent ? lineage(this.#db, id, parent.path as string).map((a) => a.id) : []);
       gained = [...after].filter((a) => !before.has(a));
       lost = [...before].filter((a) => !after.has(a));
-      this.#guardInherit(c, gained);
+      // (what it leaves is taken from its people as much as what it gains is given them: both only by one who manages it all)
+      this.#guardInherit(c, [...gained, ...lost]);
       move = { path: `${(parent?.path as string | undefined) ?? "/"}${team}/`, delta: depth - (t.depth as number), parent: parent?.id as string ?? null };
     }
     let moved: Moved[] = [];
@@ -546,6 +547,7 @@ export class DirectoryOrgs {
     });
     this.#announce(moved);
     this.#told(id, "teams", ...(moved.length > 0 ? (["access", "workspaces"] as const) : []));
+    await this.#host.delivered();
     return this.#teamView(id, team);
   }
 
@@ -816,6 +818,7 @@ export class DirectoryOrgs {
     this.#db.run("DELETE FROM org_control_grants WHERE principal_type = 'user' AND principal_id = ?", sub);
     this.#db.run("DELETE FROM org_workspace_access WHERE principal_type = 'user' AND principal_id = ?", sub);
     this.#db.run("DELETE FROM org_members WHERE sub = ?", sub);
+    this.#db.run("UPDATE org_teams SET manager_sub = NULL WHERE manager_sub = ?", sub);
     if (lower) this.#db.run("DELETE FROM org_invited WHERE email = ?", lower);
     return orgs;
   }

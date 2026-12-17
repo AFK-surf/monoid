@@ -96,6 +96,22 @@ fn project_workspace_summary_item(
       item.push(("org", base_codec::json_obj([("id", base_codec::json_str(id)), ("name", base_codec::json_str(org_name))])))
     }
   }
+  // (what the operator turned off of its app, only where a switch this core knows is on: a workspace of none says
+  // nothing, as before there was any)
+  let ui_config = match base_codec::json_get(primary, "ui_config") {
+    Some(value) => Some(value)
+    None => match detail {
+      Some(d) => base_codec::json_get(d, "ui_config")
+      None => None
+    }
+  }
+  if ui_config is Some(c) {
+    match base_codec::json_get(c, "chats_mine_only") {
+      Some(base_codec::Json::Bool(true)) =>
+      item.push(("ui_config", base_codec::json_obj([("chats_mine_only", base_codec::json_bool(true))])))
+      _ => ()
+    }
+  }
   base_codec::json_obj(item)
 }
 

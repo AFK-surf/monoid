@@ -622,20 +622,15 @@ fn ClientCore::choose_repick(self : ClientCore, station : String, of_name : Stri
     OpResult::Ok(_) => ()
     _ => return Err(invalid_params("session.settings"))
   }
-  let agent = match self.choose_agent(station, skey) {
-    Some(a) => a
-    None => base_codec::Json::Null
-  }
-  let was = cj_string(present::cj_at(agent, "account"), "id")
+  let (was, runnable) = self.choose_repick_names(station, skey)
   let names : Map[String, String] = Map::new()
-  let named = present::cj_arr(agent, "profiles")
+  for x in runnable {
+    names.set(x.0, x.1)
+  }
   let accts = present::cj_arr(v, "accounts")
   for i in 0..<accts.length() {
-    named.push(accts[i])
-  }
-  for i in 0..<named.length() {
-    match cj_string(named[i], "id") {
-      Some(id) => names.set(id, match cj_string(named[i], "name") { Some(n) => n; None => id })
+    match cj_string(accts[i], "id") {
+      Some(id) => names.set(id, match cj_string(accts[i], "name") { Some(n) => n; None => id })
       None => ()
     }
   }

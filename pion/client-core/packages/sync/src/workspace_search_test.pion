@@ -444,7 +444,7 @@ fn review_operator_hits(query : String, hits : String) -> Array[base_codec::Json
   let _ = ws_search(core,1,"deploy " + query)
   ss_walk(core, rt)
   rt.advance(SEARCH_SETTLE_MS)
-  rdc_answer(station,"GET /search?q=deploy&limit=50",0,200,"{\"groups\":[{\"kind\":\"message\",\"hits\":[" + hits + "]}]}")
+  rdc_answer(station,"GET /search?q=deploy&limit=200",0,200,"{\"groups\":[{\"kind\":\"message\",\"hits\":[" + hits + "]}]}")
   let _ = rt.run_ready()
   let merged = ws_search(core,2,"deploy " + query)
   core.stop()

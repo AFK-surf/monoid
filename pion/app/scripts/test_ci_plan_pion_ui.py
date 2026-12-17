@@ -1448,6 +1448,10 @@ class WorkflowTableTest(unittest.TestCase):
 
         self.assertEqual(set(m.MAIN_SOFT_CACHE_SEED_INPUTS), LINUX_CAS_GROUPS | CORE_CAS_GROUPS)
         writers = {job: group for group in LINUX_CAS_GROUPS for job in m.SCHEDULE_CACHE_RUNS[group]}
+        # (the motion jobs save on main's pushes alone: no warm run runs them, so they are not SCHEDULE_CACHE_RUNS')
+        push_writers = {"pion-app-ui-motion": "ui_suites", "pion-app-pages-motion": "ui_suites"}
+        self.assertFalse(set(push_writers) & set(writers))
+        writers.update(push_writers)
         found = set()
         for job, block in self.blocks.items():
             for step in block.split("\n      - ")[1:]:
@@ -1464,7 +1468,38 @@ class WorkflowTableTest(unittest.TestCase):
                 trees = {path + "/" for path in re.findall(r"HEAD:(pion/[\w/-]+)", block)}
                 self.assertEqual(m.MAIN_SOFT_CACHE_SEED_INPUTS[group], trees, job)
         self.assertEqual(found, set(writers))
-        self.assertEqual(len(found), 9)
+        self.assertEqual(len(found), 11)
+        # (ui-motion's shards link the same testbins: 2/2 alone writes its slot)
+        ui_motion = [s for s in self.blocks["pion-app-ui-motion"].split("\n      - ") if "uses: actions/cache/save@" in s]
+        self.assertEqual(len(ui_motion), 1)
+        self.assertIn("if: matrix.shard == '2/2' && (github.ref == 'refs/heads/main'", ui_motion[0])
+
+    def test_warm_run_saves_the_motion_gates_defines(self) -> None:
+        # (a cold `-D` build of sfpages' motion gates leaves too little of 3 minutes to save: the 4-hourly warm run has 5,
+        # and builds every `-D` testbin a push does, or `pack-ci --used-since` would pack those rows out of the slot)
+        block = self.blocks["pion-app-sfpages"]
+        self.assertIn("    timeout-minutes: ${{ github.event_name != 'schedule' && 3 || 5 }}\n", block)
+        self.assertIn('echo "JOB_END=$((now + 295))"', block)
+        self.assertIn('echo "JOB_END=$((now + 175))"', block)
+        self.assertIn("--motion-fps 60,120", block)
+
+    def test_replay_motion_shards_run_beside_the_jobs_building_their_defines(self) -> None:
+        # (replay-flows runs its 94 alone in 3 minutes on every event, building no `-D`; the motion judge's halves run
+        # after pages-motion's and realsize's saves, on the `-D` objects those built)
+        replay = self.blocks["pion-app-replay-flows"]
+        self.assertIn("    timeout-minutes: 3\n", replay)
+        self.assertIn('echo "JOB_END=$((now + 175))"', replay)
+        self.assertNotIn("ci_run_replay_motion.sh", replay)
+        self.assertNotIn("INVAR_TEST", replay)
+        self.assertIn("ci_run_sharded_tests.py pion/app/packages/sfreplay_flows \\\n            --shard \"1/1\"", replay)
+        for job, shard in (("pion-app-pages-motion", "1/2"), ("pion-app-realsize", "2/2")):
+            steps = self.blocks[job].split("\n      - ")
+            save = next(i for i, s in enumerate(steps) if "uses: actions/cache/save@" in s)
+            run = next(i for i, s in enumerate(steps) if f"ci_run_replay_motion.sh {shard}\n" in s)
+            self.assertGreater(run, save, job)
+        self.assertIn('if [ "$left" -ge 55 ]; then', self.blocks["pion-app-pages-motion"])
+        for job in ("pion-app-pages-motion", "pion-app-ui-motion"):
+            self.assertIn("            pion-ui-cas-realsize-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-\n", self.blocks[job], job)
 
     def test_group_runs_are_the_workflows_jobs_matrices_and_gated_steps(self) -> None:
         want: dict[str, dict[str, tuple[str, ...]]] = {k: {} for k in ALL_KEYS}

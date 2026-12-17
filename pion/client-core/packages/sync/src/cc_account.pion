@@ -596,6 +596,7 @@ pub fn ClientCore::switch_account_db(
   // Hydrate `MembershipAuthority` from `new_db` + per-account host pending purges, then retry pending purges.
   self.db_account_sub = None
   self.membership.reset_for_db_switch()
+  self.ui_config_changed_ws = []
   match self.set_db_account_sub(
     sub,
     host_purges_doc=host_purges_doc,
@@ -679,6 +680,7 @@ pub fn ClientCore::switch_to_unauthenticated_db(self : ClientCore, new_mem_db : 
 
   self.db_account_sub = None
   self.membership.reset_for_db_switch()
+  self.ui_config_changed_ws = []
   self.membership.set_unauthenticated(true)
   self.rebind_default_station("st-local", "ws-default", preserve_attached=false)
   self.outbox.clear()

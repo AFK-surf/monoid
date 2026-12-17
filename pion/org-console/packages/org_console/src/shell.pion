@@ -1,5 +1,6 @@
-// The console's frame: the sidebar (organization switcher, the six pages, who is signed in), the page's top bar
-// (its title or breadcrumb and its actions), the page beneath, and the sign-in page.
+// The console's frame: the sidebar (organization switcher, the six pages in their groups, the settings and who is
+// signed in at its foot), the page's top bar (its title or breadcrumb and its actions), the page beneath, and the
+// sign-in page.
 import "comma_tokens"
 import "comma_ui"
 import "signals"
@@ -7,13 +8,12 @@ import "comma_icons"
 import "ui"
 import "view"
 
-fn go(a : App, page : String, warnings~ : Bool = false) -> Unit {
+fn go(a : App, page : String) -> Unit {
   if a.writing { return }
   close(a)
   reset_view(a)
   leave_detail(a)
   a.page = page
-  a.warnings = warnings
   if page == "settings" { a.edit.set(str(a.info, "name")) }
   load_page(a)
 }
@@ -60,20 +60,23 @@ fn logout(a : App) -> Unit {
 fn page_icon(key : String) -> comma_icons::Icon {
   match key {
     "overview" => comma_icons::outlined_layout_grid_2
+    "teams" => comma_icons::outlined_people_group_2
     "workspaces" => comma_icons::outlined_folder_1
-    "members" => comma_icons::outlined_people_group_2
-    "stations" => comma_icons::outlined_devices
+    "infra" => comma_icons::outlined_3d_box_top
+    "policies" => comma_icons::outlined_shield_check
     "settings" => comma_icons::outlined_settings_gear_2
     _ => comma_icons::outlined_history
   }
 }
 
-// (what a role may open: an auditor the audit alone, settings the owners and admins)
+// (what a role may open: the audit those who read the whole organization; every other page all of its control plane,
+// an auditor's without its writes)
 fn visible(a : App, key : String) -> Bool {
-  let role = str(a.info, "role")
-  if role == "auditor" { return key == "audit" }
-  key != "settings" || role == "owner" || role == "admin"
+  key != "audit" || reader(a)
 }
+
+// The sidebar's groups (RFD v3.1 §6): each a heading and its pages, the settings apart at the foot.
+let nav_groups : Array[(String, Array[String])] = [("group.overview", ["overview"]), ("group.org", ["teams", "workspaces"]), ("group.infra", ["infra"]), ("group.governance", ["policies", "audit"])]
 
 fn lang_name(lang : String) -> String {
   match lang { "zh"=>"简体中文", "zh-TW"=>"繁體中文", "ko"=>"한국어", "ja"=>"日本語", _=>"English" }
@@ -89,14 +92,10 @@ fn set_dark(a : App) -> Unit {
   draw(a)
 }
 
+// (the people the roster lists once it is read, the seats the organization counts before: one number on the page)
 fn nav_count(a : App, key : String) -> String {
   let used = get(a.info, "used")
-  match key { "workspaces" => str(used, "workspaces"), "members" => str(used, "seats"), "stations" => str(used, "stations"), _ => "" }
-}
-
-fn station_alert(a : App) -> Bool {
-  let shared = str(a.info, "multi_workspace_warnings")
-  a.unclaimed.length() > 0 || (shared != "" && shared != "0")
+  match key { "workspaces" => str(used, "workspaces"), "teams" => if a.members.length() > 0 { a.members.length().to_string() } else { str(used, "seats") }, "infra" => str(used, "stations"), _ => "" }
 }
 
 fn nav_item(n : view::View, a : App, key : String) -> Unit {
@@ -106,7 +105,6 @@ fn nav_item(n : view::View, a : App, key : String) -> Unit {
     b.row(true).lines_up(view::Along::Middle).gap(8.0).height(if a.narrow {44.0} else {32.0}).padding((8.0,0.0,10.0,0.0)).radius(comma_tokens::radius_md)
     comma_ui::icon_node(b,page_icon(key),16.0,fn(){if chosen {c.text_primary} else {c.text_tertiary}})
     b.box(fn(l){ l.fill().min_width(0.0); single(l,tr(a,key),if chosen {c.text_primary} else {c.text_secondary}) })
-    if key == "stations" && station_alert(a) { dot(b, c.fg_warning_primary) }
     let count = nav_count(a, key)
     if count != "" { b.box(fn(k){ k.rigid(); text(k,count,c.text_tertiary,role=small_type) }) }
   },disabled=fn(){locked(a)},hover_ground=false)
@@ -161,7 +159,7 @@ fn me_card(n : view::View, a : App, layer : comma_ui::Layer) -> Unit {
     r.box(fn(t){
       t.fill().min_width(0.0)
       t.box(fn(w){ w.words(if name=="" {tr(a,"account")} else {name},ink=c.text_primary,look=comma_ui::words_in(comma_tokens::type_small,weight=500,max_lines=1)).min_width(0.0) })
-      t.box(fn(w){ w.words(tr(a,str(a.info,"role")),ink=c.text_tertiary,look=comma_ui::words_in(comma_tokens::type_micro,max_lines=1)).min_width(0.0) })
+      t.box(fn(w){ w.words(role_words(a),ink=c.text_tertiary,look=comma_ui::words_in(comma_tokens::type_micro,max_lines=1)).min_width(0.0) })
     })
     comma_ui::icon_node(r,comma_icons::outlined_chevron_grabber_vertical,16.0,fn(){c.text_tertiary}).margin((0.0,2.0,0.0,0.0)) |> ignore
   },hover_ground=false)
@@ -180,21 +178,21 @@ fn me_card(n : view::View, a : App, layer : comma_ui::Layer) -> Unit {
 fn nav(n : view::View, a : App, layer : comma_ui::Layer) -> Unit {
   let c = page_colors()
   org_switch(n,a,layer)
-  n.box(fn(list){
-    list.rigid().gap(2.0).margin((0.0,12.0,0.0,0.0))
-    for key in ["overview","workspaces","members","stations"] { if visible(a,key) { nav_item(list,a,key) } }
-  })
-  let governed = ["audit","settings"]
-  n.box(fn(list){
-    list.rigid().gap(2.0).margin((0.0,16.0,0.0,0.0))
-    if str(a.info,"role") != "auditor" {
-      list.box(fn(h){ h.pad_xy(8.0,4.0); h.words(tr(a,"governance"),ink=c.text_tertiary,look=comma_ui::words_in(comma_tokens::type_micro,max_lines=1)) })
-    }
-    for key in governed { if visible(a,key) { nav_item(list,a,key) } }
-  })
+  for i in 0..<nav_groups.length() {
+    let (head,keys)=nav_groups[i]
+    n.box(fn(list){
+      list.rigid().gap(2.0).margin((0.0,if i==0 {12.0} else {16.0},0.0,0.0))
+      // (the overview needs no heading of its own: it is the console's first page)
+      if i>0 {
+        list.box(fn(h){ h.pad_xy(8.0,4.0); h.words(tr(a,head),ink=c.text_tertiary,look=comma_ui::words_in(comma_tokens::type_micro,max_lines=1)) })
+      }
+      for key in keys { if visible(a,key) { nav_item(list,a,key) } }
+    })
+  }
   spacer(n,a)
   n.box(fn(foot){
     foot.rigid().gap(8.0).margin((0.0,if a.narrow {16.0} else {0.0},0.0,0.0))
+    foot.box(fn(list){ list.rigid().gap(2.0); nav_item(list,a,"settings") })
     comma_ui::divider_node(foot)
     me_card(foot,a,layer)
   })
@@ -223,8 +221,8 @@ fn reset_view(a : App) -> Unit {
   a.detail=""
   a.record=json("{}")
   a.search=ui::Field::new()
-  a.role_filter=""
   a.status_filter=""
+  a.team_filter=""
   a.tab=""
   a.filters_open=false
   a.scroll.put(0.0)
@@ -281,7 +279,7 @@ fn body(n : view::View, a : App, layer : comma_ui::Layer) -> Unit {
   if !a.narrow {
     n.pick(fn(){
       let _=a.redraw.get()
-      (a.writing,a.page,(get(a.info,"used").stringify(),a.unclaimed.length(),str(a.info,"multi_workspace_warnings")),(a.me.stringify(),a.orgs.length()))
+      (a.writing,a.page,(get(a.info,"used").stringify(),a.grants.length(),a.members.length()),(a.me.stringify(),a.orgs.length()))
     },fn(side,_){
       side.width(228.0).rigid().pad_xy(12.0,12.0)
       nav(side,a,layer)
@@ -322,7 +320,7 @@ fn render(root : view::View, a : App) -> Unit {
   root.reacts(fn(){let _=a.redraw.get();a.feedback},fn(msg){if msg!="" {toast.show(msg,key="feedback")}})
   root.pick(fn() {
     let _ = a.redraw.get()
-    let shell = if a.page=="login" || a.org == "" || a.page == "loading" || a.page == "none" { a.page+a.dialog+a.error } else { a.page + a.org + str(a.info, "name") + str(a.info, "role") }
+    let shell = if a.page=="login" || a.org == "" || a.page == "loading" || a.page == "none" { a.page+a.dialog+a.error } else { a.page + a.org + str(a.info, "name") + get(a.info, "roles").stringify() }
     (shell + a.product + a.lang + a.dark.to_string(), root.window_w() < 760.0, root.window_w() < 1200.0)
   }, fn(n, state) {
     a.narrow = state.1
@@ -346,10 +344,15 @@ pub fn mount(root : view::View, send : (String) -> Unit) -> Unit {
 // ---- the page's top bar ----
 
 // (the readable width and side padding of the page's column: the top bar lines up with it)
+let page_inset : Double = 28.0
+
 fn page_width(a : App) -> (Double, Double, Double) {
-  if a.subview != "" || a.page == "overview" { (1000.0, 32.0, 24.0) }
-  else if a.page == "settings" { (720.0, 32.0, 28.0) }
-  else { (1160.0, 28.0, 16.0) }
+  // (the side padding is the top bar's own 28pt, so the page's left edge is its title's)
+  // (a workspace's members and access as wide as the directory: the org tree beside who is let in)
+  if a.subview == "ws" && (a.sub_tab == "" || a.sub_tab == "access") { (1160.0, page_inset, 24.0) }
+  else if a.subview != "" || a.page == "overview" || a.page == "policies" { (1000.0, page_inset, 24.0) }
+  else if a.page == "settings" { (880.0, page_inset, 28.0) }
+  else { (1160.0, page_inset, 16.0) }
 }
 
 // From a workspace's or station's page back to its list (the breadcrumb, Back and Escape alike).
@@ -374,20 +377,17 @@ fn topbar(n : view::View, a : App, layer : comma_ui::Layer) -> Unit {
   let c = page_colors()
   // (across the whole surface from a fixed inset, so the title never moves between pages of other widths)
   n.box(fn(col){
-    col.rigid().pad_xy(if a.narrow {8.0} else {28.0}, 0.0)
+    col.rigid().pad_xy(if a.narrow {8.0} else {page_inset}, 0.0)
     compact(col,fn(r){
       r.height(if a.narrow {56.0} else {52.0}).gap(8.0)
       if a.narrow {comma_ui::icon_button_node(r,comma_icons::outlined_bars_three_2,fn(){tr(a,"title")},fn(){open_dialog(a,"menu",a.info)},size=comma_ui::Size::Lg,disabled=fn(){let _=a.redraw.get();a.writing}) |> ignore}
-      if a.subview == "ws" {
-        crumb(r,a,str(current_space(a),"name"))
-      } else if a.subview == "station" {
-        let s = current_station(a)
-        crumb(r,a,str(s,"name"))
-        if str(s,"isolated")=="true" && !a.narrow { comma_ui::badge_node(r,fn(){tr(a,"isolatedTag")},kind=comma_ui::BadgeKind::BadgeModern,size=comma_ui::BadgeSize::BadgeSm) |> ignore }
-      } else {
+      if a.subview == "ws" { crumb(r,a,str(current_space(a),"name")) }
+      else if a.subview == "pool" { crumb(r,a,str(current_pool(a),"name")) }
+      else {
         heading(r,tr(a,a.page))
-        if a.page=="members" || a.page=="workspaces" {
-          r.box(fn(count){count.margin((0.0,2.0,0.0,0.0));text(count,(if a.page=="members" {a.members} else {a.spaces}).length().to_string(),c.text_tertiary,role=small_type)})
+        let count = match a.page { "teams" => a.members.length(), "workspaces" => a.spaces.length(), _ => -1 }
+        if count >= 0 && !a.narrow {
+          r.box(fn(k){k.margin((0.0,2.0,0.0,0.0));text(k,count.to_string(),c.text_tertiary,role=small_type)})
         }
       }
       gap(r)
@@ -398,32 +398,42 @@ fn topbar(n : view::View, a : App, layer : comma_ui::Layer) -> Unit {
 }
 
 fn page_actions(r : view::View, a : App, layer : comma_ui::Layer) -> Unit {
-  let writer = str(a.info,"role") != "auditor"
+  let w = writer(a)
+  // (who can put something under a team: an org-wide admin, or an admin of teams within its own)
+  let place = can_place(a)
   match (a.page, a.subview) {
-    ("workspaces", "ws") => if writer {
-      let ws = current_space(a)
-      if a.sub_tab == "" || a.sub_tab == "members" { command(r,a,tr(a,"add"),fn(){ if !a.busy { open_dialog(a,"arrange",ws) } },primary=true,leading=comma_icons::outlined_plus_small) }
+    ("overview", _) => if place && !a.narrow {
+      command(r,a,tr(a,"invite"),fn(){ if !a.busy { open_dialog(a,"add",a.info) } })
+      command(r,a,tr(a,"create"),fn(){ if !a.busy { open_dialog(a,"create",a.info) } },primary=true,leading=comma_icons::outlined_plus_small)
     }
+    ("teams", _) => {
+      if !a.tight { search_box(r,a,layer) }
+      if place { command(r,a,tr(a,"invite"),fn(){ if !a.busy { open_dialog(a,"add",a.info) } },primary=true,leading?=plus(a)) }
+    }
+    ("workspaces", "ws") => ()
     ("workspaces", _) => {
       if !a.tight { search_box(r,a,layer) }
-      if writer {
+      if place {
         if a.narrow { add_menu(r,a,layer) } else {
           command(r,a,tr(a,"adopt"),fn(){ if !a.busy { open_dialog(a,"adopt",a.info) } })
           command(r,a,tr(a,"create"),fn(){ if !a.busy { open_dialog(a,"create",a.info) } },primary=true,leading=comma_icons::outlined_plus_small)
         }
       }
     }
-    ("members", _) => {
-      if !a.tight { search_box(r,a,layer) }
-      if !a.narrow { role_menu(r,a,layer) }
-      if writer { command(r,a,tr(a,"add"),fn(){ if !a.busy { open_dialog(a,"add",a.info) } },primary=true,leading?=plus(a)) }
+    ("infra", "pool") => if manages_pool(a,current_pool(a)) {
+      let p = current_pool(a)
+      command(r,a,tr(a,"enrollNode"),fn(){ if !a.busy { open_dialog(a,"enroll",json(obj([("mode",q("compute")),("pool",q(str(p,"id")))]))) } },primary=true,leading?=plus(a))
     }
-    ("stations", "") => {
-      if !a.tight && section(a) != "keys" { search_box(r,a,layer) }
-      if writer {
-        let key = if section(a)=="keys" {"newKey"} else {"enroll"}
-        command(r,a,tr(a,key),fn(){ if !a.busy { open_dialog(a,key,a.info) } },primary=true,leading?=plus(a))
+    ("infra", _) => if w {
+      if infra_tab(a) == "pools" {
+        if place { command(r,a,tr(a,"poolNew"),fn(){ if !a.busy { open_dialog(a,"poolNew",a.info) } },primary=true,leading?=plus(a)) }
+      } else {
+        command(r,a,tr(a,"enrollAgent"),fn(){ if !a.busy { open_dialog(a,"enroll",json(obj([("mode",q("agent"))]))) } },primary=true,leading?=plus(a))
       }
+    }
+    // (an admin of teams delegates admins of the teams it manages: directory/orgs.ts `#mayGrant`)
+    ("policies", _) => if w {
+      command(r,a,tr(a,"grantAdd"),fn(){ if !a.busy { open_dialog(a,"grantAdd",a.info) } },primary=true,leading?=plus(a))
     }
     ("audit", _) => {
       let opened=signals::signal(false)
@@ -431,6 +441,9 @@ fn page_actions(r : view::View, a : App, layer : comma_ui::Layer) -> Unit {
       comma_ui::menu_node(layer,button,opened,fn(){
         [comma_ui::menu_item("CSV",fn(){audit(a,false,"csv")}),comma_ui::menu_item("JSONL",fn(){audit(a,false,"jsonl")})]
       },width=144.0,along=view::Along::End)
+    }
+    ("settings", _) => if w {
+      command(r,a,tr(a,"newKey"),fn(){ if !a.busy { open_dialog(a,"newKey",json(obj([("mode",q("agent"))]))) } },primary=true,leading?=plus(a))
     }
     _ => ()
   }
@@ -463,16 +476,4 @@ fn search_box(r : view::View,a : App,layer : comma_ui::Layer) -> Unit {
     if a.narrow {b.fill()} else {b.width(200.0)}
     toolbar_field(comma_ui::input_node(b,a.search,placeholder=tr(a,"search"),label=tr(a,"search"),leading=comma_icons::outlined_magnifying_glass,size=comma_ui::ControlSize::ControlSm,edited=fn(_){a.detail="";a.scroll.put(0.0);draw(a)}),a.narrow)
   })
-}
-
-fn role_menu(r : view::View,a : App,layer : comma_ui::Layer) -> Unit {
-  let open=signals::signal(false)
-  let b=comma_ui::button_node(r,fn(){let _=a.redraw.get();tr(a,if a.role_filter=="" {"roles"}else{a.role_filter})},fn(){open.set(true)},trailing=comma_icons::outlined_chevron_down_small,hierarchy=comma_ui::Hierarchy::SecondaryGray,height=if a.narrow {44.0}else{32.0},size=if a.narrow {comma_ui::Size::Lg}else{comma_ui::Size::Xs})
-  comma_ui::menu_node(layer,b,open,fn(){
-    let items : Array[comma_ui::MenuRow]=[]
-    for role in ["","owner","admin","member","auditor"] {
-      items.push(comma_ui::menu_item(tr(a,if role=="" {"roles"}else{role}),fn(){a.role_filter=role;a.detail="";a.scroll.put(0.0);draw(a)},checked=role==a.role_filter))
-    }
-    items
-  },width=172.0,along=view::Along::End)
 }

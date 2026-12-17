@@ -59,7 +59,7 @@ fn merge_workspace_summary_with_detail(
         Some(n) => out.push((k, base_codec::json_int(n)))
         None => out.push((k, v))
       }
-    } else if k == "org" && has_detail {
+    } else if (k == "org" || k == "ui_config") && has_detail {
       ()
     } else if k == "emoji" {
       match det_emoji {
@@ -99,6 +99,10 @@ fn merge_workspace_summary_with_detail(
   }
   match base_codec::json_get(detail_json, "org") {
     Some(base_codec::Json::Obj(fs)) => out.push(("org", base_codec::json_obj(fs)))
+    _ => ()
+  }
+  match base_codec::json_get(detail_json, "ui_config") {
+    Some(base_codec::Json::Obj(fs)) => out.push(("ui_config", base_codec::json_obj(fs)))
     _ => ()
   }
   base_codec::json_obj(out)
@@ -162,12 +166,16 @@ fn synthesize_workspace_summary_from_detail(
     Some(base_codec::Json::Obj(fs)) => fields.push(("org", base_codec::json_obj(fs)))
     _ => ()
   }
+  match base_codec::json_get(detail_json, "ui_config") {
+    Some(base_codec::Json::Obj(fs)) => fields.push(("ui_config", base_codec::json_obj(fs)))
+    _ => ()
+  }
   base_codec::json_obj(fields)
 }
 
 /// Merge a `/v1/me` workspace summary object into an existing `workspace` SQLite row (or return the
 /// summary object itself when no detail row exists yet). Preserves existing detail arrays (`stations`
-/// / `members` arrays and `rev`) while updating `name`, `role`, `emoji`, `icon`, `org`, `relays`, `ways_off`.
+/// / `members` arrays and `rev`) while updating `name`, `role`, `emoji`, `icon`, `org`, `ui_config`, `relays`, `ways_off`.
 /// When demoted to non-manager (`role == "member"`), scrubs manager-only cached fields
 /// (`invitations: []`, `added: []`, `lock_requests: 0`) aligned 1:1 with `cloud/src/directory/workspaces.ts:428-429`.
 pub fn merge_me_summary_into_workspace_row(
@@ -202,7 +210,7 @@ pub fn merge_me_summary_into_workspace_row(
       out.push((k, base_codec::json_arr([])))
     } else if is_demoted_member && k == "lock_requests" {
       out.push((k, base_codec::json_int(0)))
-    } else if k == "org" || (is_non_manager && (k == "provision_keys" || k == "l4es" || k == "multi_workspace_warnings" || k == "station_memberships")) {
+    } else if k == "org" || k == "ui_config" || (is_non_manager && (k == "provision_keys" || k == "l4es" || k == "multi_workspace_warnings" || k == "station_memberships")) {
       ()
     } else if k == "emoji" {
       match me_emoji {
@@ -230,6 +238,10 @@ pub fn merge_me_summary_into_workspace_row(
   }
   match base_codec::json_get(me_ws_item, "org") {
     Some(base_codec::Json::Obj(fs)) => out.push(("org", base_codec::json_obj(fs)))
+    _ => ()
+  }
+  match base_codec::json_get(me_ws_item, "ui_config") {
+    Some(base_codec::Json::Obj(fs)) => out.push(("ui_config", base_codec::json_obj(fs)))
     _ => ()
   }
   if is_demoted_member {

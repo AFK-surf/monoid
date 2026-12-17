@@ -1,6 +1,7 @@
 // Every write the console makes: dialogs' submissions and the pages' own inline saves, each waiting for the server
-// and refreshing the list it changed.
+// and refreshing the lists it changed (cloud/src/org-api.ts, the bodies directory/orgs.ts reads).
 import "codec"
+import "ui"
 
 fn has(xs : Array[String], key : String) -> Bool {
   for x in xs { if x == key { return true } }
@@ -18,9 +19,9 @@ fn write(a : App, method : String, path : String, body : String) -> Unit {
   write_chain(a, [(method, path, body)])
 }
 
-// Several writes in order (a member into several workspaces), the first refusal ending the chain where it stands.
-fn write_chain(a : App, steps : Array[(String, String, String)]) -> Unit {
-  if a.busy || str(a.info, "role") == "auditor" || steps.length() == 0 { return }
+// Several writes in order (a station handed from one to another), the first refusal ending the chain where it stands.
+fn write_chain(a : App, steps : Array[(String, String, String)], done~ : Int = 0) -> Unit {
+  if a.busy || !writer(a) || steps.length() == 0 { return }
   let step = steps[0]
   let args = [("method", q(step.0)), ("path", q("/v1/orgs/" + a.org + step.1))]
   if step.2 != "" { args.push(("body", step.2)) }
@@ -28,137 +29,80 @@ fn write_chain(a : App, steps : Array[(String, String, String)]) -> Unit {
     if steps.length() > 1 {
       let rest : Array[(String, String, String)] = []
       for i in 1..<steps.length() { rest.push(steps[i]) }
-      write_chain(a, rest)
+      write_chain(a, rest, done=done + 1)
       return
     }
     let change = a.dialog
+    // (a deleted team and those under it, read before the dialog lets its item go)
+    let gone = if change == "teamDelete" { subtree(a, str(a.item, "id")) } else { [] }
     close(a)
     if str(data, "key") != "" || str(data, "install") != "" {
       open_dialog(a, "once", data)
     } else {
-      if has(["delete","release","offboard","withdraw","revoke"],change) { a.detail = ""; a.record = json("{}") }
-      // (what was deleted or released leaves its own detail view)
-      if change == "delete" || change == "release" { leave_detail(a) }
+      if has(["offboard","withdraw","revoke","release"],change) { a.detail = ""; a.record = json("{}") }
+      // (what was deleted leaves its own detail view)
+      if change == "delete" || change == "poolDelete" { leave_detail(a) }
+      if has(gone, a.team_filter) { a.team_filter = "" }
       a.feedback = tr(a,"saved")
       reload_current(a)
     }
   })
+  // A chain refused after its first writes stood says what stands now (`partly`).
+  if done > 0 { a.on_refusal = fn() { partly(a) } }
 }
 
-fn current_station(a : App) -> codec::Json {
-  match find(a.stations, "id", a.sub_id) { Some(s) => s, None => json("{}") }
+// After a refusal part way: a workspace's agent station handed over lost its old one before the new one was refused,
+// so the dialog no longer names it (a retry asks only for the new) and the page offers to read again.
+fn partly(a : App) -> Unit {
+  if a.dialog == "agentPick" {
+    a.item = json(obj([("id", q(str(a.item, "id"))), ("name", q(str(a.item, "name"))), ("agent_station", "null")]))
+    a.error = a.error + " " + tr(a, "agentPickPartial")
+  }
+  a.changed = a.page
 }
 
 fn current_space(a : App) -> codec::Json {
   match find(a.spaces, "id", a.sub_id) { Some(s) => s, None => json("{}") }
 }
 
-fn binding(a : App, id : String) -> codec::Json {
-  for b in a.draft { if str(b, "workspace") == id { return b } }
-  json("{}")
+fn current_pool(a : App) -> codec::Json {
+  match find(a.pools, "id", a.sub_id) { Some(s) => s, None => json("{}") }
 }
 
-fn caps_of(b : codec::Json) -> Array[String] {
-  let out : Array[String] = []
-  for cap in rows(b, "caps") {
-    match cap {
-      codec::Json::String(s) => out.push(s)
-      _ => ()
-    }
-  }
-  out
+fn station(a : App, id : String) -> codec::Json {
+  match find(a.stations, "id", id) { Some(s) => s, None => json("{}") }
 }
 
-// Changes one workspace's access in the station's draft; any change asks the shared-host consent again.
-fn change_binding(a : App, id : String, access : String, caps : Array[String]) -> Unit {
-  let out : Array[codec::Json] = []
-  for b in a.draft { if str(b, "workspace") != id { out.push(b) } }
-  if access != "" {
-    let pairs = [("workspace", q(id)), ("access", q(access))]
-    if access == "oneway" {
-      let names : Array[String] = []
-      for cap in caps { names.push(q(cap)) }
-      pairs.push(("caps", "[" + names.join(",") + "]"))
-    }
-    out.push(json(obj(pairs)))
-  }
-  a.draft = out
-  a.draft_ok = false
-  draw(a)
+fn pool(a : App, id : String) -> codec::Json {
+  match find(a.pools, "id", id) { Some(s) => s, None => json("{}") }
 }
 
-// (a draft said in the workspaces' order, each with its access and capabilities, to compare two of them)
-fn access_key(a : App, list : Array[codec::Json]) -> String {
-  let parts : Array[String] = []
-  let seen : Array[String] = []
-  for w in a.spaces {
-    let id = str(w, "id")
-    seen.push(id)
-    for b in list { if str(b, "workspace") == id { parts.push(id + ":" + str(b, "access") + ":" + caps_of(b).join("+")) } }
-  }
-  for b in list { if !has(seen, str(b, "workspace")) { parts.push(b.stringify()) } }
-  parts.join("|")
+fn space(a : App, id : String) -> codec::Json {
+  match find(a.spaces, "id", id) { Some(s) => s, None => json("{}") }
 }
 
-fn same_access(a : App, x : Array[codec::Json], y : Array[codec::Json]) -> Bool { access_key(a, x) == access_key(a, y) }
-
-fn external_count(station : codec::Json) -> Int {
-  let mut count = 0
-  for w in rows(get(station, "multi_workspace_warning"), "workspaces") {
-    if str(w, "id") == "" { count += 1 }
-  }
-  count
+fn space_name(a : App, id : String) -> String {
+  let n = str(space(a, id), "name")
+  if n == "" { "—" } else { n }
 }
 
-// Whether the emergency join is worth offering: not to someone already this workspace's owner or admin (the join only
-// raises to admin), and to anyone else, or while who is signed in is not yet known.
-fn can_break_glass(a : App, ws_id : String) -> Bool {
-  let sub = str(a.me, "sub")
-  let email = ascii_lower(str(a.me, "email"))
-  for m in a.members {
-    let mine = sub != "" && str(m, "sub") == sub || email != "" && ascii_lower(str(m, "email")) == email
-    if !mine { continue }
-    for w in rows(m, "workspaces") {
-      if str(w, "id") == ws_id && (str(w, "role") == "owner" || str(w, "role") == "admin") { return false }
-    }
-  }
-  true
+// A member by their account (or, waiting, their email).
+fn person(a : App, sub : String) -> codec::Json {
+  match find(a.members, "sub", sub) { Some(m) => m, None => json("{}") }
 }
 
-fn ascii_lower(s : String) -> String {
-  let bytes = s.to_bytes()
-  let sb = StringBuilder::new()
-  for i in 0..<bytes.length() {
-    let b = bytes[i].to_int()
-    if b >= 65 && b <= 90 { sb.write_byte((b + 32) as Byte) } else { sb.write_byte(bytes[i]) }
-  }
-  sb.to_string()
+fn person_name(a : App, sub : String) -> String {
+  let m = person(a, sub)
+  let n = str(m, "name")
+  if n != "" { n } else if str(m, "email") != "" { str(m, "email") } else { sub }
 }
 
-fn shared_of(station : codec::Json, bindings : Array[codec::Json]) -> Bool {
-  str(station, "isolated") != "true" && bindings.length() + external_count(station) > 1
+// What a rule or grant names: a team by its name, a member by theirs.
+fn principal_words(a : App, x : codec::Json) -> String {
+  if str(x, "principal_type") == "team" { team_name(a, str(x, "principal_id")) } else { person_name(a, str(x, "principal_id")) }
 }
 
-fn shared(a : App) -> Bool { shared_of(current_station(a), a.draft) }
-
-fn dirty(a : App) -> Bool { !same_access(a, a.draft, a.draft_base) }
-
-// Whether the station's access may be saved: something changed, every one-way grant has a capability, and a shared
-// host's risk has been accepted.
-fn access_ok(a : App) -> Bool {
-  if a.busy || str(a.info, "role") == "auditor" || !dirty(a) { return false }
-  for b in a.draft {
-    if str(b, "access") == "oneway" && caps_of(b).length() == 0 { return false }
-  }
-  !shared(a) || a.draft_ok
-}
-
-fn save_access(a : App) -> Unit {
-  if !access_ok(a) { return }
-  let entries : Array[String] = []
-  for b in a.draft { entries.push(b.stringify()) }
-  write(a, "PUT", "/stations/" + a.sub_id + "/bindings", obj([("bindings", "[" + entries.join(",") + "]")]))
-}
+fn sandboxed(p : codec::Json) -> Bool { str(p, "isolation_mode") == "sandboxed" }
 
 fn valid_days(value : String) -> Bool {
   if value == "" { return true }
@@ -169,9 +113,9 @@ fn valid_days(value : String) -> Bool {
   }
 }
 
-// The emails a workspace's members dialog would send (picked members, or the ones typed).
-fn arranged(a : App) -> Array[String] {
-  if a.option == "pick" { return a.selected.copy() }
+fn team_or_null(id : String) -> String { if id == "" { "null" } else { q(id) } }
+
+fn emails(a : App) -> Array[String] {
   let out : Array[String] = []
   for part in a.fields[0].text().replace("\n", ",").split(",") {
     let email = part.trim()
@@ -180,19 +124,57 @@ fn arranged(a : App) -> Array[String] {
   out
 }
 
+// How long an access rule lasts, from now: `span` seconds (an intervention: at most two hours), none for always.
+fn expiry(a : App) -> String {
+  if a.span == "" { return "null" }
+  match json(a.span) {
+    codec::Json::Number(n, _) => ((ui::wall_ms() / 1000.0).to_int64() + n.to_int64()).to_string()
+    _ => "null"
+  }
+}
+
+// An intervention lasts at most two hours (directory/orgs.ts INTERVENTION_MAX_S) and says why.
+// (the longest sent ten seconds short of two hours, so a clock a little ahead of the cloud's is never refused)
+let intervene_spans : Array[String] = ["1800", "3600", "7190"]
+let rule_spans : Array[String] = ["", "604800", "2592000", "7776000"]
+
+fn intervene_ok(a : App) -> Bool {
+  has(intervene_spans, a.span) && a.fields[0].text().trim() != "" && str(a.me, "sub") != ""
+}
+
+// (the teams a team may move under: not itself nor what is under it, nor deeper than ten)
+fn move_targets(a : App, id : String) -> Array[codec::Json] {
+  let mine = subtree(a, id)
+  let mut deepest = 0
+  for t in a.teams { if has(mine, str(t, "id")) { let d = depth_of(t) - depth_of(team(a, id)); if d > deepest { deepest = d } } }
+  let out : Array[codec::Json] = []
+  for t in a.teams {
+    if has(mine, str(t, "id")) { continue }
+    if depth_of(t) + 1 + deepest > 10 { continue }
+    out.push(t)
+  }
+  out
+}
+
 fn allowed(a : App) -> Bool {
-  if a.busy || str(a.info, "role") == "auditor" { return false }
-  if has(["offboard", "restore"], a.dialog) && str(a.item, "role") == "owner" && str(a.info, "role") != "owner" { return false }
-  if a.role == "owner" && a.dialog != "arrange" && a.dialog != "assign" && str(a.info, "role") != "owner" { return false }
+  if a.busy { return false }
+  if a.dialog == "password" { return a.fields[0].text().trim() != "" && a.fields[1].text() != "" }
+  if !writer(a) { return false }
+  let named = a.fields[0].text().trim() != ""
   match a.dialog {
-    "newKey" => a.fields[0].text().trim() != "" && valid_days(a.fields[1].text().trim())
-    "add" => a.fields[0].text().replace(",", "").trim() != ""
-    "arrange" => arranged(a).length() > 0
-    "assign" => a.selected.length() > 0
-    "claim" | "restore" => a.checked
-    "adoptConfirm" | "delete" | "offboard" | "release" | "revoke" | "withdraw" | "remove" => a.checked
-    "password" => a.fields[0].text().trim() != "" && a.fields[1].text() != ""
-    _ => a.fields[0].text().trim() != ""
+    // (an admin of teams alone puts what it makes under a team it manages, never under none)
+    "create" | "teamNew" | "poolNew" => named && (org_admin(a) || a.option != "")
+    "teamEdit" => named
+    "adopt" => (a.option != "" || named) && (org_admin(a) || a.reach != "")
+    "add" => emails(a).length() > 0 && (org_admin(a) || a.selected.length() > 0)
+    "teamMove" => a.option != str(a.item, "parent_id") && (org_admin(a) || a.option != "" && a.option != "root")
+    "accessAdd" | "grantAdd" | "agentPick" | "bind" | "stationMove" | "teamJoin" => a.option != "" && (a.dialog != "grantAdd" || a.reach != "")
+    "stationWorkspace" | "spaceTeam" => a.option != str(a.item, if a.dialog == "spaceTeam" { "team_id" } else { "workspace_id" }) && (org_admin(a) || a.option != "")
+    "intervene" => intervene_ok(a)
+    "enroll" => named && (a.mode == "agent" && org_admin(a) || a.option != "")
+    "newKey" => named && valid_days(a.fields[1].text().trim()) && (a.mode == "agent" && org_admin(a) || a.option != "")
+    "adoptConfirm" | "delete" | "offboard" | "release" | "revoke" | "withdraw" | "suspend" | "restore" | "teamDelete" | "accessRemove" | "grantRemove" | "unbind" | "agentRelease" | "poolDelete" | "teamLeave" => a.checked
+    _ => named
   }
 }
 
@@ -202,64 +184,148 @@ fn submit(a : App) -> Unit {
   let sub = str(a.item, "sub")
   let value = a.fields[0].text().trim()
   let named = obj([("name", q(value))])
+  let ws = str(a.item, "workspace")
   match a.dialog {
     "password" => ask(a, "password", [("body", obj([("email", q(value)), ("password", q(a.fields[1].text()))]))], fn(data) { close(a); a.org = str(data, "org"); a.page = str(data, "tab"); signed(a) })
-    "create" => write(a, "POST", "/workspaces", named)
-    "adopt" => ask(a, "api", [("method", q("POST")), ("path", q("/v1/orgs/" + a.org + "/workspaces/adopt")), ("body", obj([("workspace", q(value)), ("dry_run", "true")]))], fn(data) {
-      open_dialog(a, "adoptConfirm", data)
-    })
-    "adoptConfirm" => write(a, "POST", "/workspaces/adopt", obj([("workspace", q(str(a.item, "workspace")))]))
+    "create" => write(a, "POST", "/workspaces", obj([("name", q(value)), ("team_id", if a.option == "" { "null" } else { q(a.option) })]))
+    "adopt" => {
+      let target = if a.option != "" { a.option } else { value }
+      ask(a, "api", [("method", q("POST")), ("path", q("/v1/orgs/" + a.org + "/workspaces/adopt")), ("body", obj([("workspace", q(target)), ("dry_run", "true"), ("team_id", team_or_null(a.reach))]))], fn(data) {
+        let team = a.reach
+        open_dialog(a, "adoptConfirm", data)
+        a.reach = team
+      })
+    }
+    "adoptConfirm" => write(a, "POST", "/workspaces/adopt", obj([("workspace", q(str(a.item, "workspace"))), ("team_id", team_or_null(a.reach))]))
     "delete" => write(a, "DELETE", "/workspaces/" + id, "")
-    "join" => write(a, "POST", "/workspaces/" + id + "/join-self", obj([("reason", q(value))]))
-    "offboard" => write(a, "POST", "/members/" + sub + "/offboard", obj([("mode", q(a.mode))]))
-    "withdraw" => write(a, "DELETE", "/added/" + codec::encode_uri_component(str(a.item, "email")), "")
     "add" => {
-      let emails : Array[String] = []
-      for part in value.replace("\n", ",").split(",") {
-        let email = part.trim()
-        if email != "" { emails.push(q(email)) }
-      }
-      let ws : Array[String] = []
-      for w in a.selected { ws.push(obj([("id", q(w)), ("role", q("member"))])) }
-      write(a, "POST", "/members", obj([("emails", "[" + emails.join(",") + "]"), ("role", q(a.role)), ("workspaces", "[" + ws.join(",") + "]")]))
+      let list : Array[String] = []
+      for e in emails(a) { list.push(q(e)) }
+      let teams : Array[String] = []
+      for t in a.selected { teams.push(q(t)) }
+      write(a, "POST", "/members", obj([("emails", list_of(list)), ("teams", list_of(teams))]))
     }
-    "arrange" => {
-      let members : Array[String] = []
-      for email in arranged(a) { members.push(obj([("email", q(email)), ("role", q(a.role))])) }
-      write(a, "PUT", "/workspaces/" + id + "/members", obj([("members", "[" + members.join(",") + "]")]))
+    "offboard" => write(a, "POST", "/members/" + sub + "/offboard", obj([("mode", q(a.mode))]))
+    "suspend" => write(a, "PATCH", "/members/" + sub, obj([("status", q("suspended"))]))
+    "restore" => write(a, "PATCH", "/members/" + sub, obj([("status", q("active"))]))
+    "withdraw" => write(a, "DELETE", "/invited/" + codec::encode_uri_component(str(a.item, "email")), "")
+    "teamNew" => write(a, "POST", "/teams", obj([("name", q(value)), ("parent_id", if a.option == "" { "null" } else { q(a.option) })]))
+    "teamEdit" => write(a, "PATCH", "/teams/" + id, named)
+    "teamMove" => write(a, "PATCH", "/teams/" + id, obj([("parent_id", if a.option == "" || a.option == "root" { "null" } else { q(a.option) })]))
+    "teamDelete" => write(a, "DELETE", "/teams/" + id, "")
+    "teamJoin" => write(a, "PUT", "/teams/" + a.option + "/members/" + sub, "")
+    "teamLeave" => write(a, "DELETE", "/teams/" + str(a.item, "team") + "/members/" + sub, "")
+    "accessAdd" => write(a, "POST", "/workspaces/" + id + "/access", obj([("principal_type", q(a.mode)), ("principal_id", q(a.option)), ("role", q(a.role)), ("expires_at", expiry(a))]))
+    "intervene" => write(a, "POST", "/workspaces/" + id + "/access", obj([("principal_type", q("user")), ("principal_id", q(str(a.me, "sub"))), ("role", q(a.role)), ("expires_at", expiry(a)), ("reason", q(value))]))
+    "accessRemove" => write(a, "DELETE", "/workspaces/" + ws + "/access/" + id, "")
+    "grantAdd" => {
+      let pairs = [("principal_type", q(a.mode)), ("principal_id", q(a.option)), ("role", q(a.role))]
+      if a.role == "admin" && a.reach != "org" { pairs.push(("scope_type", q("team"))); pairs.push(("scope_id", q(a.reach))) } else { pairs.push(("scope_type", q("org"))) }
+      write(a, "POST", "/grants", obj(pairs))
     }
-    "assign" => {
+    "grantRemove" => write(a, "DELETE", "/grants/" + id, "")
+    // (a workspace's one agent station handed over: the one it had let go first)
+    "agentPick" => {
       let steps : Array[(String, String, String)] = []
-      let member = obj([("members", "[" + obj([("email", q(str(a.item, "email"))), ("role", q(a.role))]) + "]")])
-      for w in a.selected { steps.push(("PUT", "/workspaces/" + w + "/members", member)) }
+      let before = str(a.item, "agent_station")
+      if before != "" && before != a.option { steps.push(("PATCH", "/stations/" + before, obj([("workspace", "null")]))) }
+      steps.push(("PATCH", "/stations/" + a.option, obj([("workspace", q(id))])))
       write_chain(a, steps)
     }
-    "remove" => write(a, "DELETE", "/workspaces/" + id + "/members/" + sub, "")
-    "restore" => write(a, "PATCH", "/members/" + sub, obj([("status", q("active"))]))
-    "claim" => write(a, "POST", "/stations/" + id + "/claim", "{}")
+    "agentRelease" => write(a, "PATCH", "/stations/" + id, obj([("workspace", "null")]))
+    "bind" => {
+      let (p, w) = if str(a.item, "pool") != "" { (str(a.item, "pool"), a.option) } else { (a.option, str(a.item, "workspace")) }
+      let vault = a.checked && sandboxed(pool(a, p))
+      write(a, "PUT", "/pools/" + p + "/workspaces/" + w, obj([("allow_vault_inject", vault.to_string())]))
+    }
+    "unbind" => write(a, "DELETE", "/pools/" + str(a.item, "pool") + "/workspaces/" + ws, "")
+    "poolNew" => write(a, "POST", "/pools", obj([("name", q(value)), ("description", q(a.fields[1].text().trim())), ("isolation_mode", q(a.mode)), ("team_id", if a.option == "" { "null" } else { q(a.option) })]))
+    "poolDelete" => write(a, "DELETE", "/pools/" + id, "")
+    "spaceTeam" => write(a, "PATCH", "/workspaces/" + id, obj([("team_id", if a.option == "" { "null" } else { q(a.option) })]))
+    "stationMove" => write(a, "PATCH", "/stations/" + id, obj([("pool", q(a.option))]))
+    "stationWorkspace" => write(a, "PATCH", "/stations/" + id, obj([("workspace", if a.option == "" { "null" } else { q(a.option) })]))
+    "release" => write(a, "DELETE", "/stations/" + id, "")
+    "enroll" => write(a, "POST", "/stations/enrollments", obj(target_pairs(a, [("name", q(value)), ("lang", q(a.lang))])))
     "newKey" => {
       let days = a.fields[1].text().trim()
-      write(a, "POST", "/provision-keys", if days == "" { named } else { obj([("name", q(value)), ("days", days)]) })
+      let pairs = target_pairs(a, [("name", q(value))])
+      if days != "" { pairs.push(("days", days)) }
+      write(a, "POST", "/provision-keys", obj(pairs))
     }
     "revoke" => write(a, "DELETE", "/provision-keys/" + id, "")
-    "enroll" => {
-      let data = [("name", q(value)), ("lang", q(a.lang))]
-      if a.option != "" { data.push(("workspace", q(a.option))) }
-      write(a, "POST", "/stations/enrollments", obj(data))
-    }
-    "release" => write(a, "DELETE", "/stations/" + id, "")
     _ => ()
   }
 }
 
-// Which organization members are not yet in workspace `id` (the members dialog's picks).
-fn candidates(a : App, id : String) -> Array[codec::Json] {
+// Where an enrollment or a key puts a station: an agent station into a workspace (or none yet), a node into a pool.
+fn target_pairs(a : App, pairs : Array[(String, String)]) -> Array[(String, String)] {
+  pairs.push(("mode", q(a.mode)))
+  if a.mode == "compute" { pairs.push(("pool", q(a.option))) }
+  else if a.option != "" { pairs.push(("workspace", q(a.option))) }
+  pairs
+}
+
+// Inline writes, each the server's to say: a guardrail, a team's member, a pool's vault for a workspace.
+fn set_policy(a : App, key : String, value : String) -> Unit {
+  if a.busy || !is_owner(a) || str(a.info, key) == value { return }
+  write(a, "PATCH", "", obj([(key, if value == "true" || value == "false" { value } else { q(value) })]))
+}
+
+fn set_vault(a : App, pool_id : String, ws : String, on : Bool) -> Unit {
+  if a.busy || on && !sandboxed(pool(a, pool_id)) { return }
+  write(a, "PUT", "/pools/" + pool_id + "/workspaces/" + ws, obj([("allow_vault_inject", on.to_string())]))
+}
+
+fn set_override(a : App, ws : String, key : String, on : Bool) -> Unit {
+  if a.busy { return }
+  write(a, "PATCH", "/workspaces/" + ws, obj([(key, on.to_string())]))
+}
+
+// The agent stations no workspace has yet (a workspace's own given it from these).
+fn free_agents(a : App) -> Array[codec::Json] {
   let out : Array[codec::Json] = []
-  for m in a.members {
-    if str(m, "status") == "suspended" || str(m, "email") == "" { continue }
-    let mut inside = false
-    for w in rows(m, "workspaces") { if str(w, "id") == id { inside = true } }
-    if !inside { out.push(m) }
-  }
+  for s in a.stations { if str(s, "mode") == "agent" && str(s, "workspace_id") == "" { out.push(s) } }
   out
+}
+
+// The pools a workspace does not use yet, or the workspaces a pool does not serve yet.
+fn unbound_pools(a : App, ws : codec::Json) -> Array[codec::Json] {
+  let used : Array[String] = []
+  for p in rows(ws, "pools") { used.push(str(p, "id")) }
+  let out : Array[codec::Json] = []
+  for p in a.pools { if !has(used, str(p, "id")) { out.push(p) } }
+  out
+}
+
+// (those the caller may bind: it manages both ends)
+fn bindable_pools(a : App, ws : codec::Json) -> Array[codec::Json] {
+  let out : Array[codec::Json] = []
+  if !manages_space(a, ws) { return out }
+  for p in unbound_pools(a, ws) { if manages_pool(a, p) { out.push(p) } }
+  out
+}
+
+fn bindable_spaces(a : App, p : codec::Json) -> Array[codec::Json] {
+  let out : Array[codec::Json] = []
+  if !manages_pool(a, p) { return out }
+  for w in unbound_spaces(a, p) { if manages_space(a, w) { out.push(w) } }
+  out
+}
+
+fn unbound_spaces(a : App, p : codec::Json) -> Array[codec::Json] {
+  let used : Array[String] = []
+  for w in rows(p, "workspaces") { used.push(str(w, "workspace")) }
+  let out : Array[codec::Json] = []
+  for w in a.spaces { if !has(used, str(w, "id")) { out.push(w) } }
+  out
+}
+
+fn ascii_lower(s : String) -> String {
+  let bytes = s.to_bytes()
+  let sb = StringBuilder::new()
+  for i in 0..<bytes.length() {
+    let b = bytes[i].to_int()
+    if b >= 65 && b <= 90 { sb.write_byte((b + 32) as Byte) } else { sb.write_byte(bytes[i]) }
+  }
+  sb.to_string()
 }

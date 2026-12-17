@@ -1,0 +1,229 @@
+// Teams and members: the organization's one team tree (departments, cross-team groups and contractors alike, RFD v3.1
+// §2) beside the roster it narrows, and a member's drawer (their teams, the workspaces those let them into, their
+// state and offboarding).
+import "comma_tokens"
+import "comma_ui"
+import "comma_icons"
+import "codec"
+import "view"
+
+fn status_count(a : App,state : String) -> Int {
+  let mut n=0
+  for m in a.members {
+    if a.team_filter!="" && !in_team(a,m,a.team_filter) {continue}
+    if state=="" || member_status(m)==state {n+=1}
+  }
+  n
+}
+
+fn teams_page(p : view::View,a : App,layer : comma_ui::Layer) -> Unit {
+  let (w,px,py)=page_width(a)
+  frame(p,a,w,(px,py),fn(col){
+    if a.tight {
+      col.gap(12.0)
+      compact(col,fn(r){
+        r.gap(8.0)
+        team_picker(r,a,layer)
+        search_box(r,a,layer)
+      })
+      roster(col,a,layer)
+      return
+    }
+    col.box(fn(split){
+      split.rigid().row(true).lines_up(view::Along::Start).gap(24.0)
+      split.box(fn(tree){tree.width(256.0).rigid();team_tree(tree,a,layer)})
+      split.box(fn(right){right.fill().min_width(0.0).gap(12.0);roster(right,a,layer)})
+    })
+  })
+}
+
+// The roster: the members of the chosen team (and those under it), by state.
+fn roster(col : view::View,a : App,layer : comma_ui::Layer) -> Unit {
+  let keys=["","active","pending","suspended"]
+  let labels : Array[String]=[]
+  for k in keys {labels.push(tr(a,if k=="" {"all"} else {k})+" "+status_count(a,k).to_string())}
+  col.box(fn(t){t.rigid();segments(t,a,tr(a,"status"),keys,labels,fn(){a.status_filter},fn(k){a.status_filter=k;a.detail="";a.scroll.put(0.0);draw(a)},stretch=a.narrow)})
+  let data=shown(a)
+  if data.length()==0 {
+    if a.busy {loading_line(col,a)}
+    else if a.members.length()>0 {
+      empty_state(col,a,comma_icons::outlined_magnifying_glass,tr(a,"noMatch"),"",fn(r){command(r,a,tr(a,"clearFilters"),fn(){a.search.set("");a.team_filter="";a.status_filter="";draw(a)})})
+    } else {
+      empty_state(col,a,comma_icons::outlined_people_group_2,tr(a,"noMembers"),tr(a,"noMembersHint"),fn(r){
+        if can_place(a) {command(r,a,tr(a,"invite"),fn(){ if !a.busy {open_dialog(a,"add",a.info)} },primary=true)}
+      })
+    }
+  } else {table(col,a,layer,data)}
+}
+
+fn pick_team(a : App,id : String) -> Unit {
+  if a.writing {return}
+  a.team_filter=id
+  a.detail=""
+  a.scroll.put(0.0)
+  draw(a)
+}
+
+// The tree: everyone first, then each team under its parent, indented by its depth.
+fn team_tree(n : view::View,a : App,layer : comma_ui::Layer) -> Unit {
+  let c=page_colors()
+  n.box(fn(h){
+    h.rigid().row(true).lines_up(view::Along::Middle).height(32.0).gap(8.0).padding((8.0,0.0,0.0,0.0))
+    h.box(fn(l){l.fill();text(l,tr(a,"teamTree"),c.text_tertiary,role=small_type,weight=500)})
+    // (a top-level team is an org-wide admin's: an admin of teams makes its under a team it manages)
+    if org_admin(a) {
+      comma_ui::icon_button_node(h,comma_icons::outlined_plus_small,fn(){tr(a,"teamNew")},fn(){ if !a.busy {open_dialog(a,"teamNew",json("{}"))} },size=comma_ui::Size::Xs,disabled=fn(){let _=a.redraw.get();a.busy}) |> ignore
+    }
+  })
+  n.box(fn(list){
+    list.rigid().gap(2.0).margin((0.0,4.0,0.0,0.0))
+    tree_row(list,a,layer,json("{}"),tr(a,"allMembers"),a.members.length(),0)
+    for t in a.teams { tree_row(list,a,layer,t,str(t,"name"),members_in(a,str(t,"id")),depth_of(t)+1) }
+    if a.teams.length()==0 && !a.busy {
+      list.box(fn(e){e.rigid().pad_xy(8.0,12.0).gap(4.0);text(e,tr(a,"noTeams"),c.text_secondary,role=small_type,weight=500);text(e,tr(a,"noTeamsHint"),c.text_tertiary,role=small_type)})
+    }
+  })
+}
+
+// (the people of a team and of those under it, each once)
+fn members_in(a : App,id : String) -> Int {
+  let mut n=0
+  for m in a.members { if in_team(a,m,id) {n+=1} }
+  n
+}
+
+fn tree_row(n : view::View,a : App,layer : comma_ui::Layer,t : codec::Json,name : String,count : Int,level : Int) -> Unit {
+  let c=page_colors()
+  let id=str(t,"id")
+  let chosen=a.team_filter==id
+  n.box(fn(slot){
+    slot.rigid().row(true).lines_up(view::Along::Middle).radius(comma_tokens::radius_md)
+    let b=comma_ui::plain_button_node(slot,fn(){name},fn(){pick_team(a,id)},fn(r){
+      r.row(true).lines_up(view::Along::Middle).gap(8.0).height(if a.narrow {44.0} else {32.0}).padding((8.0+16.0*(if level>0 {(level-1).to_double()} else {0.0}),0.0,8.0,0.0)).radius(comma_tokens::radius_md)
+      comma_ui::icon_node(r,if level==0 {comma_icons::outlined_layout_grid_2} else {comma_icons::outlined_people_group_2},16.0,fn(){if chosen {c.text_primary} else {c.text_tertiary}}) |> ignore
+      r.box(fn(l){l.fill().min_width(0.0);single(l,name,if chosen {c.text_primary} else {c.text_secondary},strong=chosen)})
+      r.box(fn(k){k.rigid();text(k,count.to_string(),c.text_tertiary,role=small_type)})
+    },disabled=fn(){a.writing},hover_ground=false)
+    b.fill().min_width(0.0)
+    slot.ground(fn(){ if chosen {c.bg_active} else if !a.writing && (hovering(slot) || b.pressed()) {c.bg_secondary_hover} else {0L} })
+    // (a team's own actions on the chosen row alone: never a hidden button that still takes a press)
+    if chosen && level>0 && manages_team(a,id) {team_menu(slot,a,layer,t)}
+  })
+}
+
+// A team is moved or deleted only by one who manages its parent (the cloud's `updateTeam`, `deleteTeam`): a
+// department's admin keeps the department itself where it is.
+fn team_movable(a : App,t : codec::Json) -> Bool { manages_team(a,str(t,"parent_id")) }
+
+fn team_menu(n : view::View,a : App,layer : comma_ui::Layer,t : codec::Json) -> Unit {
+  let open=signals::signal(false)
+  let button=comma_ui::icon_button_node(n,comma_icons::outlined_dot_grid_1x_3_horizontal,fn(){tr(a,"actions")+" "+str(t,"name")},fn(){open.set(!open.get())},size=comma_ui::Size::Xs,disabled=fn(){a.busy})
+  // (concentric with the row it ends: 8pt round, 4pt in on every side)
+  button.width(24.0).height(24.0).margin((0.0,4.0,4.0,4.0)).radius(4.0)
+  comma_ui::menu_node(layer,button,open,fn(){
+    let id=str(t,"id")
+    let movable=team_movable(a,t)
+    [
+      comma_ui::menu_item(tr(a,"teamSub"),fn(){open_dialog(a,"teamNew",json(obj([("parent",q(id))])))},disabled=depth_of(t)>=10),
+      comma_ui::menu_item(tr(a,"teamEdit"),fn(){open_dialog(a,"teamEdit",t)}),
+      comma_ui::menu_item(tr(a,"teamMove"),fn(){open_dialog(a,"teamMove",t)},disabled=!movable),
+      comma_ui::menu_item(tr(a,"teamDelete"),fn(){open_dialog(a,"teamDelete",t)},danger=true,divided=true,disabled=!movable),
+    ]
+  },along=view::Along::End,width=200.0)
+}
+
+// Where the window is too narrow for the tree: the same choice behind one button.
+fn team_picker(r : view::View,a : App,layer : comma_ui::Layer) -> Unit {
+  let open=signals::signal(false)
+  let b=comma_ui::button_node(r,fn(){let _=a.redraw.get();if a.team_filter=="" {tr(a,"allTeams")} else {team_name(a,a.team_filter)}},fn(){open.set(true)},trailing=comma_icons::outlined_chevron_down_small,
+    hierarchy=comma_ui::Hierarchy::SecondaryGray,height=if a.narrow {44.0}else{32.0},size=if a.narrow {comma_ui::Size::Lg}else{comma_ui::Size::Xs})
+  comma_ui::menu_node(layer,b,open,fn(){
+    let items=[comma_ui::menu_item(tr(a,"allTeams"),fn(){pick_team(a,"")},checked=a.team_filter=="")]
+    for t in a.teams {
+      let id=str(t,"id")
+      items.push(comma_ui::menu_item(lineage_of(a,id),fn(){pick_team(a,id)},checked=a.team_filter==id))
+    }
+    if org_admin(a) && a.page=="teams" {items.push(comma_ui::menu_item(tr(a,"teamNew"),fn(){open_dialog(a,"teamNew",json("{}"))},icon=comma_icons::outlined_plus_small,divided=true))}
+    items
+  },width=260.0,rows_most=360.0)
+}
+
+fn member_drawer(content : view::View,a : App,x : codec::Json) -> Unit {
+  let c=page_colors()
+  let state=member_status(x)
+  let name=str(x,"name")
+  let sub=str(x,"sub")
+  comma_ui::scroll_area_node(content,fn(p){
+    p.pad(20.0).gap(24.0)
+    compact(p,fn(h){
+      h.gap(12.0).lines_up(view::Along::Start)
+      comma_ui::avatar_node(h,fn(){ if name=="" {str(x,"email")} else {name} },size=comma_ui::AvatarSize::AvatarSm) |> ignore
+      h.box(fn(t){
+        t.fill().min_width(0.0).gap(4.0)
+        single(t,if name=="" {str(x,"email")} else {name},c.text_primary,strong=true)
+        if name!="" {single(t,str(x,"email"),c.text_tertiary,small=true)}
+        compact(t,fn(s){s.gap(6.0).margin((0.0,4.0,0.0,0.0));dot(s,status_ink(a,state));text(s,tr(a,state),c.text_secondary,role=small_type)})
+      })
+    })
+    // The teams they are of: what lets them in, changed here.
+    p.box(fn(s){
+      s.rigid().gap(4.0)
+      compact(s,fn(h){
+        h.min_height(32.0)
+        h.box(fn(l){l.fill();text(l,tr(a,"memberTeams"),c.text_tertiary,role=small_type)})
+        if sub!="" && state=="active" && joinable(a,x) {
+          command(h,a,tr(a,"teamJoin"),fn(){ if !a.busy {open_dialog(a,"teamJoin",x)} },quiet=true,trailing=true,leading=comma_icons::outlined_plus_small)
+        }
+      })
+      let ids=words_of(x,"teams")
+      if ids.length()==0 {text(s,tr(a,"noMemberTeams"),c.text_tertiary)}
+      for i in 0..<ids.length() {
+        let t=ids[i]
+        if i>0 {comma_ui::divider_node(s)}
+        compact(s,fn(r){
+          // (its remove on the name's line, the chain beneath it)
+          r.min_height(if a.narrow {52.0} else {40.0}).gap(8.0).lines_up(view::Along::Start).pad_xy(0.0,8.0)
+          r.box(fn(l){
+            l.fill().min_width(0.0).gap(2.0)
+            single(l,team_name(a,t),c.text_primary)
+            let chain=lineage_of(a,t)
+            if chain!=team_name(a,t) {single(l,chain,c.text_tertiary,small=true)}
+          })
+          if sub!="" && manages_team(a,t) {
+            let item=json(obj([("sub",q(sub)),("email",q(str(x,"email"))),("team",q(t)),("name",q(team_name(a,t)))]))
+            r.box(fn(k){k.margin((0.0,-6.0,0.0,-6.0));command(k,a,tr(a,"remove"),fn(){ if !a.busy {open_dialog(a,"teamLeave",item)} },quiet=true,trailing=true)})
+          }
+        })
+      }
+    })
+    // The workspaces their teams and rules let them into now.
+    p.box(fn(s){
+      s.rigid().gap(4.0)
+      s.box(fn(h){h.rigid().min_height(32.0).lines_up(view::Along::Middle).row(true);text(h,tr(a,"membership"),c.text_tertiary,role=small_type)})
+      let spaces=rows(x,"workspaces")
+      if spaces.length()==0 {text(s,tr(a,"noMembership"),c.text_tertiary)}
+      for i in 0..<spaces.length() {
+        let w=spaces[i]
+        if i>0 {comma_ui::divider_node(s)}
+        compact(s,fn(r){
+          r.min_height(if a.narrow {52.0} else {40.0}).gap(8.0)
+          r.box(fn(l){l.fill().min_width(0.0);single(l,space_name(a,str(w,"id")),c.text_primary)})
+          comma_ui::badge_node(r,fn(){tr(a,"ws."+str(w,"role"))},kind=comma_ui::BadgeKind::BadgeModern,size=comma_ui::BadgeSize::BadgeSm) |> ignore
+        })
+      }
+    })
+  })
+  if actions_for(a,"members",x).length()==0 {return}
+  comma_ui::divider_node(content)
+  content.box(fn(foot){
+    foot.rigid().row(true).lines_up(view::Along::Middle).gap(8.0).pad_xy(20.0,12.0).wrap_on(line_gap=8.0)
+    for key in actions_for(a,"members",x) {action(foot,a,key,x)}
+  })
+}
+
+// Whether the caller can put a member into a team they are not of yet: one it manages.
+fn joinable(a : App,x : codec::Json) -> Bool {
+  let mine=words_of(x,"teams")
+  for t in managed_teams(a) { if !has(mine,str(t,"id")) {return true} }
+  false
+}

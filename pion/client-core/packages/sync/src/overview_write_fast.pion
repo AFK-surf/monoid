@@ -458,6 +458,19 @@ fn StationEvents::whole_edits(
   }
 }
 
+/// Whether an overview write's delta may let go of only what it moved of the lenders' projections (`drop_borrow_delta`):
+/// asked before the write, only where the pages' baselines are the row as it stands (`baselines_held`), its profiles'
+/// part is proved made of it (`was_proven`) and `station_fit` is proved unwritten since this stream last wrote it.
+/// Else all go.
+fn StationEvents::borrow_delta_trusted(self : StationEvents, db : sql::Sql, baselines_held : Bool, was_proven : Bool) -> Bool {
+  if !baselines_held || !was_proven { return false }
+  if !db.verified_tables.contains("station_fit") { return true }
+  match self.last_fit_readable {
+    Some((id, ov_g, fit_g, _)) => id == db.id && ov_g == store::station_overview_row_gen_sync(db, self.station) && fit_g == store::station_fit_row_gen_sync(db, self.station)
+    None => false
+  }
+}
+
 /// The pages' baselines as just made (`made`: each of the row as it now stands), else not known.
 fn baselines_after(db : sql::Sql, station : String, made : Bool) -> Option[(Int, Int64)] {
   if made && store::row_cache_trusted(db) { Some((db.id, store::station_overview_row_gen_sync(db, station))) } else { None }

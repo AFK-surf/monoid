@@ -129,7 +129,7 @@ pub fn Reader::db_now(self : Reader) -> Result[sql_db::Db, readops_core::ReadErr
       match sql_db::Db::attach(self.db_path, wait_ms=5000) {
         Ok(d) => {
           // (a page cache and temporary b-trees for reads, within their budget: `sql_db::READ_CONN_PRAGMAS`)
-          match d.exec(sql_db::READ_CONN_PRAGMAS) {
+          match d.set_read_pragmas() {
             Ok(_) => ()
             Err(e) => {
               d.close()
@@ -171,12 +171,12 @@ pub fn Reader::checkpoint(
     Err(e) => return Err(e)
   }
   let rows_res = if hard {
-    match db.exec("PRAGMA busy_timeout = 1000") {
+    match db.set_busy_timeout_ms(1000) {
       Ok(_) => ()
       Err(e) => return Err(readops_core::ReadError::Sql(e))
     }
     let done = db.all_ordered("PRAGMA wal_checkpoint(TRUNCATE)", [])
-    match db.exec("PRAGMA busy_timeout = 0") {
+    match db.set_busy_timeout_ms(0) {
       Ok(_) => done
       Err(reset_err) => {
         db.close()

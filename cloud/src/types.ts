@@ -9,7 +9,12 @@ export interface MeView extends UserView { beta?: true; own_picture?: true; cons
 /** `relays`: the workspace's own relays, used besides still.fail's (absent from a cloud from before them). `ways_off`: the
  * ways its devices do not go to its stations (relay URLs, `lan`, `tailnet`, `direct`), only when some are turned off.
  * `hub_url`: Monoid Hub WebSocket URL when this workspace is enabled for Hub in the admin console. */
-export interface WorkspaceSummary { id: string; name: string; emoji?: string; icon?: string; role: Role; created_at: number; stations: number; members: number; relays?: string[]; ways_off?: string[]; hub_url?: string; /** The enterprise org it belongs to (directory/orgs.ts); absent for a workspace of no org. */ org?: { id: string; name: string } }
+export interface WorkspaceSummary { id: string; name: string; emoji?: string; icon?: string; role: Role; created_at: number; stations: number; members: number; relays?: string[]; ways_off?: string[]; hub_url?: string; /** The enterprise org it belongs to (directory/orgs.ts); absent for a workspace of no org. */ org?: { id: string; name: string }; /** What the operator turned off of its members' app (`WorkspaceUiConfig`); absent with nothing turned off. */ ui_config?: WorkspaceUiConfig }
+
+/** What the operator's console turned off of a workspace's app for its members (`POST /v1/admin/workspaces/:id/ui-config`).
+ * Only keys turned on are said, and none at all for a workspace with none: clients from before it know no such field.
+ * `chats_mine_only`: its chat lists show only the chats the member takes part in. */
+export interface WorkspaceUiConfig { chats_mine_only?: true }
 /** One way a workspace's devices reach its stations, on or turned off: a relay (still.fail's, `name` as still.fail calls
  * it; or the workspace's own, `own`), or a kind of way that is no relay (`id` the kind). */
 export interface WayView { id: string; kind: "relay" | "lan" | "tailnet" | "direct"; name?: string; own?: true; on: boolean }
@@ -46,7 +51,7 @@ export interface WorkspaceL4es { url: string; org_id: number; org_name: string; 
 /** A station still.fail runs for the workspace at its connected provider (directory/l4es.ts): `station` once it enrolled. */
 export interface ManagedStationView { id: string; provider: "l4es"; name: string; size: "standard" | "large"; /** Absent for Linux (and from a cloud before macOS ones). */ system?: "macos"; station?: string; /** A create went wrong and what it may have made at L4ES is not deleted yet: delete it again. */ failed?: true; created_at: number }
 
-export interface WorkspaceView { org?: { id: string; name: string }; l4es?: WorkspaceL4es; /** Absent with none. */ managed?: ManagedStationView[]; /** Manager-only active workspace provisioning keys; absent with none. */ provision_keys?: ProvisionKeyView[]; rev?: number; id: string; name: string; emoji?: string; icon?: string; role: Role; created_at: number; members: MemberView[]; stations: StationView[]; /** Absent with none (and from a cloud before them). */ rigs?: RigView[]; /** Manager-only, computed live on GET alone (never in mutation responses or pushed events): workspaces each shared station/rig in this workspace belongs to, with each workspace's owners. */ station_memberships?: StationMembershipsEntry[]; invitations: InvitationView[]; added: AddedView[]; relays?: string[]; ways_off?: string[]; /** Every way, on or off (setWay). */ ways?: WayView[]; lock?: LockHead | null; /** In security mode now: a lock not turned off. */ locked?: true; lock_requests?: number }
+export interface WorkspaceView { org?: { id: string; name: string }; /** As `WorkspaceSummary`'s: absent with nothing turned off. */ ui_config?: WorkspaceUiConfig; l4es?: WorkspaceL4es; /** Absent with none. */ managed?: ManagedStationView[]; /** Manager-only active workspace provisioning keys; absent with none. */ provision_keys?: ProvisionKeyView[]; rev?: number; id: string; name: string; emoji?: string; icon?: string; role: Role; created_at: number; members: MemberView[]; stations: StationView[]; /** Absent with none (and from a cloud before them). */ rigs?: RigView[]; /** Manager-only, computed live on GET alone (never in mutation responses or pushed events): workspaces each shared station/rig in this workspace belongs to, with each workspace's owners. */ station_memberships?: StationMembershipsEntry[]; invitations: InvitationView[]; added: AddedView[]; relays?: string[]; ways_off?: string[]; /** Every way, on or off (setWay). */ ways?: WayView[]; lock?: LockHead | null; /** In security mode now: a lock not turned off. */ locked?: true; lock_requests?: number }
 
 /** How far the workspace's lock goes as the cloud keeps it: null, none. */
 export interface LockHead { seq: number; hash: string; genesis: string }
@@ -241,6 +246,8 @@ export interface AdminWorkspace {
   rigs?: RigView[];
   /** Whether this workspace is on the Monoid Hub allowlist (admin console). */
   hub_enabled?: boolean;
+  /** What the operator turned off of its members' app; absent with nothing. */
+  ui_config?: WorkspaceUiConfig;
   l4es?: WorkspaceL4es;
 }
 /** A workspace whose kept lock chain ended in `moved` (`GET /v1/admin/locks`): no member, email or lock body said. */

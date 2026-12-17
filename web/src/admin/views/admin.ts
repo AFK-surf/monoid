@@ -301,6 +301,7 @@ function auditAction(action: string, detail: string): string {
     case "workspace.provision_key_create":
     case "workspace.provision_key_revoke":
     case "workspace.hub":
+    case "workspace.ui_config":
     case "hub.config":
     case "hub.rotate_key":
     case "hub.rotate_report_token":
@@ -326,6 +327,14 @@ function auditDetail(action: string, detail: string): string {
   if (action === "workspace.limits" && detail === "reset") return t("core-views.admin.audit.detail.reset");
   if (action === "workspace.limits") return detail.replace(/^members=/, t("core-views.admin.audit.detail.members"));
   if (["user.beta", "user.may_create", "user.block"].includes(action)) return "";
+  // (`chats_mine_only=on`: each switch the operator turned, in the console's words)
+  if (action === "workspace.ui_config") {
+    return detail.split(" ").filter(Boolean).map((part) => {
+      const [k, v] = part.split("=");
+      if (k === "chats_mine_only") return t(v === "on" ? "core-views.admin.audit.detail.chats_mine_only_on" : "core-views.admin.audit.detail.chats_mine_only_off");
+      return part;
+    }).join(" · ");
+  }
   // (what the cloud notes in its own words, `beta=on may_create=off`, `days=14 · beta`, said in the console's)
   if (action === "pending.set") {
     return detail.split(" ").filter(Boolean).map((part) => {
@@ -777,6 +786,8 @@ export function workspace(id: string, workspaces: J, users: J, now: number): J {
     enrollable: get(w, "enrollable") === true,
     ...(isObject(get(w, "l4es")) ? { l4es: get(w, "l4es") } : {}),
     ...(typeof get(w, "hub_enabled") === "boolean" ? { hubEnabled: get(w, "hub_enabled") === true } : {}),
+    // (a cloud from before says neither `hub_enabled` nor what it has no switches for: no switch shown there)
+    ...(typeof get(w, "hub_enabled") === "boolean" ? { uiConfig: { chatsMineOnly: get(get(w, "ui_config"), "chats_mine_only") === true } } : {}),
     members,
     added,
     stations,

@@ -131,6 +131,7 @@ line pion/client-core/packages/core_runtime/native/env_renamed.h \bMBUI_(BETA|CO
 line pion/client-core/packages/sql_native/native/sql_native_os_test.c \bMBUI_(WINDOW|UNUSED_)    # the old name a launcher from before gives, carried to Invar's as a host starts (env_renamed.h), and old names it does not read
 line pion/tools/apptools/packages/apk/src/build.pion,pion/tools/apptools/test-apk-cache.sh \.cache/mbui-apk\b    # the APK cache's directory before, moved to its new one the first time a build finds it alone (until 2026-12-30)
 line web/src/app/gpu.ts,test/app-gpu.test.ts,test/web-boot-gate.test.ts \bMBUI_WEB_BACKEND\b    # read where an address does not give INVAR_WEB_BACKEND, as Invar's host.js does, so a link from before boots what it asked for (after 2026-12-24 with Invar's)
+line pion/app/scripts/ci_run_sharded_tests.py,pion/app/scripts/test_ci_run_sharded_tests.py \bMBUI_TEST_(?:FPS|MOTION)\b    # refused in the environment as INVAR_TEST_* are: Invar reads both only as build defines (its tester_fps.pion keeps the old names till 2026-12-24), so a run that sets either is not what it says (after 2026-12-24 with Invar's)
 line .github/workflows/stable.yml \bMBUI_(CACHE|TOOLS|VARIANT|SKIP_DMG|MAC_FROM|WIN_ARCH|FRESH|UPDATER_BIN|BUILD)\b    # stable.yml says it beside its new name for a release checked out from before
 line .github/workflows/stable.yml old\sMBUI_\sname    # the same
 

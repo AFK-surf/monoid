@@ -2,12 +2,12 @@ import { L4ES_SUMMARY_COLUMNS, workspaceL4es } from "./l4es";
 import { ulid } from "ulid";
 import { ADMIN_KEY_PREFIX, CODE_TTL_DAYS, decodeAdminKeyScopes, isAdmin, isAllowedAdminAccount, newCode, normalizeCode, parseAdminKeyScopes, redactAuditTarget } from "../admin";
 import { b64url, digest, nowSeconds } from "../auth";
-import type { AccountEvent, AddedView, AdminAuditEntry, AdminKeyScope, AdminKeyView, AdminList, AdminLocksInventory, AdminPending, AdminUser, AdminWorkspace, Admission, InviteCodeView, RigView, Role, StationView } from "../types";
+import type { AccountEvent, AddedView, WorkspaceUiConfig, AdminAuditEntry, AdminKeyScope, AdminKeyView, AdminList, AdminLocksInventory, AdminPending, AdminUser, AdminWorkspace, Admission, InviteCodeView, RigView, Role, StationView } from "../types";
 import { capsOf, standardOf, workspaceCapsOf } from "./caps";
 import type { DirectoryDb, DirectoryHost } from "./db";
 import { allReferralSteps } from "./referrals";
 import { workspaceLatestSeen } from "./schema";
-import { AUDIT_KEPT, AUDIT_LISTED, HOURS_KEPT, LIST, MOVE_SKIPPED, OPERATOR_KEPT_S, SHOWN_PICTURE, cleanName, emailsOf, fail, limitsOf, type AddedMail, type Attachment, type DirectoryLoad, type Row, type WorkspaceCaps } from "./types";
+import { AUDIT_KEPT, AUDIT_LISTED, HOURS_KEPT, LIST, MOVE_SKIPPED, OPERATOR_KEPT_S, SHOWN_PICTURE, cleanName, emailsOf, fail, limitsOf, type AddedMail, type Attachment, type DirectoryLoad, type Row, type WorkspaceCaps, parseUiConfig, uiConfigOf, validateUiConfigPatch } from "./types";
 
 const ADMIN_KEYS_MAX = 50;
 /** How many moved workspaces adminLocks lists. */
@@ -437,6 +437,16 @@ export class DirectoryAdmin {
     return { ok: true };
   }
 
+  /** The operator turns a workspace's app switches on or off (`validateUiConfigPatch`, a merge of what it has); its
+   * members' lists and views are told at once, its stations nothing (they serve none of it). */
+  adminSetWorkspaceUiConfig(workspace: string, input: unknown): { id: string; ui_config: WorkspaceUiConfig | null } {
+    const row = this.#db.one("SELECT ui_config FROM workspaces WHERE id = ?", workspace) ?? fail(404, "workspace_not_found");
+    const next = validateUiConfigPatch(input, parseUiConfig(row.ui_config));
+    this.#db.run("UPDATE workspaces SET ui_config = ? WHERE id = ?", next ? JSON.stringify(next) : null, workspace);
+    this.#host.changed(workspace, true, [], null, "none");
+    return { id: workspace, ui_config: next };
+  }
+
   /** Every workspace (`ids` null), or those of `ids` (the console's page, or one's own page: nothing read of the rest). */
   adminWorkspaces(ids: readonly string[] | null = null): AdminWorkspace[] {
     const now = nowSeconds();
@@ -469,7 +479,7 @@ export class DirectoryAdmin {
       const standard = !admin && standardOf(w.admitted, Boolean(w.member));
       return workspaceCapsOf(w, capsOf(admin, !admin && Boolean(w.beta), standard, steps.get(w.sub as string) ?? 0));
     };
-    return this.#db.rows(`SELECT w.id, w.name, w.created_at, w.org, o.max_seats AS pool_seats, o.max_stations AS pool_stations, o.max_rigs AS pool_rigs, w.max_members, w.max_stations, w.hub_enabled, u.sub, u.email, u.name AS user_name, ${SHOWN_PICTURE} AS picture, u.admitted, u.beta,
+    return this.#db.rows(`SELECT w.id, w.name, w.created_at, w.org, o.max_seats AS pool_seats, o.max_stations AS pool_stations, o.max_rigs AS pool_rigs, w.max_members, w.max_stations, w.hub_enabled, w.ui_config, u.sub, u.email, u.name AS user_name, ${SHOWN_PICTURE} AS picture, u.admitted, u.beta,
       EXISTS (SELECT 1 FROM members m WHERE m.sub = u.sub) AS member FROM workspaces w
       LEFT JOIN orgs o ON o.id = w.org LEFT JOIN users u ON u.sub = w.created_by${w.sql} ORDER BY w.created_at DESC, w.id`, ...w.args).map((w) => ({
       id: w.id as string,
@@ -485,6 +495,7 @@ export class DirectoryAdmin {
       // (none said with none, as before there were any)
       ...(rigs.has(w.id as string) ? { rigs: rigs.get(w.id as string)! } : {}),
       hub_enabled: Boolean(w.hub_enabled),
+      ...uiConfigOf(w.ui_config),
       ...(l4es.has(w.id) ? { l4es: l4es.get(w.id) } : {}),
       // What memberCap, stationCap and rigCap refuse by, its creator's referrals counted.
       ...seatsOf(caps(w)),

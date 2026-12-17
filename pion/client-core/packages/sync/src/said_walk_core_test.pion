@@ -170,8 +170,9 @@ test "said walk core: each commit checks the messages already shown, even midway
   let db = SimAccountDb::new(rt)
   let station = OPS_WS + "/st1"
   let core = swc_core(rt, db, HeldStation::new(), 1200)
-  let _ = ws_search(core, 1, "deploy")
-  let _ = dp_sub(core, 2, "search", ",\"scope\":\"" + OPS_WS + "\",\"query\":\"deploy\",\"kind\":\"message\",\"limit\":8")
+  let params = ",\"scope\":\"" + OPS_WS + "\",\"query\":\"deploy\",\"archived\":false"
+  let _ = dp_sub(core, 1, "search", params)
+  let _ = dp_sub(core, 2, "search", params + ",\"kind\":\"message\",\"limit\":8")
   ss_walk(core, rt)
   let first = swc_both(core, "deploy 1107", 7)
   ss_must(first.contains("deploy 1107") && first.contains("deploy 1007"), "shown before: " + first)
@@ -196,6 +197,26 @@ test "said walk core: each commit checks the messages already shown, even midway
   ss_must(archived.contains("\"messages\":[]") && !archived.contains("deploy 907"), "archived: " + archived)
   ss_walk(core, rt)
   for frame in ops_frames(core) { ss_must(!dp_s(frame).contains("deploy 907"), "stays gone") }
+  core.stop()
+}
+
+test "said walk core: default search keeps a shown message and marks its chat on archive" {
+  let rt = effect::Runtime::new()
+  let db = SimAccountDb::new(rt)
+  let station = OPS_WS + "/st1"
+  let core = swc_core(rt, db, HeldStation::new(), 1000)
+  let _ = ws_search(core, 1, "deploy")
+  ss_walk(core, rt)
+  let first = ws_search_pushed(core, 1)
+  ss_must(first.contains("deploy 907") && !first.contains("\"archived\":true"), first)
+  db.chats.remove(station + ":0:local")
+  review_search_row(core, station, "local", 10, 1, "{\"title\":\"Deploy notes\",\"archived\":true}")
+  core.search_entries_changed([station])
+  let update = ws_search_pushed(core, 1)
+  let hits = present::cj_arr(swc_value(update), "messages")
+  ss_must(hits.length() == 1 && search_text(hits[0], "text") == "deploy 907", update)
+  let chat = present::cj_at(hits[0], "chat")
+  ss_must(present::cj_true(chat, "archived") && search_text(chat, "stateText") != "", update)
   core.stop()
 }
 

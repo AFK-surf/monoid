@@ -2369,8 +2369,8 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
     for r in self.sim_search_listed_candidates(p, stmt) {
       rows.push(r)
     }
-  } else if stmt == store::sql_hydrate_listed_messages() || stmt == store::sql_hydrate_picker_messages() {
-    for r in self.sim_hydrate_listed_messages(p, exclude_led=(stmt == store::sql_hydrate_picker_messages())) {
+  } else if stmt == store::sql_hydrate_listed_messages() || stmt == store::sql_hydrate_search_messages() || stmt == store::sql_hydrate_picker_messages() {
+    for r in self.sim_hydrate_listed_messages(p, include_archived=(stmt == store::sql_hydrate_search_messages()), exclude_led=(stmt == store::sql_hydrate_picker_messages())) {
       rows.push(r)
     }
   } else if stmt == store::sql_search_chats() {

@@ -8,6 +8,11 @@ import "sql_db"
 // is read by no part of readops_usage `outflow_chats_json`), so an answer is what the store (`PRAGMA data_version` of
 // the keeper's own connection: another connection's commit), the people files and the config (`usage_aux_sig`, as for
 // `outflowUsage`: comma_usage_cache.pion) and the ask without its now (`comma_chats_cache_key`) are.
+// The local build reads the same answers on its own connection (`comma_build`), as Node's read-cache.ts shares one
+// cache between the station's own build and other stations' reads: `CommaReadCache` holds both caches under locks,
+// shared by the keeper and its builder, each read of the store or the files made outside them. A version counts on the
+// connection it was read on alone (`conn_id`); on another, an answer stands within `CHATS_CACHE_NON_CHAT_TTL_MS` while
+// no chat of this process was written (`outflow_chats_write_gen`), as one of another version does on its own.
 
 // Answers kept at most (the latest used last), and their text at most in all (`answer.length()`, as event_log.pion
 // counts): an answer past it alone is answered, never kept.
@@ -18,6 +23,9 @@ let OUTFLOW_CHATS_CACHE_MAX_BYTES : Int = 16777216
 let CHATS_CACHE_NON_CHAT_TTL_MS : Int64 = 15000L
 
 struct ChatsKept {
+  // The store's file and the connection `version` was read on (`sql_db::Db::handle_id`).
+  path : String
+  conn_id : Int64
   chat_gen : Int
   at_ms : Int64
   key : String
@@ -32,7 +40,7 @@ struct ChatsCache {
   mut kept : Array[ChatsKept]
   mut bytes : Int
   // (the index keeper's: what it keeps, told to `stillfail heap`; None in a test, which leaves the counts alone)
-  told : Option[(host_runtime::Told, host_runtime::Told)]
+  told : Option[CacheTold]
 }
 
 fn ChatsCache::new() -> ChatsCache { ChatsCache::{ kept: [], bytes: 0, told: None } }
@@ -41,13 +49,13 @@ fn ChatsCache::new_live() -> ChatsCache {
   ChatsCache::{
     kept: [],
     bytes: 0,
-    told: Some((host_runtime::Told::new(host_runtime::Live::ChatsCacheEntries), host_runtime::Told::new(host_runtime::Live::ChatsCacheBytes))),
+    told: Some(CacheTold::{ entries: host_runtime::Told::new(host_runtime::Live::ChatsCacheEntries), bytes: host_runtime::Told::new(host_runtime::Live::ChatsCacheBytes) }),
   }
 }
 
 fn ChatsCache::tell(self : ChatsCache) -> Unit {
   match self.told {
-    Some((entries, bytes)) => { entries.set(self.kept.length()); bytes.set(self.bytes) }
+    Some(t) => { t.entries.set(self.kept.length()); t.bytes.set(self.bytes) }
     None => ()
   }
 }
@@ -92,22 +100,39 @@ fn ChatsCache::keep(self : ChatsCache, key : String, last : Option[ChatsKept]) -
   self.tell()
 }
 
-// Whether `k` could still be answered as of `aux`, `gen` and `version` at `now_ms` (`answer`'s own test).
-fn chats_kept_live(k : ChatsKept, aux : String, gen : Int, version : Int64, now_ms : Int64) -> Bool {
-  k.aux == aux && k.chat_gen == gen && (k.version == version || (now_ms >= k.at_ms && now_ms - k.at_ms < CHATS_CACHE_NON_CHAT_TTL_MS))
+// Whether `k` could still be answered on the connection `conn_id` to `path` as of `aux`, `gen` and its `version` at
+// `now_ms` (`answer`'s own test): the version is looked at only where it was read on that connection.
+fn chats_kept_live(k : ChatsKept, path : String, aux : String, gen : Int, conn_id : Int64, version : Int64, now_ms : Int64) -> Bool {
+  k.path == path && k.aux == aux && k.chat_gen == gen && ((k.conn_id == conn_id && k.version == version) || chats_kept_fresh(k, now_ms))
+}
+
+fn chats_kept_fresh(k : ChatsKept, now_ms : Int64) -> Bool {
+  now_ms >= k.at_ms && now_ms - k.at_ms < CHATS_CACHE_NON_CHAT_TTL_MS
 }
 
 // Lets go of what can never be answered again: kept before a chat was written since (`outflow_chats_write_gen`), and,
-// with `reads` (the connection they were read on), kept as of another version and past the window. One of the
-// version it was read at is kept whatever its age: nothing it was made of changed.
+// with `reads` (the connection they were read on), kept as of another version of it, or on another connection, and
+// past the window. One of the version it was read at is kept whatever its age: nothing it was made of changed.
 fn ChatsCache::prune_stale(self : ChatsCache, now_ms : Int64, reads : Option[sql_db::Db]) -> Unit {
   if self.kept.length() == 0 { return }
+  self.prune_stale_at(now_ms, chats_reads_version(reads))
+}
+
+// The connection and its version `prune_stale` judges by (read outside any lock).
+fn chats_reads_version(reads : Option[sql_db::Db]) -> Option[(Int64, Int64)] {
+  match reads {
+    Some(db) if !db.is_closed() => match usage_data_version(db) { Some(v) => Some((db.handle_id(), v)); None => None }
+    _ => None
+  }
+}
+
+fn ChatsCache::prune_stale_at(self : ChatsCache, now_ms : Int64, at : Option[(Int64, Int64)]) -> Unit {
+  if self.kept.length() == 0 { return }
   let gen = sql_db::outflow_chats_write_gen()
-  let version = match reads { Some(db) => usage_data_version(db); None => None }
   self.retain(fn(k : ChatsKept) -> Bool {
     if k.chat_gen != gen { return false }
-    match version {
-      Some(v) => k.version == v || (now_ms >= k.at_ms && now_ms - k.at_ms < CHATS_CACHE_NON_CHAT_TTL_MS)
+    match at {
+      Some((conn_id, v)) => (k.conn_id == conn_id && k.version == v) || chats_kept_fresh(k, now_ms)
       None => true
     }
   })
@@ -165,28 +190,109 @@ fn ChatsCache::answer(
   now_ms : Int64,
   fill : () -> Result[(String, Bool), String],
 ) -> Result[String, String] {
-  let version = match usage_data_version(db) { Some(v) => v; None => return match fill() { Ok((s, _)) => Ok(s); Err(e) => Err(e) } }
-  let aux = match usage_aux_sig(data) { Some(a) => a; None => return match fill() { Ok((s, _)) => Ok(s); Err(e) => Err(e) } }
+  chats_answer_in(fn(f : (ChatsCache) -> Unit) -> Unit { f(self) }, db, data, key, now_ms, fill)
+}
+
+/// `ChatsCache::answer` on the cache `with_cache` hands its body (under a lock, where it is shared): what is read of
+/// the store or the files is read outside it, the cache only looked at and kept in it.
+fn chats_answer_in(
+  with_cache : ((ChatsCache) -> Unit) -> Unit,
+  db : sql_db::Db,
+  data : String,
+  key : String,
+  now_ms : Int64,
+  fill : () -> Result[(String, Bool), String],
+) -> Result[String, String] {
+  let fill_only = fn() -> Result[String, String] { match fill() { Ok((s, _)) => Ok(s); Err(e) => Err(e) } }
+  // (nothing read inside a transaction is kept or answered: what it wrote may yet roll back)
+  if db.is_closed() || !db.autocommit() { return fill_only() }
+  let path = db.path()
+  let conn_id = db.handle_id()
+  let version = match usage_data_version(db) { Some(v) => v; None => return fill_only() }
+  let aux = match usage_aux_sig(data) { Some(a) => a; None => return fill_only() }
   let gen0 = sql_db::outflow_chats_write_gen()
-  // (what no ask can be answered by again goes first: of other people files or config, before a chat was written,
-  // or of another version past the window)
-  self.retain(fn(k : ChatsKept) -> Bool { chats_kept_live(k, aux, gen0, version, now_ms) })
-  for i in 0..<self.kept.length() {
-    let k = self.kept[i]
-    if k.key != key { continue }
-    if chats_kept_live(k, aux, gen0, version, now_ms) {
-      if i != self.kept.length() - 1 { self.keep(key, Some(k)) }
-      return Ok(k.answer)
+  let mut hit : Option[String] = None
+  with_cache(fn(c : ChatsCache) -> Unit {
+    // (what no ask can be answered by again goes first: of other people files or config, before a chat was written,
+    // or of another version past the window)
+    c.retain(fn(k : ChatsKept) -> Bool { chats_kept_live(k, path, aux, gen0, conn_id, version, now_ms) })
+    for i in 0..<c.kept.length() {
+      let k = c.kept[i]
+      if k.key != key { continue }
+      if i != c.kept.length() - 1 { c.keep(key, Some(k)) }
+      hit = Some(own_str(k.answer))
+      break
     }
-    break
-  }
+  })
+  match hit { Some(a) => return Ok(a); None => () }
   let (answer, made) = fill()?
   // Keep the version from before the read. A commit during the read must also start the expiry check.
   let gen1 = sql_db::outflow_chats_write_gen()
-  self.keep(key, if !made && gen1 == gen0 {
-    Some(ChatsKept::{ key: key, version: version, aux: aux, chat_gen: gen0, at_ms: now_ms, answer: answer, size: answer.length() })
+  let last = if !made && gen1 == gen0 {
+    Some(ChatsKept::{
+      key: own_str(key), path: own_str(path), conn_id: conn_id, version: version, aux: own_str(aux), chat_gen: gen0, at_ms: now_ms,
+      answer: own_str(answer), size: answer.length(),
+    })
   } else {
     None
-  })
+  }
+  with_cache(fn(c : ChatsCache) -> Unit { c.keep(key, last) })
   Ok(answer)
+}
+
+/// The Comma index keeper's `outflowUsage` and `outflowChats` answers, shared by the keeper (other stations' reads) and
+/// its builder (the local build's): each cache looked at and kept under its lock, never with a statement running.
+struct CommaReadCache {
+  usage : Mutex[UsageCache]
+  chats : Mutex[ChatsCache]
+}
+
+fn CommaReadCache::new() -> CommaReadCache {
+  CommaReadCache::{ usage: Mutex::new(UsageCache::new()), chats: Mutex::new(ChatsCache::new()) }
+}
+
+fn CommaReadCache::new_live() -> CommaReadCache {
+  CommaReadCache::{ usage: Mutex::new(UsageCache::new_live()), chats: Mutex::new(ChatsCache::new_live()) }
+}
+
+fn CommaReadCache::usage_answer(
+  self : CommaReadCache,
+  db : sql_db::Db,
+  data : String,
+  ws : String,
+  home : Bool,
+  args : base_codec::Json,
+  fill : () -> Result[(String, Bool), String],
+) -> Result[String, String] {
+  usage_answer_in(fn(f : (UsageCache) -> Unit) -> Unit { self.usage.with_lock(fn(c : UsageCache) -> Unit { f(c) }) }, db, data, ws, home, args, fill)
+}
+
+fn CommaReadCache::chats_answer(
+  self : CommaReadCache,
+  db : sql_db::Db,
+  data : String,
+  key : String,
+  now_ms : Int64,
+  fill : () -> Result[(String, Bool), String],
+) -> Result[String, String] {
+  chats_answer_in(fn(f : (ChatsCache) -> Unit) -> Unit { self.chats.with_lock(fn(c : ChatsCache) -> Unit { f(c) }) }, db, data, key, now_ms, fill)
+}
+
+fn CommaReadCache::prune_stale(self : CommaReadCache, now_ms : Int64, reads : Option[sql_db::Db]) -> Unit {
+  let at = chats_reads_version(reads)
+  self.chats.with_lock(fn(c : ChatsCache) -> Unit { c.prune_stale_at(now_ms, at) })
+}
+
+fn CommaReadCache::clear(self : CommaReadCache) -> Unit {
+  self.usage.with_lock(fn(c : UsageCache) -> Unit { c.clear() })
+  self.chats.with_lock(fn(c : ChatsCache) -> Unit { c.clear() })
+}
+
+/// How many answers each cache keeps: `(usage, chats)` (tests).
+fn CommaReadCache::counts(self : CommaReadCache) -> (Int, Int) {
+  let mut u = 0
+  let mut c = 0
+  self.usage.with_lock(fn(x : UsageCache) -> Unit { u = x.kept.length() })
+  self.chats.with_lock(fn(x : ChatsCache) -> Unit { c = x.kept.length() })
+  (u, c)
 }

@@ -930,8 +930,22 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
         go(n, if i + 1 == ids.length() { 0.0 } else { -1.0 })
       }
       // (as long as the slide at least, longer where it has further to go: no way of a height cut short; planned by
-      // the page that shows from now laid out, back in place before its height is asked)
-      placed_plan.v = own_now()
+      // the page that shows from now laid out, back in place before its height is asked: that page is made and laid
+      // out only once this reaction is flushed (and `reach` is already as far as it stood), so till then as tall as it
+      // is, never the page before's height less that reach, which took a rise carried on as one turned back and
+      // stopped it dead)
+      placed_plan.v = dmath::nan()
+      signals::after_flush(fn() {
+        match placed.untracked() {
+          Some((_, a, _, _)) if a == at => {
+            let own = own_now()
+            if own > 0.0 {
+              placed_plan.v = own
+            }
+          }
+          _ => ()
+        }
+      })
       step_placed.v = true
       placed.set(Some((stood, at, dur, stood_at_v)))
       // (stack.each creates a newly pushed page after this reaction finishes, so measure after the flush)

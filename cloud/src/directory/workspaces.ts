@@ -10,7 +10,7 @@ import type { DirectoryDb, DirectoryHost } from "./db";
 import { capsOf, standardOf, workspaceCapsOf } from "./caps";
 import { orgAdmits, orgCapsOf, orgOfWorkspace, orgWritable } from "./orgs";
 import { referralSteps } from "./referrals";
-import { DirectoryError, LIST, MANAGERS, PLANS, ROLES, SHOWN_PICTURE, cleanEmoji, cleanIcon, cleanName, cleanPicture, fail, marks, offOf, viewTold, type AccountCaps, type AlikeView, type ChangedView, type Row, type WorkspaceCaps } from "./types";
+import { DirectoryError, LIST, MANAGERS, PLANS, ROLES, SHOWN_PICTURE, cleanEmoji, cleanIcon, cleanName, cleanPicture, fail, marks, offOf, viewTold, type AccountCaps, type AlikeView, type ChangedView, type Row, type WorkspaceCaps, uiConfigOf } from "./types";
 
 // ── workspaces, accounts, sign-in, and view diffs ───────────────────────
 
@@ -121,7 +121,7 @@ export class DirectoryWorkspaces {
 
   /** `#alike`, with the workspace's `hub_enabled` of the same read of its row (`#told`'s). */
   #alikeOf(id: string, includeManager = true): { view: AlikeView; hubEnabled: unknown; org?: { id: string; name: string } } | null {
-    const w = this.#db.one("SELECT w.id, w.name, w.created_at, w.relays, w.ways_off, w.emoji, w.icon, w.hub_enabled, o.id AS org, o.name AS org_name FROM workspaces w LEFT JOIN orgs o ON o.id = w.org WHERE w.id = ?", id);
+    const w = this.#db.one("SELECT w.id, w.name, w.created_at, w.relays, w.ways_off, w.emoji, w.icon, w.hub_enabled, w.ui_config, o.id AS org, o.name AS org_name FROM workspaces w LEFT JOIN orgs o ON o.id = w.org WHERE w.id = ?", id);
     if (!w) return null;
     return { view: this.#alikeFrom(id, w, includeManager), hubEnabled: w.hub_enabled ?? null, ...(w.org ? { org: { id: w.org as string, name: w.org_name as string } } : {}) };
   }
@@ -138,7 +138,7 @@ export class DirectoryWorkspaces {
     const l4es = includeManager ? readWorkspaceL4es(this.#db, id) : null;
     const managed = managedViews(this.#db, id);
     const provisionKeys = includeManager ? activeProvisionKeys(this.#db, id) : [];
-    return { id, name: w.name as string, ...(l4es ? { l4es } : {}), ...(managed.length > 0 ? { managed } : {}), ...(provisionKeys.length > 0 ? { provision_keys: provisionKeys } : {}), ...marks(w.emoji, w.icon), created_at: w.created_at as number, members, stations, ...(w.org ? { org: { id: w.org as string, name: w.org_name as string } } : {}), rigs: w.org ? [...this.#db.rigViews(id), ...this.#db.orgOnewayRigViews(id)] : this.#db.rigViews(id), invitations, added, relays: ownRelays, ...(waysOff.length > 0 ? { ways_off: waysOff } : {}), ways: waysOf(this.#db.relays(this.#host.meshRelays()), ownRelays, waysOff), lock: this.#host.lockHead(id), ...(this.#host.locked(id) ? { locked: true } : {}) };
+    return { id, name: w.name as string, ...(l4es ? { l4es } : {}), ...(managed.length > 0 ? { managed } : {}), ...(provisionKeys.length > 0 ? { provision_keys: provisionKeys } : {}), ...marks(w.emoji, w.icon), created_at: w.created_at as number, members, stations, ...(w.org ? { org: { id: w.org as string, name: w.org_name as string } } : {}), ...uiConfigOf(w.ui_config), rigs: w.org ? [...this.#db.rigViews(id), ...this.#db.orgOnewayRigViews(id)] : this.#db.rigViews(id), invitations, added, relays: ownRelays, ...(waysOff.length > 0 ? { ways_off: waysOff } : {}), ways: waysOf(this.#db.relays(this.#host.meshRelays()), ownRelays, waysOff), lock: this.#host.lockHead(id), ...(this.#host.locked(id) ? { locked: true } : {}) };
   }
 
   /**
@@ -166,7 +166,7 @@ export class DirectoryWorkspaces {
       now,
       rev,
       change: (manager) => (before === null ? {} : viewTold(before, now, manager)),
-      entry: (role) => ({ id: now.id, ...(alike.org ? { org: alike.org } : {}), name: now.name, ...marks(rest.emoji, rest.icon), role, created_at: now.created_at, stations: stations.length, members: members.length, relays: now.relays, ...(now.ways_off ? { ways_off: now.ways_off } : {}), ...(hubUrl ? { hub_url: hubUrl } : {}) }) as WorkspaceSummary,
+      entry: (role) => ({ id: now.id, ...(alike.org ? { org: alike.org } : {}), name: now.name, ...marks(rest.emoji, rest.icon), role, created_at: now.created_at, stations: stations.length, members: members.length, relays: now.relays, ...(now.ways_off ? { ways_off: now.ways_off } : {}), ...(hubUrl ? { hub_url: hubUrl } : {}), ...(now.ui_config ? { ui_config: now.ui_config } : {}) }) as WorkspaceSummary,
     };
   }
 
@@ -432,12 +432,12 @@ export class DirectoryWorkspaces {
     const workspaces = this.#db.rows(`
       SELECT w.id, w.name, m.role, w.created_at,
         (SELECT COUNT(*) FROM station_members s WHERE s.workspace = w.id AND s.rig IS NULL) AS stations,
-        (SELECT COUNT(*) FROM members x WHERE x.workspace = w.id) AS members, w.relays, w.ways_off, w.emoji, w.icon, w.hub_enabled, o.id AS org_id, o.name AS org_name
+        (SELECT COUNT(*) FROM members x WHERE x.workspace = w.id) AS members, w.relays, w.ways_off, w.emoji, w.icon, w.hub_enabled, w.ui_config, o.id AS org_id, o.name AS org_name
       FROM members m JOIN workspaces w ON w.id = m.workspace LEFT JOIN orgs o ON o.id = w.org WHERE m.sub = ? ORDER BY w.created_at`, sub)
-      .map(({ relays: wsRelays, ways_off, emoji, icon, hub_enabled, org_id, org_name, ...w }) => {
+      .map(({ relays: wsRelays, ways_off, emoji, icon, hub_enabled, ui_config, org_id, org_name, ...w }) => {
         const hubUrl = this.#host.hubUrlFor(hub_enabled);
         // (`org` only for a workspace of one: clients from before orgs know no such field)
-        return { ...w, relays: parseRelays(wsRelays), ...offOf(ways_off), ...marks(emoji, icon), ...(hubUrl ? { hub_url: hubUrl } : {}), ...(org_id ? { org: { id: org_id as string, name: org_name as string } } : {}) };
+        return { ...w, relays: parseRelays(wsRelays), ...offOf(ways_off), ...marks(emoji, icon), ...(hubUrl ? { hub_url: hubUrl } : {}), ...(org_id ? { org: { id: org_id as string, name: org_name as string } } : {}), ...uiConfigOf(ui_config) };
       }) as unknown as WorkspaceSummary[];
     return { user: user ?? null, workspaces, ...relays(this.#db.relays(this.#host.meshRelays()), true) };
   }

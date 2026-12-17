@@ -99,7 +99,7 @@ pub fn ClientCore::tally_station_event(self : ClientCore, s : StationTally, t : 
         None => false
       }
       if !already {
-        self.invalidate_overview_cache(st, bump_row=want_bump)
+        self.invalidate_overview_cache(st, bump_row=want_bump, delta=delta)
       }
       if changed.contains("chat") || changed.contains("part") || changed.contains("connects") {
         self.page_overview_changed(st)

@@ -59,7 +59,7 @@ pub fn chats_asked(scope_ : String, filter : String) -> collections::OrderedMap[
 /// scrolled near its foot (chats_grow), so that more of its rows come as the rows added, never the list whole again as
 /// another topic (a `limit` of 50 more each time was, 2026-11-11).
 fn chats_params(scope_ : String, filter : String) -> collections::OrderedMap[String, codec::Json] {
-  let params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("scope", codec::Json::String(scope_)), ("mine", (if (filter == "mine") { codec::Json::True } else { codec::Json::False }))])
+  let params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("scope", codec::Json::String(scope_)), ("mine", (if filter == "mine" || workspace_chats_mine_only(scope_) { codec::Json::True } else { codec::Json::False }))])
   if filter == "watching" {
     params.set("watching", codec::Json::True)
   }
@@ -102,7 +102,8 @@ pub fn chats_query_cache_key(scope_ : String, q : ListQuery) -> String {
   }
   let tf = q.tag.unwrap_or("")
   let uf = if q.unread { "\u{1}r" } else { "" }
-  scope_ + "\u{1}" + q.filter + "\u{1}" + q.group_by + "\u{1}" + pf + "\u{1}" + tf + uf
+  let mf = if workspace_chats_mine_only(scope_) { "\u{1}m" } else { "" }
+  scope_ + "\u{1}" + q.filter + "\u{1}" + q.group_by + "\u{1}" + pf + "\u{1}" + tf + uf + mf
 }
 
 ///|
@@ -564,7 +565,9 @@ fn chat_row_key(r : codec::Json) -> String {
 ///|
 /// The list's filter in workspace `ws` chosen (`all`, `mine`, `watching`, `hidden`): kept here at once, and in the prefs
 /// (the core's `listFilter`, by workspace).
-pub fn set_filter_of(src : Source, ws : String, f : String) -> Unit {
+pub fn set_filter_of(src : Source, ws : String, f0 : String) -> Unit {
+  // (a workspace whose lists are the person's own alone has no list of every chat: `all` is its `mine`)
+  let f = if f0 == "all" && workspace_chats_mine_only(ws) { "mine" } else { f0 }
   if filter_of(src, ws) == f {
     return
   }
@@ -595,8 +598,15 @@ pub fn filter_of(src : Source, ws : String) -> String {
   if f == "mine" || f == "watching" || f == "hidden" {
     f
   } else {
-    "all"
+    filter_base(ws)
   }
+}
+
+///|
+/// Where workspace `ws`'s list stands with nothing narrowed: `all`, or `mine` where its operator made its lists the
+/// person's own chats alone (`workspace_chats_mine_only`).
+pub fn filter_base(ws : String) -> String {
+  if workspace_chats_mine_only(ws) { "mine" } else { "all" }
 }
 
 ///|
