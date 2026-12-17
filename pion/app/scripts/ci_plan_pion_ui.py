@@ -903,6 +903,8 @@ _MAIN_IGNORED_SCRIPT_FILES = frozenset({
     "scripts/ci_mq_native_artifact.py",
     "scripts/crash-symbols.ts",
     "scripts/delta-fast.c",
+    "scripts/deployed-marker.py",
+    "scripts/test_deployed_marker.py",
     "scripts/download-artifact-test.sh",
     "scripts/download-artifact.sh",
     "scripts/e2e-local-sparse.test.mjs",

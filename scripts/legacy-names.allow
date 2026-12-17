@@ -121,7 +121,7 @@ line pion/client-core/test/live-contract-cloud-station.test.mjs \bstill\.fail\sm
 line pion/app/scripts/mac-info-plist.py,test/mac-info-plist.test.ts "?still\.fail\smbui(\.app)?"?    # the file name preview bundles installed before have, which the updater keeps and Finder matches the plist's display name to
 line .github/workflows/preview.yml \bMBUI\.app\b    # the iOS app bundle's directory, which its executable and crash reports are named after
 line pion/app/packages/stillfail_host/native/stillfail_reports_apple.m (?i:mbui\.(theme_pref|last_workspace|last_list_query|comma_look)\b)    # the Mac app's saved defaults, read where installed apps saved them
-line .github/AGENTS.md,.github/actionlint.yaml mbui-render    # a self-hosted runner pool's label
+line .github/actionlint.yaml mbui-render    # a self-hosted runner pool's label
 line pion/app/windows/setup.c Local\\\\mbui-setup-    # the Windows installer's mutex, shared with installers already out
 line pion/app/scripts/check-zero-hermes.sh \bmbui_core\b    # the MoonBit app's core library a check refuses to find in an APK
 

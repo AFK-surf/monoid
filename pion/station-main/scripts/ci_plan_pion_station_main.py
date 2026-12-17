@@ -1145,6 +1145,8 @@ MAIN_IGNORED_SCRIPT_FILES: frozenset[str] = frozenset({
     "scripts/ci-needs.py",
     "scripts/ci-time.ts",
     "scripts/crash-symbols.ts",
+    "scripts/deployed-marker.py",
+    "scripts/test_deployed_marker.py",
     "scripts/download-artifact-test.sh",
     "scripts/download-artifact.sh",
     "scripts/e2e-local-sparse.test.mjs",

@@ -144,6 +144,20 @@ class StablePlanTest(unittest.TestCase):
         with self.assertRaises(subprocess.CalledProcessError):
             module.plan()
 
+    def test_deployment_takes_priority_over_the_legacy_tag(self):
+        self.git('tag', 'deployed/stable', self.newer)
+        with patch.dict(os.environ, DEPLOYED_STABLE_SHA=' ' + self.release + ' '):
+            self.assertEqual(module.plan()['sha'], self.release)
+        self.git('tag', '-f', 'deployed/stable', self.release)
+        with patch.dict(os.environ, DEPLOYED_STABLE_SHA=self.newer), self.assertRaises(subprocess.CalledProcessError):
+            module.plan()
+
+    def test_deployment_must_be_a_commit(self):
+        for invalid in ['--help', 'HEAD', '0' * 40, self.release.upper(), self.git('rev-parse', 'HEAD^{tree}')]:
+            with self.subTest(invalid=invalid), patch.dict(os.environ, DEPLOYED_STABLE_SHA=invalid):
+                with self.assertRaisesRegex(SystemExit, 'DEPLOYED_STABLE_SHA'):
+                    module.plan()
+
     def test_untrusted_revision_is_not_a_git_option(self):
         with self.assertRaisesRegex(SystemExit, 'full commit SHA'):
             module.plan('--help')
