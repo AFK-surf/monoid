@@ -452,29 +452,142 @@ test "a burst's rows read where they stand: no write lock taken, its own writes 
   r.done()
 }
 
-test "an account's database made new keeps its free pages at its end from its first page; one made before opens as it was, nothing rewritten" {
+fn database_bytes(w : World, path : String) -> Bytes {
+  match fs_read_bytes(w, path) {
+    Ok(b) => b
+    Err(e) => panic(e)
+  }
+}
+
+fn change_counter(w : World, path : String) -> Int64 {
+  let b = database_bytes(w, path)
+  must(b.length() >= 100, "SQLite header")
+  let mut value = 0L
+  for i in 24..<28 { value = value * 256L + (b[i].to_int() & 255).to_int64() }
+  value
+}
+
+test "reading an incremental database after a clean close leaves the header and WAL alone" (w : World) {
+  let r = rig()
+  let path = r.dir + "/databases/acct.db"
+  let db = ok(sql::Sql::open(r.sh, "acct"))
+  let _ = ok(db.exec("CREATE TABLE t (n INTEGER); INSERT INTO t VALUES (1)"))
+  db.close()
+  let before = change_counter(w, path)
+  let read = ok(sql::Sql::open(r.sh, "acct"))
+  must(sql::col_int(ok(read.all("PRAGMA auto_vacuum"))[0], 0) == 2, "still incremental")
+  must(sql::col_text(ok(read.all("PRAGMA journal_mode"))[0], 0) == "wal", "still WAL")
+  must(sql::col_int(ok(read.all("SELECT count(*) FROM t"))[0], 0) == 1, "row kept")
+  must(file_size(path + "-wal") <= 0L, "no WAL frames")
+  read.close()
+  must(change_counter(w, path) == before, "unchanged file counter")
+  let writer = ok(sql::Sql::open(r.sh, "acct"))
+  let _ = ok(writer.run("INSERT INTO t VALUES (2)"))
+  writer.close()
+  let check = ok(sql::Sql::open(r.sh, "acct"))
+  must(sql::col_int(ok(check.all("SELECT sum(n) FROM t"))[0], 0) == 3, "both rows persisted")
+  check.close()
+  let _ = ok(sql::delete_db(r.sh, "acct"))
+  r.done()
+}
+
+test "a FULL database switches to incremental and keeps its rows" {
+  let r = rig()
+  ok(sql::Sql::open(r.sh, "seed")).close()
+  let _ = ok(sql::delete_db(r.sh, "seed"))
+  let db = ok(sql::Sql::attach(r.sh, r.dir + "/databases/full.db", create=true, wait_ms=100))
+  let _ = ok(db.exec("PRAGMA auto_vacuum = FULL; PRAGMA journal_mode = WAL; CREATE TABLE t (n); INSERT INTO t VALUES (7)"))
+  must(sql::col_int(ok(db.all("PRAGMA auto_vacuum"))[0], 0) == 1, "started FULL")
+  db.close()
+  let next = ok(sql::Sql::open(r.sh, "full"))
+  must(sql::col_int(ok(next.all("PRAGMA auto_vacuum"))[0], 0) == 2, "changed to incremental")
+  must(sql::col_int(ok(next.all("SELECT n FROM t"))[0], 0) == 7, "row kept")
+  next.close()
+  let _ = ok(sql::delete_db(r.sh, "full"))
+  r.done()
+}
+
+test "a restart recovers committed rows from the WAL and accepts new writes" (w : World) {
+  let r = rig()
+  let db = ok(sql::Sql::open(r.sh, "source"))
+  let _ = ok(db.exec("PRAGMA wal_autocheckpoint = 0; CREATE TABLE t (n); INSERT INTO t VALUES (7)"))
+  let dir = r.dir + "/databases/"
+  must(file_size(dir + "source.db-wal") > 32L, "committed frames")
+  // Copy both files before close checkpoints the row. No writer runs during the copy.
+  for suffix in [".db", ".db-wal"] {
+    let bytes = database_bytes(w, dir + "source" + suffix)
+    match fs_write_bytes(w, dir + "copy" + suffix, bytes) { Ok(_) => (); Err(e) => panic(e) }
+  }
+  db.close()
+  let next = ok(sql::Sql::open(r.sh, "copy"))
+  must(sql::col_int(ok(next.all("PRAGMA auto_vacuum"))[0], 0) == 2, "still incremental")
+  must(sql::col_int(ok(next.all("SELECT n FROM t"))[0], 0) == 7, "row recovered")
+  let _ = ok(next.run("INSERT INTO t VALUES (8)"))
+  must(sql::col_int(ok(next.all("SELECT sum(n) FROM t"))[0], 0) == 15, "both rows")
+  next.close()
+  let _ = ok(sql::delete_db(r.sh, "copy"))
+  let _ = ok(sql::delete_db(r.sh, "source"))
+  r.done()
+}
+
+test "a new in-memory database uses incremental mode and a memory journal" {
+  let r = rig()
+  let db = ok(sql::Sql::open(r.sh, ":memory:"))
+  must(sql::col_int(ok(db.all("PRAGMA auto_vacuum"))[0], 0) == 2, "incremental")
+  must(sql::col_text(ok(db.all("PRAGMA journal_mode"))[0], 0) == "memory", "memory journal")
+  let _ = ok(db.exec("CREATE TABLE t (n); INSERT INTO t VALUES (7)"))
+  must(sql::col_int(ok(db.all("SELECT n FROM t"))[0], 0) == 7, "row read")
+  db.close()
+  r.done()
+}
+
+test "opening an invalid file releases the connection and its statements" (w : World) {
+  let r = rig()
+  let path = r.dir + "/databases/bad.db"
+  ok(sql::Sql::open(r.sh, "bad")).close()
+  match fs_write_bytes(w, path, Bytes::new(4096)) { Ok(_) => (); Err(e) => panic(e) }
+  let (dbs, _, stmts, _) = sqlite_ffi::table_use()
+  must(sql::Sql::open(r.sh, "bad") is sql::SqlResult::Err(_), "invalid header refused")
+  let (after, _, kept, _) = sqlite_ffi::table_use()
+  must(after == dbs && kept == stmts, "no handles left open")
+  ok(sql::Sql::open(r.sh, "good")).close()
+  let _ = ok(sql::delete_db(r.sh, "bad"))
+  let _ = ok(sql::delete_db(r.sh, "good"))
+  r.done()
+}
+
+test "an account's database made new keeps its free pages at its end from its first page; one made before opens as it was, nothing rewritten" (w : World) {
   let r = rig()
   let fresh = ok(sql::Sql::open(r.sh, "acct"))
   let rows = ok(fresh.all("PRAGMA auto_vacuum"))
   must(sql::col_int(rows[0], 0) == 2, "made INCREMENTAL: " + sql::col_int(rows[0], 0).to_string())
   must(sql::col_text(ok(fresh.all("PRAGMA journal_mode"))[0], 0) == "wal", "in WAL")
+  must(sql::col_int(ok(fresh.all("PRAGMA synchronous"))[0], 0) == 1, "normal sync")
+  must(sql::col_text(ok(fresh.all("PRAGMA locking_mode"))[0], 0) == "exclusive", "exclusive")
+  must(sql::col_int(ok(fresh.all("PRAGMA recursive_triggers"))[0], 0) == 0, "recursive triggers off")
   let _ = ok(fresh.exec("CREATE TABLE t (n INTEGER)"))
   must(sql::col_int(ok(fresh.all("PRAGMA auto_vacuum"))[0], 0) == 2, "kept so once written")
   fresh.close()
   // (as an older build left one: its first page written in WAL before `auto_vacuum` was asked, some of it free)
   let old = ok(sql::Sql::attach(r.sh, r.dir + "/databases/old.db", create=true, wait_ms=100))
-  let _ = ok(old.exec("PRAGMA journal_mode = WAL; CREATE TABLE kept (x); CREATE TABLE gone (x); INSERT INTO gone SELECT zeroblob(4000) FROM (WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 64) SELECT i FROM n); DROP TABLE gone;"))
+  let _ = ok(old.exec("PRAGMA auto_vacuum = NONE; PRAGMA journal_mode = WAL; CREATE TABLE kept (x); CREATE TABLE gone (x); INSERT INTO gone SELECT zeroblob(4000) FROM (WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 64) SELECT i FROM n); DROP TABLE gone;"))
   must(sql::col_int(ok(old.all("PRAGMA auto_vacuum"))[0], 0) == 0, "made NONE")
   let free = sql::col_int(ok(old.all("PRAGMA freelist_count"))[0], 0)
   must(free > 0, "some of it free")
   old.close()
+  let path = r.dir + "/databases/old.db"
+  let before = change_counter(w, path)
   let again = ok(sql::Sql::open(r.sh, "old"))
   must(sql::col_int(ok(again.all("PRAGMA auto_vacuum"))[0], 0) == 0, "kept NONE")
   must(sql::col_int(ok(again.all("PRAGMA freelist_count"))[0], 0) == free, "nothing rewritten")
   must(sql::col_text(ok(again.all("PRAGMA journal_mode"))[0], 0) == "wal", "in WAL")
-  let _ = ok(again.run("INSERT INTO kept VALUES (1)"))
-  must(sql::col_int(ok(again.all("SELECT count(*) FROM kept"))[0], 0) == 1, "written as ever")
+  must(file_size(path + "-wal") <= 0L, "no WAL frames for NONE")
   again.close()
+  must(change_counter(w, path) == before, "unchanged NONE file counter")
+  let writer = ok(sql::Sql::open(r.sh, "old"))
+  let _ = ok(writer.run("INSERT INTO kept VALUES (1)"))
+  must(sql::col_int(ok(writer.all("SELECT count(*) FROM kept"))[0], 0) == 1, "written as ever")
+  writer.close()
   let _ = ok(sql::delete_db(r.sh, "acct"))
   let _ = ok(sql::delete_db(r.sh, "old"))
   r.done()

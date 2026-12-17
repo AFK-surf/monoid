@@ -29,12 +29,11 @@ let PRINTS_MOST : Int = 1024
 /// How long a statement on an account's database waits while another connection holds it.
 let DB_WAIT_MS : Int = 5000
 
-/// The PRAGMAs an account's database is opened with: one process at a time, another finds it busy.
-/// `auto_vacuum` INCREMENTAL comes before the journal: a new file is made keeping its free pages at its end
-/// (`room_rewritten`), never needing `room.vacuum`'s first rewrite; one made before keeps what it was made with.
+/// Apply these settings after the file format is set. Set the normal busy timeout last so the open
+/// timeout still applies while SQLite switches to WAL.
 /// `recursive_triggers` OFF is said outright: a REPLACE's delete then runs no DELETE trigger, which the counts kept of a
 /// log (`log_bytes_entry_was`, `entry_span_was`) take off in their own BEFORE INSERT trigger instead.
-let OPEN_PRAGMAS : String = "PRAGMA locking_mode = EXCLUSIVE; PRAGMA auto_vacuum = INCREMENTAL; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA cache_size = -16384; PRAGMA wal_autocheckpoint = 4000; PRAGMA journal_size_limit = 33554432; PRAGMA temp_store = MEMORY; PRAGMA recursive_triggers = OFF;"
+let OPEN_PRAGMAS : String = "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA cache_size = -16384; PRAGMA wal_autocheckpoint = 4000; PRAGMA journal_size_limit = 33554432; PRAGMA temp_store = MEMORY; PRAGMA recursive_triggers = OFF;"
 
 struct Print {
   print : sqlite_ffi::Print
@@ -125,6 +124,37 @@ fn Conn::close(self : Conn) -> Unit {
 
 // ── opening and closing ──
 
+fn pragma_int(db : sqlite_ffi::Db, sql : String) -> Result[Option[Int64], sqlite_ffi::SqliteError] {
+  let stmt = db.prepare(sql)?
+  let rc = stmt.step()
+  let result : Result[Option[Int64], sqlite_ffi::SqliteError] = if rc == sqlite_ffi::SQLITE_ROW {
+    Ok(Some(stmt.column_int64(0)))
+  } else if rc == sqlite_ffi::SQLITE_DONE {
+    Ok(None)
+  } else {
+    Err(sqlite_ffi::SqliteError::{ code: rc, message: db.errmsg() })
+  }
+  let _ = stmt.finalize()
+  result
+}
+
+fn configure_db(db : sqlite_ffi::Db) -> Result[Unit, sqlite_ffi::SqliteError] {
+  db.exec("PRAGMA locking_mode = EXCLUSIVE;")?
+  // Setting INCREMENTAL again can write page 1 and sync the WAL before synchronous=NORMAL.
+  // Set it before WAL writes the first page of a new file. FULL can switch in place, but
+  // a file with pages in NONE mode needs VACUUM to change its format.
+  let set_mode = match pragma_int(db, "PRAGMA auto_vacuum")? {
+    Some(2L) => false
+    Some(0L) => match pragma_int(db, "PRAGMA page_count")? {
+      Some(pages) => pages <= 0L
+      None => true
+    }
+    _ => true
+  }
+  if set_mode { db.exec("PRAGMA auto_vacuum = INCREMENTAL;")? }
+  db.exec(OPEN_PRAGMAS + " PRAGMA busy_timeout = " + DB_WAIT_MS.to_string() + ";")
+}
+
 /// `sql.open`: `:memory:`, or `<dir>/databases/<name>.db`, waited for as it opens, its PRAGMAs set.
 fn open_db(dir : String, name : String) -> Result[Int, shell::ShellError] {
   let flags = sqlite_ffi::OPEN_READWRITE | sqlite_ffi::OPEN_CREATE | sqlite_ffi::OPEN_URI | sqlite_ffi::OPEN_NO_MUTEX
@@ -146,7 +176,7 @@ fn open_db(dir : String, name : String) -> Result[Int, shell::ShellError] {
     Ok(db) => db
     Err(e) => return fail(e.message)
   }
-  match db.exec(OPEN_PRAGMAS + " PRAGMA busy_timeout = " + DB_WAIT_MS.to_string() + ";") {
+  match configure_db(db) {
     Ok(_) => Ok(keep_conn(db, path))
     Err(e) => {
       let _ = db.close()
