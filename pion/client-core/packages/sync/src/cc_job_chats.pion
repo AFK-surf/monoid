@@ -214,7 +214,7 @@ fn JobChatsMemo::advance_over_chat_writes(
     let key = at.get(k).unwrap_or("")
     let entry = match self.found.get(k) { Some(e) => e; None => continue }
     let hit = match entry.found { Some(c) => touched.contains(c.0); None => false }
-    if drop_station_all || hit || touched.contains(key) ||
+    if drop_station_all || ((hit || touched.contains(key)) && (archived || !job_chat_answer_holds(key, entry, rows))) ||
     ((entry.from_agent || entry.found.is_none()) && (unknown_agents || agents.contains(key))) {
       self.dirty = self.dirty | entry.topics_mask
       self.found.remove(k)
@@ -222,6 +222,54 @@ fn JobChatsMemo::advance_over_chat_writes(
     }
   }
   if at.length() == 0 { self.by_station.remove(station) }
+}
+
+/// Whether the rows told leave an answer found by its own listed id (`key` the chat's id, read of `chat_job_many`'s
+/// listed probe, which no session or archived row displaces) as it was: each told row of that id there before and
+/// after, neither archived, its `title`, `creator` and `session` written as they were (the columns made of its last
+/// record, `chat_columns` and `sql_chat_upsert`), and its `mine` the one found (`job_chat_mine_holds`). Its agents
+/// and activity are not of the answer: whether it is at work is `running`'s. Any other answer, or a hit no row of that
+/// id explains, is not.
+fn job_chat_answer_holds(key : String, entry : JobChatAnswer, rows : Array[RowTold]) -> Bool {
+  let mine = match entry.found {
+    Some(c) if !entry.from_agent && !c.2 && c.0 == key => c.3
+    _ => return false
+  }
+  let mut told = false
+  for row in rows {
+    if row.id != key { continue }
+    match (row.before, row.after) {
+      (Some(a), Some(b)) => {
+        if present::cj_is_obj(present::cj_at(a, "archived")) || present::cj_is_obj(present::cj_at(b, "archived")) { return false }
+        for f in ["title", "creator", "session"] {
+          if !json_text_same(present::cj_at(a, f), present::cj_at(b, f)) { return false }
+        }
+        if !job_chat_mine_holds(row, b, mine) { return false }
+        told = true
+      }
+      _ => return false
+    }
+  }
+  told
+}
+
+/// Whether a told row's `mine` column is still `mine` (the one found): a record that says none keeps the column it was
+/// written over, which a burst writing the row twice may have moved between its first `before` and last `after`, so it
+/// is read of the counts the burst kept of the row (its column as the burst began and as it ended), else of the last
+/// record saying it as `sql_chat_upsert` takes it; one saying neither is not known to hold.
+fn job_chat_mine_holds(row : RowTold, after : base_codec::Json, mine : Bool) -> Bool {
+  match row.counts {
+    Some(d) => match (d.old, d.next) {
+      (Some(oc), Some(nc)) => return oc.mine == nc.mine && nc.mine == mine
+      _ => ()
+    }
+    None => ()
+  }
+  match base_codec::json_get(after, "mine") {
+    Some(base_codec::Json::Bool(m)) => m == mine
+    Some(base_codec::Json::Num(v, _)) => (v.to_int() != 0) == mine
+    _ => false
+  }
 }
 
 /// Consume only the topics this path refreshes. The immediate station hook leaves longJobs for the tally.

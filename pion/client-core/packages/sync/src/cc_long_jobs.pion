@@ -340,7 +340,7 @@ fn ClientCore::evaluate_long_jobs_topic(self : ClientCore, id : Int64, topic : p
     jobs: open_list, screens: screens_list, terminals: terminals_list, bell_on, seen_ids, every,
     origin: clock.origin, owners: ran_from_read, members,
   }
-  let res = self.made_long_jobs(topic_key, clock, input, ran_from_of, self.long_jobs_said(briefs), fn(c : present::PresentClock) -> base_codec::Json {
+  let res = self.made_long_jobs(topic_key, clock, input, ran_from_of, fn(c : present::PresentClock) -> base_codec::Json {
     present::long_jobs(
       open_list,
       c,
@@ -500,10 +500,12 @@ fn LongJobsInput::may_match(self : LongJobsInput, next : LongJobsInput, at : Int
 
 fn ClientCore::made_long_jobs(
   self : ClientCore, key : String, clock : present::PresentClock, input : LongJobsInput,
-  owner : (String) -> Option[present::JobFrom], said : String, make : (present::PresentClock) -> base_codec::Json,
+  owner : (String) -> Option[present::JobFrom], make : (present::PresentClock) -> base_codec::Json,
 ) -> base_codec::Json {
   let at = "out\u{1}" + key
-  let holds = made_holds(clock.now, false, clock.offset_min, clock.lang) + "\u{1}" + said
+  // (what it reads of chats is in its input whole: the jobs and terminals as their chats decorate them, and each
+  // remote owner's chat asked again (`owner`), so a commit of chats that moves none of them makes nothing again)
+  let holds = made_holds(clock.now, false, clock.offset_min, clock.lang)
   let save = fn(value : base_codec::Json, time : Int64) -> base_codec::Json {
     let shaped = present::as_shaped("LongJobsView", value)
     self.made.keep(at, MadeEntry::{ of: MadeOf::LongJobs(input, value, shaped), holds, ticks: false, at: time })
@@ -549,16 +551,6 @@ fn long_jobs_members_by_display(members : Array[base_codec::Json], out : Map[Str
       None => out.set(display, (m_em, 1))
     }
   }
-}
-
-/// What the long jobs' view reads beyond what it makes and its members (`LongJobsInput`): how often each station up's
-/// chats were told changed (`views.ts` `longJobs`' `chatsOfJobs`, reading `listed(station, "chats")`).
-fn ClientCore::long_jobs_said(self : ClientCore, briefs : Array[views::StationBrief]) -> String {
-  let moved : Array[String] = []
-  for b in briefs {
-    if b.online { moved.push(b.address + "=" + self.chat_rows_moved.get(b.address).unwrap_or(0L).to_string()) }
-  }
-  moved.join(",")
 }
 
 /// Where a `longJobs` subscription's next moment is kept: its workspace, and apart from it 后台任务's (`every`).

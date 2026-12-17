@@ -118,7 +118,7 @@ test "longJobs makes a changed output or notice once and ignores replaced notice
     rt.advance(100)
     let clock = present::PresentClock::{ now: rt.now(), offset_min: core.utc_offset_min, lang: core.lang, origin: input.origin }
     let calls : Array[Int64] = []
-    let _ = core.made_long_jobs(key, clock, input, fn(_ : String) -> Option[present::JobFrom] { None }, core.long_jobs_said(core.confirmed_station_briefs(CH_WS, key_prefix="jobs:", is_online=core.choose.online)), fn(c : present::PresentClock) -> base_codec::Json {
+    let _ = core.made_long_jobs(key, clock, input, fn(_ : String) -> Option[present::JobFrom] { None }, fn(c : present::PresentClock) -> base_codec::Json {
       calls.push(c.now)
       present::long_jobs(input.jobs, c)
     })
