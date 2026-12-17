@@ -32,7 +32,7 @@ On `pull_request` (`--event pull_request`), fast feedback (`ui_check`, `ui_smoke
 runs the full diff plan.
 
 On a push to main, first check recent completed same-repo `merge_group` runs (attempt 1) whose
-commit `tree.sha` matches `HEAD^{tree}`: groups proven passing on that exact tree are skipped.
+commit `tree.sha` matches `HEAD^{tree}`: skip passing groups unless main must refresh their caches.
 For any remaining groups, fall back to the main push baseline and up to 16 consecutive clean
 planned skips (checking each segment diff separately, fail-open on any failure or unmapped input).
 
@@ -48,6 +48,7 @@ Log each decision. With vars.PION_UI_MAIN_PLAN set to `off`, run all. With `shad
 from __future__ import annotations
 
 import argparse
+from functools import cache
 from datetime import datetime, timezone
 import json
 import os
@@ -1157,27 +1158,22 @@ PRIOR_WARMED_CACHE_MAX_AGE_S = 24 * 3600
 # Inputs whose changes rotate main-scoped git/toolchain/CAS caches written by these groups.
 # Because `merge_group` runs never save `main`-scoped caches, `push: main` must still execute
 # these groups to seed `main` caches instead of skipping them via `merge_group` tree reuse.
+_UI_CACHE_PINS = frozenset({
+    "pion/ui/pion.lock",
+    "pion/app/pion.lock",
+    "pion/app/TOOLCHAIN",
+    "pion/app/TOOLCHAIN_SEED",
+})
 MAIN_CACHE_SEED_INPUTS: dict[str, frozenset[str]] = {
-    "ui_check": frozenset({
-        "pion/ui/pion.lock",
-        "pion/app/pion.lock",
-        "pion/app/TOOLCHAIN",
-        "pion/app/TOOLCHAIN_SEED",
-    }),
-    "host_win": frozenset({
-        "pion/ui/pion.lock",
-        "pion/app/pion.lock",
-        "pion/app/TOOLCHAIN",
-        "pion/app/TOOLCHAIN_SEED",
-    }),
-    # (pion-app-web-build's CAS slot, keyed by the toolchain and these three lockfiles)
-    "web_build": frozenset({
-        "pion/ui/pion.lock",
-        "pion/app/pion.lock",
-        "pion/client-core/pion.lock",
-        "pion/app/TOOLCHAIN",
-        "pion/app/TOOLCHAIN_SEED",
-    }),
+    "ui_check": _UI_CACHE_PINS,
+    "ui_smoke": _UI_CACHE_PINS,
+    "ui_suites": _UI_CACHE_PINS,
+    "host": _UI_CACHE_PINS,
+    "host_win": _UI_CACHE_PINS,
+    "web_build": _UI_CACHE_PINS | {"pion/client-core/pion.lock"},
+    "fullstack": _UI_CACHE_PINS | {"pion/fullstack/pion.lock"},
+    # rules_sched restores the git checkouts for these locks. Its Zig and QEMU keys are fixed.
+    "rules_sched": frozenset({"pion/rules/pion.lock", "pion/sched/pion.lock"}),
     "client_core_test": frozenset({
         "pion/app/TOOLCHAIN",
         "pion/app/TOOLCHAIN_SEED",
@@ -1210,11 +1206,31 @@ MAIN_FOUNDATIONAL_CACHE_SEED_INPUTS: dict[str, frozenset[str]] = {
     }),
 }
 
-# Soft incremental CAS drift inputs (`pion-ui.yml`'s "Key the client-core CAS by its sources and pionc"):
-# because `pion-client-core-test` restores via prefix fallback, source-only churn on `main` is throttled
-# to at most one refresh per `SOFT_CACHE_SEED_MAX_AGE_S` when a recent `push: main` already warmed it
-# (failing open to an immediate refresh if no fresh pass can be proven).
+# Linux CAS slots restore by prefix. Refresh their source keys at most once per
+# SOFT_CACHE_SEED_MAX_AGE_S when a recent main run passed the cache writers.
+_UI_CACHE_TREES = frozenset({
+    "pion/ui/",
+    "pion/app/",
+    "pion/client-core/",
+    "pion/base/",
+    "pion/rules/",
+    "pion/plugin_sdk/packages/plugin_proto/",
+    "pion/plugin_registry/packages/plugin_registry/",
+})
 MAIN_SOFT_CACHE_SEED_INPUTS: dict[str, frozenset[str]] = {
+    "ui_check": _UI_CACHE_TREES | {"pion/org-console/"},
+    "ui_smoke": _UI_CACHE_TREES,
+    "ui_suites": _UI_CACHE_TREES,
+    "host": _UI_CACHE_TREES,
+    "web_build": _UI_CACHE_TREES | {"pion/org-console/"},
+    "fullstack": _UI_CACHE_TREES | {
+        "pion/fullstack/",
+        "pion/station/packages/",
+        "pion/station-main/packages/station_store/",
+        "pion/station-main/packages/station_ops/",
+        "pion/station-main/packages/station_common/",
+        "pion/station-main/packages/station_sys/",
+    },
     "client_core_test": frozenset({
         "pion/client-core/",
         "pion/base/",
@@ -1551,7 +1567,6 @@ def _prior_main_cache_state(
     group: str,
     prior_cands: list[dict],
     jobs_of,
-    jobs_cache: dict[int, list[dict]],
     paths_cache: dict[str, list[str] | None],
     now_epoch: float,
     deadline: float,
@@ -1576,12 +1591,11 @@ def _prior_main_cache_state(
         if r.get("run_attempt") != 1:
             continue
         rid = r["id"]
-        if rid not in jobs_cache:
-            try:
-                jobs_cache[rid] = jobs_of(rid)
-            except Exception:
-                return None
-        if not _schedule_group_warmed(group, jobs_cache[rid]):
+        try:
+            jobs = jobs_of(rid)
+        except Exception:
+            return None
+        if not _schedule_group_warmed(group, jobs):
             continue
         r_sha = str(r.get("head_sha") or "")
         if not re.fullmatch(r"[0-9a-f]{40}", r_sha):
@@ -1644,6 +1658,8 @@ def main_push(workflow_path: str, log, now_epoch: float | None = None) -> dict[s
     api = env.get("GITHUB_API_URL", "https://api.github.com")
     run_id, run_number = int(env["GITHUB_RUN_ID"]), int(env["GITHUB_RUN_NUMBER"])
 
+    # Groups with shared source trees look back through the same completed runs.
+    @cache
     def jobs_of(rid: int) -> list[dict]:
         got = _gh(api, f"/repos/{repo}/actions/runs/{rid}/jobs?filter=latest&per_page=100", token, deadline)
         jobs = got.get("jobs")
@@ -1704,10 +1720,11 @@ def main_push(workflow_path: str, log, now_epoch: float | None = None) -> dict[s
                 and _plan_passed(api_jobs)
             )
             prior_cands: list[dict] | None = None
-            prior_jobs_cache: dict[int, list[dict]] = {}
             prior_paths_cache: dict[str, list[str] | None] = {}
             for g in MAIN_CACHE_SEED_INPUTS:
-                if g in cache_seed_dirty or evidence.get(g) is None or (plan_clean and _planned_skip(g, api_jobs)):
+                if g in cache_seed_dirty or (plan_clean and _planned_skip(g, api_jobs)):
+                    continue
+                if base.get("run_attempt") == 1 and _schedule_group_warmed(g, api_jobs):
                     continue
                 if base.get("run_attempt") == 1 and _planned_skip(g, api_jobs):
                     if prior_cands is None:
@@ -1719,7 +1736,7 @@ def main_push(workflow_path: str, log, now_epoch: float | None = None) -> dict[s
                         except Exception:
                             prior_cands = []
                     prior_state = _prior_main_cache_state(
-                        g, prior_cands, jobs_of, prior_jobs_cache, prior_paths_cache, now, deadline,
+                        g, prior_cands, jobs_of, prior_paths_cache, now, deadline,
                     )
                     if prior_state is not None:
                         kind, prior_rid, prior_age, dirty_path = prior_state
