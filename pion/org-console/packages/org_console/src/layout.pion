@@ -1,3 +1,5 @@
+// The console's own vocabulary on Comma's tokens: three type sizes (12/14/16, the quota figures 22), weights 400 and
+// 500, the discrete spacing scale, 0.5pt edges, and the neutral ink of the one primary action a view has.
 import "signals"
 import "codec"
 import "comma_icons"
@@ -10,11 +12,20 @@ import "view"
 
 let body_type : comma_tokens::TypeRole = comma_tokens::TypeRole::{size:14.0,line:20.0,tracking:0.0}
 let heading_type : comma_tokens::TypeRole = comma_tokens::TypeRole::{size:16.0,line:24.0,tracking:0.0}
+let small_type : comma_tokens::TypeRole = comma_tokens::TypeRole::{size:12.0,line:16.0,tracking:0.0}
+let figure_type : comma_tokens::TypeRole = comma_tokens::TypeRole::{size:22.0,line:28.0,tracking:0.0}
 
 fn text(n : view::View, s : String, color : Int64, role~ : comma_tokens::TypeRole = body_type, weight~ : Int = comma_tokens::weight_regular) -> Unit {
   n.box(fn(t) {
     let look = comma_ui::words_in(role, weight=weight, wrap=true)
     t.words(s, ink=color, look=look).words_tabular(Some(true)).min_width(0.0)
+  })
+}
+
+// (one line, cut with an ellipsis where the column ends)
+fn single(n : view::View,s : String,ink : Int64,small~ : Bool=false,strong~ : Bool=false) -> Unit {
+  n.box(fn(t){
+    t.words(if s=="" {"—"}else{s},ink=ink,look=comma_ui::words_in(if small {small_type}else{body_type},weight=if strong {500}else{400},max_lines=1)).words_tabular(Some(true)).min_width(0.0)
   })
 }
 
@@ -37,11 +48,52 @@ fn locked(a : App) -> Bool {
   a.writing
 }
 
-fn command(n : view::View, a : App, label : String, press : () -> Unit, primary~ : Bool = false, risk~ : Bool = false, enabled~ : Bool = true, quiet~ : Bool = false, tertiary~ : Bool = false, trailing~ : Bool = false, always~ : Bool = false) -> Unit {
-  let style = if primary { comma_ui::Hierarchy::Primary } else if quiet || risk || tertiary { comma_ui::Hierarchy::TertiaryGray } else { comma_ui::Hierarchy::SecondaryGray }
-  let button = comma_ui::button_node(n,fn(){ label },press,hierarchy=style,size=comma_ui::Size::Xs,
+// (the neutral ink a primary action is drawn in: #18191B under white words in light, #F4F4F5 under ink in dark)
+fn ink_of(dark : Bool, hover : Bool) -> Int64 {
+  if dark { if hover { 0xE4E4E7FFL } else { 0xF4F4F5FFL } } else { if hover { 0x2A2C30FFL } else { 0x18191BFFL } }
+}
+
+// The one primary action of a view: Comma's lit surface (sheen, insets, press scale, focus ring) in neutral ink.
+fn ink_button(n : view::View, a : App, label : () -> String, press : () -> Unit, disabled~ : () -> Bool = fn() { false }, height~ : Double = 32.0, leading? : comma_icons::Icon) -> view::View {
+  let host : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let dark = a.dark
+  let lit = fn() { match host.v { Some(v) => comma_ui::lit(v, fn() { !disabled() }), None => false } }
+  let words = fn() { let c = comma_ui::colors(); if disabled() { c.text_disabled } else if dark { 0x18191BFFL } else { 0xFFFFFFFFL } }
+  let out : Array[view::View] = []
+  n.box(fn(wrap) {
+    wrap.shrink(0.0)
+    out.push(comma_ui::button_control_node(wrap, label, fn(_) { press() }, comma_ui::Surface::Lit,
+      fn() { if disabled() { comma_ui::colors().bg_disabled } else { ink_of(dark, lit()) } },
+      edge_color=fn() { if disabled() { comma_ui::colors().border_secondary } else { ink_of(dark, lit()) } },
+      disabled=disabled, fn(v, _) {
+        host.v = Some(v)
+        v.height(height).pad_xy(if leading is Some(_) { 10.0 } else { 12.0 }, 0.0).gap(4.0).lies_along(view::Lies::Middle).shrink(0.0)
+        .cursor(view::Live::By(fn() { comma_ui::interactive_cursor(disabled=disabled) }))
+        comma_ui::press_scale(v, 0.97, on=fn() { !disabled() })
+        if leading is Some(icon) { comma_ui::icon_node(v, icon, 16.0, words) |> ignore }
+        v.box(fn(w) {
+          w.padding((2.0, 0.0, 2.0, 0.0)).shrink(1.0).min_width(0.0)
+          .words(view::Live::By(label), look=comma_ui::words_in(comma_ui::Size::Xs.type_role(), weight=comma_tokens::weight_medium))
+          .ink(view::Live::By(words))
+        })
+        comma_ui::ring_node(v, ink=comma_ui::focus_ink_gray())
+    }))
+    comma_ui::disabled_cursor_overlay(wrap, disabled)
+  })
+  out[0]
+}
+
+fn command(n : view::View, a : App, label : String, press : () -> Unit, primary~ : Bool = false, risk~ : Bool = false, enabled~ : Bool = true, quiet~ : Bool = false, tertiary~ : Bool = false, trailing~ : Bool = false, always~ : Bool = false, leading? : comma_icons::Icon) -> Unit {
+  let off = fn(){ let _=a.redraw.get(); !enabled || (!always && locked(a)) }
+  if primary {
+    let b = ink_button(n,a,fn(){ label },press,disabled=off,height=if a.narrow { 44.0 } else { 32.0 },leading?=leading)
+    if trailing { b.margin((0.0, 0.0, -8.0, 0.0)) }
+    return
+  }
+  let style = if quiet || risk || tertiary { comma_ui::Hierarchy::TertiaryGray } else { comma_ui::Hierarchy::SecondaryGray }
+  let button = comma_ui::button_node(n,fn(){ label },press,hierarchy=style,size=comma_ui::Size::Xs,leading?=leading,
     height=if a.narrow { 44.0 } else { comma_tokens::space_4xl },
-    disabled=fn(){ let _=a.redraw.get(); !enabled || (!always && locked(a)) },
+    disabled=off,
     rest_ink?=if risk { Some(fn(){ comma_ui::colors().text_error_primary }) } else { None })
   if trailing { button.margin((0.0, 0.0, -8.0, 0.0)) }
   if quiet { button.pad_xy(8.0, 0.0).lies_along(view::Lies::Start) }
@@ -58,7 +110,7 @@ fn entry(n : view::View, a : App, field : ui::Field, label : String, secret~ : B
 fn option_row(n : view::View, a : App, label : String, on : () -> Bool, press : () -> Unit) -> Unit {
   let checked = signals::signal(on())
   let busy = signals::signal(a.busy)
-  n.reacts(fn() { let _ = a.form_tick.get(); (on(), a.busy) }, fn(state) {
+  n.reacts(fn() { let _ = a.form_tick.get(); let _ = a.redraw.get(); (on(), a.busy) }, fn(state) {
     checked.set(state.0)
     busy.set(state.1)
   }, at_start=false)
@@ -78,6 +130,68 @@ fn caution(n : view::View, s : String) -> Unit {
 
 fn spacer(n : view::View, a : App) -> Unit {
   if !a.narrow { n.box(fn(space) { space.fill() }) }
+}
+
+fn gap(n : view::View) -> Unit {n.box(fn(v){v.fill()})}
+
+fn heading(n : view::View, s : String) -> Unit {
+  text(n,s,page_colors().text_primary,role=heading_type,weight=500)
+}
+
+// (a 6pt dot of a real state: online or active green, at risk or waiting amber, stopped red, else grey)
+fn dot(n : view::View, ink : Int64) -> Unit {
+  n.box(fn(d){ d.width(6.0).height(6.0).radius(3.0).rigid().ground(ink) })
+}
+
+// The readable column a page sits in, centred on the surface: `width` at most, its padding the page's.
+fn frame(n : view::View, a : App, width : Double, pad : (Double, Double), body : (view::View) -> Unit) -> Unit {
+  n.box(fn(row){
+    row.row(true).rigid().lies_along(view::Lies::Middle)
+    row.box(fn(col){
+      col.fill().min_width(0.0).max_width(width)
+      if a.narrow { col.pad_xy(16.0, 16.0) } else { col.pad_xy(pad.0, pad.1) }
+      body(col)
+    })
+  })
+}
+
+// One 0.5pt-edged block on the main surface: rows inside it part by their own lines, never by more boxes.
+fn panel(n : view::View, a : App, body : (view::View) -> Unit) -> view::View {
+  let c = page_colors()
+  let out : Array[view::View] = []
+  n.box(fn(p){
+    p.rigid().radius(comma_tokens::radius_lg).edge((0.5,c.border_primary)).ground(surface_ground(a)).clip()
+    body(p)
+    out.push(p)
+  })
+  out[0]
+}
+
+fn surface_ground(a : App) -> Int64 {
+  let c = page_colors()
+  if a.dark {c.main_panel_bg} else {c.bg_primary}
+}
+
+// A centred empty state: a small glyph, one line of what is missing, one of what to do, and its actions.
+fn empty_state(n : view::View, a : App, icon : comma_icons::Icon, title : String, hint : String, actions : (view::View) -> Unit) -> Unit {
+  let c = page_colors()
+  n.box(fn(e){
+    e.rigid().center().gap(8.0).pad_xy(16.0, if a.narrow {40.0} else {64.0})
+    comma_ui::icon_node(e,icon,20.0,fn(){c.text_tertiary}).margin((0.0,0.0,0.0,4.0))
+    e.box(fn(t){ t.lines_up(view::Along::Middle); text(t,title,c.text_primary,weight=500) })
+    if hint!="" { e.box(fn(t){ t.max_width(360.0).lines_up(view::Along::Middle); text(t,hint,c.text_tertiary) }) }
+    e.box(fn(r){ r.row(true).gap(8.0).margin((0.0,8.0,0.0,0.0)); actions(r) })
+  })
+}
+
+// (a label 12/16 beside its value 14/20 on the value's first line, however many it takes)
+fn prop(n : view::View,label : String,value : String) -> Unit {
+  let c=page_colors()
+  n.box(fn(row){
+    row.row(true).lines_up(view::Along::Start).gap(comma_tokens::space_sm).rigid()
+    row.box(fn(b){b.width(104.0).rigid().margin((0.0,2.0,0.0,0.0));text(b,label,c.text_tertiary,role=small_type)})
+    row.box(fn(v){v.fill();text(v,if value=="" {"—"}else{value},c.text_primary)})
+  })
 }
 
 // web/public/mark.svg geometry, with the palette from design/brand/icon-stable-dark.svg.
@@ -104,4 +218,12 @@ fn timestamp(v : codec::Json, key : String) -> String {
 // The shell is keyed by the theme. Comma controls track their own live colors.
 fn page_colors() -> comma_tokens::Colors {
   signals::untracked(fn(){comma_ui::colors()})
+}
+
+// (the pointer over it or over what it holds: a mouse's alone, a finger shows its press where it lifts)
+fn hovering(v : view::View) -> Bool {
+  match ui::pointing() {
+    ui::Pointing::Mouse => v.pointed_in()
+    ui::Pointing::Finger => false
+  }
 }

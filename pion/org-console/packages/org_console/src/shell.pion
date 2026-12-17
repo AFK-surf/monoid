@@ -1,0 +1,478 @@
+// The console's frame: the sidebar (organization switcher, the six pages, who is signed in), the page's top bar
+// (its title or breadcrumb and its actions), the page beneath, and the sign-in page.
+import "comma_tokens"
+import "comma_ui"
+import "signals"
+import "comma_icons"
+import "ui"
+import "view"
+
+fn go(a : App, page : String, warnings~ : Bool = false) -> Unit {
+  if a.writing { return }
+  close(a)
+  reset_view(a)
+  leave_detail(a)
+  a.page = page
+  a.warnings = warnings
+  if page == "settings" { a.edit.set(str(a.info, "name")) }
+  load_page(a)
+}
+
+fn copy_value(a : App, value : String) -> Unit {
+  a.copy_id += 1
+  a.feedback = ""
+  a.send(obj([("op", q("copy")), ("id", q("copy" + a.copy_id.to_string())), ("body", q(value))]))
+  draw(a)
+}
+
+fn copy_button(n : view::View, a : App, s : String, label : String) -> Unit {
+  command(n, a, label, fn() { copy_value(a, s) })
+}
+
+fn short_id(id : String) -> String {
+  let len = id.length()
+  if len>16 { id.slice(0,8)+"..."+id.slice(len-4,len) } else { id }
+}
+
+fn identity(n : view::View, a : App, id : String) -> Unit {
+  if id != "" {
+    compact(n,fn(r){
+      mono(r,a,short_id(id))
+      comma_ui::icon_button_node(r,comma_icons::outlined_square_behind_square_6,fn(){tr(a,"copy")+" "+id},fn(){copy_value(a,id)},size=comma_ui::Size::Xs,disabled=fn(){locked(a)})
+    })
+  }
+}
+
+fn oauth(a : App, provider : String) -> Unit {
+  a.send(obj([("op",q("oauth")),("id",q("oauth")),("provider",q(provider))]))
+}
+
+fn logout(a : App) -> Unit {
+  clear_org(a)
+  a.org = ""
+  a.orgs = []
+  a.me = json("{}")
+  a.page = "login"
+  a.send(obj([("op", q("logout")), ("id", q("logout"))]))
+  draw(a)
+}
+
+fn page_icon(key : String) -> comma_icons::Icon {
+  match key {
+    "overview" => comma_icons::outlined_layout_grid_2
+    "workspaces" => comma_icons::outlined_folder_1
+    "members" => comma_icons::outlined_people_group_2
+    "stations" => comma_icons::outlined_devices
+    "settings" => comma_icons::outlined_settings_gear_2
+    _ => comma_icons::outlined_history
+  }
+}
+
+// (what a role may open: an auditor the audit alone, settings the owners and admins)
+fn visible(a : App, key : String) -> Bool {
+  let role = str(a.info, "role")
+  if role == "auditor" { return key == "audit" }
+  key != "settings" || role == "owner" || role == "admin"
+}
+
+fn lang_name(lang : String) -> String {
+  match lang { "zh"=>"简体中文", "zh-TW"=>"繁體中文", "ko"=>"한국어", "ja"=>"日本語", _=>"English" }
+}
+
+fn set_lang(a : App, lang : String) -> Unit {
+  if !a.writing { a.lang=lang; close(a); route(a); draw(a) }
+}
+
+fn set_dark(a : App) -> Unit {
+  a.dark=!a.dark
+  route(a)
+  draw(a)
+}
+
+fn nav_count(a : App, key : String) -> String {
+  let used = get(a.info, "used")
+  match key { "workspaces" => str(used, "workspaces"), "members" => str(used, "seats"), "stations" => str(used, "stations"), _ => "" }
+}
+
+fn station_alert(a : App) -> Bool {
+  let shared = str(a.info, "multi_workspace_warnings")
+  a.unclaimed.length() > 0 || (shared != "" && shared != "0")
+}
+
+fn nav_item(n : view::View, a : App, key : String) -> Unit {
+  let c = page_colors()
+  let chosen = key == a.page
+  let row = comma_ui::plain_button_node(n,fn(){tr(a,key)},fn(){go(a,key)},fn(b){
+    b.row(true).lines_up(view::Along::Middle).gap(8.0).height(if a.narrow {44.0} else {32.0}).padding((8.0,0.0,10.0,0.0)).radius(comma_tokens::radius_md)
+    comma_ui::icon_node(b,page_icon(key),16.0,fn(){if chosen {c.text_primary} else {c.text_tertiary}})
+    b.box(fn(l){ l.fill().min_width(0.0); single(l,tr(a,key),if chosen {c.text_primary} else {c.text_secondary}) })
+    if key == "stations" && station_alert(a) { dot(b, c.fg_warning_primary) }
+    let count = nav_count(a, key)
+    if count != "" { b.box(fn(k){ k.rigid(); text(k,count,c.text_tertiary,role=small_type) }) }
+  },disabled=fn(){locked(a)},hover_ground=false)
+  row.ground(fn(){
+    if chosen { if a.dark {c.bg_secondary} else {c.sidebar_bg_selection} }
+    else if !a.writing && (hovering(row) || row.pressed()) { c.sidebar_bg_item }
+    else { 0L }
+  })
+}
+
+// The organization this console manages, its switch when there are several, at the sidebar's top.
+fn org_switch(n : view::View, a : App, layer : comma_ui::Layer) -> Unit {
+  let c = page_colors()
+  let open = signals::signal(false)
+  let name = str(a.info,"name")
+  let many = a.orgs.length() > 1
+  let b = comma_ui::plain_button_node(n,fn(){tr(a,"org")+": "+name},fn(){ if many { open.set(!open.get()) } },fn(r){
+    r.row(true).lines_up(view::Along::Middle).gap(8.0).height(if a.narrow {44.0} else {36.0}).pad_xy(8.0,0.0).radius(comma_tokens::radius_md)
+    mark(r, a.dark, 20.0)
+    r.box(fn(l){ l.fill().min_width(0.0); single(l,if name=="" {a.product} else {name},c.text_primary,strong=true) })
+    if many { comma_ui::icon_node(r,comma_icons::outlined_chevron_down_small,16.0,fn(){c.text_tertiary}) |> ignore }
+  },disabled=fn(){locked(a)},hover_ground=false)
+  b.ground(fn(){ if many && !a.writing && (hovering(b) || b.pressed() || open.get()) { c.sidebar_bg_item } else { 0L } })
+  if !many { b.cursor(view::Live::Is(None)) }
+  comma_ui::menu_node(layer,b,open,fn(){
+    let items : Array[comma_ui::MenuRow]=[]
+    for org in a.orgs {
+      let id = str(org,"id")
+      items.push(comma_ui::menu_item(str(org,"name"),fn(){ if !a.writing && id != a.org { choose(a,id,"overview") } },checked=id==a.org))
+    }
+    items
+  },width=204.0,label=tr(a,"org"))
+}
+
+fn me_name(a : App) -> String {
+  let name = str(a.me, "name").trim()
+  if name != "" { return name }
+  let email = str(a.me, "email")
+  for i in 0..<email.length() { if email.code_unit_at(i) == 64 { return email.slice(0, i) } }
+  email
+}
+
+// Who is signed in, at the sidebar's foot: their language, the theme and signing out in its menu.
+fn me_card(n : view::View, a : App, layer : comma_ui::Layer) -> Unit {
+  let c = page_colors()
+  let open = signals::signal(false)
+  let name = me_name(a)
+  let b = comma_ui::plain_button_node(n,fn(){tr(a,"account")+(if name=="" {""} else {": "+name})},fn(){open.set(!open.get())},fn(r){
+    // (the avatar and chevron on the name's line, the role beneath it)
+    r.row(true).lines_up(view::Along::Start).gap(8.0).height(44.0).padding((8.0,4.0,8.0,4.0)).radius(comma_tokens::radius_md)
+    comma_ui::avatar_node(r,fn(){ if name=="" {"?"} else {name} },size=comma_ui::AvatarSize::AvatarXs).margin((0.0,-2.0,0.0,0.0)) |> ignore
+    r.box(fn(t){
+      t.fill().min_width(0.0)
+      t.box(fn(w){ w.words(if name=="" {tr(a,"account")} else {name},ink=c.text_primary,look=comma_ui::words_in(comma_tokens::type_small,weight=500,max_lines=1)).min_width(0.0) })
+      t.box(fn(w){ w.words(tr(a,str(a.info,"role")),ink=c.text_tertiary,look=comma_ui::words_in(comma_tokens::type_micro,max_lines=1)).min_width(0.0) })
+    })
+    comma_ui::icon_node(r,comma_icons::outlined_chevron_grabber_vertical,16.0,fn(){c.text_tertiary}).margin((0.0,2.0,0.0,0.0)) |> ignore
+  },hover_ground=false)
+  b.ground(fn(){ if hovering(b) || b.pressed() || open.get() { c.sidebar_bg_item } else { 0L } })
+  comma_ui::menu_node(layer,b,open,fn(){
+    let items : Array[comma_ui::MenuRow]=[]
+    for pair in [("en","English"),("zh","简体中文"),("zh-TW","繁體中文"),("ja","日本語"),("ko","한국어")] {
+      items.push(comma_ui::menu_item(pair.1,fn(){ set_lang(a,pair.0) },checked=pair.0==a.lang,section=if pair.0=="en" {tr(a,"language")} else {""}))
+    }
+    items.push(comma_ui::menu_item(tr(a,if a.dark {"light"} else {"dark"}),fn(){ set_dark(a) },icon=if a.dark {comma_icons::outlined_sun} else {comma_icons::outlined_moon},divided=true))
+    items.push(comma_ui::menu_item(tr(a,"logout"),fn(){ logout(a) },icon=comma_icons::outlined_arrow_left,danger=true,divided=true))
+    items
+  },width=220.0,side=view::Side::Top,label=tr(a,"account"))
+}
+
+fn nav(n : view::View, a : App, layer : comma_ui::Layer) -> Unit {
+  let c = page_colors()
+  org_switch(n,a,layer)
+  n.box(fn(list){
+    list.rigid().gap(2.0).margin((0.0,12.0,0.0,0.0))
+    for key in ["overview","workspaces","members","stations"] { if visible(a,key) { nav_item(list,a,key) } }
+  })
+  let governed = ["audit","settings"]
+  n.box(fn(list){
+    list.rigid().gap(2.0).margin((0.0,16.0,0.0,0.0))
+    if str(a.info,"role") != "auditor" {
+      list.box(fn(h){ h.pad_xy(8.0,4.0); h.words(tr(a,"governance"),ink=c.text_tertiary,look=comma_ui::words_in(comma_tokens::type_micro,max_lines=1)) })
+    }
+    for key in governed { if visible(a,key) { nav_item(list,a,key) } }
+  })
+  spacer(n,a)
+  n.box(fn(foot){
+    foot.rigid().gap(8.0).margin((0.0,if a.narrow {16.0} else {0.0},0.0,0.0))
+    comma_ui::divider_node(foot)
+    me_card(foot,a,layer)
+  })
+}
+
+// The sign-in page's language and theme.
+fn opts(n : view::View, a : App, layer : comma_ui::Layer) -> Unit {
+  compact(n,fn(r){
+    let open=signals::signal(false)
+    let name=lang_name(a.lang)
+    let trigger=comma_ui::button_node(r,fn(){ name },fn(){open.set(!open.get())},trailing=comma_icons::outlined_chevron_down_small,hierarchy=comma_ui::Hierarchy::TertiaryGray,size=if a.narrow { comma_ui::Size::Lg } else { comma_ui::Size::Xs },disabled=fn(){locked(a)})
+    trigger.pad_xy(8.0, 0.0)
+    comma_ui::menu_node(layer,trigger,open,fn(){
+      let items : Array[comma_ui::MenuRow]=[]
+      for pair in [("en","English"),("zh","简体中文"),("zh-TW","繁體中文"),("ja","日本語"),("ko","한국어")] {
+        items.push(comma_ui::menu_item(pair.1,fn(){ set_lang(a,pair.0) },checked=pair.0==a.lang))
+      }
+      items
+    },width=168.0,label=name)
+    r.box(fn(space){space.fill()})
+    comma_ui::icon_button_node(r,if a.dark { comma_icons::outlined_sun } else { comma_icons::outlined_moon },fn(){tr(a,if a.dark {"light"} else {"dark"})},fn(){ set_dark(a) },size=if a.narrow {comma_ui::Size::Lg}else{comma_ui::Size::Sm},disabled=fn(){locked(a)})
+  })
+}
+
+fn reset_view(a : App) -> Unit {
+  a.detail=""
+  a.record=json("{}")
+  a.search=ui::Field::new()
+  a.role_filter=""
+  a.status_filter=""
+  a.tab=""
+  a.filters_open=false
+  a.scroll.put(0.0)
+}
+
+fn landing(n : view::View, a : App, layer : comma_ui::Layer) -> Unit {
+  let c=page_colors()
+  n.fill().pad(16.0)
+  n.box(fn(center){
+    center.fill().row(true).center()
+    center.box(fn(p){
+      p.fill().max_width(360.0).gap(12.0)
+      compact(p,fn(b){
+        b.lies_along(view::Lies::Middle)
+        mark(b, a.dark, 24.0)
+        text(b,a.product,c.text_primary,role=heading_type,weight=500)
+        text(b,tr(a,"title"),c.text_secondary)
+      })
+      if a.page=="login" {
+        if a.dialog=="password" {
+          p.on_key_first(fn(k){if k.code==ui::key_escape && !a.writing {close(a);draw(a);true}else{false}})
+          entry(p,a,a.fields[0],tr(a,"email"))
+          entry(p,a,a.fields[1],tr(a,"password"),secret=true)
+          ink_button(p,a,fn(){tr(a,"signin")},fn(){submit(a)},disabled=fn(){let _=a.redraw.get(); !allowed(a)},height=40.0) |> ignore
+          command(p,a,tr(a,"cancel"),fn(){close(a);draw(a)})
+        } else {
+          // One way in: AFK where the cloud has it (its own page offers Google, Apple and email, and the cloud falls back
+          // to its sign-in page while AFK is down), else the cloud's sign-in page; the review accounts' password last.
+          let password=fn(){open_dialog(a,"password",json("{}"));a.fields[0].focus()}
+          if a.auth_afk {
+            command(p,a,tr(a,"afkLogin").replace("{name}",a.auth_afk_name),fn(){oauth(a,"afk")},primary=true)
+            if a.auth_password {command(p,a,tr(a,"passwordLogin"),password,tertiary=true)}
+          } else {
+            let choose=a.auth_other || !a.auth_password
+            if choose {command(p,a,tr(a,"continueLogin"),fn(){oauth(a,"choose")},primary=true)}
+            if a.auth_password {command(p,a,tr(a,"passwordLogin"),password,primary=!choose)}
+          }
+        }
+      } else {
+        text(p,tr(a,a.page),c.text_secondary)
+        if a.page=="none" {text(p,tr(a,"noOrgHint"),c.text_tertiary);command(p,a,tr(a,"logout"),fn(){logout(a)},always=true)}
+      }
+      if a.error!="" {caution(p,a.error); if a.page=="loading" {command(p,a,tr(a,"retry"),fn(){start(a)})}}
+    })
+  })
+  n.box(fn(foot){foot.lined_up(view::Along::Middle).width(200.0);opts(foot,a,layer)})
+}
+
+fn body(n : view::View, a : App, layer : comma_ui::Layer) -> Unit {
+  let c=page_colors()
+  n.fill().ground(if a.dark {c.bg_primary}else{c.bg_secondary})
+  if a.page=="login" || a.page=="none" || a.page=="loading" || a.org=="" {landing(n,a,layer);return}
+  n.row(true)
+  if !a.narrow {
+    n.pick(fn(){
+      let _=a.redraw.get()
+      (a.writing,a.page,(get(a.info,"used").stringify(),a.unclaimed.length(),str(a.info,"multi_workspace_warnings")),(a.me.stringify(),a.orgs.length()))
+    },fn(side,_){
+      side.width(228.0).rigid().pad_xy(12.0,12.0)
+      nav(side,a,layer)
+    },at_once=true)
+  }
+  n.box(fn(surface){
+    surface.fill().min_width(0.0)
+    if !a.narrow {
+      surface.margin((0.0,8.0,8.0,8.0))
+      comma_ui::card_tile_decorate(surface,ground=fn(){surface_ground(a)},edge_color=fn(){c.border_primary},edge_w=comma_tokens::border_width_0_5,radius=comma_tokens::radius_xl)
+    } else {surface.ground(surface_ground(a))}
+    surface.clip()
+    workspace(surface,a,layer)
+  })
+}
+
+fn render(root : view::View, a : App) -> Unit {
+  // Organization-wide updates are shared by the shell, form controls and detail panel.
+  a.redraw.set_broadcast(true)
+  a.form_tick.set_broadcast(true)
+  ui::set_motion_chosen(Some(a.reduce))
+  root.reacts(fn() { let _ = a.redraw.get(); a.reduce }, fn(reduce) {
+    ui::set_motion_chosen(Some(reduce))
+  }, at_start=false)
+  comma_ui::set_dark(Some(a.dark))
+  root.reacts(fn() { let _ = a.redraw.get(); a.dark }, fn(dark) {
+    comma_ui::set_dark(Some(dark))
+  }, at_start=false)
+  let layer=comma_ui::Layer::new()
+  comma_ui::layer_node(root,layer)
+  // Pickers opened from the navigation dialog need a full-window outside-click
+  // target above its modal focus scope, including the dialog footer and scrim.
+  let menus = comma_ui::Layer::new()
+  comma_ui::layer_node(root, menus)
+  menus.node().over_all(true)
+  let toast=comma_ui::Toaster::new()
+  comma_ui::toaster_node(menus,toast)
+  root.reacts(fn(){let _=a.redraw.get();a.feedback},fn(msg){if msg!="" {toast.show(msg,key="feedback")}})
+  root.pick(fn() {
+    let _ = a.redraw.get()
+    let shell = if a.page=="login" || a.org == "" || a.page == "loading" || a.page == "none" { a.page+a.dialog+a.error } else { a.page + a.org + str(a.info, "name") + str(a.info, "role") }
+    (shell + a.product + a.lang + a.dark.to_string(), root.window_w() < 760.0, root.window_w() < 1200.0)
+  }, fn(n, state) {
+    a.narrow = state.1
+    a.tight = state.2
+    n.fill()
+    n.box(fn(content) { body(content, a, layer) })
+    n.pick(fn() { let _ = a.redraw.get(); a.dialog_generation }, fn(overlay, _) {
+      overlay.over(true)
+      if a.dialog != "" && a.dialog!="password" { dialog(overlay, a, layer, menus) }
+    })
+  })
+}
+
+pub fn mount(root : view::View, send : (String) -> Unit) -> Unit {
+  let a = app(send)
+  ui::on_message("org", fn(raw, _) { receive(a, raw) })
+  start(a)
+  render(root, a)
+}
+
+// ---- the page's top bar ----
+
+// (the readable width and side padding of the page's column: the top bar lines up with it)
+fn page_width(a : App) -> (Double, Double, Double) {
+  if a.subview != "" || a.page == "overview" { (1000.0, 32.0, 24.0) }
+  else if a.page == "settings" { (720.0, 32.0, 28.0) }
+  else { (1160.0, 28.0, 16.0) }
+}
+
+// From a workspace's or station's page back to its list (the breadcrumb, Back and Escape alike).
+fn back_to_list(a : App) -> Unit {
+  if a.writing || a.subview == "" { return }
+  leave_detail(a)
+  a.detail = ""
+  draw(a)
+  route(a)
+}
+
+fn crumb(n : view::View, a : App, title : String) -> Unit {
+  let c = page_colors()
+  let back = comma_ui::button_node(n,fn(){tr(a,a.page)},fn(){back_to_list(a)},leading=comma_icons::outlined_arrow_left,
+    hierarchy=comma_ui::Hierarchy::TertiaryGray,size=comma_ui::Size::Xs,words=body_type,height=if a.narrow {44.0} else {32.0},rest_ink=fn(){c.text_secondary},disabled=fn(){locked(a)})
+  back.pad_xy(8.0,0.0).margin((-8.0,0.0,0.0,0.0))
+  text(n,"/",c.text_quaternary)
+  n.box(fn(t){ t.min_width(0.0); t.words(title,ink=c.text_primary,look=comma_ui::words_in(heading_type,weight=500,max_lines=1)).min_width(0.0) })
+}
+
+fn topbar(n : view::View, a : App, layer : comma_ui::Layer) -> Unit {
+  let c = page_colors()
+  // (across the whole surface from a fixed inset, so the title never moves between pages of other widths)
+  n.box(fn(col){
+    col.rigid().pad_xy(if a.narrow {8.0} else {28.0}, 0.0)
+    compact(col,fn(r){
+      r.height(if a.narrow {56.0} else {52.0}).gap(8.0)
+      if a.narrow {comma_ui::icon_button_node(r,comma_icons::outlined_bars_three_2,fn(){tr(a,"title")},fn(){open_dialog(a,"menu",a.info)},size=comma_ui::Size::Lg,disabled=fn(){let _=a.redraw.get();a.writing}) |> ignore}
+      if a.subview == "ws" {
+        crumb(r,a,str(current_space(a),"name"))
+      } else if a.subview == "station" {
+        let s = current_station(a)
+        crumb(r,a,str(s,"name"))
+        if str(s,"isolated")=="true" && !a.narrow { comma_ui::badge_node(r,fn(){tr(a,"isolatedTag")},kind=comma_ui::BadgeKind::BadgeModern,size=comma_ui::BadgeSize::BadgeSm) |> ignore }
+      } else {
+        heading(r,tr(a,a.page))
+        if a.page=="members" || a.page=="workspaces" {
+          r.box(fn(count){count.margin((0.0,2.0,0.0,0.0));text(count,(if a.page=="members" {a.members} else {a.spaces}).length().to_string(),c.text_tertiary,role=small_type)})
+        }
+      }
+      gap(r)
+      page_actions(r,a,layer)
+    })
+  })
+  comma_ui::divider_node(n)
+}
+
+fn page_actions(r : view::View, a : App, layer : comma_ui::Layer) -> Unit {
+  let writer = str(a.info,"role") != "auditor"
+  match (a.page, a.subview) {
+    ("workspaces", "ws") => if writer {
+      let ws = current_space(a)
+      if a.sub_tab == "" || a.sub_tab == "members" { command(r,a,tr(a,"add"),fn(){ if !a.busy { open_dialog(a,"arrange",ws) } },primary=true,leading=comma_icons::outlined_plus_small) }
+    }
+    ("workspaces", _) => {
+      if !a.tight { search_box(r,a,layer) }
+      if writer {
+        if a.narrow { add_menu(r,a,layer) } else {
+          command(r,a,tr(a,"adopt"),fn(){ if !a.busy { open_dialog(a,"adopt",a.info) } })
+          command(r,a,tr(a,"create"),fn(){ if !a.busy { open_dialog(a,"create",a.info) } },primary=true,leading=comma_icons::outlined_plus_small)
+        }
+      }
+    }
+    ("members", _) => {
+      if !a.tight { search_box(r,a,layer) }
+      if !a.narrow { role_menu(r,a,layer) }
+      if writer { command(r,a,tr(a,"add"),fn(){ if !a.busy { open_dialog(a,"add",a.info) } },primary=true,leading?=plus(a)) }
+    }
+    ("stations", "") => {
+      if !a.tight && section(a) != "keys" { search_box(r,a,layer) }
+      if writer {
+        let key = if section(a)=="keys" {"newKey"} else {"enroll"}
+        command(r,a,tr(a,key),fn(){ if !a.busy { open_dialog(a,key,a.info) } },primary=true,leading?=plus(a))
+      }
+    }
+    ("audit", _) => {
+      let opened=signals::signal(false)
+      let button=comma_ui::button_node(r,fn(){tr(a,"export")},fn(){opened.set(!opened.get())},trailing=comma_icons::outlined_chevron_down_small,hierarchy=comma_ui::Hierarchy::SecondaryGray,size=if a.narrow {comma_ui::Size::Lg}else{comma_ui::Size::Xs},disabled=fn(){let _=a.redraw.get();a.busy || a.events.length()==0})
+      comma_ui::menu_node(layer,button,opened,fn(){
+        [comma_ui::menu_item("CSV",fn(){audit(a,false,"csv")}),comma_ui::menu_item("JSONL",fn(){audit(a,false,"jsonl")})]
+      },width=144.0,along=view::Along::End)
+    }
+    _ => ()
+  }
+}
+
+// (no glyph where the window is narrow: the words alone fit)
+fn plus(a : App) -> Option[comma_icons::Icon] { if a.narrow { None } else { Some(comma_icons::outlined_plus_small) } }
+
+// The workspaces' two ways to add, behind one button where the window is narrow.
+fn add_menu(r : view::View, a : App, layer : comma_ui::Layer) -> Unit {
+  let menu=signals::signal(false)
+  let add=ink_button(r,a,fn(){tr(a,"actions")},fn(){ if !a.busy { menu.set(true) } },disabled=fn(){let _=a.redraw.get();a.busy},height=44.0,leading=comma_icons::outlined_plus_small)
+  comma_ui::menu_node(layer,add,menu,fn(){
+    [comma_ui::menu_item(tr(a,"create"),fn(){open_dialog(a,"create",a.info)}),comma_ui::menu_item(tr(a,"adopt"),fn(){open_dialog(a,"adopt",a.info)})]
+  },along=view::Along::End,width=220.0)
+}
+
+// Comma ControlSm also sets a 36pt minimum on the frame around the padded editor.
+fn toolbar_field(field : view::View, narrow : Bool) -> Unit {
+  field.min_height(if narrow {28.0}else{16.0})
+  if narrow {return}
+  if field.parent() is Some(inner) {
+    if inner.parent() is Some(frame) {frame.min_height(32.0).height(32.0)}
+  }
+}
+
+fn search_box(r : view::View,a : App,layer : comma_ui::Layer) -> Unit {
+  let _ = layer
+  r.box(fn(b){
+    if a.narrow {b.fill()} else {b.width(200.0)}
+    toolbar_field(comma_ui::input_node(b,a.search,placeholder=tr(a,"search"),label=tr(a,"search"),leading=comma_icons::outlined_magnifying_glass,size=comma_ui::ControlSize::ControlSm,edited=fn(_){a.detail="";a.scroll.put(0.0);draw(a)}),a.narrow)
+  })
+}
+
+fn role_menu(r : view::View,a : App,layer : comma_ui::Layer) -> Unit {
+  let open=signals::signal(false)
+  let b=comma_ui::button_node(r,fn(){let _=a.redraw.get();tr(a,if a.role_filter=="" {"roles"}else{a.role_filter})},fn(){open.set(true)},trailing=comma_icons::outlined_chevron_down_small,hierarchy=comma_ui::Hierarchy::SecondaryGray,height=if a.narrow {44.0}else{32.0},size=if a.narrow {comma_ui::Size::Lg}else{comma_ui::Size::Xs})
+  comma_ui::menu_node(layer,b,open,fn(){
+    let items : Array[comma_ui::MenuRow]=[]
+    for role in ["","owner","admin","member","auditor"] {
+      items.push(comma_ui::menu_item(tr(a,if role=="" {"roles"}else{role}),fn(){a.role_filter=role;a.detail="";a.scroll.put(0.0);draw(a)},checked=role==a.role_filter))
+    }
+    items
+  },width=172.0,along=view::Along::End)
+}
