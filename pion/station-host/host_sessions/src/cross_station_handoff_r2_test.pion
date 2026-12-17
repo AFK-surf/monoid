@@ -272,6 +272,16 @@ test "cross_station_handoff: P1-1 mixed-version fail-closed, P1-2/P1-4 rollback 
   debug_assert(check_connect_call_thread_owner(dir, "station-host", "feishu-1", entry1, "station-b", "api", [base_codec::json_str("POST /open-apis/im/v1/messages/om_fapi/reply"), base_codec::json_obj([])]).is_ok(), "P1-7: owner Feishu POST reply allowed")
   debug_assert(check_connect_call_thread_owner(dir, "station-host", "feishu-1", entry1, "station-a", "api", [base_codec::json_str("GET /open-apis/im/v1/messages/om_fapi"), base_codec::json_obj([])]).is_ok(), "P1-7: Feishu GET read allowed")
 
+  // Fence 3 unrouted local session vs active handoff-back-to-host session:
+  // 1) Normal unrouted local session (no `connect_threads` row, no `in-*.json`) MUST NOT refuse peer `connect.call` (wave7b_cc_feishu_e2e);
+  // 2) Active handoff-back-to-host session (no `connect_threads` row, `in-*.json` with `state == "active"`) MUST refuse stale peer!
+  csh_seed_session(db, "s-unrouted-local", "feishu-1", "feishu", "oc_loc", "om_loc", 0, 1)
+  let loc_args = [base_codec::json_obj([("channel", base_codec::json_str("oc_loc")), ("threadTs", base_codec::json_str("om_loc"))]), base_codec::json_str("working")]
+  debug_assert(check_connect_call_thread_owner(dir, "station-host", "feishu-1", entry1, "peer-1", "working", loc_args).is_ok(), "unrouted local session without handoff must allow peer connect.call")
+  let _ = handoff_write_json(handoff_in_path(dir, "s-unrouted-local"), base_codec::json_obj([("handoffId", base_codec::json_str("ho-back")), ("session", base_codec::json_str("s-unrouted-local")), ("state", base_codec::json_str("active"))]))
+  debug_assert(check_connect_call_thread_owner(dir, "station-host", "feishu-1", entry1, "peer-1", "working", loc_args).is_err(), "active handoff-back-to-host session must refuse stale peer connect.call")
+  let _ = station_sys::unlink(handoff_in_path(dir, "s-unrouted-local"))
+
   // P2-1: origin peer mismatch on prepare/activate/abort + post-activation no-injection!
   let _ = db.run("INSERT INTO profile_status(profile, check_json, quota_json) VALUES('prof-1','{\"state\":\"ok\",\"models\":[\"claude-sonnet-4-6\"]}','{}')", [])
   let cloud_b = base_codec::json_obj([("origin", base_codec::json_str("https://app.example.test")), ("station", base_codec::json_str("station-b"))])

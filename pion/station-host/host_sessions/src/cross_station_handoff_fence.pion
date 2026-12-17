@@ -103,6 +103,7 @@ fn feishu_api_extract_thread_ids(api_method : String, params : base_codec::Json)
 /// is owned by another station on the connect host.
 fn check_thread_owner_ro(
   db : sql_db::Db,
+  data : String,
   here : String,
   local : String,
   peer : String,
@@ -129,20 +130,30 @@ fn check_thread_owner_ro(
       Ok(())
     }
     Ok(None) => {
-      let local_row = if check_ch != "" {
-        db.first(
-          "SELECT 1 FROM threads t JOIN thread_sessions m ON m.thread=t.id WHERE t.channel=?1 AND t.thread_ts=?2 AND m.connect=?3 AND m.left_at IS NULL LIMIT 1",
+      let local_rows = if check_ch != "" {
+        db.all(
+          "SELECT m.session FROM threads t JOIN thread_sessions m ON m.thread=t.id WHERE t.channel=?1 AND t.thread_ts=?2 AND m.connect=?3 AND m.left_at IS NULL LIMIT 16",
           [base_codec::json_str(check_ch), base_codec::json_str(check_ts), base_codec::json_str(local)],
         )
       } else {
-        db.first(
-          "SELECT 1 FROM threads t JOIN thread_sessions m ON m.thread=t.id WHERE t.thread_ts=?1 AND m.connect=?2 AND m.left_at IS NULL LIMIT 1",
+        db.all(
+          "SELECT m.session FROM threads t JOIN thread_sessions m ON m.thread=t.id WHERE t.thread_ts=?1 AND m.connect=?2 AND m.left_at IS NULL LIMIT 16",
           [base_codec::json_str(check_ts), base_codec::json_str(local)],
         )
       }
-      match local_row {
-        Ok(Some(_)) => Err("thread routed to another station (" + here + ")")
-        _ => Ok(())
+      match local_rows {
+        Ok(rows) => {
+          for r in rows {
+            let sk = text_column(r, "session")
+            if sk == "" { continue }
+            match handoff_read_json(handoff_in_path(data, sk)) {
+              Some(doc) if field(doc, "state") == "active" => return Err("thread routed to another station (" + here + ")")
+              _ => ()
+            }
+          }
+          Ok(())
+        }
+        Err(_) => Ok(())
       }
     }
     Err(_) => Ok(())
@@ -205,7 +216,7 @@ fn check_connect_call_thread_owner(
   let _ = db.exec("PRAGMA query_only = ON;")
   let mut res : Result[Unit, String] = Ok(())
   for pair in checks {
-    match check_thread_owner_ro(db, here, local, peer, pair.0, pair.1) {
+    match check_thread_owner_ro(db, data, here, local, peer, pair.0, pair.1) {
       Ok(_) => ()
       Err(e) => { res = Err(e); break }
     }
