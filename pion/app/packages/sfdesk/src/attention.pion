@@ -1554,7 +1554,7 @@ struct AttentionPageRow {
 ///|
 /// Whether two of a row's values say the same (View::keyed_by's `same`): its item the very one, else equal.
 fn attention_page_row_same(a : AttentionPageRow, b : AttentionPageRow) -> Bool {
-  a.has_next == b.has_next && a.ws_id == b.ws_id && a.ws_name == b.ws_name && a.key == b.key && (physical_equal(a.item, b.item) || a.item == b.item)
+  a.has_next == b.has_next && a.ws_id == b.ws_id && a.ws_name == b.ws_name && a.key == b.key && settings::json_same(a.item, b.item)
 }
 
 ///|
@@ -1660,7 +1660,7 @@ fn attention_page_row_node(b : view::View, src : sfbase::Source, w : sfbase::Wor
   let item_c = signals::computed(fn(_) {
     let r = row_c.get()
     (r.ws_id, r.ws_name, r.item)
-  }, same=fn(a, b) { a.0 == b.0 && a.1 == b.1 && (physical_equal(a.2, b.2) || a.2 == b.2) }, loc="src/sfdesk/attention.pion@stillfail")
+  }, same=fn(a, b) { a.0 == b.0 && a.1 == b.1 && settings::json_same(a.2, b.2) }, loc="src/sfdesk/attention.pion@stillfail")
   let has_next_c = signals::computed(fn(_) { row_c.get().has_next }, same=fn(a, b) { a == b }, loc="src/sfdesk/attention.pion@stillfail")
   let item = fn() { item_c.get().2 }
   let ws_name = fn() {

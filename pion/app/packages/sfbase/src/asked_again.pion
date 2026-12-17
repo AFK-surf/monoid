@@ -20,7 +20,7 @@ pub fn topic_value_held(src : Source, name : String, params : collections::Order
     }
   }, same=fn(a, b) {
     match (a, b) {
-      (Some(x), Some(y)) => physical_equal(x, y) || x == y
+      (Some(x), Some(y)) => settings::json_same(x, y)
       (None, None) => true
       _ => false
     }
