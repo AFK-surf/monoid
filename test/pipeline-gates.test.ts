@@ -724,12 +724,36 @@ test("hosted releases keep the selected revision, SDK and handoffs", () => {
     assert.doesNotMatch(block, /actions\/setup-mac|mode: save/);
   }
   assert.match(jobBlock(stable, "station-natives-mac"), /ensure --publish-store \$MISSING/);
-  const sdk = readFileSync(new URL("../.github/actions/setup-android-release/action.yml", import.meta.url), "utf8");
-  assert.ok(sdk.includes("key: android-apk-linux-x64-v1-${{ hashFiles('pion/app/android/apk.lock') }}"));
   assert.match(jobBlock(stable, "desktop-build"), /--hand "\$RUNNER_TEMP\/unsigned"/);
   assert.match(jobBlock(stable, "desktop"), /needs\.desktop-build\.outputs\.hand/);
   const warmer = readFileSync(new URL("../.github/workflows/macos-pion-cache.yml", import.meta.url), "utf8");
   assert.doesNotMatch(jobBlock(warmer, "check"), /vars\.MINI1/);
+});
+
+test("Android restores APK inputs by version and saves a cold build without stripped libraries", () => {
+  const sdk = readFileSync(new URL("../.github/actions/setup-android-release/action.yml", import.meta.url), "utf8");
+  const inputs = /key: android-apk-linux-x64-v2-\$\{\{ hashFiles\(([^)]+)\)/.exec(sdk)?.[1];
+  assert.ok(inputs);
+  for (const path of [
+    "pion/app/android/apk.lock", "pion/app/android/apk.json", "pion/app/android/app/**",
+    "pion/app/android/delta/**", "pion/app/android/host-res/**", "pion/app/pion.lock",
+    "pion/app/scripts/android-pion.sh", "pion/app/scripts/platform/apk-proguard-android-optimize.txt",
+    "pion/tools/apptools/packages/apk/src/build.pion",
+  ]) assert.ok(inputs.includes(`'${path}'`), path);
+  assert.match(sdk, /restore-keys: \|\s+android-apk-linux-x64-v2-\s+android-apk-linux-x64-v1-/);
+
+  const steps = jobBlock(pipeline, "android").split(/^      - /m);
+  const budget = steps.find(step => step.startsWith("id: budget"));
+  assert.ok(budget);
+  assert.match(budget, /github\.ref == 'refs\/heads\/main'/);
+  const seconds = Number(/left >= (\d+) \)\); then echo "apk=true"/.exec(budget)?.[1]);
+  assert.ok(seconds >= 30 && seconds <= 60);
+  const clean = steps.findIndex(step => step.includes("run: rm -rf ~/.cache/stillfail-apk/strip"));
+  const save = steps.findIndex(step => step.includes("actions/cache/save@") && step.includes("path: ~/.cache/stillfail-apk"));
+  assert.ok(clean >= 0 && clean < save);
+  for (const index of [clean, save]) {
+    assert.ok(steps[index]!.startsWith("if: steps.budget.outputs.apk == 'true' && steps.sdk.outputs.apk-hit != 'true'"));
+  }
 });
 
 test("Android releases use the image's SDK and install only missing packages", { skip: process.platform === "win32" }, (t) => {
