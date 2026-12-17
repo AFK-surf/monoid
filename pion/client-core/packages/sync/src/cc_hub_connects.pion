@@ -311,8 +311,7 @@ fn ClientCore::hub_routed_profiled(self : ClientCore, ws : String, id : String, 
   let listed : Array[(String, String, String, Bool)] = []
   for s in infos { listed.push((s.address, s.id, s.name, s.online)) }
   let hosts = present::directory_stations(listed, present::cj_arr(workspace, "stations"))
-  let routed : Array[(present::StationInfo, base_codec::Json)] = []
-  let mut targets = 0
+  let picked : Array[present::StationInfo] = []
   for i in 0..<infos.length() {
     let s = infos[i]
     if !s.online || !hosts[i].full || !self.can_read_station(s.address) { continue }
@@ -320,12 +319,19 @@ fn ClientCore::hub_routed_profiled(self : ClientCore, ws : String, id : String, 
       guard self.overview_part(s.address, "row") is Some(part) else { continue }
       if !j_bool(hub_field(part, "autoChats"), "enabled") { continue }
     } else if !allowlist.contains(s.id) { continue }
-    targets += 1
-    if self.overview_readable(s.address) == Some(false) { continue }
+    picked.push(s)
+  }
+  // (each one's fit, then the profiles of those that fit, read at once)
+  let addrs : Array[String] = []
+  for s in picked { addrs.push(s.address) }
+  self.preload_profiled_overviews(addrs, fit=true)
+  let routed : Array[(present::StationInfo, base_codec::Json)] = []
+  for s in picked {
+    if self.overview_readable_cached(s.address) == Some(false) { continue }
     guard self.overview_profiled(s.address) is Some(raw) else { continue }
     routed.push((s, raw))
   }
-  Some((routed, targets))
+  Some((routed, picked.length()))
 }
 
 fn hub_decision_priority(model : String) -> Int {

@@ -93,36 +93,6 @@ fn ClientCore::profiles_stations(
   stations
 }
 
-/// Batch only the projections missing from this read scope and the cache shared across evaluations.
-/// A failed batch leaves the ordinary per-station read in charge.
-fn ClientCore::preload_profile_topic(self : ClientCore, infos : Array[present::StationInfo]) -> Unit {
-  self.sync_overview_cache()
-  let across = self.db.verified_tables.contains("station_fit") && !self.db.is_read_only()
-  if across { self.sync_borrow_cache() }
-  let cache = self.overview_cache
-  let unread : Array[String] = []
-  for s in infos {
-    let st = s.address
-    if !self.can_read_station(st) || !self.can_read_station_key(st, "chats:" + st) { continue }
-    if cache.profiled.contains(st) || cache.full.contains(st) || (across && cache.profiled_overviews.contains(st)) { continue }
-    unread.push(st)
-  }
-  if unread.length() < 2 { return }
-  let texts = match store::station_part_batch(self.db, unread, "profiled") {
-    sql::SqlResult::Ok(m) => m
-    sql::SqlResult::Err(_) => return
-  }
-  for st in unread {
-    let v = match texts.get(st) {
-      Some((text, _)) => store::station_part_parsed(text)
-      None => base_codec::Json::Null
-    }
-    let part = if present::cj_is_obj(v) { Some(v) } else { None }
-    cache.profiled.set(st, part)
-    if across && cache.profiled_overviews.length() < 512 { cache.profiled_overviews.set(st, part) }
-  }
-}
-
 /// The `profile` topic (`#profileOf`): one account of the workspace's, by its key, else by a profile of it on a
 /// station (any of its members); null where none is.
 fn ClientCore::evaluate_profile_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
@@ -132,7 +102,10 @@ fn ClientCore::evaluate_profile_topic(self : ClientCore, id : Int64, topic : pro
     Err(ev) => return Some(ev)
   }
   self.with_overview_read_scope(fn() -> Option[protocol::CoreEvent] {
-    self.preload_profile_topic(infos)
+    // (what this scope and the cache shared across evaluations miss of each station's profiles, read at once)
+    let addrs : Array[String] = []
+    for s in infos { addrs.push(s.address) }
+    self.preload_profiled_overviews(addrs)
     let stations = self.profiles_stations(ws, infos)
     let key = match topic.param("key") {
       Some(base_codec::Json::Str(k)) => Some(k)

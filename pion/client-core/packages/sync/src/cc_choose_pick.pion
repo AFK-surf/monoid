@@ -495,14 +495,20 @@ fn ClientCore::choose_liked_first(
   let out : Array[String] = []
   let seen_raw : Map[String, Bool] = Map::new()
   let seen_key : Map[String, Bool] = Map::new()
+  let others = match stations {
+    Some(xs) => xs
+    None => self.choose_station_metas(scope_ws)
+  }
+  // (every one read below, its fit and profiles read at once first: its own whatever its fit, as below)
+  let cold : Array[String] = []
+  for o in others {
+    if station != Some(o.station) && present::cj_none(o.overview) { cold.push(o.station) }
+  }
+  self.preload_profiled_overviews(cold, fit=true, own=station.unwrap_or(""))
   let overviews : Array[base_codec::Json] = []
   match station {
     Some(st) => overviews.push(self.overview_profiled_or_null(st))
     None => overviews.push(base_codec::Json::Null)
-  }
-  let others = match stations {
-    Some(xs) => xs
-    None => self.choose_station_metas(scope_ws)
   }
   for i in 0..<others.length() {
     let st = others[i].station

@@ -340,13 +340,16 @@ test "borrow batch: fifteen lenders cold in two statements, as each read alone m
   dbs.dispose()
 }
 
-test "borrow batch: a panel listing no other station's models reads none at once" {
+test "borrow batch: a panel listing no other station's models reads the others at once for its starred defaults alone" {
   let (core, dbs) = mbb_lenders(4)
   core.choose.other_stations.clear()
   mbb_lenders_cold(core)
   let from = dbs.ran.length()
   let _ = cf_panel(core, pcs_address(1))
-  mbb_must(pcs_asked(dbs, from, dbs.ran.length(), MBB_FITS) + pcs_asked(dbs, from, dbs.ran.length(), MBB_PARTS) == 0, "no lenders listed: none read at once")
+  // (the starred defaults read the others at once (`choose_liked_first`): four fits and four profiles read alone before)
+  let to = dbs.ran.length()
+  mbb_must(pcs_asked(dbs, from, to, MBB_FITS) == 1 && pcs_asked(dbs, from, to, MBB_PARTS) == 1, "the defaults' reads at once")
+  mbb_must(pcs_asked(dbs, from, to, MBB_FIT) == 2 && pcs_asked(dbs, from, to, MBB_PROFILED) == 1, "no other station's point read")
   dbs.dispose()
 }
 

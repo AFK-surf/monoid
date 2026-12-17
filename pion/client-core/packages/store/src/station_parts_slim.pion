@@ -310,3 +310,69 @@ pub fn station_part_batch(db : sql::Sql, stations : Array[String], column : Stri
   }
   sql::SqlResult::Ok(out)
 }
+
+/// `station_part_batch(db, stations, "profiled")` parsed, a part kept slim never spliced: its slots (`char(30)` apart,
+/// bare in no JSON) parsed alone, each one `json_valid` takes too (RFC 8259, 512 deep), so as its whole parses; one not
+/// so (a slot not JSON, a count or key not as named) read alone (`station_part_source`), as all where the statement fails.
+pub fn station_part_profiled_batch(db : sql::Sql, stations : Array[String]) -> sql::SqlResult[Map[String, base_codec::Json]] {
+  let out : Map[String, base_codec::Json] = Map::new()
+  let hits : Map[String, (String, Bool)] = Map::new()
+  let (missing, held) = station_part_missing(db, stations, "profiled", true, hits)
+  for st in hits.keys() { out.set(st, station_part_parsed(hits.get(st).unwrap_or(("", true)).0)) }
+  let alone : Array[String] = []
+  let slim = db.verified_tables.contains("station_profile")
+  let addrs : Array[base_codec::Json] = []
+  for st in missing { addrs.push(base_codec::json_str(st)) }
+  let stmt = "SELECT j.value, p.profiled IS NOT NULL, CASE WHEN p.profiled IS NOT NULL THEN p.profiled ELSE (" + part_of("profiled", overview_source(db)) + ") END" +
+  (if slim { ", CASE WHEN p.profiled IS NOT NULL THEN CASE WHEN " + cold_slim("p") + " THEN (SELECT CASE WHEN count(*)=json_extract(p.profiled,'$.profiles') THEN " +
+    "coalesce(group_concat(sp.json,char(30)),'') END FROM (SELECT json FROM station_profile WHERE address=p.address ORDER BY ord) AS sp) END END" } else { "" }) +
+  " FROM json_each(?1) AS j LEFT JOIN station_part_profiles p ON p.address = j.value LEFT JOIN station s ON s.address = j.value AND s.kind = 'overview'" +
+  " AND CASE WHEN p.profiled IS NOT NULL THEN 0 ELSE json_valid(s.json) END WHERE p.profiled IS NOT NULL OR s.address IS NOT NULL"
+  // (none read at once where the tables are not known made: each read alone)
+  let read = missing.length() > 0 && db.verified_tables.contains("station_part") &&
+  db.query_each(stmt, [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(addrs)))], fn(r : sql::SqlRow) -> Bool {
+    let (st, kept, text) = (r.col_text(0), r.col_int(1) == 1, r.col_text(2))
+    match (if kept && slim { overview_profiles_marker(text) } else { None }) {
+      Some((first, last)) => match slim_profiled_parsed(text, first, last, r.col_opt_text(3)) { Some(v) => out.set(st, v); None => alone.push(st) }
+      None => {
+        match held.get(st) { Some((gen, stamp)) if kept => station_part_val_put(db, true, part_val_key(st, "profiled", None), (Some(gen), stamp + "1" + text)); _ => () }
+        out.set(st, station_part_parsed(text))
+      }
+    }
+    true
+  }) is sql::SqlResult::Ok(_)
+  for st in (if read { alone } else { missing }) {
+    match station_part_source(db, st, "profiled") {
+      sql::SqlResult::Ok((Some(text), _)) => out.set(st, station_part_parsed(text))
+      sql::SqlResult::Ok((None, _)) => out.remove(st)
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    }
+  }
+  sql::SqlResult::Ok(out)
+}
+
+/// Slim `profiled` `text` (its count at `first`..`last`), its `slots` parsed in place: none unless named once, as many, each JSON.
+fn slim_profiled_parsed(text : String, first : Int, last : Int, slots : Option[String]) -> Option[base_codec::Json] {
+  guard (slots, base_codec::parse_int64_str(text.slice(first, last)), base_codec::json_parse(text)) is (Some(joined), Some(n), base_codec::JsonParseResult::Ok(base_codec::Json::Obj(fs))) else { return None }
+  // (a parse keeps the last of a key said twice: one said once alone, never escaped, where it could not be)
+  if text.contains("\\") || text.split("\"profiles\"").length() != 2 { return None }
+  let mut at = -1
+  for i in 0..<fs.length() { if fs[i].0 == "profiles" { at = i } }
+  let parts = if n == 0L { [] } else { joined.split("\u{1e}") }
+  if at < 0 || parts.length().to_int64() != n || (n == 0L && joined != "") { return None }
+  let items : Array[base_codec::Json] = []
+  for part in parts {
+    // (a slot long enough to nest past what the whole's parse takes, parsed inside two (`[[`, `]]`) as the whole's `{`
+    // and `[` hold it, so it is refused just as there: a key said twice over a deeper value too)
+    let deep = part.length() >= (base_codec::JSON_PARSE_MAX_DEPTH - 1) * 2
+    guard base_codec::json_parse(if deep { "[[" + part + "]]" } else { part }) is base_codec::JsonParseResult::Ok(w) else { return None }
+    let v = match (deep, w) {
+      (false, w) => w
+      (true, base_codec::Json::Arr(o)) if o.length() == 1 => match o[0] { base_codec::Json::Arr(i) if i.length() == 1 => i[0]; _ => return None }
+      _ => return None
+    }
+    items.push(v)
+  }
+  fs[at] = ("profiles", base_codec::Json::Arr(items))
+  Some(base_codec::Json::Obj(fs))
+}
