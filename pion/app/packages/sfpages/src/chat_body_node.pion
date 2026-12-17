@@ -2503,22 +2503,11 @@ fn chat_body_row(slot : view::View, src : sfbase::Source, here : MessageNodeHere
     slot.on_rest(fn() { if !piece.watched() { piece.dispose() } }) |> ignore
   }
   // (the words ⌘F found while its bar is open in this chat, bold in a message's words, each coloured in and the time
-  // the reader is at stroked: find_words_in, find_at_in; else a search's in the message it opened the chat at, bold,
-  // each stroked: found_all)
+  // the reader is at stroked: find_words_in, find_at_in; a search's go-to types its words in that bar: find_open_found)
   let chat = here.station + "\u{1}" + here.session
-  let found = fn() {
-    if find_chat() == chat {
-      return find_words_in(chat)
-    }
-    match jump.found.get() {
-      (at, marked) if at == key() => marked
-      _ => []
-    }
-  }
+  let found = fn() { if find_chat() == chat { find_words_in(chat) } else { [] } }
   let found_at = fn() -> Option[Int] {
-    guard find_chat() == chat else {
-      return if jump.found.get().0 == key() { Some(sf::found_all) } else { Option::None }
-    }
+    guard find_chat() == chat else { return Option::None }
     { let subject = entry(); match subject {
       sfbase::Entry::Said(m) => Some(find_at_in(chat, m.seq))
       _ => Some(-1)
