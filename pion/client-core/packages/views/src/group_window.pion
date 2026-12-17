@@ -18,12 +18,13 @@ struct GroupWindow {
   gen : Int64
   moved_gen : Int64
   active : Map[String, GroupPrefix]
+  folder : Map[String, GroupPrefix]
   stopped : Map[String, GroupPrefix]
   manual : Map[String, ManualPrefix]
 }
 
 fn GroupWindow::new(gen : Int64, moved_gen : Int64) -> GroupWindow {
-  GroupWindow::{ gen, moved_gen, active: Map::new(), stopped: Map::new(), manual: Map::new() }
+  GroupWindow::{ gen, moved_gen, active: Map::new(), folder: Map::new(), stopped: Map::new(), manual: Map::new() }
 }
 
 /// Detach before shape_for clears the old window. Nothing is installed
@@ -57,11 +58,11 @@ fn take_group_row(key : String, row : store::ChatWindowRow, most : Int, seen : M
 
 /// Fewer than the cap proves exhaustion, also for the two unclassified
 /// buckets together. Never replay more than the new request's prefix.
-fn replay_group(key : String, cap : Int, most : Int, old : Option[GroupWindow], next : Map[String, GroupPrefix], active : Bool, seen : Map[String, Bool], taken : Map[String, Int], cands : Array[(store::ChatWindowRow, Bool)]) -> Bool {
+fn replay_group(key : String, cap : Int, most : Int, old : Option[GroupWindow], next : Map[String, GroupPrefix], active : Bool, seen : Map[String, Bool], taken : Map[String, Int], cands : Array[(store::ChatWindowRow, Bool)], folder~ : Bool = false) -> Bool {
   let rows : Array[store::ChatWindowRow] = []
   next.set(key, GroupPrefix::{ asked: cap, rows })
   guard old is Some(w) else { return false }
-  let source = if active { w.active } else { w.stopped }
+  let source = if folder { w.folder } else if active { w.active } else { w.stopped }
   guard source.get(key) is Some(held) else { return false }
   if held.asked < cap && held.rows.length() >= held.asked { return false }
   for r in held.rows {

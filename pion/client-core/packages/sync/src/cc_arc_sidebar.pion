@@ -125,6 +125,7 @@ fn ClientCore::chats_project_arc(
   for k in top { sig.push(base_codec::json_str(k)) }
   match paging {
     Some(pg) => {
+      pg.arc = true
       pg.top = top
       pg.key = pg.key + "\u{1}arc" + base_codec::json_stringify(base_codec::json_arr(sig))
     }

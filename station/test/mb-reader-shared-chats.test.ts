@@ -176,6 +176,8 @@ test("the reader reads the shared chat list as the worker does", { skip: binary 
     assert.deepEqual(first, await all(worker));
     const shared = { viewer: { email: "p@x", workspace: "w", home: true }, sessions: null, threads: null };
     const before = (await read(program, "sharedChats", shared, "en")).find((row: any) => row.thread === both);
+    assert.equal(before.createdAt, (db.prepare("SELECT created_at FROM threads WHERE id = ?").get(both) as { created_at: number }).created_at);
+    assert.equal((await read(program, "sharedChats", shared, "en")).find((row: any) => row.id === "lone").createdAt, 1);
     const insertLetter = db.prepare("INSERT INTO letters (thread, n, ts, author_kind, author, text, at, letter) VALUES (?, ?, ?, 'agent', 'a3', 'task', ?, ?)");
     const taskAt = Math.max(before.lastActiveAt, now) + 10;
     insertLetter.run(both, 1, "letter-in", taskAt, JSON.stringify({ way: "in", title: "Other chat", link: null }));

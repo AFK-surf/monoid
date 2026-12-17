@@ -17,8 +17,8 @@ fn is_folder_order_call(name : String) -> Bool {
   name == "project.reorder"
 }
 
-/// A folder's chats in no order of workspace `ws`, in its natural order (`folderNatural`: by thread, newest first, none
-/// last; then id, last first; then station), as `station/id`: of its latest `FOLDER_FILL_READ`.
+/// A folder's chats in no order of workspace `ws`, in its natural order (`folderNatural`: by creation time, then thread, newest first, none
+/// last; then id, last first; then station), as `station/id`: of its first `FOLDER_FILL_READ`.
 fn ClientCore::folder_natural(self : ClientCore, ws : String, folder : String) -> Array[String] {
   let stations : Array[String] = []
   for st in self.choose_ws_stations(ws) {
@@ -43,9 +43,10 @@ fn ClientCore::folder_natural(self : ClientCore, ws : String, folder : String) -
   out
 }
 
-fn folder_natural_before(a : (String, String, Option[Int]), b : (String, String, Option[Int])) -> Bool {
-  if a.2 != b.2 {
-    return match (a.2, b.2) { (None, _) => false; (_, None) => true; (Some(x), Some(y)) => x > y }
+fn folder_natural_before(a : (String, String, Int64, Option[Int]), b : (String, String, Int64, Option[Int])) -> Bool {
+  if a.2 != b.2 { return a.2 > b.2 }
+  if a.3 != b.3 {
+    return match (a.3, b.3) { (None, _) => false; (_, None) => true; (Some(x), Some(y)) => x > y }
   }
   if a.1 != b.1 { return protocol::compare_utf16(a.1, b.1) > 0 }
   protocol::compare_utf16(a.0, b.0) < 0

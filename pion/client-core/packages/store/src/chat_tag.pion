@@ -32,13 +32,14 @@ pub fn chat_columns(j : String) -> Array[(String, String)] {
       "    FROM json_each(" + j + ", '$.agents') AS ja WHERE ja.type = 'object' AND json_type(ja.value, '$.key') = 'text') END)",
     ),
     ("creator", "(json_extract(" + j + ", '$.creator'))"),
+    ("created_at", "(CASE WHEN json_type(" + j + ", '$.createdAt') IN ('integer', 'real') THEN json_extract(" + j + ", '$.createdAt') END)"),
   ]
 }
 
-/// The version of what this core makes of a chat's record (`made` 7 or -7, `meta` `chat_made` "7"): a row so made
+/// The version of what this core makes of a chat's record (`made` 8 or -8, `meta` `chat_made` "8"): a row so made
 /// holds every column of `chat_columns` as its JSON says, its `chat_tag` and `chat_agent` rows as `tags_json` and
 /// `agents_json` say. 5 was the version before `tags_json` and `agents_json`.
-pub let CHAT_MADE : String = "7"
+pub let CHAT_MADE : String = "8"
 
 /// `chat_columns`' expression of `name` of the JSON `j`.
 fn chat_column_of(name : String, j : String) -> String {
@@ -53,7 +54,7 @@ fn chat_columns_v5_set(j : String) -> String {
   let cols = chat_columns(j)
   let parts : Array[String] = []
   for i in 0..<cols.length() {
-    if cols[i].0 != "tags_json" && cols[i].0 != "agents_json" && cols[i].0 != "creator" {
+    if cols[i].0 != "tags_json" && cols[i].0 != "agents_json" && cols[i].0 != "creator" && cols[i].0 != "created_at" {
       parts.push(cols[i].0 + " = " + cols[i].1)
     }
   }
@@ -85,7 +86,7 @@ pub fn chat_columns_set(j : String) -> String {
 /// to derive again at the next open (a row not derived by this core yet stays as it was: still derived then). Only for
 /// a change that leaves its `agents` (what `state`, `watched` and `waiting` are made of) as they were.
 pub fn sql_chat_json_put(extra : String, where_ : String) -> String {
-  "UPDATE chat SET json = ?1, " + chat_columns_set("?1") + extra + ", made = CASE made WHEN 7 THEN -7 WHEN -7 THEN 7 ELSE made END WHERE " + where_
+  "UPDATE chat SET json = ?1, " + chat_columns_set("?1") + extra + ", made = CASE made WHEN 8 THEN -8 WHEN -8 THEN 8 ELSE made END WHERE " + where_
 }
 
 fn chat_tag_columns() -> String {
@@ -288,7 +289,7 @@ pub fn chat_tag_triggers_v5() -> Array[(String, String)] {
 // Whether `row` was made by this core as it makes a record now (`CHAT_MADE`): its `tags_json` and `agents_json` as its
 // JSON says, its `chat_tag` and `chat_agent` rows as they say.
 fn chat_fresh(row : String) -> String {
-  "coalesce(" + row + ".made, 0) IN (7, -7)"
+  "coalesce(" + row + ".made, 0) IN (8, -8)"
 }
 
 // The tags of `row` as `tags_json` says them where it is made so (`chat_fresh`), else its JSON's `tags` array as it
@@ -331,8 +332,8 @@ pub fn chat_tag_triggers() -> Array[(String, String)] {
     (
       "chat_creator_put",
       "CREATE TRIGGER chat_creator_put AFTER INSERT ON chat WHEN NOT " + chat_fresh("new") +
-      " AND json_type(new.json, '$.creator') IS NOT NULL BEGIN UPDATE chat SET creator = " +
-      chat_column_of("creator", "new.json") + " WHERE rowid = new.rowid; END",
+      " AND (json_type(new.json, '$.creator') IS NOT NULL OR json_type(new.json, '$.createdAt') IS NOT NULL) BEGIN UPDATE chat SET creator = " +
+      chat_column_of("creator", "new.json") + ", created_at = " + chat_column_of("created_at", "new.json") + " WHERE rowid = new.rowid; END",
     ),
     (
       "chat_agent_put",
@@ -414,8 +415,10 @@ pub fn chat_tag_triggers() -> Array[(String, String)] {
 /// `chat_tag_set` and `chat_made_set` as they were before (schema.ts `oldChatTagSetBody`, `CHAT_MADE_OLD`).
 fn chat_trigger_same_rows(name : String, stmt : String, was : String) -> (Bool, Bool) {
   let w = spaced(was)
-  // Version 6 kept the same tags, agents and counts. Only the creator column is new.
-  let v6 = stmt.replace("IN (7, -7)", "IN (6, -6)").replace(", creator = " + chat_column_of("creator", "new.json"), "")
+  // The two appended columns change neither tags, agents nor counts.
+  let v7 = stmt.replace("IN (8, -8)", "IN (7, -7)").replace(", created_at = " + chat_column_of("created_at", "new.json"), "")
+  if w == spaced(v7) { return (true, true) }
+  let v6 = v7.replace("IN (7, -7)", "IN (6, -6)").replace(", creator = " + chat_column_of("creator", "new.json"), "")
   if w == spaced(v6) { return (true, true) }
   let mut v5 = stmt
   for t in chat_tag_triggers_v5() {
@@ -444,6 +447,7 @@ let chat_station_active_ddl : String = "CREATE INDEX IF NOT EXISTS chat_station_
 pub fn sql_chat_tag_ddl() -> String {
   CHAT_COUNTS_TABLE + "\n" +
   "CREATE INDEX IF NOT EXISTS chat_unmade ON chat (made) WHERE " + sql_chat_unmade() + ";\n" +
+  "CREATE INDEX IF NOT EXISTS chat_project_folder ON chat (archived, project, coalesce(created_at, 0) DESC, coalesce(thread, -1) DESC, id DESC, station, mine, hidden, led, watched, pinned_at, last_active, ord, session, unread) WHERE archived = 0 AND coalesce(led, 0) = 0 AND project IS NOT NULL AND project <> '';\n" +
   "CREATE INDEX IF NOT EXISTS chat_project ON chat (archived, project, pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, watched, thread, session) WHERE archived = 0;\n" +
   "CREATE INDEX IF NOT EXISTS chat_project_active ON chat (archived, coalesce(project, ''), pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, watched, thread, session, unread, state, asks) WHERE archived = 0 AND coalesce(led, 0) = 0 AND (pinned_at IS NOT NULL OR state IS NOT NULL OR coalesce(asks, 0) = 1 OR (mine = 1 AND unread = 1));\n" +
   "CREATE INDEX IF NOT EXISTS chat_unread ON chat (archived, unread, pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, watched, thread, session, project) WHERE archived = 0 AND unread = 1;\n" +
@@ -510,6 +514,7 @@ pub fn sql_chat_tag_tables() -> String {
 pub fn chat_indexes() -> Array[(String, String, String)] {
   [
     ("chat_recent", "chat", "CREATE INDEX IF NOT EXISTS chat_recent ON chat (archived, pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, watched, thread, session) WHERE archived = 0"),
+    ("chat_project_folder", "chat", "CREATE INDEX IF NOT EXISTS chat_project_folder ON chat (archived, project, coalesce(created_at, 0) DESC, coalesce(thread, -1) DESC, id DESC, station, mine, hidden, led, watched, pinned_at, last_active, ord, session, unread) WHERE archived = 0 AND coalesce(led, 0) = 0 AND project IS NOT NULL AND project <> ''"),
     ("chat_project", "chat", "CREATE INDEX IF NOT EXISTS chat_project ON chat (archived, project, pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, watched, thread, session) WHERE archived = 0"),
     ("chat_mine", "chat", "CREATE INDEX IF NOT EXISTS chat_mine ON chat (archived, mine, pinned_at DESC, last_active DESC, station, ord, id, hidden, led, watched, thread, session, project, state) WHERE archived = 0 AND mine = 1 AND coalesce(led, 0) = 0"),
     ("chat_group", "chat", "CREATE INDEX IF NOT EXISTS chat_group ON chat (station, archived, project, last_active DESC, mine, hidden, watched, state, running, waiting, tone, asks, unread, thread, session, led, pinned_at) WHERE archived = 0 AND coalesce(led, 0) = 0"),
@@ -779,7 +784,7 @@ pub fn sql_chat_unmade() -> String {
 
 /// Combined single-row UPDATE writing both SQL-derived `chat_columns` and core-derived `(state, watched, waiting, made)`.
 pub fn sql_chat_derive_row() -> String {
-  "UPDATE chat SET " + chat_columns_set("chat.json") + ", state = ?, watched = ?, waiting = ?, made = 7 WHERE rowid = ?"
+  "UPDATE chat SET " + chat_columns_set("chat.json") + ", state = ?, watched = ?, waiting = ?, made = 8 WHERE rowid = ?"
 }
 
 /// Derive `chat_columns` of every row not derived yet (legacy helper; production uses `derive_chat_step_in`).
@@ -807,7 +812,7 @@ pub fn sql_chat_agent_refill() -> String {
 }
 
 fn chat_indexes_checked() -> Array[String] {
-  ["chat_project_active","chat_tag_active","chat_unread","chat_watched","chat_hidden","chat_mine","chat_visible","chat_ws_group","chat_group","chat_tag_unread","chat_station_active","chat_listed","chat_archive","chat_station_archive","chat_station_archive_project","chat_tag_archive","chat_archive_top","chat_station_archive_top","chat_station_archive_project_top","chat_tag_archive_top","chat_archived_at","chat_unmade","chat_named_id","chat_session","chat_thread","chat_origin_thread"]
+  ["chat_project_folder","chat_project_active","chat_tag_active","chat_unread","chat_watched","chat_hidden","chat_mine","chat_visible","chat_ws_group","chat_group","chat_tag_unread","chat_station_active","chat_listed","chat_archive","chat_station_archive","chat_station_archive_project","chat_tag_archive","chat_archive_top","chat_station_archive_top","chat_station_archive_project_top","chat_tag_archive_top","chat_archived_at","chat_unmade","chat_named_id","chat_session","chat_thread","chat_origin_thread"]
 }
 
 /// The indexes of a schema from before that `client/core-ts` drops (schema.ts `ensureChatColumns`' `legacyIndexes`, but
@@ -1039,7 +1044,7 @@ pub fn ensure_chat_tag(db : sql::Sql, later~ : Bool = false, chat_made_meta~ : O
   let mut derive = false
   for i in 0..<made_of_json.length() {
     // (`tags_json` and `agents_json` are of no `chat_tag` row: the triggers read the JSON where a row has none yet)
-    let own = made_of_json[i].0 == "tags_json" || made_of_json[i].0 == "agents_json" || made_of_json[i].0 == "creator"
+    let own = made_of_json[i].0 == "tags_json" || made_of_json[i].0 == "agents_json" || made_of_json[i].0 == "creator" || made_of_json[i].0 == "created_at"
     if !own && has_name(missing, made_of_json[i].0) {
       derive = true
     }
@@ -1179,9 +1184,9 @@ pub fn ensure_chat_tag(db : sql::Sql, later~ : Bool = false, chat_made_meta~ : O
       sql::SqlResult::Ok(empty) => empty
     }
     let made_val = if unmade_old { None } else { read_chat_made() }
-    // (versions 5 and 6 lack only tags, agents or creator columns, which no count reads and the
+    // (versions 5 through 7 lack only tags, agents, creator or creation time, which no count reads and the
     // triggers read the JSON for till they are made: `chat.derive` makes them after the first views)
-    let made_known = made_val == Some(CHAT_MADE) || made_val == Some("5") || made_val == Some("6") || match made_val { Some(v) => v.starts_with("7:"); None => false }
+    let made_known = made_val == Some(CHAT_MADE) || made_val == Some("5") || made_val == Some("6") || made_val == Some("7") || match made_val { Some(v) => v.starts_with("8:"); None => false }
     // (rows not derived at all, `made` NULL: an older writer's, whose counts may be off)
     let unmade_seen = if chat_empty || !made_known || db.indexes_later.contains("chat_unmade") {
       !chat_empty
@@ -1325,8 +1330,8 @@ fn derive_chat_step_burst(b : sql::Burst, limit : Int) -> sql::SqlResult[(Int, B
     }
     return sql::SqlResult::Ok((rows.length(), rows.length() == n))
   }
-  // A cursor left by version 6 skipped rows which still need their creator.
-  let cursor = match made_val { Some(raw) if raw.starts_with("7:") => parse_chat_cursor(raw.slice(2, raw.length())); _ => None }
+  // A cursor left by version 7 skipped rows which still need their creation time.
+  let cursor = match made_val { Some(raw) if raw.starts_with("8:") => parse_chat_cursor(raw.slice(2, raw.length())); _ => None }
   let rows = match cursor {
     None =>
     match b.all("SELECT rowid, station, archived, id, made, json_extract(json, '$.agents') FROM chat WHERE station >= '' ORDER BY station, archived, id LIMIT ?", params=[base_codec::json_int(n)]) {
@@ -1342,7 +1347,7 @@ fn derive_chat_step_burst(b : sql::Burst, limit : Int) -> sql::SqlResult[(Int, B
   let mut updated = 0
   for row in rows {
     let made_ok = match row[4] {
-      base_codec::Json::Num(v, _) => v == 7.0 || v == -7.0
+      base_codec::Json::Num(v, _) => v == 8.0 || v == -8.0
       _ => false
     }
     if made_ok { continue }
@@ -1367,7 +1372,7 @@ fn derive_chat_step_burst(b : sql::Burst, limit : Int) -> sql::SqlResult[(Int, B
     return sql::SqlResult::Ok((updated, false))
   }
   let last = rows[rows.length() - 1]
-  let next_cur = "7:" + chat_cursor_json(sql::col_text(last, 1), sql::col_int(last, 2), sql::col_text(last, 3))
+  let next_cur = "8:" + chat_cursor_json(sql::col_text(last, 1), sql::col_int(last, 2), sql::col_text(last, 3))
   match b.run("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", params=[base_codec::json_str(CHAT_MADE_KEY), base_codec::json_str(next_cur)]) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     _ => ()
