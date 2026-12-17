@@ -155,6 +155,7 @@ test "adoption previews risks before sending a write" {
 test "OAuth leaves password available and exits ignore a stale logout" {
   let a = sample("login", false)
   a.product = "monoid"
+  a.auth_password = true
   let t = ui::Tester::tree(fn(root) { render(root, a) }, w=1440.0, h=900.0)
   t.click(view::Role::Button, label=tr(a, "afkLogin").replace("{name}", "AFK"))
   t.frame(ms=100.0)
@@ -181,7 +182,7 @@ fn signing_in(sent : Array[String], afk : Bool, other : Bool, password : Bool) -
   a
 }
 
-test "AFK leads sign-in, other options go to the cloud's choice and the password stays last" {
+test "AFK is the one way in, with the password only for review accounts" {
   let sent : Array[String] = []
   let a = signing_in(sent, true, true, true)
   a.auth_afk_name = "Example"
@@ -189,14 +190,19 @@ test "AFK leads sign-in, other options go to the cloud's choice and the password
   t.frame(ms=16.0)
   t.click(view::Role::Button, label="Continue with Example")
   t.frame(ms=16.0)
-  t.click(view::Role::Button, label=tr(a, "otherLogin"))
-  t.frame(ms=16.0)
-  if sent.length() != 2 || str(json(sent[0]), "op") != "oauth" || str(json(sent[0]), "provider") != "afk" || str(json(sent[1]), "provider") != "choose" { panic(sent.join("\n")) }
-  if t.query(view::Role::Button, label=tr(a, "continueLogin")).is_some() { panic("two primary ways in") }
+  if sent.length() != 1 || str(json(sent[0]), "op") != "oauth" || str(json(sent[0]), "provider") != "afk" { panic(sent.join("\n")) }
+  for label in [tr(a, "continueLogin"), "Other sign-in options"] {
+    if t.query(view::Role::Button, label=label).is_some() { panic("a second way in: " + label) }
+  }
   t.click(view::Role::Button, label=tr(a, "passwordLogin"))
   t.frame(ms=250.0)
   if a.dialog != "password" { panic("password unavailable") }
   t.dispose()
+  let plain = signing_in(sent, true, true, false)
+  let u = ui::Tester::tree(fn(root) { render(root, plain) }, w=1440.0, h=900.0)
+  u.frame(ms=16.0)
+  if u.query(view::Role::Button, label=tr(plain, "passwordLogin")).is_some() { panic("password without review accounts") }
+  u.dispose()
 }
 
 test "without AFK one button continues to the cloud's sign-in page, or the password when it is the only way" {
@@ -204,7 +210,7 @@ test "without AFK one button continues to the cloud's sign-in page, or the passw
   let a = signing_in(sent, false, true, false)
   let t = ui::Tester::tree(fn(root) { render(root, a) }, w=1440.0, h=900.0)
   t.frame(ms=16.0)
-  for key in ["afkLogin", "otherLogin", "passwordLogin"] {
+  for key in ["afkLogin", "passwordLogin"] {
     if t.query(view::Role::Button, label=tr(a, key).replace("{name}", "AFK")).is_some() { panic("offered " + key) }
   }
   t.click(view::Role::Button, label=tr(a, "continueLogin"))
@@ -459,6 +465,7 @@ test "360px login, password, station list and organization menu fit the viewport
   for page in ["login", "loginFallback", "stations", "members"] {
     let a = sample(page, false)
     a.lang = "zh"
+    if page == "login" { a.auth_password = true }
     let t = ui::Tester::tree(fn(root) { render(root, a) }, w=360.0, h=800.0)
     assert_mobile_width(t, page)
     if page == "login" {

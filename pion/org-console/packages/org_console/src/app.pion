@@ -157,11 +157,11 @@ fn landing(n : view::View, a : App, layer : comma_ui::Layer) -> Unit {
           comma_ui::button_node(p,fn(){tr(a,"signin")},fn(){submit(a)},hierarchy=comma_ui::Hierarchy::Primary,disabled=fn(){let _=a.redraw.get(); !allowed(a)})
           command(p,a,tr(a,"cancel"),fn(){close(a);draw(a)})
         } else {
-          // One primary way in: AFK where the cloud has it, else the sign-in page's choice; the password last.
+          // One way in: AFK where the cloud has it (its own page offers Google, Apple and email, and the cloud falls back
+          // to its sign-in page while AFK is down), else the cloud's sign-in page; the review accounts' password last.
           let password=fn(){open_dialog(a,"password",json("{}"));a.fields[0].focus()}
           if a.auth_afk {
             command(p,a,tr(a,"afkLogin").replace("{name}",a.auth_afk_name),fn(){oauth(a,"afk")},primary=true)
-            if a.auth_other {command(p,a,tr(a,"otherLogin"),fn(){oauth(a,"choose")})}
             if a.auth_password {command(p,a,tr(a,"passwordLogin"),password,tertiary=true)}
           } else {
             let choose=a.auth_other || !a.auth_password
