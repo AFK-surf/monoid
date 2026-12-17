@@ -155,6 +155,32 @@ class MarkerTest(unittest.TestCase):
         self.cli(*GET, error='No successful deployment found for deployed/beta-station')
         self.assert_two_pages()
 
+    def test_statusless_only_deployments_fall_back(self):
+        commit = self.repo()
+        self.git('tag', 'deployed/beta-station')
+        self.responses.extend([(200, [{'id': 1, 'sha': SHA}, {'id': 2, 'sha': SHA}]),
+                               (200, []), (200, [])])
+        self.assertEqual(self.cli(*GET), commit)
+
+    @patch.object(marker, 'PAGE_SIZE', 2)
+    @patch.object(marker, 'MAX_PAGES', 3)
+    def test_full_page_followed_by_empty_page_fails_closed(self):
+        self.page(1, 'failure')
+        self.responses.append((200, []))
+        self.cli(*GET, error='No successful deployment found for deployed/beta-station')
+        self.assert_two_pages()
+
+    @patch.object(marker, 'PAGE_SIZE', 2)
+    @patch.object(marker, 'MAX_PAGES', 2)
+    def test_page_limit_statusless_still_fails_closed(self):
+        self.repo()
+        self.git('tag', 'deployed/beta-station')
+        for first in (1, 3):
+            self.responses.extend([(200, [{'id': first, 'sha': SHA}, {'id': first + 1, 'sha': SHA}]),
+                                   (200, []), (200, [])])
+        self.cli(*GET, error='No successful deployment found for deployed/beta-station')
+        self.assert_two_pages()
+
     def test_fallback_order(self):
         commit = self.repo()
         self.git('tag', 'deployed/beta-station')

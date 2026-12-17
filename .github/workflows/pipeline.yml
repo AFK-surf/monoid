@@ -1372,7 +1372,18 @@ jobs:
           k="$({ rustc -vV; cat station/native/launcher/Cargo.lock station/native/screen/Cargo.lock; } | sha256sum | cut -c1-32)"
           test "${#k}" -eq 32
           echo "key=launcher-windows-$k" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@v6
+      - if: github.event_name != 'merge_group'
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            station/native/launcher/target
+            station/native/screen/target
+          key: ${{ steps.cargo-key.outputs.key }}
+          restore-keys: launcher-windows-
+      - if: github.event_name == 'merge_group'
+        uses: actions/cache/restore@v6
         with:
           path: |
             ~/.cargo/registry
@@ -1904,8 +1915,16 @@ jobs:
           echo "CARGO_TARGET_DIR=$RUNNER_TEMP/target" >> "$GITHUB_ENV"
           echo "CARGO_INCREMENTAL=0" >> "$GITHUB_ENV"
           echo "RUST_TEST_THREADS=4" >> "$GITHUB_ENV"
-      - if: runner.environment != 'self-hosted'
+      - if: runner.environment != 'self-hosted' && github.event_name != 'merge_group'
         uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: check-mac-cargo-${{ hashFiles('station/native/launcher/Cargo.lock') }}
+          restore-keys: check-mac-cargo-
+      - if: runner.environment != 'self-hosted' && github.event_name == 'merge_group'
+        uses: actions/cache/restore@v6
         with:
           path: |
             ~/.cargo/registry
@@ -2247,8 +2266,13 @@ jobs:
         if: needs.plan.outputs.web_beta == 'true' || (needs.plan.outputs.api != 'true' && needs.plan.outputs.static != 'true')
         id: native-keys
         run: echo "key=natives-bundle-$(node scripts/native.ts key iroh-wasm wasm32)" >> "$GITHUB_OUTPUT"
-      - if: needs.plan.outputs.web_beta == 'true' || (needs.plan.outputs.api != 'true' && needs.plan.outputs.static != 'true')
+      - if: (needs.plan.outputs.web_beta == 'true' || (needs.plan.outputs.api != 'true' && needs.plan.outputs.static != 'true')) && github.event_name != 'merge_group'
         uses: actions/cache@v6
+        with:
+          path: ~/.cache/stillfail-native
+          key: ${{ steps.native-keys.outputs.key }}
+      - if: (needs.plan.outputs.web_beta == 'true' || (needs.plan.outputs.api != 'true' && needs.plan.outputs.static != 'true')) && github.event_name == 'merge_group'
+        uses: actions/cache/restore@v6
         with:
           path: ~/.cache/stillfail-native
           key: ${{ steps.native-keys.outputs.key }}
@@ -4450,8 +4474,15 @@ jobs:
           echo "dir=$d" >> "$GITHUB_OUTPUT"
           echo "key=node-win32-x64-$v" >> "$GITHUB_OUTPUT"
           [ ! -x "$(cygpath -u "$d")/node.exe" ] || echo "kept=true" >> "$GITHUB_OUTPUT"
-      - if: steps.node-keep.outputs.kept != 'true'
+      - if: steps.node-keep.outputs.kept != 'true' && github.event_name != 'merge_group'
         uses: actions/cache@v6
+        with:
+          path: |
+            ${{ steps.node-keep.outputs.dir }}
+            ${{ steps.node-keep.outputs.dir }}.complete
+          key: ${{ steps.node-keep.outputs.key }}
+      - if: steps.node-keep.outputs.kept != 'true' && github.event_name == 'merge_group'
+        uses: actions/cache/restore@v6
         with:
           path: |
             ${{ steps.node-keep.outputs.dir }}
@@ -4482,7 +4513,13 @@ jobs:
           if [ -d "$K" ]; then while [ ! -f "$K/status" ]; do sleep 0.2; done; fi
           if [ "$(cat "$K/status" 2>/dev/null)" = 0 ]; then echo "key=$(cat "$K/key")" >> "$GITHUB_OUTPUT"
           else echo "key=natives-win32-x64-$(node scripts/native.ts key shell win32-x64)-$(node scripts/native.ts key ghostty-vt win32-x64)" >> "$GITHUB_OUTPUT"; fi
-      - uses: actions/cache@v6
+      - if: github.event_name != 'merge_group'
+        uses: actions/cache@v6
+        with:
+          path: ~/AppData/Local/stillfail-native
+          key: ${{ steps.native-keys.outputs.key }}
+      - if: github.event_name == 'merge_group'
+        uses: actions/cache/restore@v6
         with:
           path: ~/AppData/Local/stillfail-native
           key: ${{ steps.native-keys.outputs.key }}
@@ -4726,7 +4763,13 @@ jobs:
       - name: The Windows natives' keys
         id: native-keys
         run: echo "key=natives-win32-arm64-$(node scripts/native.ts key shell win32-arm64)-$(node scripts/native.ts key ghostty-vt win32-arm64)" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@v6
+      - if: github.event_name != 'merge_group'
+        uses: actions/cache@v6
+        with:
+          path: ~/AppData/Local/stillfail-native
+          key: ${{ steps.native-keys.outputs.key }}
+      - if: github.event_name == 'merge_group'
+        uses: actions/cache/restore@v6
         with:
           path: ~/AppData/Local/stillfail-native
           key: ${{ steps.native-keys.outputs.key }}
