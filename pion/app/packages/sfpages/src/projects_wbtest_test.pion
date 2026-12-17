@@ -1865,10 +1865,10 @@ fn arc_curtain_probe(count : Int, reverse~ : Bool = false, cancel~ : Bool = fals
       let last = child()[0]
       if during.length() != 1 { panic("first row absent at y=\{part}, final y=\{finish}") }
       let w = during[0]
-      // (on its way it is drawn smaller about its section's top's middle, never bigger than at rest nor smaller than it
+      // (on its way it is drawn smaller about its section's top's middle, smaller than at rest, never smaller than it
       // sets out, as wide as it is tall of what it is at rest: sf's fold_zoom)
       let (zw, zh) = (w.3 / last.3, w.4 / last.4)
-      let zoomed = zw <= 1.0 && zw >= sf::fold_zoom - 0.001 && (zw - zh).abs() < 0.01 && w.1 >= last.1 - 0.001 && w.1 + w.3 <= last.1 + last.3 + 0.001
+      let zoomed = zw < 0.9999 && zw >= sf::fold_zoom - 0.001 && (zw - zh).abs() < 0.01 && w.1 >= last.1 - 0.001 && w.1 + w.3 <= last.1 + last.3 + 0.001
       if part - start < (finish - start) / 3.0 || w.5 <= 0.5 || !zoomed || w.2 < anchor || w.2 + w.4 > part {
         panic("first row at y=\{part}, x=\{w.1} y=\{w.2} w=\{w.3} h=\{w.4} alpha=\{w.5}, settled x=\{last.1} y=\{last.2} w=\{last.3} h=\{last.4} alpha=\{last.5}")
       }
