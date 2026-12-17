@@ -331,3 +331,31 @@ test "a held turn on the host's own SQLite says the pages it read in from the fi
   held_must(held_sqlite_us(sh, tally).1.is_none(), "none from a mark without them")
   sql::register_native_driver(None)
 }
+
+test "held reports only the WAL counters from the worst turn" {
+  let wal = base_codec::json_obj([("walKb", base_codec::json_int(10)), ("walWrittenKb", base_codec::json_int(20)), ("commitDbGrowthKb", base_codec::json_int(4)), ("commitMs", base_codec::json_int(5))])
+  let rt = effect::Runtime::new()
+  let present = [true]
+  let sh = shell::Shell::stood_in(
+    rt,
+    fn(_id : Int64, _op : String, _args : base_codec::Json, _bytes : Option[Bytes]) -> Unit {},
+    fn(op : String, _args : base_codec::Json) -> shell::AskResult {
+      shell::AskResult::Ok(base_codec::json_obj(if op == "sql.turn" && present[0] { [("wal", wal)] } else { [] }))
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let h = HeldTurns::new()
+  let report = fn() -> String {
+    let attrs = match held_count(h, sh, 150L, "wake") { Some(a) => a; None => panic("missing held") }
+    base_codec::json_stringify(base_codec::json_obj(attrs))
+  }
+  let said = report()
+  for field in ["wal_kb\":10", "wal_written_kb\":20", "commit_db_growth_kb\":4", "commit_ms\":5", "wal_dirty_writes\":0"] {
+    held_must(said.contains("stillfail.sql." + field), said)
+  }
+  held_must(held_count(h, sh, 120L, "wake").is_none(), "sent too early")
+  present[0] = false
+  h.sent_at = None
+  let missing = report()
+  held_must(!missing.contains("stillfail.sql.wal") && !missing.contains("stillfail.sql.commit"), missing)
+}

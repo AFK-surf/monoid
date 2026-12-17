@@ -7,6 +7,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -14,7 +15,6 @@
 #include <io.h>
 #include <windows.h>
 #else
-#include <sys/stat.h>
 #include <unistd.h>
 #endif
 
@@ -33,6 +33,22 @@ static wchar_t *wide_of(const char *path) {
     return w;
 }
 #endif
+
+// A failed sample must not look like a file that shrank to zero.
+int64_t sqn_file_size(const char *path) {
+    if (path == NULL) return -1;
+#ifdef _WIN32
+    struct _stat64 st;
+    wchar_t *w = wide_of(path);
+    if (w == NULL) return -1;
+    int rc = _wstat64(w, &st);
+    free(w);
+#else
+    struct stat st;
+    int rc = stat(path, &st);
+#endif
+    return rc == 0 ? (int64_t)st.st_size : -1;
+}
 
 static int make_one(const char *path) {
 #ifdef _WIN32

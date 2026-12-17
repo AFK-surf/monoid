@@ -29,6 +29,8 @@ struct HeldTurns {
   mut ms : Int64
   mut worst_ms : Int64
   mut worst_holder : String
+  mut worst_wal : Option[base_codec::Json]
+  mut worst_dirty : Int64
   mut worst_top : base_codec::Json
   mut worst_steps : base_codec::Json
   mut worst_asked : Int64
@@ -63,7 +65,7 @@ struct HeldTurns {
 
 fn HeldTurns::new() -> HeldTurns {
   HeldTurns::{
-    rounds: 0, ms: 0L, worst_ms: 0L, worst_holder: "", worst_top: base_codec::json_arr([]), worst_steps: base_codec::json_arr([]),
+    rounds: 0, ms: 0L, worst_ms: 0L, worst_holder: "", worst_wal: None, worst_dirty: 0L, worst_top: base_codec::json_arr([]), worst_steps: base_codec::json_arr([]),
     worst_asked: 0L, worst_asked_us: 0L, worst_sqlite_us: None, worst_cache_miss: None, worst_cpu_us: None, rounds_cpu_us: 0L, rounds_cpu_known: true,
     sent_at: None, asked_from: 0L, asked_us_from: 0L, cpu_us_from: -1L, fg_sub_n: 0, fg_sub_over_16: 0, fg_sub_max_us: 0L,
     fg_sub_worst: "", fg_sub_buckets: Array::make(FG_BUCKETS, 0), fg_call_n: 0, fg_call_over_16: 0, fg_call_max_us: 0L,
@@ -225,7 +227,7 @@ fn held_turn(sess : RuntimeSession, raw : Option[base_codec::Json], t0_us : Int6
       cache_miss,
     }
   }
-  match held_count(h, sess.sh, ms, holder, turn=Some(turn), cpu_us=cpu_us) {
+  match held_count(h, sess.sh, ms, holder, turn=Some(turn), cpu_us=cpu_us, db=Some(sess.core.db)) {
     Some(attrs) => sess.core.client_span("core.held", attrs)
     None => ()
   }
@@ -241,6 +243,7 @@ fn held_count(
   holder : String,
   turn : Option[() -> HeldTurn] = None,
   cpu_us : Option[Int64] = None,
+  db : Option[sql::Sql] = None,
 ) -> Option[Array[(String, base_codec::Json)]] {
   h.rounds += 1
   h.ms += ms
@@ -252,8 +255,13 @@ fn held_count(
     h.worst_ms = ms
     h.worst_holder = holder
     h.worst_cpu_us = cpu_us
+    h.worst_wal = None
+    h.worst_dirty = match db { Some(d) => d.wal_dirty_writes(); None => 0L }
     h.worst_top = match sql::turn_top(sh, ms) {
-      sql::SqlResult::Ok(j) => held_entries(base_codec::json_get(j, "top").unwrap_or(base_codec::json_arr([])), 3)
+      sql::SqlResult::Ok(j) => {
+        h.worst_wal = base_codec::json_get(j, "wal")
+        held_entries(base_codec::json_get(j, "top").unwrap_or(base_codec::json_arr([])), 3)
+      }
       sql::SqlResult::Err(_) => base_codec::json_arr([])
     }
     match turn {
@@ -294,6 +302,17 @@ fn held_count(
     ("stillfail.sql.turn", base_codec::json_str(base_codec::json_stringify(h.worst_top))),
     ("stillfail.sql.window", base_codec::json_str(base_codec::json_stringify(window))),
   ]
+  if h.worst_wal is Some(wal) {
+    for pair in [("walKb", "wal_kb"), ("walWrittenKb", "wal_written_kb"), ("commitDbGrowthKb", "commit_db_growth_kb"), ("commitMs", "commit_ms")] {
+      match base_codec::json_get(wal, pair.0) {
+        Some(base_codec::Json::Num(n, _)) => attrs.push(("stillfail.sql." + pair.1, base_codec::json_int64(n.to_int64())))
+        _ => ()
+      }
+    }
+  }
+  if h.worst_dirty > 0L || h.worst_wal.is_some() {
+    attrs.push(("stillfail.sql.wal_dirty_writes", base_codec::json_int64(h.worst_dirty)))
+  }
   match h.worst_sqlite_us {
     Some(us) => attrs.push(("stillfail.sql.sqlite_ms", base_codec::json_int64(us / 1000L)))
     None => ()
@@ -313,6 +332,8 @@ fn held_count(
   h.ms = 0L
   h.worst_ms = 0L
   h.worst_holder = ""
+  h.worst_wal = None
+  h.worst_dirty = 0L
   h.worst_top = base_codec::json_arr([])
   h.worst_steps = base_codec::json_arr([])
   h.worst_asked = 0L

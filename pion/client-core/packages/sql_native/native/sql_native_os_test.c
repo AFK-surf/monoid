@@ -17,6 +17,13 @@ static int failed;
   } while (0)
 
 int main(void) {
+  char path[] = "sqn-test-XXXXXX";
+  int fd = mkstemp(path);
+  if (fd < 0) return 1;
+  CHECK(sqn_file_size(path) == 0, "empty file\n");
+  CHECK(write(fd, "abc", 3) == 3 && sqn_file_size(path) == 3, "written file\n");
+  close(fd);
+  CHECK(unlink(path) == 0 && sqn_file_size(path) == -1, "missing file\n");
   unsetenv("INVAR_WINDOW");
   unsetenv("MBUI_WINDOW");
   CHECK(sqn_open_wait_ms() == 5000, "the app's window waits as a statement does: %d\n", (int)sqn_open_wait_ms());

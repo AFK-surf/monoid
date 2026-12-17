@@ -13,6 +13,7 @@ import "sqlite_ffi"
 import "shell"
 import "wire"
 
+extern "C" fn sqn_file_size(path : Ptr) -> Int64
 extern "C" fn sqn_mkdir_p(path : Ptr) -> Int
 extern "C" fn sqn_unlink_if_exists(path : Ptr) -> Int
 extern "C" fn sqn_open_wait_ms() -> Int
@@ -51,6 +52,22 @@ struct Conn {
   mut step : Int
   mut out : base_codec::Json
   mut depth : Int
+  // Bound payload since the last successful explicit checkpoint. SQLite can reuse WAL space.
+  mut wal_written_bytes : Int64
+  wal_path : String
+  mut last_db_bytes : Int64
+  mut last_commit_ended : Int64
+  mut last_commit_us : Int64
+  mut last_commit_written : Int64
+  mut last_commit_wal_bytes : Int64
+  mut last_commit_has_db_growth : Bool
+  mut last_commit_db_growth : Int64
+  mut peak_commit_ended : Int64
+  mut peak_commit_us : Int64
+  mut peak_commit_written : Int64
+  mut peak_commit_wal_bytes : Int64
+  mut peak_commit_has_db_growth : Bool
+  mut peak_commit_db_growth : Int64
 }
 
 struct State {
@@ -87,7 +104,14 @@ fn keep_conn(db : sqlite_ffi::Db, path : Option[String]) -> Int {
   let st = state()
   let id = st.next
   st.next += 1
-  st.conns.set(id, Conn::{ db, path, kept: Kept::new(), prints: Map::new(), step: 0, out: base_codec::json_null(), depth: 0 })
+  let wal_path = match path { Some(p) => p + "-wal"; None => "" }
+  let last_db_bytes = match path { Some(p) => file_size(p); None => -1L }
+  st.conns.set(id, Conn::{
+    db, path, kept: Kept::new(), prints: Map::new(), step: 0, out: base_codec::json_null(), depth: 0,
+    wal_written_bytes: 0L, wal_path, last_db_bytes,
+    last_commit_ended: 0L, last_commit_us: 0L, last_commit_written: 0L, last_commit_wal_bytes: -1L, last_commit_has_db_growth: false, last_commit_db_growth: 0L,
+    peak_commit_ended: 0L, peak_commit_us: 0L, peak_commit_written: 0L, peak_commit_wal_bytes: -1L, peak_commit_has_db_growth: false, peak_commit_db_growth: 0L,
+  })
   id
 }
 
@@ -286,12 +310,60 @@ fn bind(st : sqlite_ffi::Stmt, i : Int, p : sql::SqlParam) -> Int {
   }
 }
 
+let SLOW_COMMIT_US : Int64 = 5000L
+let PEAK_TTL_US : Int64 = 10000000L
+
+fn file_size(path : String) -> Int64 {
+  let n = sqn_file_size(path.as_cstr())
+  let _ = path.length()
+  n
+}
+
+fn Conn::refresh_size(self : Conn) -> Unit {
+  if self.path is Some(path) {
+    let size = file_size(path)
+    if size >= 0L { self.last_db_bytes = size }
+  }
+}
+
+// Growth is relative to the last file sample. A checkpoint can reuse pages, and
+// a fast checkpoint between samples can contribute to this difference.
+fn Conn::sample_files(self : Conn) -> Unit {
+  self.last_commit_wal_bytes = file_size(self.wal_path)
+  let before = self.last_db_bytes
+  let size = file_size(self.path.unwrap_or(""))
+  self.last_commit_has_db_growth = size >= 0L && before >= 0L
+  self.last_commit_db_growth = if self.last_commit_has_db_growth { size - before } else { 0L }
+  if size >= 0L { self.last_db_bytes = size }
+}
+
+fn Conn::note_commit(self : Conn, ended : Int64, us : Int64) -> Unit {
+  if self.path.is_none() { return }
+  self.last_commit_ended = ended
+  self.last_commit_us = us
+  self.last_commit_written = self.wal_written_bytes
+  self.last_commit_wal_bytes = -1L
+  self.last_commit_has_db_growth = false
+  self.last_commit_db_growth = 0L
+  if us >= SLOW_COMMIT_US { self.sample_files() }
+  if self.peak_commit_ended == 0L || ended - self.peak_commit_ended > PEAK_TTL_US || us >= self.peak_commit_us {
+    self.peak_commit_ended = self.last_commit_ended
+    self.peak_commit_us = self.last_commit_us
+    self.peak_commit_written = self.last_commit_written
+    self.peak_commit_wal_bytes = self.last_commit_wal_bytes
+    self.peak_commit_has_db_growth = self.last_commit_has_db_growth
+    self.peak_commit_db_growth = self.last_commit_db_growth
+  }
+}
+
 /// Whether a statement only opens, ends or names a transaction or a savepoint (what `exec` runs on a hot path), by its
 /// fingerprint (comments and white space gone): one statement alone, its first word one of those, in any case.
 /// Anything else may change the schema the kept statements were prepared against.
-fn tx_word(print : sqlite_ffi::Print) -> Bool {
-  if print.multi { return false }
+fn tx_word(print : sqlite_ffi::Print) -> String {
+  if print.multi { return "" }
   let t = print.text
+  if t == "COMMIT" { return "COMMIT" }
+  if t == "BEGIN IMMEDIATE" { return "BEGIN" }
   let mut end = 0
   while end < t.length() && t.code_unit_at(end) != 32 && t.code_unit_at(end) != 59 {
     end += 1
@@ -302,7 +374,7 @@ fn tx_word(print : sqlite_ffi::Print) -> Bool {
     sb.write_byte((if c >= 97 && c <= 122 { c - 32 } else { c }).to_byte())
   }
   let word = sb.to_string()
-  word == "BEGIN" || word == "COMMIT" || word == "ROLLBACK" || word == "SAVEPOINT" || word == "RELEASE" || word == "END"
+  if word == "BEGIN" || word == "COMMIT" || word == "ROLLBACK" || word == "SAVEPOINT" || word == "RELEASE" || word == "END" { word } else { "" }
 }
 
 /// Whether a statement that failed with `code` was stopped by the armed budget (`by` why): interrupted, or given up
@@ -375,6 +447,10 @@ fn Conn::step_through(self : Conn, sql : String, params : Array[sql::SqlParam], 
       let rc = st.step()
       if rc == sqlite_ffi::SQLITE_ROW {
         rows += 1
+        if rows == 1 && sql.starts_with("PRAGMA wal_checkpoint(") && col_count(st.handle) == 3 && col_int64(st.handle, 0) == 0L {
+          self.wal_written_bytes = 0L
+          self.refresh_size()
+        }
         match sink {
           Sink::Write => {
             failed = Some(Failed::{ message: "Execute returned results - did you mean to call query?", code: rc })
@@ -472,12 +548,16 @@ fn statement(id : Int, op : String, sql : String, params : Array[sql::SqlParam],
   let measured = arming.is_some() || stepping
   let t0 = clock_monotonic_us()
   let ran : Result[(Int, Int64), Failed] = if op == "sql.exec" {
-    if !tx_word(print) { c.kept.drop_all() }
+    let word = tx_word(print)
+    if word == "" { c.kept.drop_all() }
     let r = match db.exec(sql) {
       Ok(_) => Ok((0, 0L))
       Err(e) => Err(Failed::{ message: e.message, code: e.code })
     }
     let ended = clock_monotonic_us()
+    if r is Ok(_) {
+      if word == "COMMIT" || word == "END" { c.note_commit(ended, ended - t0) } else if word == "" { c.refresh_size() }
+    }
     let out = match r { Err(f) => measured && stopped(f.code, db.budget_by()); Ok(_) => false }
     let mut noted = db.meter_note_exec(p.entry, if measured { db.budget_steps() } else { 0L }, ended - t0, ended, out)
     if noted == sqlite_ffi::METER_STALE {
@@ -494,7 +574,18 @@ fn statement(id : Int, op : String, sql : String, params : Array[sql::SqlParam],
   st.calls += 1L
   st.us += us
   match ran {
-    Ok((n, _)) => Ok(n)
+    Ok((n, _)) => {
+      if sink is Sink::Write && c.path.is_some() {
+        for param in params {
+          match param {
+            sql::SqlParam::Text(s) => c.wal_written_bytes += s.length().to_int64()
+            sql::SqlParam::Blob(b) => c.wal_written_bytes += b.length().to_int64()
+            _ => ()
+          }
+        }
+      }
+      Ok(n)
+    }
     Err(f) if stopped(f.code, by) => {
       let steps = db.budget_steps()
       if own.is_none() && !stepping {
@@ -618,8 +709,12 @@ fn end(id : Int, commit : Bool) -> Result[base_codec::Json, shell::ShellError] {
   let _ = db.budget_disarm()
   let steps = db.budget_steps()
   if !db.autocommit() {
+    let start = if commit { clock_monotonic_us() } else { 0L }
     match db.exec(if commit { "COMMIT" } else { "ROLLBACK" }) {
-      Ok(_) => ()
+      Ok(_) => if commit {
+        let ended = clock_monotonic_us()
+        c.note_commit(ended, ended - start)
+      }
       Err(e) => {
         if !db.autocommit() { let _ = db.exec("ROLLBACK") }
         return fail(e.message)
@@ -675,9 +770,27 @@ fn turn_top(ms : Int64) -> base_codec::Json {
     match base_codec::json_get(e, k) { Some(base_codec::Json::Str(t)) => t; _ => "" }
   }
   let mut lost = false
+  let since = clock_monotonic_us() - ms * 1000L
+  let mut best : Option[Conn] = None
+  let mut best_us = -1L
   let st = state()
   for id in st.conns.keys() {
     let c = match st.conns.get(id) { Some(c) => c; None => continue }
+    // A fast turn does not ask for a report. Discard its peak if it predates this turn.
+    if c.peak_commit_ended > 0L && c.peak_commit_ended >= since {
+      c.last_commit_ended = c.peak_commit_ended
+      c.last_commit_us = c.peak_commit_us
+      c.last_commit_written = c.peak_commit_written
+      c.last_commit_wal_bytes = c.peak_commit_wal_bytes
+      c.last_commit_has_db_growth = c.peak_commit_has_db_growth
+      c.last_commit_db_growth = c.peak_commit_db_growth
+    }
+    if c.last_commit_ended > 0L && c.last_commit_ended >= since && c.last_commit_us > best_us {
+      best = Some(c)
+      best_us = c.last_commit_us
+    }
+    c.peak_commit_ended = 0L
+    c.last_commit_ended = 0L
     let parsed = match base_codec::json_parse(c.db.meter_turn_json(ms * 1000L, most=1000)) {
       base_codec::JsonParseResult::Ok(j) => j
       base_codec::JsonParseResult::Err(_) => base_codec::json_null()
@@ -712,7 +825,15 @@ fn turn_top(ms : Int64) -> base_codec::Json {
     let r = list[i]
     top.push(base_codec::json_obj([("fp", base_codec::json_str(r.0)), ("text", base_codec::json_str(r.1)), ("calls", base_codec::json_int64(r.2)), ("steps", base_codec::json_int64(r.3)), ("us", base_codec::json_int64(r.4))]))
   }
-  base_codec::json_obj([("top", base_codec::json_arr(top)), ("lost", base_codec::json_bool(lost))])
+  let fields = [("top", base_codec::json_arr(top)), ("lost", base_codec::json_bool(lost))]
+  if best is Some(c) {
+    if c.last_commit_us < SLOW_COMMIT_US { c.sample_files() }
+    let wal = [("commitMs", base_codec::json_int64(c.last_commit_us / 1000L)), ("walWrittenKb", base_codec::json_int64(c.last_commit_written / 1024L))]
+    if c.last_commit_wal_bytes >= 0L { wal.push(("walKb", base_codec::json_int64(c.last_commit_wal_bytes / 1024L))) }
+    if c.last_commit_has_db_growth { wal.push(("commitDbGrowthKb", base_codec::json_int64(c.last_commit_db_growth / 1024L))) }
+    fields.push(("wal", base_codec::json_obj(wal)))
+  }
+  base_codec::json_obj(fields)
 }
 
 // ── installing it ──
