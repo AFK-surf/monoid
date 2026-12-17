@@ -659,6 +659,9 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         if local_ov_ms >= 0L && (wait_ms < 0L || local_ov_ms < wait_ms) { wait_ms = local_ov_ms }
         let cmft_wait_ms = owner.cmft.delay(owner.mono_ms())
         if cmft_wait_ms >= 0L && (wait_ms < 0L || cmft_wait_ms < wait_ms) { wait_ms = cmft_wait_ms }
+        // (a deadline: the soonest a session's servers idle past their grace are let go, cmft_idle.pion)
+        let cmft_idle_ms = owner.cmft.sweep_idle_servers(owner.mono_ms(), fn(k : String) -> Bool { cmft_session_busy(owner, k) })
+        if cmft_idle_ms >= 0L && (wait_ms < 0L || cmft_idle_ms < wait_ms) { wait_ms = cmft_idle_ms }
         if serving {
           let wait_timer_ms = waiting_delay_ms(owner,owner.mono_ms())
           if wait_timer_ms >= 0L && (wait_ms < 0L || wait_timer_ms < wait_ms) { wait_ms = wait_timer_ms }

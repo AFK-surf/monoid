@@ -345,12 +345,23 @@ fn TranscriptLengthsReader::serve(self : TranscriptLengthsReader, w : World, dat
     Ok(d) => d
     Err(e) => { io_eprintln(w, "transcript_lengths reader db attach: " + e.message); return }
   }
-  let state = readops_core::ReaderState::new(self.routed_client(stop), self.sep)
+  // (the reader's caches, made as a batch comes and let go of once the thread idled past a memory sample, with the
+  // allocator caches its reads left: `host_runtime::recv_trim_idle`)
+  let held : Array[readops_core::ReaderState] = []
+  let mut trimmed_idle = true
   while !host_runtime::cancelled(stop) {
     let (awake, woke_from_chan) = if !self.has_undelivered() {
-      let ok = self.wake.recv().is_some()
+      let (got, idle) = host_runtime::recv_trim_idle(
+        trimmed_idle,
+        fn() -> Option[Bool] { self.wake.recv() },
+        fn(ms : Int64) -> Result[Option[Bool], Unit] { self.wake.recv_timeout(ms) },
+        on_idle=fn() -> Unit { held.clear() },
+      )
+      trimmed_idle = idle
+      let ok = got.is_some()
       (ok, ok)
     } else {
+      trimmed_idle = false
       match self.wake.recv_timeout(20L) {
         Ok(None) => (false, false)
         Ok(Some(_)) => (true, true)
@@ -359,16 +370,22 @@ fn TranscriptLengthsReader::serve(self : TranscriptLengthsReader, w : World, dat
     }
     if !awake || host_runtime::cancelled(stop) { break }
     let batch = self.drain_pending(clear_wake=woke_from_chan)
-    for item in batch {
-      if host_runtime::cancelled(stop) { break }
-      let (session, ver) = item
-      match readops_local::session_transcript_length(db, state, data, session) {
-        Some(n) => self.record_undelivered(session, ver, n)
-        None => ()
+    if batch.length() > 0 {
+      if held.length() == 0 { held.push(readops_core::ReaderState::new(self.routed_client(stop), self.sep)) }
+      let state = held[0]
+      for item in batch {
+        if host_runtime::cancelled(stop) { break }
+        let (session, ver) = item
+        match readops_local::session_transcript_length(db, state, data, session) {
+          Some(n) => self.record_undelivered(session, ver, n)
+          None => ()
+        }
       }
+      host_runtime::trim_thread_if_due()
     }
     self.flush_undelivered(box)
   }
+  held.clear()
   self.flush_undelivered(box)
   db.close()
 }
