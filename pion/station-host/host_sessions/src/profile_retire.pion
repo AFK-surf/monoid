@@ -15,12 +15,13 @@ fn profile_allowed_for_workspace(
   runtime : String,
   ws : Option[String],
   home : Option[String],
+  console_only~ : Bool = false,
 ) -> Bool {
   let raw = match prop(cfg, "profiles") { Arr(v) => v; _ => return false }
   for entry in raw {
     if field(entry, "id") != id { continue }
     let prof = match failover_profile_config(w, cfg, data, id, runtime) { Ok(p) => p; Err(_) => return false }
-    return profile_allowed_in(entry, prof, ws, home) && failover_borrowed_serves(w, cfg, data, id, ws, home)
+    return profile_allowed_in(entry, prof, ws, home, console_only~) && failover_borrowed_serves(w, cfg, data, id, ws, home)
   }
   false
 }
@@ -33,12 +34,13 @@ fn profile_allowed_anywhere(
   runtime : String,
   all_ws : Array[String],
   home : Option[String],
+  console_only~ : Bool = false,
 ) -> Bool {
   if all_ws.length() == 0 {
-    return profile_allowed_for_workspace(w, cfg, data, id, runtime, None, home)
+    return profile_allowed_for_workspace(w, cfg, data, id, runtime, None, home, console_only~)
   }
   for ws in all_ws {
-    if profile_allowed_for_workspace(w, cfg, data, id, runtime, Some(ws), home) {
+    if profile_allowed_for_workspace(w, cfg, data, id, runtime, Some(ws), home, console_only~) {
       return true
     }
   }
@@ -54,6 +56,7 @@ fn retire_withdrawn_profiles_with_config(
   home : Option[String],
 ) -> Unit {
   if !(prop(cfg, "profiles") is Arr(_)) { return }
+  let console_only = is_console_only_mode(owner.borrow.share)
   for key in owner.active.keys() {
     let run = owner.active[key]
     match db.first("SELECT runtime, ws, archived_at FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
@@ -61,7 +64,7 @@ fn retire_withdrawn_profiles_with_config(
         if !(sql_db::row_val(row, "archived_at") is Null) { continue }
         let rt = text_column(row, "runtime")
         let ws = optional(text_column(row, "ws"))
-        if !profile_allowed_for_workspace(w, cfg, owner.data, run.profile, rt, ws, home) {
+        if !profile_allowed_for_workspace(w, cfg, owner.data, run.profile, rt, ws, home, console_only~) {
           if !stop_for_switch_now(db, owner, key) {
             host_runtime::cancel(run.stop)
           }
@@ -79,7 +82,7 @@ fn retire_withdrawn_profiles_with_config(
         let rt = text_column(row, "runtime")
         let pid = text_column(row, "profile")
         let ws = optional(text_column(row, "ws"))
-        if pid != "" && !profile_allowed_for_workspace(w, cfg, owner.data, pid, rt, ws, home) {
+        if pid != "" && !profile_allowed_for_workspace(w, cfg, owner.data, pid, rt, ws, home, console_only~) {
           host_runtime::cancel(owner.warm[key].stop)
         }
       }
@@ -88,7 +91,7 @@ fn retire_withdrawn_profiles_with_config(
   }
   for k in owner.accounts.keys() {
     let pid = codex_account_profile(k)
-    if !profile_allowed_anywhere(w, cfg, owner.data, pid, "codex", all_ws, home) {
+    if !profile_allowed_anywhere(w, cfg, owner.data, pid, "codex", all_ws, home, console_only~) {
       let a = owner.accounts[k]
       host_runtime::cancel(a.stop)
       a.box.stop()

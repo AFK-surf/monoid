@@ -138,7 +138,7 @@ fn pool_array(j : base_codec::Json, k : String) -> Array[base_codec::Json] { mat
 pub fn parse_pool_config(text : String) -> Result[base_codec::Json, String] {
   let body = match base_codec::json_parse(text) { Ok(v) => v; Err(_) => return Err("the pool config is not JSON") }
   match body { Obj(_) => (); _ => return Err("the pool config is a JSON object") }
-  pool_only(body, ["revision", "role", "leases", "trusted_hosts", "workspace_trusted_hosts", "workspace_trusted_hosts_owner", "login", "logins", "profile_ops"], "pool config")?
+  pool_only(body, ["revision", "role", "profile_mode", "leases", "trusted_hosts", "workspace_trusted_hosts", "workspace_trusted_hosts_owner", "login", "logins", "profile_ops"], "pool config")?
   let has_login = !(jget(body, "login") is Null)
   let has_logins = !(jget(body, "logins") is Null)
   if has_login && has_logins { return Err("give login or logins, not both") }
@@ -170,6 +170,15 @@ pub fn parse_pool_config(text : String) -> Result[base_codec::Json, String] {
   }
   let role = jstr(body, "role")
   if role != "pool" && role != "consumer" && role != "none" { return Err("role must be pool, consumer or none") }
+  let profile_mode = match jget(body, "profile_mode") {
+    Null => ""
+    Str("standard") => "standard"
+    Str("console_only") => "console_only"
+    _ => return Err("profile_mode must be standard or console_only")
+  }
+  if role == "pool" && profile_mode == "console_only" {
+    return Err("profile_mode console_only is not allowed for a pool station")
+  }
   let leases_in = match jget(body, "leases") { Arr(xs) => xs; Null => []; _ => return Err("leases must be an array of at most 512") }
   let hosts_in = match jget(body, "trusted_hosts") { Arr(xs) => xs; Null => []; _ => return Err("trusted_hosts must be an array of at most 64") }
   if leases_in.length() > 512 { return Err("leases must be an array of at most 512") }
@@ -246,6 +255,7 @@ pub fn parse_pool_config(text : String) -> Result[base_codec::Json, String] {
     ("revision", base_codec::json_num(revision.to_double())), ("role", base_codec::json_str(role)),
     ("leases", base_codec::json_arr(out_leases)), ("trusted_hosts", base_codec::json_arr(hosts)),
   ]
+  if profile_mode != "" { out.push(("profile_mode", base_codec::json_str(profile_mode))) }
   // (those the whole workspace trusts, apart from this machine's own: pool.ts `PoolConfig`)
   match jget(body, "workspace_trusted_hosts") {
     Null => ()
@@ -340,6 +350,8 @@ fn load_pool(w : Option[World], data : String) -> base_codec::Json {
       // (a pool trusts no pool host, whatever a file from before says: its workspace's records kept, index.ts
       // `readPool`)
       if jstr(pool, "role") == "pool" { base_codec::json_obj_set(obj_fields(pool), "hosts", base_codec::json_arr([])) }
+      let pm = if jstr(pool, "profile_mode") == "console_only" && jstr(pool, "role") != "pool" { "console_only" } else { "standard" }
+      base_codec::json_obj_set(obj_fields(pool), "profile_mode", base_codec::json_str(pm))
       pool
     }
     _ => pool_empty()
@@ -392,7 +404,7 @@ fn pool_applied_ops_tail(ops : Array[String], limit : Int) -> Array[String] {
 
 fn pool_empty() -> base_codec::Json {
   base_codec::json_obj([
-    ("revision", base_codec::json_int(0)), ("role", base_codec::json_str("none")), ("leases", base_codec::json_arr([])),
+    ("revision", base_codec::json_int(0)), ("role", base_codec::json_str("none")), ("profile_mode", base_codec::json_str("standard")), ("leases", base_codec::json_arr([])),
     ("hosts", base_codec::json_arr([])), ("told", base_codec::json_obj([])), ("owed", base_codec::json_obj([])),
     ("heard", base_codec::json_obj([])), ("records", base_codec::json_obj([])), ("local", base_codec::json_arr([])), ("paused", base_codec::json_bool(false)),
     ("applied_profile_ops", base_codec::json_arr([])),
@@ -408,6 +420,12 @@ fn Sharing::save_pool(self : Sharing, w : Option[World]) -> Unit {
 }
 
 fn Sharing::pool_role(self : Sharing) -> String { jstr(self.pool, "role") }
+
+fn Sharing::pool_profile_mode(self : Sharing) -> String {
+  if jstr(self.pool, "profile_mode") == "console_only" && self.pool_role() != "pool" { "console_only" } else { "standard" }
+}
+
+fn Sharing::pool_console_only(self : Sharing) -> Bool { self.pool_profile_mode() == "console_only" }
 
 fn Sharing::pool_leases(self : Sharing) -> Array[base_codec::Json] {
   if self.pool_role() == "pool" { pool_array(self.pool, "leases") } else { [] }
@@ -612,9 +630,10 @@ fn Sharing::put_pool_config(self : Sharing, w : Option[World], given : base_code
       }
     }
   }
+  let profile_mode = if jstr(given, "profile_mode") == "console_only" && role != "pool" { "console_only" } else { "standard" }
   let capped_applied = pool_applied_ops_tail(prev_applied, POOL_PROFILE_OPS_KEPT)
   let next = base_codec::json_obj([
-    ("revision", jget(given, "revision")), ("role", base_codec::json_str(role)), ("leases", base_codec::json_arr(leases)),
+    ("revision", jget(given, "revision")), ("role", base_codec::json_str(role)), ("profile_mode", base_codec::json_str(profile_mode)), ("leases", base_codec::json_arr(leases)),
     ("hosts", base_codec::json_arr([])), ("told", pool_clone(jget(self.pool, "told"))),
     ("owed", pool_clone(jget(self.pool, "owed"))), ("heard", pool_clone(jget(self.pool, "heard"))),
     ("records", records), ("local", base_codec::json_arr([])), ("owned", owned),
@@ -661,6 +680,7 @@ fn Sharing::put_pool_config(self : Sharing, w : Option[World], given : base_code
   base_codec::json_obj_set(obj_fields(next), "hosts", base_codec::json_arr(pool_hosts_of(next, home)))
   let before_paused = jtrue(self.pool, "paused")
   let before_role = self.pool_role()
+  let before_console_only = self.pool_console_only()
   let before_blocked = jtrue(self.pool, "borrowBlocked")
   let before_local = pool_array(self.pool, "local")
   // Kept before it is said taken (index.ts `putPoolConfig`): one not written stands only as far as it takes away, its
@@ -672,12 +692,14 @@ fn Sharing::put_pool_config(self : Sharing, w : Option[World], given : base_code
     if settled.length() > 0 { self.record_applied_profile_ops(w, settled) }
   }
   self.pool_reach()
+  let entered_console_only = !before_console_only && self.pool_console_only()
   if kept {
     self.pool_hosts_changed(w, recorded)
-    if (before_paused && !paused) || (before_role == "pool" && role != "pool") || before_blocked || (local.length() > 0 && !pool_same_hosts(before_local, local)) {
+    if (before_paused && !paused) || (before_role == "pool" && role != "pool") || before_blocked || entered_console_only || (local.length() > 0 && !pool_same_hosts(before_local, local)) {
       self.pool_list_soon(w)
     }
   }
+  if entered_console_only { let _ = self.drop_peer_borrowed_profiles(w) }
   let _ = self.drop_untrusted_pool(w)
   self.pass(w)
   if !kept { return Err(POOL_NOT_KEPT) }
@@ -796,8 +818,10 @@ fn pool_meet(before : base_codec::Json, next : base_codec::Json) -> base_codec::
       if pool_same_target(h, b) && jstr(h, "source") == jstr(b, "source") && jstr(h, "consumerWorkspace") == jstr(b, "consumerWorkspace") { hosts.push(h); break }
     }
   }
+  let role = if jstr(next, "role") == jstr(before, "role") { jstr(next, "role") } else { "none" }
+  let pm = if role != "pool" && (jstr(before, "profile_mode") == "console_only" || jstr(next, "profile_mode") == "console_only") { "console_only" } else { "standard" }
   let out = base_codec::json_obj([
-    ("revision", jget(before, "revision")), ("role", base_codec::json_str(if jstr(next, "role") == jstr(before, "role") { jstr(next, "role") } else { "none" })),
+    ("revision", jget(before, "revision")), ("role", base_codec::json_str(role)), ("profile_mode", base_codec::json_str(pm)),
     ("leases", base_codec::json_arr(leases)), ("hosts", base_codec::json_arr(hosts)), ("told", jget(next, "told")), ("owed", jget(next, "owed")),
     ("heard", jget(next, "heard")), ("records", jget(next, "records")), ("local", jget(next, "local")), ("owned", jget(before, "owned")),
     ("paused", base_codec::json_bool(jtrue(before, "paused") || jtrue(next, "paused"))),
@@ -932,7 +956,7 @@ fn Sharing::pool_state(self : Sharing, w : Option[World], reserve~ : Bool = fals
   let home = if self.rosters.removed { "" } else { self.rosters.home }
   let origin = self.rosters.origin
   let out = base_codec::json_obj([
-    ("supported", base_codec::json_bool(true)), ("consumer_supported", base_codec::json_bool(true)), ("workspace_targets_supported", base_codec::json_bool(true)), ("revision", jget(self.pool, "revision")), ("role", base_codec::json_str(if role == "" { "none" } else { role })),
+    ("supported", base_codec::json_bool(true)), ("consumer_supported", base_codec::json_bool(true)), ("workspace_targets_supported", base_codec::json_bool(true)), ("profile_mode_supported", base_codec::json_bool(true)), ("profile_mode", base_codec::json_str(self.pool_profile_mode())), ("revision", jget(self.pool, "revision")), ("role", base_codec::json_str(if role == "" { "none" } else { role })),
     ("station", if station == "" { base_codec::json_null() } else { base_codec::json_str(station) }),
     ("workspace", if home == "" { base_codec::json_null() } else { base_codec::json_str(home) }),
     ("origin", if origin == "" { base_codec::json_null() } else { base_codec::json_str(origin) }),

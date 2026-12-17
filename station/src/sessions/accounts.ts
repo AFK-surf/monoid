@@ -10,7 +10,7 @@ import { CodedRefusal, code, type NoticeCode, render } from "../ops/notice-code.
 import { CONTEXT_RUNTIMES, checkContext } from "./context-cap.ts";
 import type { Store } from "../store/store.ts";
 import type { SessionRow } from "../store/rows.ts";
-import { type HubConfig, noProfileHere, noProfileHereCode, type Profile, refusesModel, runs, runtimeNamed, runtimeTitle, sameModel, spelling } from "./config.ts";
+import { type HubConfig, isPoolBorrowedProfile, noProfileHere, noProfileHereCode, type Profile, refusesModel, runs, runtimeNamed, runtimeTitle, sameModel, spelling } from "./config.ts";
 import { modelKey } from "../read/usage.ts";
 import { apiKeyPriority, availableEfforts, canReturnToPaid, cheapToLeave, commonEfforts, fitsModel, hasHeadroom, isSessionCapped, lastSeat, overageCredits, type ProfileHealth, pickProfile, quotaUnavailable, reportedEfforts, roomToMove, serves, signsIn, urgency, usable, windowsOf, withinWindows } from "./pool.ts";
 import { agyScopeForModel } from "../accounts/agy-quota.ts";
@@ -908,6 +908,7 @@ export class Accounts {
 
   /// Whether session `key` may run on `profile` (its workspace's).
   allows(key: string, profile: Profile): boolean {
+    if (this.deps.config().profileMode === "console_only" && !isPoolBorrowedProfile(profile)) return false;
     return profile.enabled !== false && (this.deps.allows?.(key, profile) ?? true);
   }
 

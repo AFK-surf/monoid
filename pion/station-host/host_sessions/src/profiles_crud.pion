@@ -127,8 +127,18 @@ fn validate_profile_manager_fields(body_j : base_codec::Json, viewer : host_mesh
   None
 }
 
+fn ProfileDoor::is_console_only(self : ProfileDoor) -> Bool {
+  is_console_only_mode(self.share)
+}
+
 fn ProfileDoor::edit_profile(self : ProfileDoor, w : World, db : sql_db::Db, owner : TurnOwner, id : String, ask : host_mesh::MemberAsk, overview : () -> OverviewBuild) -> Option[host_http::Reply] {
   let existing = config_profile(w, self.data, id)
+  if self.is_console_only() {
+    match existing {
+      Some(p) if is_pool_borrowed_profile(p) => ()
+      _ => return Some(console_managed_refusal(words_in(w, self.data, machine_lang(ask))))
+    }
+  }
   let was_enabled = match existing { Some(p) => !(prop(p, "enabled") is Bool(false)); None => true }
   self.edit_profile_with(
     existing,
@@ -641,6 +651,7 @@ fn ProfileDoor::crud_route(
   let parts = path.split("/")
   match (ask.method, parts.length()) {
     ("POST", 2) if parts[1] == "profiles" => {
+      if self.is_console_only() { return Some(Some(console_managed_refusal(words_in(w, self.data, machine_lang(ask))))) }
       let body = match base_codec::json_parse(ask.body) { Ok(Obj(fs)) => base_codec::json_obj(fs); _ => return Some(Some(said_json(400, "invalid JSON"))) }
       let is_acp = field(body,"runtime") == "acp" || base_codec::json_get(body,"acp").is_some()
       if is_acp {
@@ -688,6 +699,7 @@ fn ProfileDoor::crud_route(
       return if self.pool.submit(Job::MemberPace(job)) { Some(None) } else { Some(Some(said_json(503, "the station is busy; try again shortly"))) }
     }
     ("PUT", 3) if parts[1] == "profiles" && parts[2] == "priorities" => {
+      if self.is_console_only() { return Some(Some(console_managed_refusal(words_in(w, self.data, machine_lang(ask))))) }
       if ask.viewer.read_only() { return Some(Some(said_json(403, "read-only members cannot change this station"))) }
       match self.pending_overviews.admit_write(db, true) { Some(r) => return Some(Some(r)); None => () }
       let r = self.put_priorities(w, ask, overview)
@@ -695,6 +707,7 @@ fn ProfileDoor::crud_route(
       return Some(r)
     }
     ("POST", 3) if parts[1] == "profiles" && parts[2] == "machine" => {
+      if self.is_console_only() { return Some(Some(console_managed_refusal(words_in(w, self.data, machine_lang(ask))))) }
       if ask.viewer.read_only() { return Some(Some(said_json(403, "read-only members cannot change this station"))) }
       match base_codec::json_parse(ask.body) {
         Ok(Obj(fs)) => {
@@ -727,6 +740,7 @@ fn ProfileDoor::crud_route(
       return Some(r)
     }
     ("DELETE", 3) if parts[1] == "profiles" && parts[2] != "" => {
+      if self.is_console_only() { return Some(Some(console_managed_refusal(words_in(w, self.data, machine_lang(ask))))) }
       if ask.viewer.read_only() { return Some(Some(said_json(403, "read-only members cannot change this station"))) }
       match self.pending_overviews.admit_write(db, true) { Some(r) => return Some(Some(r)); None => () }
       let id = http::url_decode(parts[2].replace("+", "%2B"))
@@ -759,10 +773,12 @@ fn ProfileDoor::crud_route(
       return Some(Some(reply(200, base_codec::json_stringify(base_codec::json_obj([("job", job_j)])))))
     }
     ("DELETE", 4) if parts[1] == "profiles" && parts[2] != "" && parts[3] == "login" => {
+      if self.is_console_only() { return Some(Some(console_managed_refusal(words_in(w, self.data, machine_lang(ask))))) }
       let id = http::url_decode(parts[2].replace("+", "%2B"))
       return Some(Some(self.delete_profile_login_route(config_profile(w, self.data, id).is_some(), ask.viewer.read_only(), id, ask.viewer.workspace, publish)))
     }
     ("POST", 4) if parts[1] == "profiles" && parts[2] != "" && parts[3] == "move" => {
+      if self.is_console_only() { return Some(Some(console_managed_refusal(words_in(w, self.data, machine_lang(ask))))) }
       let id = http::url_decode(parts[2].replace("+", "%2B"))
       let current = config_profile(w,self.data,id)
       if field(current.unwrap_or(base_codec::json_null()),"runtime") == "acp" {

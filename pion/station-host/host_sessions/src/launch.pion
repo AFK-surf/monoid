@@ -386,7 +386,21 @@ fn missing_runtime_error(words : host_upkeep::Words, runtime : String, prog : St
   "⚠️ " + words.tr("station.notice.runtimeMissing", [("name", label)])
 }
 
-fn profile_allowed_in(raw : base_codec::Json, prof : station_drivers::Profile, ws : Option[String], home : Option[String]) -> Bool {
+fn is_pool_borrowed_profile(p : base_codec::Json) -> Bool {
+  let s = prop(p, "share")
+  prop(s, "borrowed") is Bool(true) && field(s, "origin") == "pool"
+}
+
+fn is_console_only_mode(share : Option[host_upkeep::ShareHandle]) -> Bool {
+  match share { Some(sh) => sh.profile_mode_console_only(); None => false }
+}
+
+fn console_managed_refusal(words : host_upkeep::Words) -> host_http::Reply {
+  coded(403, words.tr("station.refused.profile.consoleManaged", []), "station.refused.profile.consoleManaged")
+}
+
+fn profile_allowed_in(raw : base_codec::Json, prof : station_drivers::Profile, ws : Option[String], home : Option[String], console_only~ : Bool = false) -> Bool {
+  if console_only && !is_pool_borrowed_profile(raw) { return false }
   let at = match ws { Some(v) if v != "" => Some(v); _ => home }
   match at {
     None => true
@@ -544,7 +558,7 @@ fn resolve_served_profile(base_profile : station_drivers::Profile, served_endpoi
   }
 }
 
-fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, site : String, row : Map[String,base_codec::Json], lent : Option[String], in_process_runner : Bool = false, served_endpoint~ : Option[String] = None, mcp_servers~ : Array[String] = [], lent_renews~ : Bool = true, plugin_tools~ : Bool = false) -> Result[(station_drivers::DriverLaunchSpec,String,String),String] {
+fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, site : String, row : Map[String,base_codec::Json], lent : Option[String], in_process_runner : Bool = false, served_endpoint~ : Option[String] = None, mcp_servers~ : Array[String] = [], lent_renews~ : Bool = true, plugin_tools~ : Bool = false, console_only~ : Bool = false) -> Result[(station_drivers::DriverLaunchSpec,String,String),String] {
   let words = host_upkeep::config_lang(w, data)
   let runtime = text_column(row,"runtime")
   let profile_id = text_column(row,"profile")
@@ -577,7 +591,7 @@ fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, 
   } else { resolved }
   let home = home_workspace(w,data)
   if !session_member(w,data,optional(text_column(row,"ws"))) { return Err("station is not a member of the session workspace") }
-  if !profile_allowed_in(raw_profile,profile,optional(text_column(row,"ws")),home) || !borrowed_serves(w,data,profile.id,optional(text_column(row,"ws")),home) {
+  if !profile_allowed_in(raw_profile,profile,optional(text_column(row,"ws")),home,console_only~) || !borrowed_serves(w,data,profile.id,optional(text_column(row,"ws")),home) {
     let why = workspace_profile_refusal_text(Some(w),data,"",runtime,[profile.id],optional(text_column(row,"ws")),home).unwrap_or("profile unavailable in this workspace")
     return Err(why)
   }

@@ -532,6 +532,9 @@ pub fn register(routes : host_http::Routes, box : host_runtime::Mailbox[Request]
     match share {
       // Shared with the workspace's other stations, or no longer (accounts.ts `profiles/:id/share`): the share actor's.
       Some(sh) => routes.pattern("POST","/admin-api/profiles/:id/share",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
+        if sh.profile_mode_console_only() {
+          return host_http::Handler::Respond(coded(403, "This station's accounts are managed by Monoid Console; manage them in Monoid Console or contact your administrator.", "station.refused.profile.consoleManaged"))
+        }
         let id = http::url_decode(req.path.split("/")[3].replace("+","%2B"))
         host_http::Handler::Later(fn(body : json::JsonValue, done : host_http::Pending) -> Unit {
           if !sh.send(host_upkeep::ShareMsg::Profile(id,json::stringify(body),"",done)) { let _ = done.send(host_http::Reply::{status:503,body:"station is stopping"}) }
@@ -551,17 +554,29 @@ pub fn register(routes : host_http::Routes, box : host_runtime::Mailbox[Request]
       None => ()
     }
     routes.add("POST","/admin-api/logins",host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
+      if is_console_only_mode(share) {
+        return host_http::Handler::Respond(coded(403, "This station's accounts are managed by Monoid Console; manage them in Monoid Console or contact your administrator.", "station.refused.profile.consoleManaged"))
+      }
       host_http::Handler::LaterText(fn(text : String, done : host_http::Pending) -> Unit { dispatch_later(box, Command::PostLogin(text), done) })
     }))
     routes.pattern("DELETE","/admin-api/logins/:id",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
+      if is_console_only_mode(share) {
+        return host_http::Handler::Respond(coded(403, "This station's accounts are managed by Monoid Console; manage them in Monoid Console or contact your administrator.", "station.refused.profile.consoleManaged"))
+      }
       let id = http::url_decode(req.path.split("/")[3].replace("+","%2B"))
       host_http::Handler::LaterText(fn(_ : String, done : host_http::Pending) -> Unit { dispatch_later(box, Command::DeleteLogin(id), done) })
     }))
     routes.pattern("POST","/admin-api/logins/:id/code",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
+      if is_console_only_mode(share) {
+        return host_http::Handler::Respond(coded(403, "This station's accounts are managed by Monoid Console; manage them in Monoid Console or contact your administrator.", "station.refused.profile.consoleManaged"))
+      }
       let id = http::url_decode(req.path.split("/")[3].replace("+","%2B"))
       host_http::Handler::LaterText(fn(text : String, done : host_http::Pending) -> Unit { dispatch_later(box, Command::SubmitLoginCode(id, text), done) })
     }))
     routes.add("POST","/admin-api/profiles/machine",host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
+      if is_console_only_mode(share) {
+        return host_http::Handler::Respond(coded(403, "This station's accounts are managed by Monoid Console; manage them in Monoid Console or contact your administrator.", "station.refused.profile.consoleManaged"))
+      }
       host_http::Handler::LaterText(fn(text : String, done : host_http::Pending) -> Unit { dispatch_later(box, Command::PostMachineProfile(text), done) })
     }))
     routes.get("/admin-api/overview",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {

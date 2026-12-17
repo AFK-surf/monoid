@@ -306,7 +306,7 @@ fn runtime_for(cands : Array[(String, Option[String])], runtime : Option[String]
 // What a handoff may open its chat on (handoff.ts `openHandoffChat`'s runs): each runtime of each login workspace `ws`
 // may run on, with each model it runs as the pool reads it (`hub.profilesIn`: `live_catalog`, its last check's), or
 // none where it names none; each once, in config.json's order.
-fn handoff_candidates(w : Option[World], db : sql_db::Db, cfg : base_codec::Json, data : String, ws : Option[String], home : Option[String]) -> Array[(String, Option[String])] {
+fn handoff_candidates(w : Option[World], db : sql_db::Db, cfg : base_codec::Json, data : String, ws : Option[String], home : Option[String], console_only~ : Bool = false) -> Array[(String, Option[String])] {
   let cands : Array[(String, Option[String])] = []
   let push = fn(c : (String, Option[String])) -> Unit { let mut seen = false; for x in cands { if x.0 == c.0 && x.1 == c.1 { seen = true } }; if !seen { cands.push(c) } }
   let snap = ProfileStatusSnapshot::load(db)
@@ -316,7 +316,7 @@ fn handoff_candidates(w : Option[World], db : sql_db::Db, cfg : base_codec::Json
     if rts.length() == 0 && field(entry, "runtime") != "" { rts.push(field(entry, "runtime")) }
     for rt in rts {
       let prof = match failover_profile_config(w, cfg, data, id, rt) { Ok(p) => p; Err(_) => continue }
-      if !profile_allowed_in(entry, prof, ws, home) || !failover_borrowed_serves(w, cfg, data, id, ws, home) { continue }
+      if !profile_allowed_in(entry, prof, ws, home, console_only~) || !failover_borrowed_serves(w, cfg, data, id, ws, home) { continue }
       let prof = snap.live_catalog(prof)
       if prof.models.length() > 0 { for m in prof.models { push((rt, Some(m))) } } else { push((rt, None)) }
     }
@@ -335,7 +335,7 @@ fn handoff_open(w : World, db : sql_db::Db, owner : TurnOwner, events : MemberEv
   let ws = opt_str(o, "ws")
   let home = home_workspace(w, owner.data)
   let cfg = match disk_json(w, owner.data + "/config.json") { Ok(c) => c; Err(e) => return fail(0, e) }
-  let cands = handoff_candidates(Some(w), db, cfg, owner.data, ws, home)
+  let cands = handoff_candidates(Some(w), db, cfg, owner.data, ws, home, console_only=is_console_only_mode(owner.borrow.share))
   let was : Array[(String, Option[String])] = []
   for x in arr_j(o, "was") { match opt_str(x, "runtime") { Some(r) => was.push((r, opt_str(x, "model"))); None => () } }
   let pick = match runtime_for(cands, opt_str(o, "runtime"), opt_str(o, "model"), was) { Some(p) => p; None => return fail(409, lang.tr("station.copies.handoff.noProfile", [])) }

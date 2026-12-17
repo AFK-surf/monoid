@@ -237,7 +237,8 @@ fn build_overview_fields(
   let by = match viewer { Some(v) => v.email; None => "local" }
   let (slack_apps, slack_teams) = slack_overview(cfg, by)
   let logins_arr = match profile_logins { Some(pl) => pl.overview_json(viewer=viewer); None => [] }
-  let machine_arr = match batch { Some(b) => b.machines; None => match machine_logins { Some(ml) => ml.overview_json(w); None => [] } }
+  let console_only = is_console_only_mode(owner.borrow.share)
+  let machine_arr = if console_only { [] } else { match batch { Some(b) => b.machines; None => match machine_logins { Some(ml) => ml.overview_json(w); None => [] } } }
   let profiles_arr = visible_profile_logins(profiles_view(w, db, data, owner.borrow.share, viewer, machine_logins=machine_arr, batch=batch, mar_available=mar.is_some()), profile_logins, viewer)
   let overview = [
     ("connects", base_codec::json_arr(connects_arr)),
@@ -348,6 +349,9 @@ fn build_overview_fields(
     // (whether it takes moves; the chats handing over from here, each a device's page shuts the composer of)
     ("move", move_overview(db, data, field(cloud, "workspace"), owner.moves, viewer)),
   ]
+  if console_only {
+    overview.push(("profileMode", base_codec::json_str("console_only")))
+  }
   if manages {
     if let Some(copies) = owner.copies {
       let workspace = match viewer { Some(v) => v.workspace; None => home_workspace(w, data).unwrap_or("") }

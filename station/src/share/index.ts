@@ -82,7 +82,7 @@ import { MemoryProgram, MemoryProgramStopped } from "./memory-mb.ts";
 import { allowedIn, samePoolCopy, sameWorkspaceSet } from "../sessions/config.ts";
 import { type Lang, Said, isLang, stationLang, tr } from "../ops/i18n.ts";
 import { CodedRefusal, type NoticeCode, code, unitsCut } from "../ops/notice-code.ts";
-import { clipped, emptyPool, hostRecordNewer, hostsOf, isZone, legacyHostsOf, POOL_APPLIED_OPS_STATE_MOST, POOL_GONE_SETTLED, POOL_HEARD_MOST, POOL_PROFILE_OPS_KEPT, POOL_TARGETS_MOST, poolCapped, PoolNotKept, isShareId, isStationId, isWorkspaceId, parsePoolConfig, POOL_CONSUMER_ASKS, POOL_HOST_TELLS, type PoolConfig, type PoolHost, type PoolHostRecord, type PoolHostRecords, PoolConfigError, type PoolKept, type PoolProfileOp, poolHealth, quotaSummary, readHostRecords, readPoolKept, hostRecordMessage, hostRecordSigned, POOL_CONSOLES_MOST, POOL_DEFAULT_OWNER, POOL_HOSTS_MOST, POOL_RECORD_AHEAD_MS, workspaceCounts, namedTold, type PoolTarget, poolStateWithin, type SaidTarget, targetKey, targetOf, targetsSaid } from "./pool.ts";
+import { clipped, emptyPool, hostRecordNewer, hostsOf, isZone, legacyHostsOf, POOL_APPLIED_OPS_STATE_MOST, POOL_GONE_SETTLED, POOL_HEARD_MOST, POOL_PROFILE_OPS_KEPT, POOL_TARGETS_MOST, poolCapped, PoolNotKept, isShareId, isStationId, isWorkspaceId, parsePoolConfig, POOL_CONSUMER_ASKS, POOL_HOST_TELLS, type PoolConfig, type PoolHost, type PoolHostRecord, type PoolHostRecords, PoolConfigError, type PoolKept, type PoolProfileOp, type ProfileMode, poolHealth, quotaSummary, readHostRecords, readPoolKept, hostRecordMessage, hostRecordSigned, POOL_CONSOLES_MOST, POOL_DEFAULT_OWNER, POOL_HOSTS_MOST, POOL_RECORD_AHEAD_MS, workspaceCounts, namedTold, type PoolTarget, poolStateWithin, type SaidTarget, targetKey, targetOf, targetsSaid } from "./pool.ts";
 import { ultraOf } from "../accounts/ultra.ts";
 import { POOL_LOGIN_SLOTS, POOL_LOGINS_FILE, type PoolLoginDeps, type PoolLoginDirective, PoolLogins } from "./pool-login.ts";
 import { verifyMembership } from "../mesh/credential.ts";
@@ -188,6 +188,8 @@ export type SharingDeps = {
   borrowUnavailable?: (id: string, notRenewed?: boolean) => void;
   /// Something the overview shows changed.
   changed: () => void;
+  /// `profile_mode` transitioned (e.g. entered or left `console_only`): retire or refresh sessions against the new filter.
+  profileModeChanged?: () => void;
   /// A host that had not answered answers again: what is borrowed from it is checked again (`host`: that host's alone).
   recheck?: (host?: string) => void;
   /// A shared profile was newly copied onto this station.
@@ -446,7 +448,8 @@ export function poolMeet(before: PoolKept, next: PoolKept, home: string | null, 
   const paused = before.paused || next.paused;
   const borrowBlocked = before.role === "pool" || next.role === "pool" || before.borrowBlocked === true;
   const role = next.role === before.role ? next.role : "none";
-  return { revision: before.revision, role, leases, hosts: hostsOf({ role, records, local, paused, borrowBlocked }, home), told: next.told, owed: next.owed, heard: next.heard, records, local, paused, owned: before.owned, applied_profile_ops: before.applied_profile_ops, ...(borrowBlocked ? { borrowBlocked } : {}), ...(before.legacyHosts !== undefined ? { legacyHosts: before.legacyHosts } : {}) };
+  const profile_mode: ProfileMode = role !== "pool" && (before.profile_mode === "console_only" || next.profile_mode === "console_only") ? "console_only" : "standard";
+  return { revision: before.revision, role, profile_mode, leases, hosts: hostsOf({ role, profile_mode, records, local, paused, borrowBlocked }, home), told: next.told, owed: next.owed, heard: next.heard, records, local, paused, owned: before.owned, applied_profile_ops: before.applied_profile_ops, ...(borrowBlocked ? { borrowBlocked } : {}), ...(before.legacyHosts !== undefined ? { legacyHosts: before.legacyHosts } : {}) };
 }
 
 class TooLarge extends Error {}
@@ -1021,10 +1024,21 @@ export class Sharing {
     });
   }
 
+  /// Current profile management mode ("standard" or "console_only").
+  profileMode(): ProfileMode {
+    return this.pool.profile_mode === "console_only" ? "console_only" : "standard";
+  }
+
+  /// Whether this station is locked to Monoid Console-managed pool profiles only.
+  isConsoleOnly(): boolean {
+    return this.profileMode() === "console_only";
+  }
+
   /// What this station shares now, by id: what it is and who may use it, as configured (nothing of it read).
   private shares(): Map<string, Shared> {
     const out = new Map<string, Shared>();
-    const profiles = this.profiles();
+    const consoleOnly = this.isConsoleOnly();
+    const profiles = consoleOnly ? [] : this.profiles();
     for (const p of profiles) {
       if (!isObject(p.share) || p.share.borrowed === true || typeof p.share.id !== "string") continue;
       const auto = p.share.allowAuto === true;
@@ -1033,7 +1047,7 @@ export class Sharing {
     for (const [name, { id, allow }] of Object.entries(this.sharedSkills())) out.set(id, { kind: "skill", name, allow, skill: name });
     // A profile an account pool lends and that is shared with no station of this one's workspaces: lent to the
     // pool's targets alone (`externalAllowed`), to none of them (`allow: []`).
-    if (this.pool.role === "pool") {
+    if (!consoleOnly && this.pool.role === "pool") {
       const byId = new Map(profiles.filter((x) => typeof x?.id === "string").map((x) => [x.id as string, x]));
       for (const lease of this.pool.leases) {
         if (out.has(lease.share_id)) continue;
@@ -1290,6 +1304,13 @@ export class Sharing {
       if (moved.tell.length === 0) delete state.moved[id];
     }
     this.poolLegacy();
+    if (this.isConsoleOnly()) {
+      await this.dropPeerBorrowedProfiles();
+      for (const [id, had] of Object.entries(state.borrowed)) {
+        if (had.pool === true || had.kind === "skill") continue;
+        delete state.borrowed[id];
+      }
+    }
     await this.dropUntrustedPool();
     if (rosters !== null) {
       for (const [id, had] of Object.entries(state.borrowed)) {
@@ -2106,11 +2127,15 @@ export class Sharing {
       if (moving !== undefined) await moving;
       return this.heard(peer, id, request, workspace ?? this.deps.cloud.home());
     }
+    if (this.isConsoleOnly() && method.startsWith("share.take")) {
+      throw new Error("this station's profiles are managed by Monoid Console");
+    }
     if (method === "share.take" || method === "share.takeModelPolicy") {
       if (allowlistProfile(request.profile) && method !== "share.takeModelPolicy") throw new Error(MODEL_POLICY_UPGRADE);
       return this.take(peer, request);
     }
     if (method === "share.borrow" || method === "share.borrowModelPolicy") {
+      if (this.isConsoleOnly()) throw new Error("this station's profiles are managed by Monoid Console");
       if (allowlistProfile(request.profile) && method !== "share.borrowModelPolicy") throw new Error(MODEL_POLICY_UPGRADE);
       return this.borrow(peer, id, request);
     }
@@ -2270,6 +2295,10 @@ export class Sharing {
     if (!/^sh-[0-9a-z]{10,40}$/.test(id)) throw new Error("bad share id");
     const state = this.readState();
     const had = state.borrowed[id];
+    const isSkill = request.kind === "skill" && (!had || had.kind === "skill");
+    if (this.isConsoleOnly() && request.gone !== true && !isSkill) {
+      return { heard: true, refused: "console_only" };
+    }
     // From another station than the one it was had from: that one handed it over (its word on where may come later).
     if (had && had.host !== peer && request.gone !== true && typeof request.host !== "string") {
       this.bumpHostChange(had.host);
@@ -4437,6 +4466,22 @@ export class Sharing {
     return { heard: true };
   }
 
+  /// Non-pool (peer) borrowed profiles dropped when entering `console_only` mode.
+  private async dropPeerBorrowedProfiles(): Promise<boolean> {
+    const state = this.readState();
+    let dropped = false;
+    for (const [id, had] of Object.entries(state.borrowed)) {
+      if (had.pool === true || had.kind === "skill") continue;
+      log.info("share", "dropping peer-borrowed profile in console_only mode", { id, host: had.host.slice(0, 8) });
+      await this.drop(id, had);
+      const after = this.readState();
+      delete after.borrowed[id];
+      this.writeState(after);
+      dropped = true;
+    }
+    return dropped;
+  }
+
   /// Copies an account pool lent whose host is no longer kept here: taken away at once, with what was lent.
   private async dropUntrustedPool(): Promise<boolean> {
     const state = this.readState();
@@ -4719,7 +4764,8 @@ export class Sharing {
         }
       }
     }
-    const next: PoolKept = { revision: given.revision, role: given.role, leases, hosts: hostsOf({ role: given.role, records, local, paused }, home), told, owed, heard: before.heard, records, local, paused, owned, applied_profile_ops: prevApplied, ...(before.legacyHosts !== undefined ? { legacyHosts: before.legacyHosts } : {}) };
+    const profileMode: ProfileMode = given.profile_mode ?? "standard";
+    const next: PoolKept = { revision: given.revision, role: given.role, profile_mode: profileMode, leases, hosts: hostsOf({ role: given.role, profile_mode: profileMode, records, local, paused }, home), told, owed, heard: before.heard, records, local, paused, owned, applied_profile_ops: prevApplied, ...(before.legacyHosts !== undefined ? { legacyHosts: before.legacyHosts } : {}) };
     // Kept before it is said taken: one not written stands only as far as it takes away (what both allow, its gones
     // owed), its revision not confirmed (500), so a station started again never lends what was taken back here.
     let kept = true;
@@ -4750,13 +4796,18 @@ export class Sharing {
       this.poolLeftGen++;
       this.poolLogins?.roleLost();
     }
+    const enteredConsoleOnly = before.profile_mode !== "console_only" && this.pool.profile_mode === "console_only";
+    const modeChanged = before.profile_mode !== this.pool.profile_mode;
     if (kept) this.poolHostsChanged(recorded);
-    // (no longer paused, no longer a pool, or a config written after one that was not: its workspace's pools asked at
-    // once, whatever changed of their records)
-    if (kept && ((before.paused && !next.paused) || (before.role === "pool" && next.role !== "pool") || before.borrowBlocked === true)) this.poolListSoon();
+    // (no longer paused, no longer a pool, entered console_only, or a config written after one that was not: its
+    // workspace's pools asked at once, whatever changed of their records)
+    if (kept && ((before.paused && !next.paused) || (before.role === "pool" && next.role !== "pool") || before.borrowBlocked === true || enteredConsoleOnly)) this.poolListSoon();
     this.armPoolKeep();
     for (const r of revoked) this.dropHostedSlots(r.id, r.station, r.workspace);
-    if (await this.dropUntrustedPool()) this.deps.changed();
+    const droppedPeer = enteredConsoleOnly ? await this.dropPeerBorrowedProfiles() : false;
+    const droppedPool = await this.dropUntrustedPool();
+    if (droppedPeer || droppedPool || modeChanged) this.deps.changed();
+    if (modeChanged) this.deps.profileModeChanged?.();
     log.info("share", "the account pool's config put", { revision: given.revision, role: given.role, leases: leases.length, hosts: local.length, revoked: revoked.length, kept });
     void this.reconcile();
     if (!kept) throw new PoolNotKept();
@@ -4951,6 +5002,8 @@ export class Sharing {
       consumer_supported: true,
       // (a lease may name a whole workspace, `station: "*"` with its `scope`: share/pool.ts)
       workspace_targets_supported: true,
+      profile_mode_supported: true,
+      profile_mode: this.profileMode(),
       ...(this.pool.role === "pool" ? {
         browser_supported: true,
         account_ops_supported: true,
@@ -5259,6 +5312,7 @@ export class Sharing {
   /// What a consumer shows an account pool with each ask: the cloud's word of the workspaces it is in (its membership
   /// token, while unexpired) and whether it takes automatically assigned chats (share/pool.ts).
   private poolProof(): Json {
+    if (this.isConsoleOnly()) return {};
     const m = this.deps.cloud.membershipToken ?? null;
     const self = this.autoSelf();
     return { ...(m !== null && m.expiresAt * 1000 > wall.now() ? { proof: m.token } : {}), accept_auto_chats: self !== null && self.acceptAutoChats && !self.tasksOnly };
