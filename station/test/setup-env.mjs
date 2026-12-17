@@ -1,7 +1,9 @@
 import { afterEach, beforeEach } from "node:test";
 import { chmodSync, lstatSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import Module from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { finishLeft, leftRunning, markTestFile, unix } from "./left-running.ts";
 import { UNPINNED_PION } from "./pion-pinned.ts";
 
@@ -47,6 +49,19 @@ if (!process.env.STILLFAIL_TEST_TMP) {
     rmSync(own, { recursive: true, force: true, maxRetries: 3 });
   });
 }
+
+// A test's store made fresh is copied from one this run made at the same clock time (store-template.ts): store.ts is
+// given that wrapper of its `Store.open` as it loads, so a test file that never opens one loads none of it.
+const storeUrl = pathToFileURL(join(import.meta.dirname, "../src/store/store.ts")).href;
+const templateUrl = pathToFileURL(join(import.meta.dirname, "store-template.ts")).href;
+Module.registerHooks({
+  load(url, context, nextLoad) {
+    const loaded = nextLoad(url, context);
+    if (url !== storeUrl || loaded.source == null) return loaded;
+    const tail = `\nimport { templated as __storeTemplated } from ${JSON.stringify(templateUrl)};\nStore.open = __storeTemplated(Store.open);\n`;
+    return { ...loaded, source: `${loaded.source}${tail}` };
+  },
+});
 
 // What a test file started is gone when it ends. The runner waits for the end of each file's output, and a process
 // that file started with its output (a far side in a sandbox, a fake's helper, a `tail -f`) holds it while it lives:
