@@ -215,7 +215,7 @@ pub fn new_chat_node(v : view::View, src : sfbase::Source, w : sfbase::Workspace
         // and says why each of those there is not reached)
         new_alone_node(p, "illus_no_station", fn() { sf::t("android-settings.station.first") }, fn() {
           sf::t("android-settings.station.firstNote")
-        }, fn(a) { first_station_acts_node(a, frame.core, w) })
+        }, fn(a) { first_station_acts_node(a, frame.core, fn() { settings::here_of(frame.core, w.id, w.name) }) })
         .NoneUp => {
           // (this machine's own station among them, stopped: started here, its name said; how it stands read again
           // every few seconds while shown, as 本机 Station's page reads it, so 启动 stays busy till it runs)
@@ -1232,8 +1232,8 @@ fn new_machine_offered(logins : Option[codec::Json]) -> Bool {
 /// What a workspace with no station offers on a new chat, in node `a`: this machine added in one press where the app
 /// adds it here and the viewer manages the workspace (settings' add_here_offered: 本机 Station's page opened as its
 /// installer starts), 添加 station beside it; else 添加 station alone, the stations' page adding the first by who may.
-fn first_station_acts_node(a : view::View, core : settings::Core, w : sfbase::Workspace) -> Unit {
-  let here = fn() { settings::here_of(core, w.id, w.name) }
+fn first_station_acts_node(a : view::View, core : settings::Core, here : () -> settings::Here, secondary_tone? : sf::Tone, secondary_label? : () -> String) -> Unit {
+  let secondary = secondary_label.unwrap_or(fn() { sf::t("web-pages.settings.stations.add") })
   a.pick(fn() { settings::add_here_offered(core, here()) }, fn(b, offered) {
     if offered {
       b.box(fn(r) {
@@ -1242,7 +1242,7 @@ fn first_station_acts_node(a : view::View, core : settings::Core, w : sfbase::Wo
           settings::add_here_now(core, signals::untracked(here), fn() { sfbase::open_page(.Setting(settings::Route::LocalStation)) })
         }, tone=.Primary, icon="plus", busy=fn() { settings::add_here_busy(core, here()) }, loc="src/sfpages/new_chat_node.pion@stillfail")
         |> ignore
-        sf::button_node(r, fn() { sf::t("web-pages.settings.stations.add") }, fn() { sfbase::open_page(.Place("stations")) }, tone=.Ghost, loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore
+        sf::button_node(r, secondary, fn() { sfbase::open_page(.Place("stations")) }, tone=secondary_tone.unwrap_or(.Ghost), loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore
       }, loc="src/sfpages/new_chat_node.pion@stillfail")
       |> ignore
       // (joining it over the mesh refused: why, under its button)

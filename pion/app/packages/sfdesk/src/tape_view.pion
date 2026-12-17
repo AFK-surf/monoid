@@ -3,7 +3,6 @@ import "dmath"
 import "hostapi"
 import "motion"
 import "paint"
-import "settings"
 import "sf"
 import "sfbase"
 import "sfpages"
@@ -126,7 +125,7 @@ fn tape_off() -> Unit {
 /// (or beside the system's bars: an iPhone Duo's, rail_native.mbt), with a sidebar to show (not a device waiting to be
 /// confirmed in the workspace's safe mode, nor 连接 or 用量, a page across the pane).
 pub fn tape_holds(src : sfbase::Source, w : sfbase::Workspace, width : Double) -> Bool {
-  let gated = lit_place() != "settings" && settings::lock_waiting(sfbase::settings_core(src, w), w.id)
+  let gated = pane_gate_kind(src, w) != .None
   let lit = lit_place()
   // (远程 with nothing open: its launchpad the pane's whole, as a place with no sidebar)
   let bare = place_bare(lit) || (lit == "remote" && sfbase::remote_workspace_on_now() && !sfpages::remote_sidebar_shown())

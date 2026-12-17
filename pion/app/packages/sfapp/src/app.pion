@@ -2014,7 +2014,7 @@ pub fn go_place_by(at : Double, place : String, sets : Array[Array[String]], cur
 /// What a device waiting to be confirmed in the workspace's safe mode sees in Home's place, in `q` (all of the page's
 /// room): sfpages' page over the navigation bar, Home's top bar over it (settings and the workspace's switcher: with no
 /// bottom bar either, a phone had no way out of the workspace, Security.kt SecurityWaitingScreen, 2026-10-23).
-fn lock_gate_node(q : view::View, src : sfbase::Source, core : settings::Core) -> Unit {
+fn workspace_gate_node(q : view::View, src : sfbase::Source, core : settings::Core, gate : sfbase::PaneGate) -> Unit {
   let workspace = fn() { sfbase::workspace_in_view(src).0 }
   q.box(fn(page) {
     page.over(.Is(true), loc="src/sfapp/app.pion@stillfail") |> ignore
@@ -2024,10 +2024,13 @@ fn lock_gate_node(q : view::View, src : sfbase::Source, core : settings::Core) -
         let w = collections::opt_unwrap(signals::untracked(workspace))
         p.grow(.Is(1.0), loc="src/sfapp/app.pion@stillfail").shrink(.Is(1.0), loc="src/sfapp/app.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfapp/app.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfapp/app.pion@stillfail") |> ignore
         // (the top bar lies over the page's top: its column stays out from under it, home_top_bar_node's height)
-        sfpages::lock_wait_node(p, core, settings::here_of(core, w.id, w.name), clear=fn() {
-          status_top_now(p.window_w()) + bar_h
-        })
-        |> ignore
+        let clear = fn() { status_top_now(p.window_w()) + bar_h }
+        let here = fn() { settings::here_of(core, w.id, w.name) }
+        if gate == .NoStation {
+          sfpages::first_station_gate_node(p, core, here, clear=clear, foot=nav_foot) |> ignore
+        } else {
+          sfpages::lock_wait_node(p, core, here(), clear=clear) |> ignore
+        }
       }, loc="src/sfapp/app.pion@stillfail")
     }, loc="src/sfapp/app.pion@stillfail")
     |> ignore

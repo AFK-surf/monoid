@@ -251,14 +251,10 @@ pub fn add_here_error() -> String {
 }
 
 ///|
-/// Where the first station is better added on another machine (a phone, a page in a browser) and how: 1 a phone or a
-/// tablet (no terminal at hand: the desktop app on a computer, its link sent there), 2 a page on a Mac or a PC (the
-/// desktop app adds the machine it is on in one click, over a command), 0 neither (the app adds this machine itself,
-/// or a page on Linux: its command).
+/// 1 for phones and tablets, 2 for desktop browsers that can offer the installer, 0 elsewhere.
 pub fn station_relay() -> Int {
   match ui::platform() {
     1 | 2 => 1
-    // (a page on a phone, as the phone's app: the desktop app on a computer first)
     4 => if ui::keys_system() == 1 || ui::keys_system() == 2 { 1 } else if ui::keys_system() == 0 || ui::keys_system() == 3 { 2 } else { 0 }
     _ => 0
   }
