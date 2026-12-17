@@ -951,7 +951,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 let now_wall = owner.wall_ms(w)
                 let now_m = owner.mono_ms()
                 if !lengths.note_live_payload(db, session, payload, now_m, w=Some(w)) {
-                  if is_live_step_refresh_payload(payload) { let _ = lengths.request_refresh(session) }
+                  if is_live_step_refresh_payload(payload) { lengths.request_live_step_refresh(session, now_m) }
                   remoting.events.tell_live(session, payload)
                 }
                 owner.cmft.live(owner, session, payload, now_wall)
