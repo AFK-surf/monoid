@@ -791,3 +791,109 @@ test "board_display on narrow phone sheet keeps symmetric sheet inset, aligned r
   sfbase::projects_reset()
   sidebar_reset()
 }
+
+///|
+test "chats_view_panel in Comma look uses compact left-right rows, scope dropdown on desktop and submenu on mobile, no filter label, and zero audit faults" {
+  sf::set_words(sfbase::fill)
+  sfbase::projects_reset()
+  sfbase::app.filters.clear()
+  sidebar_reset()
+  sf::set_comma_look(true)
+  let subs : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
+  let projs : Array[codec::Json] = [codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("Monoid")), ("chatCount", codec::Json::Number(Double::from_bits(0x4028000000000000UL.reinterpret_as_int64()), Option::None)), ("latestActiveAt", codec::Json::Number(Double::from_bits(0x407F400000000000UL.reinterpret_as_int64()), Option::None))]))]
+  let tags : Array[codec::Json] = [codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("ui")), ("chatCount", codec::Json::Number(Double::from_bits(0x4014000000000000UL.reinterpret_as_int64()), Option::None)), ("latestActiveAt", codec::Json::Number(Double::from_bits(0x407F400000000000UL.reinterpret_as_int64()), Option::None))]))]
+  let src = fp_source_with_leases(projs, tags, subs)
+  let cleanup = fn() -> Unit {
+    sf::set_comma_look(false)
+    sfbase::projects_reset()
+    sidebar_reset()
+  }
+  // Desktop popover (1280x800): compact left-right grouping/display, scope dropdown, no "筛选" heading
+  let t = ui::Tester::new(fn(_) { }, tree=fp_tree(fn(root) {
+    sf::set_comma_look(true)
+    sf::action_box_node(root, fn() { "open-comma-desk" }, fn(btn) {
+      filter_menu(.Node(btn), sfbase::filter_of(src, "ws1"), fn(k) {
+        if k != "archive" {
+          sfbase::set_filter_of(src, "ws1", k)
+        }
+      }, src=Some(src), ws="ws1")
+    }, fn(b) {
+      b.width(.Is(Some(44.0))).height(.Is(Some(44.0))) |> ignore
+    }) |> ignore
+  }), w=1280.0, h=800.0)
+  t.run_for_exact(ui::move_most_ms)
+  t.click(.Button, label="open-comma-desk")
+  t.run_for_exact(ui::move_most_ms)
+  if !(t.audit() == []) { cleanup(); panic("comma desktop popover audit faults: " + t.audit().join("; ")) }
+  // No redundant "筛选" label
+  if t.rect_of(sf::t("web-main.projects.filter_section")) is Some(_) {
+    cleanup()
+    panic("comma filter panel must omit redundant 筛选 section label")
+  }
+  // Left-right layout: 分组方式 label and 时间 radio share the same row Y
+  let (dx, dy, dw, _) = collections::opt_unwrap(t.query(.Dialog, label=sf::t("web-main.filter.chats"))).rect
+  let (gx, gy, _, gh) = collections::opt_unwrap(t.rect_of(sf::t("web-main.board.group_by")))
+  let (tx, ty, _, th) = collections::opt_unwrap(t.query(.Radio, label=sf::t("web-main.folders.view_time"))).rect
+  if !((gy + gh / 2.0 - (ty + th / 2.0)).abs() <= 2.0 && tx > gx) {
+    cleanup()
+    panic("comma grouping must be left-right layout")
+  }
+  // Left padding aligns with top padding (12pt = panel_pad 6 + section 6)
+  let (ux, _, _, _) = collections::opt_unwrap(t.rect_of(sf::t("web-main.projects.filter_unread")))
+  if !((gx - dx - 12.0).abs() <= 1.0 && (ux - dx - 12.0).abs() <= 1.0 && (ty - dy) >= 10.0) {
+    cleanup()
+    panic("comma popover left/top padding misaligned: gx=\{dmath::format_double_shortest(gx - dx)} ux=\{dmath::format_double_shortest(ux - dx)} ty=\{dmath::format_double_shortest(ty - dy)} dw=\{dmath::format_double_shortest(dw)}")
+  }
+  // Scope dropdown opens and selects "我参与的" while keeping panel open
+  t.click(.Button, label=sf::t("web-main.projects.scope") + ": " + sf::t("web-main.filter.chats.all"))
+  t.run_for_exact(ui::move_most_ms)
+  t.tap_text(sf::t("web-main.filter.chats.mine"))
+  t.run_for_exact(ui::move_most_ms)
+  if sfbase::filter_of(src, "ws1") != "mine" {
+    cleanup()
+    panic("comma desktop scope dropdown failed to pick mine")
+  }
+  if !filter_menu_open() {
+    cleanup()
+    panic("comma desktop filter panel should stay open after scope dropdown pick")
+  }
+  t.key(ui::key_escape)
+  t.run_for_exact(ui::move_most_ms)
+
+  // Mobile sheet (390x844): scope opens stepped submenu
+  let tm = ui::Tester::new(fn(_) { }, tree=fp_tree(fn(root) {
+    sf::set_comma_look(true)
+    sf::action_box_node(root, fn() { "open-comma-mobile" }, fn(btn) {
+      filter_menu(.Node(btn), sfbase::filter_of(src, "ws1"), fn(k) {
+        if k != "archive" {
+          sfbase::set_filter_of(src, "ws1", k)
+        }
+      }, src=Some(src), ws="ws1")
+    }, fn(b) {
+      b.width(.Is(Some(44.0))).height(.Is(Some(44.0))) |> ignore
+    }) |> ignore
+  }), w=390.0, h=844.0, pointing=.Finger)
+  tm.run_for_exact(ui::move_most_ms)
+  tm.click(.Button, label="open-comma-mobile")
+  tm.run_for_exact(ui::move_most_ms)
+  if !(tm.audit() == []) { cleanup(); panic("comma mobile sheet audit faults: " + tm.audit().join("; ")) }
+  if collections::arr_iter(tm.words()).any(fn(w) { w.0 == sf::t("web-main.projects.filter_section") }) {
+    cleanup()
+    panic("comma mobile sheet must omit redundant 筛选 section label")
+  }
+  tm.click(.Button, label=sf::t("web-main.projects.scope") + ", " + sf::t("web-main.filter.chats.mine"))
+  tm.run_for_exact(ui::move_most_ms)
+  if sf::panel_depth() != 2 {
+    cleanup()
+    panic("comma mobile scope row must open stepped submenu (depth 2)")
+  }
+  tm.tap_text(sf::t("web-main.filter.watching"))
+  tm.run_for_exact(ui::move_most_ms)
+  if sfbase::filter_of(src, "ws1") != "watching" || sf::panel_depth() != 1 {
+    cleanup()
+    panic("comma mobile scope submenu must select watching and step back to depth 1")
+  }
+  tm.key(ui::key_escape)
+  tm.run_for_exact(ui::move_most_ms)
+  cleanup()
+}

@@ -566,20 +566,34 @@ fn rail_go_told(src : sfbase::Source, w : sfbase::Workspace, place : String, tel
       return
     }
     "board" => board_go(src, w)
-    "chats" | "mine" | "watching" | "hidden" => {
+    "chats" | "all" | "mine" | "watching" | "hidden" => {
       // (from the board: the list again, the chat open as 看板 was gone to put back beside it: board_kept_chat)
       let from_board = sfbase::board_on_of(src, w.id)
       if from_board {
         sfbase::board_set(src, false)
       }
-      // its list in the sidebar: 对话 all of them, the others theirs
-      let f = if place == "chats" { "all" } else { place }
-      if sfbase::filter_of(src, w.id) != f {
-        sfbase::app.filters.put(w.id, f)
-        // (kept once, whichever build asked: Ctx::tell)
-        tell("rail/list-filter", fn() {
-          (src.call)("prefs.set", codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("listFilter", codec::Json::Object(({ let entries : Array[(String, codec::Json)] = [(w.id, codec::Json::String(f))]; collections::ordered_map_from_array(entries) })))]; collections::ordered_map_from_array(pairs) })), sfbase::answer_unread)
-        })
+      // Picking a specific scope ("all"/"mine"/"watching"/"hidden") updates listFilter; returning to the
+      // "chats" rail entry preserves the workspace's remembered filter unless that scope is its own rail item.
+      let set_scope : Option[String] = match place {
+        "all" | "mine" | "watching" | "hidden" => Some(place)
+        _ => {
+          let cur = sfbase::filter_of(src, w.id)
+          if cur != "all" && lit_place() == "chats" && !sfbase::app.nav.pages().contains(.Archived) && rail_items(src, w.id).contains(cur) {
+            Some("all")
+          } else {
+            Option::None
+          }
+        }
+      }
+      match set_scope {
+        Some(f) if sfbase::filter_of(src, w.id) != f => {
+          sfbase::app.filters.put(w.id, f)
+          // (kept once, whichever build asked: Ctx::tell)
+          tell("rail/list-filter", fn() {
+            (src.call)("prefs.set", codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("listFilter", codec::Json::Object(({ let entries : Array[(String, codec::Json)] = [(w.id, codec::Json::String(f))]; collections::ordered_map_from_array(entries) })))]; collections::ordered_map_from_array(pairs) })), sfbase::answer_unread)
+          })
+        }
+        _ => ()
       }
       // the chats again: the chat last open stays open beside the list
       if from_board && board_back_to_chat(w) {
@@ -606,7 +620,8 @@ fn rail_go_told(src : sfbase::Source, w : sfbase::Workspace, place : String, tel
   // target_serial unset and let bar_wide_matches("archive", Archived | Chat) complete the timing (minor edge:
   // opening an unrelated Chat via Cmd+K during the wait window would also match); 待处理 lands its first alike.
   let target_serial = if (top is sfbase::Page::Home && place != "board") || top is sfbase::Page::Archived || (place == "attention" && sfbase::inbox_on(src)) { None } else { Some(sfbase::app.nav.top_stay().0) }
-  sfbase::bar_placed_wide(from, place, target_serial?=target_serial)
+  let dest = if place == "all" { "chats" } else { place }
+  sfbase::bar_placed_wide(from, dest, target_serial?=target_serial)
 }
 
 ///|

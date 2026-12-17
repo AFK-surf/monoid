@@ -894,15 +894,12 @@ fn rail_native_taps(c : ui::Ctx, src : sfbase::Source, w : sfbase::Workspace) ->
           }
         }
         sfpages::filter_menu(from, if now == "chats" { "all" } else { now }, fn(pick) {
-          rail_go_told(src, w, if pick == "all" { "chats" } else { pick }, fn(_, g) { g() })
+          rail_go_told(src, w, pick, fn(_, g) { g() })
         }, src=Some(src), ws=w.id, archive=Some(archive_side_filter(src, w.id)))
         native_filter_opener.v.mark()
       }
     } else if id.starts_with("sidebar/filter/") {
-      match utf16::slice(id, 15, utf16::len(id)) {
-        "all" => rail_go(c, src, w, "chats")
-        f => rail_go(c, src, w, f)
-      }
+      rail_go(c, src, w, utf16::slice(id, 15, utf16::len(id)))
     } else if id.starts_with("ws/") {
       let ws = utf16::slice(id, 3, utf16::len(id))
       if ws != w.id {
