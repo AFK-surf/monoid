@@ -121,6 +121,16 @@ fn answer_member_s1a_or_projected(
       }
     }
   }
+  // (a person's inbox state written, tagged as a `GET` of it saying the same is: admin.ts `applyS1aTag`)
+  if ask.method == "PUT" && path == "/inbox-state" {
+    let (ps, _, pb) = once_compat_project(ask.path, ask.headers, ask.body, raw_r.status, "application/json", raw_r.body)
+    if ps == 200 {
+      ask.answer_headers(200, [("content-type", "application/json"), ("etag", host_mesh::s1a_get_etag_as_read(ask.viewer, "/inbox-state", ask.headers, pb))], pb)
+    } else {
+      ask.answer(ps, "application/json", pb)
+    }
+    return
+  }
   if ask.method == "POST" && path == "/changed/shared" {
     match shared_etag {
       Some(tag) => {

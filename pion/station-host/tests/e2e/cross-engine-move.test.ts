@@ -13,9 +13,11 @@ import { Station, Twins, addon, closers, commandOf, controlPlane, events, fresh,
 /// Start at the source stream's length before POST. Earlier moves of the same chat cannot satisfy this check.
 function moveSnapshots(stream: Awaited<ReturnType<typeof events>>, start: number, key: string) {
   type Moving = { sessions: string[]; to: string; held: boolean; stage?: string };
-  return [...stream.text().slice(start).matchAll(/^event: overview\ndata: (.+)\n\n/gm)].map((m) => {
-    const chats: Moving[] = JSON.parse(m[1]!).move.chats;
-    return chats.find((chat) => chat.sessions.includes(key));
+  // (whole, or a patch whose `set` says `move` where it moved: a patch saying none leaves it as it was)
+  return [...stream.text().slice(start).matchAll(/^event: (overview(?:-patch)?)\ndata: (.+)\n\n/gm)].flatMap((m) => {
+    const parsed = JSON.parse(m[2]!);
+    const move: { chats: Moving[] } | undefined = m[1] === "overview" ? parsed.move : parsed.set?.move;
+    return move === undefined ? [] : [move.chats.find((chat) => chat.sessions.includes(key))];
   });
 }
 

@@ -256,7 +256,7 @@ test "an overview patch lets go of what it moved: a quota, sharing, a model" {
 }
 
 test "a write outside the stream before one told again lets go of all: never a projection of what stood between" {
-  for table in ["station", "station_overview_profiles", "station_part_profiles", "station_fit"] {
+  for table in ["station", "station_profile", "station_part_profiles", "station_fit"] {
     let (core, s) = pfd_open()
     let st = pcs_address(1)
     // T1: every projection read of V1
@@ -266,7 +266,7 @@ test "a write outside the stream before one told again lets go of all: never a p
     let target = [base_codec::json_str(st)]
     match table {
       "station" => mt_run(core.db, "UPDATE station SET json = json_set(json, '$.sharing', json('false')) WHERE kind = 'overview' AND address = ?", params=target)
-      "station_overview_profiles" => mt_run(core.db, "UPDATE station_overview_profiles SET address = address WHERE address = ?", params=target)
+      "station_profile" => mt_run(core.db, "UPDATE station_profile SET address = address WHERE address = ?", params=target)
       "station_part_profiles" => mt_run(core.db, "UPDATE station_part_profiles SET profiled = json_set(profiled, '$.profiles[0].name', 'Outside') WHERE address = ?", params=target)
       _ => mt_run(core.db, "UPDATE station_fit SET readable = 0 WHERE address = ?", params=target)
     }

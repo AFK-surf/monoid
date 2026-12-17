@@ -22,7 +22,7 @@ import "settings"
 // open), "chat-model-accounts" (its accounts open over it), "chat-find" (⌘F's bar, a word typed in it), "chat-agent-card" (the chat, its agent's details and card read:
 // what its card over its picture says); "home-foot" (the wide frame's rail with no bell: the sidebar's foot with
 // Maple offline and a service left up long, home-jobs's; "home-foot-many": sixteen of them, more than its panel's
-// room; "home-foot-dense": its panel open on the viewer's own nineteen beside the others' seventy-eight); "home-jobs"
+// room; "home-foot-dense": its panel open on the viewer's own nineteen, six chats' and three simulators, beside the others' seventy-eight); "home-jobs"
 // (Home with the jobs left up a long while at its top); "home-jobs-screens" (and simulators and views of screens
 // left up long, each with its 关闭 or 断开); "home-attention" (the wide frame's 待处理 open: a decision to let
 // go, a failure looked at, a station offline); "home-syncing" (Home catching up on what changed while away: the line
@@ -455,71 +455,76 @@ pub fn long_many_view() -> codec::Json {
 }
 
 ///|
-/// The `longJobs` view of a busy workspace (home-foot-dense, settings-jobs-dense): the viewer's own nineteen (web
-/// services, background jobs, simulators) beside the others' seventy-eight, long names among them; `every` heads them
-/// as the 后台任务 page's view does, else as what is left up long.
+/// The `longJobs` view of a busy workspace (home-foot-dense, settings-jobs-dense), as the core sends it (by kind: web
+/// services, background jobs, simulators, views), its jobs run for chats as people's do: the viewer's own nineteen,
+/// six chats of two or three each (two at work, two archived and still holding them up, two neither) and three
+/// simulators of no chat; beside them the others' seventy-eight, three a chat, and their simulators and views of
+/// screens. Long names among them, one job of a chat on another station than its chat's others, one failed, two still
+/// three hours. `every` heads the kinds as the 后台任务 page's view does, else as what is left up long.
 pub fn long_dense_view(every : Bool) -> codec::Json {
   let places = ["Willow", "Maple", "Cedar", "Birch", "Aspen"]
-  let chats = ["整理发布清单", "新官网首页改版与多语言落地页", "安卓测试版回归", "用量日报", "支付回调排查", "设计系统令牌迁移"]
-  let services = ["发布清单预览", "官网首页预览（多语言落地页，含暗色主题与英文版本对照）", "docs-site 本地预览", "storybook 组件样张", "支付回调沙箱", "看板演示环境", "图表页热重载"]
-  let tasks = ["全量回归测试", "打包 Android 测试版", "e2e soak", "迁移设计令牌并重新生成所有平台的样式表", "夜间索引重建", "截图对比基线", "依赖升级试跑", "日志归档", "性能基准对拍"]
-  let ages = ["3 分钟", "12 分钟", "47 分钟", "1 小时", "3 小时", "6 小时", "9 小时", "1 天", "2 天", "5 天"]
   let ports = [5173, 3000, 4173, 6006, 8787, 3001, 5174]
-  let commands = ["pionc test --release packages/sfapp", "sh pion/app/scripts/android.sh beta", "node scripts/soak.mjs --hours 4", "node scripts/tokens.mjs --all-platforms", "pnpm index:rebuild", "sh scripts/screens.sh rec", "pnpm up --latest --dry-run", "tar -czf logs.tgz logs/", "node bench/run.mjs --against main"]
-  let saids = ["最后输出 · 2 分钟前", "最后输出 · 14 分钟前", "最后输出 · 3 小时前"]
-  let job = fn(id : String, name : String, n : Int, service : Bool) -> codec::Json {
+  // (a chat: its id, title, at work, archived, the station it is on)
+  let chat_of = fn(id : String, title : String, working : Bool, archived : Bool, place : String) -> codec::Json {
+    // (its station said: a job of it run on another station is still its)
+    let f : Array[(String, codec::Json)] = [("id", codec::Json::String(id)), ("title", codec::Json::String(title)), ("station", codec::Json::String("ws1/" + place)), ("archived", if archived { codec::Json::True } else { codec::Json::False })]
+    if working {
+      f.push(("working", codec::Json::True))
+    }
+    codec::Json::Object(collections::ordered_map_from_array(f))
+  }
+  // (a job of chat `chat` (its title `title`) on `place`: a web service or a task, up `age`, how it wrote `wrote`
+  // ("stale": still three hours; "" never), its tone)
+  let job = fn(id : String, name : String, chat : codec::Json, place : String, service : Bool, age : String, wrote : String, tone : String, n : Int) -> codec::Json {
     let m = match long_job() {
       codec::Json::Object(m) => m.copy()
       _ => collections::ordered_map_new()
     }
-    let chat = chats[n % chats.length()]
-    // (the fifth and the thirteenth run for a chat since archived: what is left behind)
-    let archived = n == 4 || n == 12
+    let title = settings::text(Some(chat), "title")
+    let archived = settings::flag(Some(chat), "archived")
     m.set("id", codec::Json::String(id))
     m.set("name", codec::Json::String(name))
-    m.set("stationName", codec::Json::String(places[n % places.length()]))
-    m.set("station", codec::Json::String("ws1/" + places[n % places.length()]))
-    m.set("whereText", codec::Json::String(places[n % places.length()] + " · " + chat + (if archived { " · 已归档" } else { "" })))
-    // (the first's and the second's chats at work now: their jobs not to be stopped lightly)
-    let chat_f : Array[(String, codec::Json)] = [("id", codec::Json::String("s-\{id}")), ("title", codec::Json::String(chat)), ("archived", if archived { codec::Json::True } else { codec::Json::False })]
-    if n == 0 || n == 1 { chat_f.push(("working", codec::Json::True)) }
-    m.set("chat", codec::Json::Object(collections::ordered_map_from_array(chat_f)))
-    // (when it last wrote: two of them still three hours, a job perhaps stuck and a service idle)
-    let agos = ["刚刚", "2 分钟前", "14 分钟前", "40 分钟前", "6 分钟前"]
-    if n == 3 || n == 5 {
+    m.set("stationName", codec::Json::String(place))
+    m.set("station", codec::Json::String("ws1/" + place))
+    m.set("whereText", codec::Json::String(place + " · " + title + (if archived { " · 已归档" } else { "" })))
+    m.set("chat", chat)
+    m.set("age", codec::Json::String(age))
+    m.set("tone", codec::Json::String(tone))
+    if wrote == "stale" {
       m.set("outputAgo", codec::Json::String("3 小时前"))
       m.set("outputSpan", codec::Json::String("3 小时"))
       m.set("outputStale", codec::Json::True)
-    } else {
-      m.set("outputAgo", codec::Json::String(agos[n % agos.length()]))
+    } else if wrote != "" {
+      m.set("outputAgo", codec::Json::String(wrote))
     }
-    m.set("age", codec::Json::String(ages[n % ages.length()]))
     m.set("service", if service { codec::Json::True } else { codec::Json::False })
     if service {
       let port = ports[n % ports.length()]
       m.set("port", codec::Json::Number(port.to_double(), Option::None))
       m.set("command", codec::Json::String("pnpm dev --port \{port}"))
       m.set("outputSaid", codec::Json::Null)
-      // (the third restarted twice and up again)
-      if n == 2 {
-        m.set("restarts", codec::Json::Number(2.0, Option::None))
-        m.set("tone", codec::Json::String("restart"))
-      }
     } else {
       m.set("port", codec::Json::Null)
-      m.set("tone", codec::Json::String("live"))
-      m.set("command", codec::Json::String(commands[n % commands.length()]))
-      m.set("outputSaid", codec::Json::String(saids[n % saids.length()]))
-      // (the first says how far it got)
-      if n == 0 {
-        m.set("notices", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("at", codec::Json::Number(0.0, Option::None)), ("text", codec::Json::String("已通过 142/160 用例")), ("ago", codec::Json::String("4 分钟前"))]))]))
-      }
+      m.set("command", codec::Json::String("node scripts/run.mjs --task \{n}"))
+      m.set("outputSaid", codec::Json::String("最后输出 · 2 分钟前"))
+    }
+    if tone == "restart" {
+      m.set("restarts", codec::Json::Number(2.0, Option::None))
     }
     codec::Json::Object(m)
   }
-  let sim = fn(id : String, n : Int) -> codec::Json {
-    let names = ["Demo iPhone · iOS 27.2", "fold · Android 16", "Pixel 11 · Android 16", "iPad Pro 13 · iPadOS 27"]
-    match long_screen("screen:simulator:\{id}", names[n % names.length()], places[n % places.length()] + " · " + (if n % 2 == 0 { "iOS 模拟器" } else { "安卓模拟器" }), ages[(n + 3) % ages.length()], "screen.close", "simulator:\{id}", "", "关闭") {
+  let with_notice = fn(j : codec::Json, text : String, ago : String) -> codec::Json {
+    match j {
+      codec::Json::Object(m) => {
+        let m = m.copy()
+        m.set("notices", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("at", codec::Json::Number(0.0, Option::None)), ("text", codec::Json::String(text)), ("ago", codec::Json::String(ago))]))]))
+        codec::Json::Object(m)
+      }
+      other => other
+    }
+  }
+  let sim = fn(id : String, name : String, n : Int, age : String) -> codec::Json {
+    match long_screen("screen:simulator:\{id}", name, places[n % places.length()] + " · " + (if n % 2 == 0 { "iOS 模拟器" } else { "安卓模拟器" }), age, "screen.close", "simulator:\{id}", "", "关闭") {
       codec::Json::Object(m) => {
         let m = m.copy()
         m.set("station", codec::Json::String("ws1/" + places[n % places.length()]))
@@ -529,7 +534,7 @@ pub fn long_dense_view(every : Bool) -> codec::Json {
     }
   }
   let view = fn(id : String, n : Int) -> codec::Json {
-    match long_screen("view:desktop/\{id}", places[n % places.length()] + " 的桌面", places[(n + 1) % places.length()] + " · Ana · iPhone", ages[(n + 5) % ages.length()], "screen.endView", "desktop", id, "断开") {
+    match long_screen("view:desktop/\{id}", places[n % places.length()] + " 的桌面", places[(n + 1) % places.length()] + " · Ana · iPhone", "2 小时", "screen.endView", "desktop", id, "断开") {
       codec::Json::Object(m) => {
         let m = m.copy()
         m.set("station", codec::Json::String("ws1/" + places[(n + 1) % places.length()]))
@@ -538,6 +543,47 @@ pub fn long_dense_view(every : Bool) -> codec::Json {
       other => other
     }
   }
+  // (the viewer's own: six chats, their jobs by kind as the core sends them)
+  let c_release = chat_of("s-release", "整理发布清单", true, false, "Willow")
+  let c_site = chat_of("s-site", "新官网首页改版与多语言落地页", true, false, "Willow")
+  let c_android = chat_of("s-android", "安卓测试版回归", false, true, "Maple")
+  let c_usage = chat_of("s-usage", "用量日报", false, true, "Cedar")
+  let c_pay = chat_of("s-pay", "支付回调排查", false, false, "Birch")
+  let c_tokens = chat_of("s-tokens", "设计系统令牌迁移", false, false, "Aspen")
+  let own_services = [
+    job("m-web-0", "发布清单预览", c_release, "Willow", true, "3 分钟", "刚刚", "live", 0),
+    job("m-web-1", "官网首页预览（多语言落地页，含暗色主题与英文版本对照）", c_site, "Willow", true, "1 小时", "2 分钟前", "restart", 1),
+    job("m-web-2", "docs-site 本地预览", c_site, "Willow", true, "3 小时", "14 分钟前", "live", 2),
+    job("m-web-3", "storybook 组件样张", c_android, "Maple", true, "2 天", "40 分钟前", "live", 3),
+    job("m-web-4", "看板演示环境", c_usage, "Cedar", true, "5 天", "6 分钟前", "live", 4),
+    job("m-web-5", "支付回调沙箱", c_pay, "Birch", true, "6 小时", "stale", "live", 5),
+    job("m-web-6", "图表页热重载", c_tokens, "Aspen", true, "9 小时", "刚刚", "live", 6),
+  ]
+  let own_jobs = [
+    with_notice(job("m-job-0", "全量回归测试", c_release, "Willow", false, "47 分钟", "刚刚", "live", 0), "已通过 142/160 用例", "4 分钟前"),
+    job("m-job-1", "打包 Android 测试版", c_release, "Willow", false, "12 分钟", "2 分钟前", "live", 1),
+    job("m-job-2", "e2e soak", c_android, "Maple", false, "1 天", "stale", "live", 2),
+    job("m-job-3", "夜间索引重建", c_usage, "Cedar", false, "6 小时", "14 分钟前", "live", 3),
+    job("m-job-4", "日志归档", c_usage, "Cedar", false, "1 天", "40 分钟前", "live", 4),
+    job("m-job-5", "截图对比基线", c_pay, "Aspen", false, "3 小时", "40 分钟前", "live", 5),
+    job("m-job-6", "依赖升级试跑", c_pay, "Birch", false, "1 小时", "6 分钟前", "fail", 6),
+    job("m-job-7", "迁移设计令牌并重新生成所有平台的样式表", c_tokens, "Aspen", false, "3 小时", "6 分钟前", "live", 7),
+    job("m-job-8", "性能基准对拍", c_tokens, "Aspen", false, "47 分钟", "2 分钟前", "live", 8),
+  ]
+  let own_sims = [sim("m0", "Demo iPhone", 0, "1 小时"), sim("m1", "Pixel 11", 1, "6 小时"), sim("m2", "iPad Pro 13", 2, "2 天")]
+  // (the others': their web services and jobs three a chat, made-up chats of a team's work)
+  let titles = ["接入新支付渠道", "客服知识库重建", "季度财报看板", "移动端推送重构", "搜索排序实验", "数据仓库迁移", "灰度发布脚本", "性能周报", "多租户权限梳理", "离线包体积优化", "埋点规范整理"]
+  let ages = ["3 分钟", "12 分钟", "47 分钟", "1 小时", "3 小时", "6 小时", "9 小时", "1 天", "2 天", "5 天"]
+  let other_job = fn(n : Int, service : Bool) -> codec::Json {
+    let k = n / 3
+    let chat = chat_of("o-c\{k}", titles[k % titles.length()] + (if k >= titles.length() { " \{k / titles.length() + 1}" } else { "" }), k % 4 == 0, k % 5 == 2, places[k % places.length()])
+    let names = if service { ["预览环境", "接口沙箱", "看板预览"] } else { ["回归测试", "数据回填", "夜间构建"] }
+    job((if service { "o-web-" } else { "o-job-" }) + n.to_string(), names[n % 3] + " \{n + 1}", chat, places[k % places.length()], service, ages[n % ages.length()], if n % 7 == 3 { "stale" } else { "6 分钟前" }, "live", n)
+  }
+  let other_services = collections::arr_makei(30, fn(i) { other_job(i * 2 + 1, true) })
+  let other_jobs = collections::arr_concat(collections::arr_makei(30, fn(i) { other_job(i * 2, false) }), collections::arr_makei(6, fn(i) { other_job(60 + i, false) }))
+  let other_sims = collections::arr_makei(6, fn(i) { sim("o\{i}", ["Pixel 11", "Demo iPhone", "iPad mini"][i % 3] + " \{i + 1}", i + 3, ages[(i + 3) % ages.length()]) })
+  let other_views = collections::arr_makei(6, fn(i) { view("o\{i}", i) })
   let head = fn(key : String, n : Int) -> String {
     let word = match (key, every) {
       ("services", true) => "网页服务"
@@ -552,21 +598,8 @@ pub fn long_dense_view(every : Bool) -> codec::Json {
   let group = fn(key : String, jobs : Array[codec::Json]) -> codec::Json {
     codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String(key)), ("head", codec::Json::String(head(key, jobs.length()))), ("jobs", codec::Json::Array(jobs))]))
   }
-  let make = fn(from : Int, count : Int, prefix : String, kind : Int) -> Array[codec::Json] {
-    let out : Array[codec::Json] = []
-    for i in 0..<count {
-      let n = from + i
-      out.push(match kind {
-        0 => job("\{prefix}-web-\{n}", services[n % services.length()], n, true)
-        1 => job("\{prefix}-job-\{n}", tasks[n % tasks.length()], n, false)
-        2 => sim("\{prefix}\{n}", n)
-        _ => view("\{prefix}\{n}", n)
-      })
-    }
-    out
-  }
-  let own = [group("services", make(0, 7, "m", 0)), group("jobs", make(0, 9, "m", 1)), group("simulators", make(0, 3, "m", 2))]
-  let others = [group("services", make(7, 30, "o", 0)), group("jobs", make(9, 36, "o", 1)), group("simulators", make(3, 6, "o", 2)), group("views", make(0, 6, "o", 3))]
+  let own = [group("services", own_services), group("jobs", own_jobs), group("simulators", own_sims)]
+  let others = [group("services", other_services), group("jobs", other_jobs), group("simulators", other_sims), group("views", other_views)]
   let ids : Array[codec::Json] = []
   for g in own {
     for j in settings::items(Some(g), "jobs") {

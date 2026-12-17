@@ -721,19 +721,17 @@ pub struct StationEvents {
   mut stream_fiber : Option[effect::Fiber[Unit]]
   mut active_stream_fiber : Option[effect::Fiber[Unit]]
   mut active_cancel : Option[() -> Unit]
-  // the stream asks its station for its machine's readings (`host=1`: `station/topics.ts` `#wanted`'s `host`)
+  // Subscription options for /events. Only legacy rate streams need all sessions.
   mut wants_host : Bool
-  // the sessions whose live events the stream asks for alone (`spare=1&open=…`: `station/topics.ts` `#wanted`'s
-  // `open`); none: every session's (`spare` null, while a station's rates are shown)
+  mut wants_rates : Bool
+  mut legacy_rates : Bool
   mut wants_open : Option[Array[String]]
   handoff : StreamHandoff
   mut live_rates_supported : Bool
   // whether its stream says it reads usage by day: none till a stream of this run opened
   mut usage_days_supported : Option[Bool]
   live_rates : Map[String, Double]
-  // the logins whose terminals the stream asks for (`login=…`: `station/topics.ts` `#wanted`'s `logins`)
   mut wants_logins : Array[String]
-  // the jobs' logs the stream asks for (`job=…&lines=…`: `#wanted`'s `logs`)
   mut wants_logs : Array[(String, Int)]
   // the stream being opened takes over from one open and heard (`link.ts` `openEvents`' `handover`): it reads nothing
   // again and says no new link state
@@ -787,9 +785,7 @@ pub struct StationEvents {
   mut last_connects_overview : Option[base_codec::Json]
   /// Its `station_fit` readable as last written here: the handle, its overview row's and its fit row's generations then.
   mut last_fit_readable : Option[(Int, Int64, Int64, Bool)]
-  /// Its `profile_row` key as last read (`profile_key_before`) and the generations it stands by; its overview tag let go
-  /// of here (the handle, `sync_tag`'s generation then).
-  mut last_profile_key : Option[(Int, Int64, Int64, Int64, String)]
+  /// The handle and sync_tag generation when this station dropped its overview tag.
   mut overview_tag_gone : Option[(Int, Int64)]
   /// This station's part revisions as last read or written here (`read_part_revisions`): the handle, its overview
   /// row's generation, its row generation in each projection (`store::station_part_row_gen_sync`), then what they said.
@@ -911,7 +907,7 @@ pub fn StationEvents::new(
     active_stream_fiber: None,
     active_cancel: None,
     wants_host: false,
-    wants_open: Some([]),
+    wants_rates: false, legacy_rates: false, wants_open: Some([]),
     handoff: StreamHandoff::new(),
     live_rates_supported: false,
     usage_days_supported: None,
@@ -949,7 +945,6 @@ pub fn StationEvents::new(
     last_row_overview: None,
     last_connects_overview: None,
     last_fit_readable: None,
-    last_profile_key: None,
     overview_tag_gone: None,
     last_part_revs: None,
     burst_overview_delta: None,
@@ -974,7 +969,6 @@ pub fn StationEvents::clear_overview_baselines(self : StationEvents, clear_disk 
   self.last_row_overview = None
   self.last_connects_overview = None
   self.last_fit_readable = None
-  self.last_profile_key = None
   self.overview_tag_gone = None
   self.rd.kept_json = None
   self.last_part_revs = None

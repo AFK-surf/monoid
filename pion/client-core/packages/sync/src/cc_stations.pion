@@ -180,7 +180,9 @@ pub fn ClientCore::attach_station_transport(
     self.station_contact(station).woke = Some(self.events.woke)
     self.bind_admitted_epoch_getter(station, self.sync, self.events, admitted_cred_epoch_getter, serving_link_getter)
     self.events.wants_host = self.host_wanted(station)
-    self.events.wants_open = self.station_live_wants(station)
+    self.events.wants_open = Some(self.transcript_open_keys(station))
+    self.events.wants_rates = self.station_wants_rates(station)
+    self.events.legacy_rates = false
     self.events.wants_logins = self.machine_login_screens_shown(station)
     self.events.wants_logs = self.job_logs_shown(station)
     if (self.live || was_running) && !self.events.is_running() {
@@ -205,7 +207,9 @@ pub fn ClientCore::attach_station_transport(
           self.station_contact(station).woke = Some(ev.woke)
           self.bind_admitted_epoch_getter(station, sy, ev, admitted_cred_epoch_getter, serving_link_getter)
           ev.wants_host = self.host_wanted(station)
-          ev.wants_open = self.station_live_wants(station)
+          ev.wants_open = Some(self.transcript_open_keys(station))
+          ev.wants_rates = self.station_wants_rates(station)
+          ev.legacy_rates = false
           ev.wants_logins = self.machine_login_screens_shown(station)
           ev.wants_logs = self.job_logs_shown(station)
           if (self.live || was_running) && !ev.is_running() {
@@ -243,7 +247,9 @@ pub fn ClientCore::attach_station_transport(
       self.extra_sync.set(station, sy)
       self.bump_station_sync_gen(station)
       ev.wants_host = self.host_wanted(station)
-      ev.wants_open = self.station_live_wants(station)
+      ev.wants_open = Some(self.transcript_open_keys(station))
+      ev.wants_rates = self.station_wants_rates(station)
+      ev.legacy_rates = false
       ev.wants_logins = self.machine_login_screens_shown(station)
       ev.wants_logs = self.job_logs_shown(station)
       if self.live {

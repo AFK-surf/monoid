@@ -907,8 +907,7 @@ static void test_power(void) {
             for (int ok = 0; ok <= 1; ++ok) {
                 for (int prevent = 0; prevent <= 1; ++prevent) {
                     int dark = ok && !(caps & 2) && !prevent;
-                    assert(sth_power_state_step(cur, STH_PWR_EV_INIT, ok, caps, prevent) ==
-                           (dark ? STH_POWER_DARK : STH_POWER_FULL));
+                    assert(sth_power_state_step(cur, STH_PWR_EV_INIT, ok, caps, prevent) == STH_POWER_FULL);
                     assert(sth_power_state_step(cur, STH_PWR_EV_PAUSED_RECHECK, ok, caps, prevent) ==
                            (dark ? cur : STH_POWER_FULL));
                     assert(sth_power_state_step(cur, STH_PWR_EV_WILL_SLEEP, ok, caps, prevent) == STH_POWER_SLEEP);

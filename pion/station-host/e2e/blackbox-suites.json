@@ -742,7 +742,7 @@
         "blackbox HTTP: GET /events fans out chat-shared, viewer-scoped muted/read/pin/draft marks, delta ordering, and handover display names",
         "blackbox HTTP: GET /events opening frames and follow headers, session/thread/mark deltas to their viewers, takeover and afresh-cursor resumes, and removals",
         "blackbox HTTP: GET /events across station processes: a crash, a cut, baseline-less or unreadable run/events.json is missed; a clean handover goes on numbered, with what the next process told meanwhile",
-        "blackbox HTTP: GET /events overviews numbered once a payload, whole to a device read afresh, patched for overviewPatch=1 on any core, caught up whole on a resume; job logs now and as they grow"
+        "blackbox HTTP: GET /events overviews numbered once a payload, whole to a device read afresh, patched on any core, caught up whole on a resume; job logs now and as they grow"
       ],
       "missing_assertions": [
         "A shared chat moving to another workspace: `chat-shared-removed` to the old workspace's streams and `chat-shared` to the new one's, live and on replay (no member route in the fixture moves a chat's workspace)",
@@ -757,8 +757,8 @@
         "`chat-moved` told to a stream cut before and resumed after a chat is handed to another station, its workspace's alone",
         "`host=1` samples: a failing sample rejects nothing and is told nothing",
         "A stream coming back after a while nobody followed is told its overview as it changed while none of its viewer's streams was there (every run here keeps a stream open; past KEPT_MS is the item above)",
-        "Overview coalescing and suppression: background triggers coalesced into one trailing push after 10 s while admin triggers flush at once; legacy streams' counts-only changes coalesced to 30 s (one shared round), `overviewPatch=1` streams patched at once; telemetry drift (rssMb, machine, healthy copies progress, sub-minute resetsAt/expiry) suppressed; free-disk low/pct step hysteresis kept across a handover; warning transitions told at once (disk, copies and quota inputs come from the host and providers and cannot be set from outside); the telemetry and disk-bucket comparison is Pion-tested by overview_comparable_test.pion",
-        "`overviewPatch=1` / `profilePatch=1` beyond counts: `del` and null values with refreshed normalized fields, per-profile `profilesPatch`, merged patches on a slow client (needs profiles and quotas changing at the provider and a stalled reader)"
+        "Overview coalescing and suppression: background triggers coalesced into one trailing push after 10 s while admin triggers flush at once; counts-only changes patched to every stream at once; telemetry drift (rssMb, machine, healthy copies progress, sub-minute resetsAt/expiry) suppressed; free-disk low/pct step hysteresis kept across a handover; warning transitions told at once (disk, copies and quota inputs come from the host and providers and cannot be set from outside); the telemetry and disk-bucket comparison is Pion-tested by overview_comparable_test.pion",
+        "Patches and `profilePatch=1` beyond counts: `del` and null values with refreshed normalized fields, per-profile `profilesPatch`, merged patches on a slow client (needs profiles and quotas changing at the provider and a stalled reader)"
       ],
       "node_cases": {
         "blackbox HTTP: GET /events fans out chat-shared, viewer-scoped muted/read/pin/draft marks, delta ordering, and handover display names": [
@@ -779,11 +779,11 @@
           "what the next process tells before its streams come back is kept for them, as while nobody follows",
           "what is handed over that can be neither read nor removed fails no stream, waited on or not"
         ],
-        "blackbox HTTP: GET /events overviews numbered once a payload, whole to a device read afresh, patched for overviewPatch=1 on any core, caught up whole on a resume; job logs now and as they grow": [
+        "blackbox HTTP: GET /events overviews numbered once a payload, whole to a device read afresh, patched on any core, caught up whole on a resume; job logs now and as they grow": [
           "a job's log is told now and as it grows",
           "same-device afresh stream resets memo so opted-in sibling receives full overview before patches resume",
           "resuming overviewPatch stream gets full overview first (never replayed patches) with id above replayed events",
-          "GET /events route enables overviewPatch for any client passing overviewPatch=1 (runtime-compat projects patches)",
+          "GET /events route patches every stream whatever it says (runtime-compat projects patches); profilePatch=1 alone chooses profile rows",
           "overview broadcast shares one EventLog seq across devices with identical payloads, keeps distinct seqs for distinct payloads, and preserves Last-Event-ID resume",
           "missed overview catch-up on resume emits a strictly increasing id and does not rewind Last-Event-ID"
         ]

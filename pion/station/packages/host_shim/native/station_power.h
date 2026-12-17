@@ -3,15 +3,15 @@ int sth_power_state_step(int cur, int ev, int caps_ok, uint32_t caps, int preven
     switch (ev) {
     case STH_PWR_EV_WILL_SLEEP:
         return STH_POWER_SLEEP;
+    case STH_PWR_EV_INIT:
     case STH_PWR_EV_WILL_NOT_SLEEP:
     case STH_PWR_EV_HAS_POWERED_ON:
-        // The registry can still show the previous dark wake when this notification arrives.
+        // An awake Mac can lack Graphics at startup with no display or the screen off.
+        // On wake the registry can still show the previous dark capabilities.
         return STH_POWER_FULL;
-    case STH_PWR_EV_INIT:
     case STH_PWR_EV_PAUSED_RECHECK:
-        if (cur == STH_POWER_FULL && ev == STH_PWR_EV_PAUSED_RECHECK) return STH_POWER_FULL;
         if (!caps_ok || (caps & STH_PM_CAP_GRAPHICS) || prevent_sleep) return STH_POWER_FULL;
-        return ev == STH_PWR_EV_INIT ? STH_POWER_DARK : cur;
+        return cur;
     }
     return cur;
 }
@@ -81,7 +81,7 @@ static void sth_stop_recheck(sth_power *w) {
 static void sth_power_event(sth_power *w, int ev) {
     int64_t caps = 0;
     int ok = 0, prevent = 0;
-    if (ev == STH_PWR_EV_INIT || ev == STH_PWR_EV_PAUSED_RECHECK) {
+    if (ev == STH_PWR_EV_PAUSED_RECHECK) {
         CFTypeRef v = w->IORegistryEntryCreateCFProperty(w->root, w->key, NULL, 0);
         ok = sth_power_number(w, v, &caps);
         if (v) w->CFRelease(v);
@@ -171,7 +171,6 @@ static void *sth_power_loop(void *ctx) {
     w->CFRunLoopAddSource(w->loop, source, w->mode);
     w->CFRunLoopAddObserver(w->loop, observer, w->mode);
     sth_power_event(w, STH_PWR_EV_INIT);
-    sth_start_recheck(w);
     w->CFRunLoopRun();
     w->CFRunLoopRemoveSource(w->loop, source, w->mode);
 done:

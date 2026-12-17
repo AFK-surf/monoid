@@ -49,11 +49,11 @@ test "cold profiles: the full overview and its memo see same-length edits, proje
   let db = cab_ok(store::open_account_db(sh.sh, "cold-profiles")).db
   db.verified_tables.remove("station_part")
   let _ = cab_ok(db.run("INSERT INTO station(address,kind,json,made) VALUES ('ws/a','overview','{\"profiles\":1}',2),('ws/b','overview','{\"profiles\":1}',2)"))
-  let _ = cab_ok(db.run("INSERT INTO station_overview_profiles(address,json) VALUES ('ws/a','[{\"id\":\"a\"}]'),('ws/b','[{\"id\":\"b\"}]')"))
+  let _ = cab_ok(db.run("INSERT INTO station_profile(address,ord,json) VALUES ('ws/a',0,'{\"id\":\"a\"}'),('ws/b',0,'{\"id\":\"b\"}')"))
   let _ = cab_ok(db.run("INSERT INTO station_part_profiles(address,profiled,profiled_rev) VALUES ('ws/b','{\"profiles\":[{\"id\":\"b\"}]}',7)"))
   let memo = ProfilePartsMemo::new()
   for id in ["a", "c"] {
-    if id == "c" { let _ = cab_ok(db.run("UPDATE station_overview_profiles SET json='[{\"id\":\"c\"}]' WHERE address='ws/a'")) }
+    if id == "c" { let _ = cab_ok(db.run("UPDATE station_profile SET json='{\"id\":\"c\"}' WHERE address='ws/a'")) }
     let sb = StringBuilder::new()
     let docs = cab_ok(kept_stations_for_profiles(db, "ws", "en", fn(_ : String) -> Bool { true }, fn(j : base_codec::Json) -> base_codec::Json { j }, None, Map::new(), memo=Some(memo), said=Some(sb)))
     let whole = "{\"profiles\":[{\"id\":\"" + id + "\"}]}"

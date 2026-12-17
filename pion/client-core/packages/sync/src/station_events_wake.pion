@@ -548,6 +548,7 @@ pub fn StationEvents::note_station_build(self : StationEvents, build : String) -
     return
   }
   self.woke.station_build = build
+  self.legacy_rates = false
   self.woke.shared_changes_refused_at = None
   match self.read_shared_no_route_build() {
     Some(rb) if rb != build => self.set_shared_no_route_build(None)

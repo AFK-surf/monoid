@@ -8,6 +8,7 @@ import subprocess
 import tempfile
 import threading
 import unittest
+import uuid
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from unittest.mock import call, patch
@@ -16,8 +17,10 @@ spec = importlib.util.spec_from_file_location('marker', Path(__file__).with_name
 marker = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(marker)
 SHA = 'ab' * 20
+NONCE = '%032x' % 7
 ROOT = '/repos/example/project/deployments'
 BETA = ROOT + '?environment=deployed%2Fbeta&per_page=30&page=1'
+FIND = ROOT + f'?environment=deployed%2Fbeta&sha={SHA}&per_page=10'
 STATION = ROOT + '?environment=deployed%2Fbeta-station&per_page=30&page=1'
 GET = ['get', 'deployed/beta-station', '--fallback-tag', 'deployed/beta-station',
        '--fallback-env', 'deployed/beta', '--fallback-tag', 'deployed/beta']
@@ -54,7 +57,11 @@ class MarkerTest(unittest.TestCase):
         self.start(patch.object(marker, 'API', f'http://127.0.0.1:{server.server_port}'))
         self.start(patch.dict(os.environ, GITHUB_REPOSITORY='example/project', GH_TOKEN='test-primary',
                               GITHUB_TOKEN='test-secondary', NO_PROXY='127.0.0.1', no_proxy='127.0.0.1'))
+        # A Git hook exports GIT_DIR and friends, which would aim repo() at the real repository.
+        for name in [name for name in os.environ if name.startswith('GIT_')]:
+            del os.environ[name]
         self.sleep = self.start(patch.object(marker.time, 'sleep'))
+        self.start(patch.object(uuid, 'uuid4', return_value=uuid.UUID(int=7)))
 
     def start(self, mock):
         self.addCleanup(mock.stop)
@@ -94,7 +101,7 @@ class MarkerTest(unittest.TestCase):
             ('POST', ROOT, 'Bearer test-primary', {
                 'ref': SHA, 'environment': 'deployed/beta', 'task': 'deploy', 'auto_merge': False,
                 'required_contexts': [], 'transient_environment': False, 'production_environment': False,
-                'description': 'Record deployed/beta'}),
+                'description': 'Record deployed/beta', 'payload': {'nonce': NONCE}}),
             ('POST', ROOT + '/42/statuses', 'Bearer test-primary',
              {'state': 'success', 'description': 'Published deployed/beta'})])
 
@@ -104,10 +111,62 @@ class MarkerTest(unittest.TestCase):
         self.assertEqual(self.requests, [])
 
     def test_retry_status_without_creating_another_deployment(self):
-        self.responses.extend([(201, {'id': 1}), (502, {}), (503, {}), (201, {'state': 'success'})])
+        self.responses.extend([(201, {'id': 1}), (502, {}), (200, []), (503, {}),
+                               (200, [{'state': 'pending'}]), (201, {'state': 'success'})])
         self.cli('set', 'deployed/beta', SHA)
-        self.assertEqual([r[1] for r in self.requests], [ROOT] + [ROOT + '/1/statuses'] * 3)
+        self.assertEqual([r[1] for r in self.requests], [ROOT] + [ROOT + '/1/statuses',
+                         ROOT + '/1/statuses?per_page=1'] * 2 + [ROOT + '/1/statuses'])
         self.assertEqual(self.sleep.call_args_list, [call(5), call(10)])
+
+    def posts(self):
+        return [r[1] for r in self.requests if r[0] == 'POST']
+
+    def test_create_landed_despite_500_is_reused(self):
+        self.responses.extend([(500, {}), (200, [{'id': 7, 'payload': {'nonce': NONCE}}]),
+                               (201, {'state': 'success'})])
+        self.cli('set', 'deployed/beta', SHA)
+        self.assertEqual([r[1] for r in self.requests], [ROOT, FIND, ROOT + '/7/statuses'])
+        self.assertEqual(self.sleep.call_args_list, [call(5)])
+
+    def test_create_never_reuses_other_deployments_of_the_sha(self):
+        self.responses.extend([
+            (500, {}), (200, [{'id': 3, 'payload': {}}, {'id': 4, 'payload': {'nonce': 'other'}},
+                              {'id': 5, 'payload': 'nonce'}, 'junk']),
+            (201, {'id': 8}), (201, {'state': 'success'})])
+        self.cli('set', 'deployed/beta', SHA)
+        self.assertEqual([r[1] for r in self.requests], [ROOT, FIND, ROOT, ROOT + '/8/statuses'])
+        self.assertEqual(self.requests[0][3], self.requests[2][3])
+
+    def test_last_create_landed_despite_500_is_reused(self):
+        self.responses.extend([(500, {}), (200, []), (502, {}), (200, []), (503, {}),
+                               (200, [{'id': 9, 'payload': {'nonce': NONCE}}]),
+                               (201, {'state': 'success'})])
+        self.cli('set', 'deployed/beta', SHA)
+        self.assertEqual(self.posts(), [ROOT] * 3 + [ROOT + '/9/statuses'])
+        self.assertEqual(self.sleep.call_args_list, [call(5), call(10), call(15)])
+
+    def test_status_landed_despite_500_is_reused(self):
+        self.responses.extend([(201, {'id': 42}), (500, {}), (200, [{'state': 'success'}])])
+        self.cli('set', 'deployed/beta', SHA)
+        self.assertEqual([r[1] for r in self.requests],
+                         [ROOT, ROOT + '/42/statuses', ROOT + '/42/statuses?per_page=1'])
+
+    def test_create_unconfirmed_fails_closed(self):
+        self.responses.extend([(500, {}), (200, []), (500, {}), (502, {}),
+                               (500, {}), (200, [{'id': 3, 'payload': {'nonce': 'other'}}])])
+        self.cli('set', 'deployed/beta', SHA, error='POST deployments failed (HTTP 500)')
+        self.assertEqual(self.posts(), [ROOT] * 3)
+        self.assertEqual(self.sleep.call_args_list, [call(5), call(10), call(15)])
+
+    def test_status_unconfirmed_fails_closed(self):
+        self.responses.extend([(201, {'id': 1})] + [(500, {}), (200, [{'state': 'failure'}])] * 3)
+        self.cli('set', 'deployed/beta', SHA, error='POST deployments/1/statuses failed (HTTP 500)')
+
+    def test_create_client_error_neither_retries_nor_reads(self):
+        self.responses.append((422, {'message': 'test-primary'}))
+        self.cli('set', 'deployed/beta', SHA, error='POST deployments failed (HTTP 422)')
+        self.assertEqual([r[1] for r in self.requests], [ROOT])
+        self.sleep.assert_not_called()
 
     def test_latest_valid_success(self):
         os.environ.pop('GH_TOKEN')

@@ -730,9 +730,9 @@ test("hosted releases keep the selected revision, SDK and handoffs", () => {
   assert.doesNotMatch(jobBlock(warmer, "check"), /vars\.MINI1/);
 });
 
-test("Android restores APK inputs by version and saves a cold build without stripped libraries", () => {
+test("Android restores APK inputs by version and saves a cold build without stripped libraries, exact only with both brands", () => {
   const sdk = readFileSync(new URL("../.github/actions/setup-android-release/action.yml", import.meta.url), "utf8");
-  const inputs = /key: android-apk-linux-x64-v2-\$\{\{ hashFiles\(([^)]+)\)/.exec(sdk)?.[1];
+  const inputs = /key: android-apk-linux-x64-v3-\$\{\{ hashFiles\(([^)]+)\)/.exec(sdk)?.[1];
   assert.ok(inputs);
   for (const path of [
     "pion/app/android/apk.lock", "pion/app/android/apk.json", "pion/app/android/app/**",
@@ -740,7 +740,7 @@ test("Android restores APK inputs by version and saves a cold build without stri
     "pion/app/scripts/android-pion.sh", "pion/app/scripts/platform/apk-proguard-android-optimize.txt",
     "pion/tools/apptools/packages/apk/src/build.pion",
   ]) assert.ok(inputs.includes(`'${path}'`), path);
-  assert.match(sdk, /restore-keys: \|\s+android-apk-linux-x64-v2-\s+android-apk-linux-x64-v1-/);
+  assert.match(sdk, /restore-keys: \|\s+android-apk-linux-x64-v3-\s+android-apk-linux-x64-v2-\s+android-apk-linux-x64-v1-/);
 
   const steps = jobBlock(pipeline, "android").split(/^      - /m);
   const budget = steps.find(step => step.startsWith("id: budget"));
@@ -754,6 +754,16 @@ test("Android restores APK inputs by version and saves a cold build without stri
   for (const index of [clean, save]) {
     assert.ok(steps[index]!.startsWith("if: steps.budget.outputs.apk == 'true' && steps.sdk.outputs.apk-hit != 'true'"));
   }
+  // An exact hit never saves again: a cache missing monoid's dex (its build cut or not begun) never takes the exact
+  // key, but goes by run under the restore prefix, which cache-prune counts as the exact key's kind.
+  assert.ok(steps[save]!.includes(
+    `key: "\${{ (vars.MONOID_CI != 'on' || steps.hand.outputs.built == '1') && steps.sdk.outputs.apk-key || ` +
+    `format('android-apk-linux-x64-v3-{0}-{1}', github.run_id, github.run_attempt) }}"`,
+  ));
+  const hand = steps.find(step => step.startsWith("name: Put its files, and build and sign monoid's"));
+  assert.ok(hand);
+  assert.match(hand, /if \[ "\$ms" = 0 \]; then\n\s+echo "built=1" >> "\$GITHUB_OUTPUT"/);
+  assert.equal(hand.match(/built=1/g)?.length, 1);
 });
 
 test("Android releases use the image's SDK and install only missing packages", { skip: process.platform === "win32" }, (t) => {

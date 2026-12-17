@@ -8,10 +8,13 @@ struct OverviewChange {
   before : Array[(String, base_codec::Json)]
   set : Array[(String, base_codec::Json)]
   removed : Array[base_codec::Json]
-  // When a full stream shares a device with a patch stream, the latter must
+  // When streams of different kinds share a device, each patch stream must
   // also take raw profile timestamps that alone would not have caused a frame.
   raw_profiles : Option[(base_codec::Json, base_codec::Json)]
+  // The rows that moved as compared (`items`), and every row whose bytes moved (`raw_items`), each only where the
+  // table may be told a row at a time.
   items : Array[base_codec::Json]
+  raw_items : Array[base_codec::Json]
   patches : Map[Int, (String, String)]
 }
 
@@ -20,7 +23,7 @@ fn overviews_comparable_equal(before_json : String, after_json : String, now~ : 
 }
 
 fn compare_overview(before : String, after : String, now : Option[Int64]) -> OverviewChange {
-  let invalid = OverviewChange::{ equal: false, before: [], set: [], removed: [], raw_profiles: None, items: [], patches: Map::new() }
+  let invalid = OverviewChange::{ equal: false, before: [], set: [], removed: [], raw_profiles: None, items: [], raw_items: [], patches: Map::new() }
   let b = match base_codec::json_parse(before) { Ok(Obj(fs)) => fs; _ => return invalid }
   let a = match base_codec::json_parse(after) { Ok(Obj(fs)) => fs; _ => return invalid }
   let previous : Map[String, base_codec::Json] = Map::new()
@@ -29,12 +32,14 @@ fn compare_overview(before : String, after : String, now : Option[Int64]) -> Ove
   let removed : Array[base_codec::Json] = []
   let mut raw_profiles : Option[(base_codec::Json, base_codec::Json)] = None
   let mut items : Array[base_codec::Json] = []
+  let mut raw_items : Array[base_codec::Json] = []
   for kv in a {
     let old = previous.get(kv.0)
     let _ = previous.remove(kv.0)
     match old {
       Some(prev) if kv.0 == "profiles" => {
-        let (changed, partial) = changed_profiles(prev, kv.1, now)
+        let (changed, partial, raw) = changed_profiles(prev, kv.1, now)
+        raw_items = raw
         if changed {
           fields.push(kv)
           items = partial
@@ -49,17 +54,19 @@ fn compare_overview(before : String, after : String, now : Option[Int64]) -> Ove
   for kv in b { if previous.contains(kv.0) { removed.push(base_codec::json_str(kv.0)) } }
   OverviewChange::{
     equal: fields.length() == 0 && removed.length() == 0,
-    before: b, set: fields, removed, raw_profiles, items, patches: Map::new(),
+    before: b, set: fields, removed, raw_profiles, items, raw_items, patches: Map::new(),
   }
 }
 
 // Only replace individual rows with unique ids in the same order and unchanged visibility.
-// Compare each account just once, including reset times on either side of the same instant.
-fn changed_profiles(before : base_codec::Json, after : base_codec::Json, now : Option[Int64]) -> (Bool, Array[base_codec::Json]) {
+// Compare each account just once, including reset times on either side of the same instant; beside the rows that moved
+// so, every row whose bytes moved (raw reset stamps far from now too).
+fn changed_profiles(before : base_codec::Json, after : base_codec::Json, now : Option[Int64]) -> (Bool, Array[base_codec::Json], Array[base_codec::Json]) {
   match (before, after) {
     (Arr(old), Arr(fresh)) if old.length() == fresh.length() => {
       let seen : Map[String, Bool] = Map::new()
       let changed : Array[base_codec::Json] = []
+      let raw : Array[base_codec::Json] = []
       let mut partial = true
       for i in 0..<fresh.length() {
         let left = old[i]
@@ -67,26 +74,30 @@ fn changed_profiles(before : base_codec::Json, after : base_codec::Json, now : O
         let id = field(right, "id")
         if id == "" || seen.contains(id) || id != field(left, "id") { partial = false }
         seen.set(id, true)
-        if base_codec::json_stringify(normalize_profile_comparable(left, now=now)) !=
+        let moved = base_codec::json_stringify(left) != base_codec::json_stringify(right)
+        if moved { raw.push(right) }
+        if moved && base_codec::json_stringify(normalize_profile_comparable(left, now=now)) !=
         base_codec::json_stringify(normalize_profile_comparable(right, now=now)) {
           if profile_visibility_sig(left) != profile_visibility_sig(right) { partial = false }
           changed.push(right)
         }
       }
-      (changed.length() > 0, if partial && changed.length() < fresh.length() { changed } else { [] })
+      (changed.length() > 0, if partial && changed.length() < fresh.length() { changed } else { [] }, if partial && raw.length() < fresh.length() { raw } else { [] })
     }
-    _ => (base_codec::json_stringify(before) != base_codec::json_stringify(after), [])
+    _ => (base_codec::json_stringify(before) != base_codec::json_stringify(after), [], [])
   }
 }
 
-fn OverviewChange::patch(self : OverviewChange, profiles : Bool, whole : Bool) -> Option[(String, String)] {
+fn OverviewChange::patch(self : OverviewChange, profiles : Bool, mixed : Bool) -> Option[(String, String)] {
   if self.equal || (self.set.length() == 0 && self.removed.length() == 0) { return None }
-  let key = (if profiles { 1 } else { 0 }) + (if whole { 2 } else { 0 })
+  let key = (if profiles { 1 } else { 0 }) + (if mixed { 2 } else { 0 })
   if let Some(pair) = self.patches.get(key) { return Some(pair) }
-  let partial = profiles && !whole && self.items.length() > 0
+  // Beside a table stream of its device, a row stream takes every row whose bytes moved, so both hold the same rows.
+  let rows = if mixed { self.raw_items } else { self.items }
+  let partial = profiles && rows.length() > 0
   let fields : Array[(String, base_codec::Json)] = []
   for kv in self.set { if kv.0 != "profiles" || !partial { fields.push(kv) } }
-  if whole {
+  if mixed && !partial {
     if let Some((old, rows)) = self.raw_profiles {
       if base_codec::json_stringify(old) != base_codec::json_stringify(rows) { fields.push(("profiles", rows)) }
     }
@@ -94,7 +105,7 @@ fn OverviewChange::patch(self : OverviewChange, profiles : Bool, whole : Bool) -
   let out : Array[(String, base_codec::Json)] = []
   if fields.length() > 0 { out.push(("set", base_codec::json_obj(fields))) }
   if self.removed.length() > 0 { out.push(("del", base_codec::json_arr(self.removed))) }
-  if partial { out.push(("profilesPatch", base_codec::json_obj([("set", base_codec::json_arr(self.items))]))) }
+  if partial { out.push(("profilesPatch", base_codec::json_obj([("set", base_codec::json_arr(rows))]))) }
   let wire = base_codec::json_obj(out)
   let pair = (base_codec::json_stringify(wire), apply_overview_patch(self.before, wire))
   self.patches.set(key, pair)

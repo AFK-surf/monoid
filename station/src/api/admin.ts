@@ -2,7 +2,7 @@
 // it, gathered from src/api/routes (one module a part of the API). Reads go to the readers (off the main thread); what
 // is not here answers 404 as an unknown route does.
 import { clientProfileServices, clientRuntimes, runtimeCompatible } from "./runtime-compat.ts";
-import { applyUniversalS1aGetTag, canonicalApiPath, matchesIfNoneMatch, s1aTag, sortedRuntimesCsv } from "./s1a-tag.ts";
+import { applyUniversalS1aGetTag, canonicalApiPath, matchesIfNoneMatch, s1aGetTag, s1aTag, sortedRuntimesCsv } from "./s1a-tag.ts";
 import { BUILD_HEADER, stationBuild } from "./oldest.ts";
 import { join } from "node:path";
 import type { ConfigFile } from "../ops/config.ts";
@@ -187,6 +187,11 @@ function applyS1aTag(r: Request, projected: Answer, sharedChangedTag: string | u
         return { ...projected, headers: { ...projected.headers, etag: tag } };
       }
     }
+  }
+  // A person's inbox state written is answered as a `GET` of it then says, tagged as that `GET` is: the writer's core
+  // keeps it as that read's, so the read the write's own `inboxState` event brings on is answered 304, not 15 KB again.
+  if (r.method === "PUT" && r.path === "/inbox-state") {
+    return { ...projected, headers: { ...projected.headers, etag: s1aGetTag(r.viewer, canonicalApiPath("/inbox-state"), r.lang, projected.body) } };
   }
   if (r.method === "POST" && r.path === "/changed/shared" && sharedChangedTag !== undefined) {
     return { ...projected, headers: { ...projected.headers, etag: sharedChangedTag } };

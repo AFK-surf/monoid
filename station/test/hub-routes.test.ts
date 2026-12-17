@@ -1516,7 +1516,7 @@ test("row writes and keyed retries name a head covering their own viewer mark or
       admin.handle({ method, path, query: [], headers: { "Idempotency-Key": key }, body: Buffer.from(JSON.stringify(body)), viewer, lang: "en" });
     assert.equal((await write("PUT", thread + "/muted", { muted: true }, "offline")).headers["stillfail-event"], undefined);
     const [n] = store.insertMessage({ ...newMessage(made.thread.id, "1.4", "agent", made.key, "deploy?"), card: { type: "options", options: [{ label: "no", action: "close" }] } });
-    const answer = await events.open(viewer, "en", false, [], [], null, false, [], false, null, false, { signal: controller.signal });
+    const answer = await events.open(viewer, "en", false, [], [], null, false, [], false, null, { signal: controller.signal });
     const frames: string[] = [];
     const pump = (async () => { for await (const b of answer.body as AsyncIterable<Buffer>) frames.push(b.toString()); })();
     await events.whenSharedFlushed();

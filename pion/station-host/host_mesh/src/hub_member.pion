@@ -24,6 +24,8 @@ struct HubMember {
   mut arrived : Bool
   mut inbound_size : Int
   inbound : station_common::FifoQueue[HubInbound]
+  mut continuous : Bool
+  mut encoder : Int64
   mut res : Bool
   mut ending : Bool
   mut sent_fin : Bool
@@ -53,6 +55,7 @@ struct HubUnpack {
 enum HubPacked {
   ReplyFrame(station_mesh::HubFrame)
   EventChunk(Array[Int64], Bytes)
+  StreamChunk(Int64, Bytes, Bool)
 }
 
 fn Plane::hub_locked(self : Plane, workspace : String, secs : Int64) -> Bool {
@@ -74,6 +77,7 @@ fn Plane::hub_bad_frame(self : Plane, id : Int64, flags : Int) -> Unit {
 fn Plane::hub_remove_member(self : Plane, id : Int64) -> Unit {
   let stream = match self.hub.streams.get(id) { Some(st) => st; None => return }
   host_runtime::cancel(stream.cancel)
+  if stream.encoder >= 0L { self.hub_encoder_close(stream.encoder) }
   let _ = self.hub.streams.remove(id)
   let _ = self.hub.members.remove(stream.token)
   // The shell still owns an in-flight decoder's wire bytes and output room until its completion.
@@ -208,7 +212,7 @@ fn Plane::hub_member_open(self : Plane, id : Int64, flags : Int, ws : String, st
   let stream = HubMember::{
     id, token, viewer, expires, issued, sid, priority, meta, credit: station_mesh::HubCredit::new(), chunks: [], size: 0,
     unpack_call: 0L, fin_seen: false, arrived: false, inbound_size: 0, inbound: station_common::FifoQueue::new(),
-    res: false, ending: false, sent_fin: false, want: false, parts: station_common::FifoQueue::new(), part_at: 0, pending_bytes: 0,
+    continuous: false, encoder: -1L, res: false, ending: false, sent_fin: false, want: false, parts: station_common::FifoQueue::new(), part_at: 0, pending_bytes: 0,
     cancel: host_runtime::CancelToken::new(),
     gone: AtomicInt::new(0),
   }
@@ -361,7 +365,13 @@ fn Plane::hub_result(self : Plane, st : HubMember, status : Int, kind : String, 
       self.hub_res(st.id, st.priority, status, kind, bytes, true, content_length=cl)
       return
     }
-    self.hub_res(st.id, st.priority, status, kind, Bytes::new(0), false, content_length=cl)
+    let fields = told_headers(kind)
+    st.continuous = !end && status == 200 && st.priority != 0 &&
+    hub_text(hub_member_headers(st.meta.headers), "stillfail-hub-sse") == "zstd" &&
+    hub_text(base_codec::json_obj(fields), "content-type") == "text/event-stream"
+    if st.continuous { base_codec::json_obj_set(fields, "stillfail-hub-sse", base_codec::json_str("zstd")) }
+    let sent = if st.continuous { base_codec::json_stringify(base_codec::json_obj(fields)) } else { kind }
+    self.hub_res(st.id, st.priority, status, sent, Bytes::new(0), false, content_length=cl)
   } else if !st.res { return }
   if bytes.length() > 0 {
     st.parts.push(bytes)
@@ -385,7 +395,8 @@ fn Plane::hub_member_pump(self : Plane, st : HubMember) -> Unit {
     st.part_at += n
     st.pending_bytes -= n
     if st.part_at == body.length() { let _ = st.parts.pop(); st.part_at = 0 }
-    self.hub_queue_output(ReplyFrame(station_mesh::HubFrame::{ id: st.id, flags: st.priority, payload: station_mesh::HubPayload::Data(bytes) }), n)
+    if st.continuous { self.hub_queue_output(StreamChunk(st.token, bytes, false), n) }
+    else { self.hub_queue_output(ReplyFrame(station_mesh::HubFrame::{ id: st.id, flags: st.priority, payload: station_mesh::HubPayload::Data(bytes) }), n) }
   }
   if st.want && st.pending_bytes == 0 && !st.ending {
     st.want = false
@@ -393,6 +404,7 @@ fn Plane::hub_member_pump(self : Plane, st : HubMember) -> Unit {
   }
   if st.ending && !st.sent_fin && st.parts.is_empty() && self.hub.streams.contains(st.id) {
     st.sent_fin = true
+    if st.continuous { self.hub_queue_output(StreamChunk(st.token, Bytes::new(0), true), 0); return }
     self.hub_queue_output(ReplyFrame(station_mesh::HubFrame::{ id: st.id, flags: st.priority | station_mesh::HUB_FIN, payload: station_mesh::HubPayload::Data(Bytes::new(0)) }), 0)
   }
 }
@@ -402,7 +414,10 @@ fn Plane::hub_many(self : Plane, tokens : String, text : String) -> Unit {
   for raw in tokens.split(",") {
     let token = match base_codec::parse_int64_str(raw) { Some(n) => n; None => continue }
     match self.hub.members.get(token) {
-      Some(id) => { let st = self.hub.streams[id]; if st.res && !st.sent_fin && st.priority != 0 { hub_ids.push(id) } }
+      Some(id) => { let st = self.hub.streams[id]; if st.res && !st.sent_fin && st.priority != 0 {
+        if st.continuous { self.hub_result(st, 0, "", text, false, false) }
+        else { hub_ids.push(id) }
+      } }
       None => self.stream_more(token, text, false)
     }
   }
@@ -462,7 +477,7 @@ fn Plane::hub_prune(self : Plane, id : Int64) -> Unit {
 fn hub_out_body(item : HubPacked) -> Bytes {
   match item {
     ReplyFrame(frame) => match frame.payload { Data(b) | Res(_, b) => b; _ => Bytes::new(0) }
-    EventChunk(_, b) => b
+    EventChunk(_, b) | StreamChunk(_, b, _) => b
   }
 }
 
@@ -487,6 +502,18 @@ fn Plane::hub_output_next(self : Plane) -> Unit {
     h.output_bytes -= body.length()
     if h.output_at == h.output.length() { h.output = []; h.output_at = 0 }
     else if h.output_at >= 256 { h.output = hub_array_part(h.output, h.output_at, h.output.length()); h.output_at = 0 }
+    if let StreamChunk(token, _, fin) = item {
+      let id = match h.members.get(token) { Some(id) => id; None => continue }
+      let st = h.streams[id]
+      h.packed = Some(item)
+      if st.encoder < 0L {
+        h.packing = self.hub_issue("zstd.stream", [("level", base_codec::json_int(3)), ("window", base_codec::json_int(20))], None)
+        h.encoders_opening.set(h.packing, token)
+      } else {
+        self.hub_encoder_push(st.encoder, body, fin)
+      }
+      return
+    }
     if body.length() >= 1024 {
       h.packed = Some(item)
       h.packing = self.hub_issue("zstd.compress", [], Some(body))
@@ -514,6 +541,18 @@ fn Plane::hub_publish_output(self : Plane, item : HubPacked, body : Bytes, zstd 
       self.hub_send_frame(station_mesh::HubFrame::{ id: frame.id, flags: frame.flags | zstd, payload })
       if fin { self.hub_remove_member(frame.id) }
     }
+    StreamChunk(token, _, fin) => {
+      let id = match self.hub.members.get(token) { Some(id) => id; None => return }
+      // A flush may expand incompressible input beyond a DATA frame.
+      let mut at = 0
+      while at < body.length() {
+        let end = hub_smaller(at + station_mesh::HUB_CHUNK_MAX, body.length())
+        let flags = station_mesh::HUB_SSE | (if fin && end == body.length() { station_mesh::HUB_FIN } else { 0 })
+        self.hub_send_frame(station_mesh::HubFrame::{ id, flags, payload: station_mesh::HubPayload::Data(body.slice(at, end)) })
+        at = end
+      }
+      if fin { self.hub_remove_member(id) }
+    }
     EventChunk(targets, _) => {
       let live : Array[Int64] = []
       for id in targets { if self.hub.streams.contains(id) { live.push(id) } }
@@ -532,13 +571,55 @@ fn Plane::hub_publish_output(self : Plane, item : HubPacked, body : Bytes, zstd 
   }
 }
 
+fn Plane::hub_encoder_push(self : Plane, encoder : Int64, body : Bytes, fin : Bool) -> Unit {
+  self.hub.packing = self.hub_issue("zstd.push", [("id", base_codec::json_int64(encoder)), ("finish", base_codec::json_bool(fin))], Some(body))
+}
+
+fn Plane::hub_encoder_close(self : Plane, encoder : Int64) -> Unit {
+  let _ = self.hub_issue("zstd.close", [("id", base_codec::json_int64(encoder))], None)
+}
+
 fn Plane::hub_codec_done(self : Plane, done : host_shim::ShellDone, now : Int64, secs : Int64) -> Bool {
   let h = self.hub
+  // An open may complete after cancellation or even a new Hub connection.
+  if let Some(token) = h.encoders_opening.get(done.id) {
+    let _ = h.encoders_opening.remove(done.id)
+    let encoder = match base_codec::json_get(decoded(done.json), "id") {
+      Some(Num(n, _)) if n >= 0.0 => n.to_int64()
+      _ => -1L
+    }
+    if done.id == h.packing {
+      match (h.members.get(token), h.packed) {
+        (Some(id), Some(StreamChunk(_, body, fin))) if encoder >= 0L && done.error == "" => {
+          h.streams[id].encoder = encoder
+          self.hub_encoder_push(encoder, body, fin)
+          return true
+        }
+        (Some(id), _) => self.hub_reset(id, station_mesh::HUB_SSE, station_mesh::HUB_INTERNAL_ERROR, "event encoder unavailable")
+        _ => ()
+      }
+      h.packing = 0L
+      h.packed = None
+      self.hub_output_next()
+    }
+    if encoder >= 0L { self.hub_encoder_close(encoder) }
+    return true
+  }
   if done.id == h.packing {
     h.packing = 0L
     match h.packed {
       Some(item) => {
         h.packed = None
+        if let StreamChunk(token, _, _) = item {
+          match done.bytes {
+            Some(out) if done.error == "" && out.length() > 0 => self.hub_publish_output(item, out, 0)
+            _ => if let Some(id) = h.members.get(token) {
+              self.hub_reset(id, station_mesh::HUB_SSE, station_mesh::HUB_INTERNAL_ERROR, "event encoder failed")
+            }
+          }
+          self.hub_output_next()
+          return true
+        }
         let bytes = hub_out_body(item)
         match done.bytes {
           Some(packed) if done.error == "" && packed.length() < bytes.length() => self.hub_publish_output(item, packed, station_mesh::HUB_ZSTD)

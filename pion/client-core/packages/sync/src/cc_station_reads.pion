@@ -526,6 +526,9 @@ fn ClientCore::topic_shown(self : ClientCore, topic : protocol::Topic) -> Unit {
     }
   } else if topic.name == "usage" || topic.name == "fleet" {
     self.usage_topic_shown(topic)
+  } else if topic.name == "adbShare" {
+    // (the phone sharing page shown: the grants a stream opening left unread read now, `cc_adb_open.pion`)
+    self.adb_read_deferred(shown=true)
   } else if topic.name == "stationUpdates" {
     self.arm_station_updates_stale_wake()
   }
@@ -814,10 +817,9 @@ fn ClientCore::run_reconnect_bg_block(self : ClientCore, st : String, resumed : 
     }
   }
   self.memberships_station_back(st)
-  // (this person's chats' grants of their phone, read whole as the station is reached: `adb.ts` `readGrants`)
-  if self.adb_owner_at(st).is_some() {
-    self.adb_read_grants_k(st, fn() -> Unit { () })
-  }
+  // (this person's chats' grants of their phone, read whole as the station is reached where something wants them:
+  // `adb.ts` `readGrants`, `cc_adb_open.pion`)
+  self.adb_station_opened(st)
 }
 
 /// A station's stream that missed what changed (`missed`): its history read again as a stream opening reads it, and its

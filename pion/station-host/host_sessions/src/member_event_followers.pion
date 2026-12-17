@@ -32,6 +32,7 @@ struct EventFollowers {
   host : EventTokens
   logs : EventTokens
   logins : EventTokens
+  rates : EventTokens
   running : EventTokens
   live : Map[String, EventTokens]
   local_live : Map[String, EventTokens]
@@ -41,7 +42,7 @@ fn EventFollowers::new() -> EventFollowers {
   EventFollowers::{
     ping: EventTokens::new(), local_ping: EventTokens::new(),
     host: EventTokens::new(), logs: EventTokens::new(), logins: EventTokens::new(),
-    running: EventTokens::new(),
+    running: EventTokens::new(), rates: EventTokens::new(),
     live: Map::new(), local_live: Map::new(),
   }
 }
@@ -76,6 +77,7 @@ fn MemberEvents::register_member(self : MemberEvents, token : Int64, c : EventCl
   if c.host { f.host.add(token) }
   if !c.logs.is_empty() { f.logs.add(token) }
   if c.logins.length() > 0 { f.logins.add(token) }
+  if c.rates { f.rates.add(token) }
   if c.running && !c.spare { f.running.add(token) } else { follow_keys(f.live, token, c.live) }
   if let Some(before) = old { for unsub in before.live_subs { unsub() } }
 }
@@ -85,6 +87,7 @@ fn EventFollowers::remove_member(self : EventFollowers, token : Int64, c : Event
   if c.host { self.host.drop_token(token) }
   if !c.logs.is_empty() { self.logs.drop_token(token) }
   if c.logins.length() > 0 { self.logins.drop_token(token) }
+  if c.rates { self.rates.drop_token(token) }
   if c.running && !c.spare { self.running.drop_token(token) } else { unfollow_keys(self.live, token, c.live) }
 }
 
