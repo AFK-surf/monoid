@@ -364,8 +364,20 @@ fn ClientCore::adb_signed_grant_k(
   request : String,
   sc : String,
   k : (Result[base_codec::Json, protocol::CoreError]) -> Unit,
+  fresh~ : Bool = false,
 ) -> Unit {
   if self.adb.old.contains(st) {
+    // (what is held of it may be from before the station was brought up to date, its grants left unread as its stream
+    // opened since: read once, then judged again, `cc_adb_open.pion`)
+    if !fresh && self.adb.deferred.contains(st) {
+      self.adb_read_grants_k(st, fn() -> Unit {
+        match self.adb_cap_error(st, cap) {
+          Some(e) => k(Err(e))
+          None => self.adb_signed_grant_k(st, cap, request, sc, k, fresh=true)
+        }
+      })
+      return
+    }
     k(Err(personal_err("personal_old_station", i18n::tr(self.lang, "core-misc.personal.oldStation"))))
     return
   }

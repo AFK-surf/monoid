@@ -125,7 +125,9 @@ struct AdbState {
   mut left_subs : Map[String, Bool]
   /// The stations whose stream opened with their grants left unread till something here wants them
   /// (`cc_adb_open.pion`).
-  deferred : Map[String, Bool]
+  deferred : Map[String, Int]
+  /// The last stream opening noted in `deferred`: a read taken clears only the opening it began after.
+  mut deferred_seq : Int
 }
 
 fn AdbState::new() -> AdbState {
@@ -168,6 +170,7 @@ fn AdbState::new() -> AdbState {
     left: false,
     left_subs: Map::new(),
     deferred: Map::new(),
+    deferred_seq: 0,
   }
 }
 

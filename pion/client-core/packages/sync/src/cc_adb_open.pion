@@ -38,7 +38,8 @@ fn ClientCore::adb_station_opened(self : ClientCore, st : String) -> Unit {
     Some(s) => s
     None => return
   }
-  self.adb.deferred.set(st, true)
+  self.adb.deferred_seq += 1
+  self.adb.deferred.set(st, self.adb.deferred_seq)
   if self.adb_read_on_open(st) {
     self.adb_schedule_refresh(st, sub)
   }
