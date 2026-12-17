@@ -452,6 +452,7 @@ fn JobsCtx::jtell_k(
   self : JobsCtx,
   job : base_codec::Json,
   text : String,
+  run~ : String = "",
   k : (effect::Exit[Unit]) -> Unit,
 ) -> Unit {
   let session = (sessions_core::str_of(sessions_core::jget(job, "sessionKey"))).unwrap_or("")
@@ -463,7 +464,11 @@ fn JobsCtx::jtell_k(
   }
   sessions_core::catch_k(
     fn(bk : (effect::Exit[Unit]) -> Unit) -> Unit {
-      self.jnode_k("notify", [sessions_core::jstr(session), sessions_core::jstr(text)], fn(
+      let said = [sessions_core::jstr(session), sessions_core::jstr(text)]
+      if run != "" {
+        said.push(sessions_core::jstr(run))
+      }
+      self.jnode_k("notify", said, fn(
         ex : effect::Exit[base_codec::Json],
       ) -> Unit {
         match ex {
@@ -631,8 +636,10 @@ pub fn JobsCtx::jobs_called_k(
               ex2 : effect::Exit[base_codec::Json],
             ) -> Unit {
               match ex2 {
-                effect::Exit::Succeeded(_) => {
-                  self.jtell_k(job, named(job) + " says: " + said, fn(
+                effect::Exit::Succeeded(run) => {
+                  // (the run it opened told with it, bound to the turn its notice is handed to: the actor's `notify`)
+                  let opened = match run { base_codec::Json::Str(r) => r; _ => "" }
+                  self.jtell_k(job, named(job) + " says: " + said, run=opened, fn(
                     ex3 : effect::Exit[Unit],
                   ) -> Unit {
                     match ex3 {

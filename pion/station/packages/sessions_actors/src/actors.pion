@@ -269,6 +269,15 @@ pub struct Actor {
   pub mut steered_unread : Array[SteeredUnread]
   pub mut steered_unread_preparing : Int
   pub mut steered_notices : Array[SteeredNotice]
+  // (the turn each job run its notices carried was handed to, till the next turn begins: what a notice taken back
+  // unread is unbound from, whenever that is; `hand_back_runs_k`)
+  pub mut run_turns : Map[String, String]
+  // (a turn's job runs whose binding the store refused, with when each was handed, bound as it ends: `endTurn`'s runs)
+  pub mut bind_owed : Map[String, Array[(String, Int64)]]
+  // (job runs whose handing back (with the turn they were bound to) or stop the store refused: asked again before the
+  // next binding or turn, `flush_owed_runs_k`)
+  pub mut unbind_owed : Array[(String, String)]
+  pub mut stop_owed : Array[String]
   pub mut steer_batch_seq : Int
   pub mut steer_batches : Array[SteerBatch]
   pub mut delivery_interruptions : Int
@@ -849,6 +858,10 @@ pub fn ActorsGen::actor(self : ActorsGen, key : String, runtime : String) -> Act
         steered_unread: [],
         steered_unread_preparing: 0,
         steered_notices: [],
+        run_turns: Map::new(),
+        bind_owed: Map::new(),
+        unbind_owed: [],
+        stop_owed: [],
         steer_batch_seq: 0,
         steer_batches: [],
         delivery_interruptions: 0,

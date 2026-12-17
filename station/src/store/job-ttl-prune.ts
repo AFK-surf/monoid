@@ -30,6 +30,9 @@ export const JOBS_PRUNE_DELETE_JOB_SQL =
 export const JOBS_PRUNE_DELETE_NOTICES_SQL =
   "DELETE FROM job_notices WHERE job_id = ?1";
 
+export const JOBS_PRUNE_DELETE_RUNS_SQL =
+  "DELETE FROM job_runs WHERE job_id = ?1";
+
 /// Parses `STILLFAIL_JOBS_TTL_DAYS` (or an explicit raw string):
 /// - unset / empty / invalid -> default 30 days (`JOBS_TTL_MS`)
 /// - `0` -> `0` (disables TTL pruning)
@@ -61,6 +64,8 @@ export function pruneExpiredJobs(
   if (candidates.length === 0) return 0;
   const delJob = db.prepare(JOBS_PRUNE_DELETE_JOB_SQL);
   const delNotices = db.prepare(JOBS_PRUNE_DELETE_NOTICES_SQL);
+  // (a store a station from before made has no runs yet)
+  const delRuns = db.prepare("SELECT 1 AS x FROM sqlite_master WHERE type = 'table' AND name = 'job_runs'").get() === undefined ? null : db.prepare(JOBS_PRUNE_DELETE_RUNS_SQL);
   let deleted = 0;
   db.exec("BEGIN IMMEDIATE");
   try {
@@ -68,6 +73,7 @@ export function pruneExpiredJobs(
       const res = delJob.run(row.id, cutoff);
       if (Number(res.changes) > 0) {
         delNotices.run(row.id);
+        delRuns?.run(row.id);
         deleted++;
       }
     }

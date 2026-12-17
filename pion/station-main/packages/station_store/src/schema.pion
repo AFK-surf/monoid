@@ -22,6 +22,7 @@
 
 import "base_codec"
 import "sql_db"
+import "job_runs"
 import "station_common"
 
 pub let SCHEMA_VERSION : Int = 13
@@ -1087,6 +1088,8 @@ fn run_v13_migrations(db : sql_db::Db, now_ms : Int64) -> Result[Unit, sql_db::S
   install_attachment_changes(db)?
   // (the chats put in here by a hand-over or move, never cleared: core_ddl's, made here on a store from before it)
   db.exec("CREATE TABLE IF NOT EXISTS moved_in_sessions (session TEXT PRIMARY KEY) WITHOUT ROWID")?
+  // (a job's runs and what it is for: the package job_runs, made here on a store from before them)
+  job_runs::install_job_runs(db)?
   match add_column_if_missing(db, "rig_adds", "pin", "TEXT") { Ok(_) => (), Err(e) => return Err(e) }
   match rename_own_chats(db) { Ok(_) => (), Err(e) => return Err(e) }
   match repair_conversations(db) { Ok(_) => (), Err(e) => return Err(e) }

@@ -1095,6 +1095,9 @@ pub let JOBS_PRUNE_DELETE_JOB_SQL : String =
 pub let JOBS_PRUNE_DELETE_NOTICES_SQL : String =
 "DELETE FROM job_notices WHERE job_id = ?1"
 
+pub let JOBS_PRUNE_DELETE_RUNS_SQL : String =
+"DELETE FROM job_runs WHERE job_id = ?1"
+
 /// Parses `STILLFAIL_JOBS_TTL_DAYS` (matching `station/src/store/job-ttl-prune.ts` `resolveJobsTtlMs`):
 /// - `None` / empty / invalid -> `JOBS_TTL_MS` (30 days)
 /// - `"0"` -> `0L` (disables TTL pruning)
@@ -1165,6 +1168,7 @@ pub fn prune_expired_jobs_step(
       )?
       if n > 0 {
         let _ = t.run(JOBS_PRUNE_DELETE_NOTICES_SQL, [base_codec::json_str(id)])?
+        let _ = t.run(JOBS_PRUNE_DELETE_RUNS_SQL, [base_codec::json_str(id)])?
         note_jobs_deleted()
         deleted = deleted + 1
       }

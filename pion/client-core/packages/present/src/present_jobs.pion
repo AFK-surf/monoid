@@ -142,6 +142,12 @@ pub fn job_changes(job : base_codec::Json, now : Double) -> Option[Double] {
       None => ()
     }
   }
+  for r in cj_arr(job, "runs") {
+    match cj_num(r, "at") {
+      Some(t) => times.push(t)
+      None => ()
+    }
+  }
   let mut next : Option[Double] = None
   let take_min = fn(cur : Option[Double], v : Double) -> Option[Double] {
     match cur {
@@ -253,7 +259,19 @@ fn job_fields(input : base_codec::Json, c : PresentClock) -> Array[(String, base
     }
   } else if tn == "live" {
     let out_at = jb_ms(input, "outputAt")
-    if notices_in.length() > 0 {
+    let runs_in = cj_arr(input, "runs")
+    if runs_in.length() > 0 {
+      // (a station saying its runs says no notice's words in a list: the newest run's short line, else its word)
+      let last = runs_in[0]
+      let said = jb_str(last, "summary")
+      if said != "" {
+        meta.push(base_codec::json_obj([("text", base_codec::json_str(said)), ("kind", base_codec::json_str("notice"))]))
+        push_then(Some(job_ago(cj_num(last, "at").unwrap_or(now), now, lang)))
+      } else {
+        push_word()
+        push_then(Some(age))
+      }
+    } else if notices_in.length() > 0 {
       let last = notices_in[0]
       meta.push(base_codec::json_obj([("text", base_codec::json_str(jb_str(last, "text"))), ("kind", base_codec::json_str("notice"))]))
       let nat = cj_num(last, "at").unwrap_or(now)
@@ -313,7 +331,67 @@ fn job_fields(input : base_codec::Json, c : PresentClock) -> Array[(String, base
   fields.push(("detail", base_codec::json_str(w + " · " + when + told)))
   fields.push(("outputSaid", output_said))
   fields.push(("age", base_codec::json_str(age)))
+  fields.push(("kind", base_codec::json_str(job_kind(input))))
+  match cj_get(input, "runs") {
+    Some(base_codec::Json::Arr(runs)) => {
+      let shown : Array[base_codec::Json] = []
+      for r in runs {
+        if cj_is_obj(r) { shown.push(job_run_shown(r, now, lang, c.offset_min)) }
+      }
+      fields.push(("runs", base_codec::json_arr(shown)))
+      fields.push(("pulse", base_codec::json_str(job_pulse(shown))))
+      // (how many it had in all; a station saying none, those it sent)
+      let told = match cj_num(input, "runCount") { Some(n) => n; None => 0.0 }
+      let all = if told > shown.length().to_double() { told } else { shown.length().to_double() }
+      fields.push(("runCount", base_codec::json_num(all)))
+    }
+    _ => ()
+  }
   fields
+}
+
+/// What a job is: the station's word (`kind`), else, from a station from before, a service where it has a port, a
+/// watch where it keeps watch, else a task.
+pub fn job_kind(job : base_codec::Json) -> String {
+  match jb_str(job, "kind") {
+    "" => if job_is_service(job) { "service" } else if job_is_watch(job) { "watch" } else { "task" }
+    k => k
+  }
+}
+
+/// A run as people read it: when it began as a notice's time (`clock`, `ago`), how long it took once over
+/// (`durationText`).
+fn job_run_shown(r : base_codec::Json, now : Double, lang : String, offset_min : Int) -> base_codec::Json {
+  let at = cj_num(r, "at").unwrap_or(now)
+  let fields : Array[(String, base_codec::Json)] = [
+    ("clock", base_codec::json_str(fmt_day_clock(at, now, offset_min))),
+    ("ago", base_codec::json_str(job_ago(at, now, lang))),
+  ]
+  match cj_num(r, "endedAt") {
+    // (one word however it wraps: its parts joined by no-break spaces)
+    Some(e) if e >= at => fields.push(("durationText", base_codec::json_str(fmt_duration(e - at, lang).replace(" ", "\u{a0}"))))
+    _ => ()
+  }
+  job_with_fields(r, fields)
+}
+
+/// The outcomes of runs `runs` (newest first), the last 20 oldest first, a letter each (c changed, o ok, n noop,
+/// f failed, r running).
+pub fn job_pulse(runs : Array[base_codec::Json]) -> String {
+  let most = if runs.length() > 20 { 20 } else { runs.length() }
+  let sb = StringBuilder()
+  let mut i = most - 1
+  while i >= 0 {
+    sb.write_string(match jb_str(runs[i], "outcome") {
+      "changed" => "c"
+      "ok" => "o"
+      "noop" => "n"
+      "failed" => "f"
+      _ => "r"
+    })
+    i = i - 1
+  }
+  sb.to_string()
 }
 
 /// `jobs.ts` `chatJobs`: `(view_json, next_ms_opt)`.

@@ -234,6 +234,10 @@ fn open_decide_panels(mode : String, src : sfbase::Source) -> Unit {
       dui.job_tab = 0
       open_job(src, r, "j-ci")
     }
+    "chat-job-reflect" => {
+      dui.job_tab = 0
+      open_job(src, r, "j-reflect")
+    }
     _ => ()
   }
 }

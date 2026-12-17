@@ -88,7 +88,7 @@ test("screen and show by name: the screen taken, the command's code passed on, t
   assert.equal((await run("stillfail-job", ["screen", process.execPath, "-e", "process.exit(5)"], jobEnv({ STILLFAIL_JOB_SCREEN: "" }))).code, 5);
   const usage = await run("stillfail-job", []);
   assert.equal(usage.code, 2);
-  assert.equal(usage.stderr.trim(), "usage: stillfail-job notify <words> | stillfail-job screen <command>... | stillfail-job show <command>...");
+  assert.equal(usage.stderr.trim(), "usage: stillfail-job notify <words> | stillfail-job report [--outcome changed|ok|noop|failed] <words> | stillfail-job screen <command>... | stillfail-job show <command>...");
 });
 
 test("Git Bash runs the trampoline: a /tmp path reaches the .exe as typed, not turned into a Windows one", { skip: !WINDOWS && "Git Bash is Windows'" }, async () => {

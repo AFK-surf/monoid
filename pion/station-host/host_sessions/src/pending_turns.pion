@@ -3,6 +3,7 @@ import "builders_core"
 import "builders_legacy"
 import "host_runtime"
 import "readops_core"
+import "job_runs"
 import "sql_db"
 import "station_drivers"
 import "station_sessions"
@@ -416,7 +417,7 @@ fn acknowledge(db : sql_db::Db, owner : TurnOwner, key : String, run : Running, 
   run.opening = false
   match run.pending {
     Some(pending) => {
-      let left = commit_pending_input(db,owner.notices,key,pending,at)?
+      let left = commit_pending_input(db,owner.notices,key,pending,at,turn=run.turn)?
       run.pending = None
       match left { Some(n) => told_session_pending(owner, key, n); None => () }
     }
@@ -478,7 +479,8 @@ fn handle_turn_read(db : sql_db::Db, owner : TurnOwner, key : String, turn : Str
 
 // What was handed to session `key` taken as delivered in one transaction; what it has yet to take after it, counted in
 // that transaction, where messages or letters were taken (store.ts `markDelivered`), else none.
-fn commit_pending_input(db : sql_db::Db, notices : InboxNotices, key : String, pending : PendingInput, at : Int64) -> Result[Option[Int64],sql_db::SqlError] {
+// The job runs whose notices were handed in are bound to the turn `turn` took them (settled as it ends: job_runs).
+fn commit_pending_input(db : sql_db::Db, notices : InboxNotices, key : String, pending : PendingInput, at : Int64, turn~ : String = "") -> Result[Option[Int64],sql_db::SqlError] {
   let now = sql_db::int64_to_json(at)
   let k = base_codec::json_str(key)
   let left = if pending.deliveries.length()>0 || pending.choices.length()>0 || pending.widgets.length()>0 || pending.moved { db.tx(fn(t : sql_db::Db) -> Result[Option[Int64],sql_db::SqlError] {
@@ -493,6 +495,8 @@ fn commit_pending_input(db : sql_db::Db, notices : InboxNotices, key : String, p
     if pending.moved { station_store::mark_moved_note_told(t, key, at)? }
     if pending.deliveries.length() > 0 { Ok(Some(station_store::count_pending_in_tx(t, key)?)) } else { Ok(None) }
   })? } else { None }
+  // (the job runs they woke bound to the turn first, then let go of: a bind that fails leaves them waiting)
+  job_runs::job_runs_bind_turn(job_runs::RunsDb::of(db),notices.runs_through(key,pending.notices_upto),turn,at)?
   notices.ack(key,pending.notices_upto)
   Ok(left)
 }

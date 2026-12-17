@@ -4529,21 +4529,11 @@ fn job_notice_row() -> ui::Style {
   css_kept("row w=Full gap=S2 align=AStart")
 }
 
-// origin: job_parts_node.mbt:137:1:36:36
-fn job_notice_after() -> ui::Style {
-  style_kept("job_notice_after", fn() { job_notice_row().then(ui::css("pt=S3")) })
-}
-
 // origin: job_parts_node.mbt:140:1:31:31
-let job_notice_est : Double = 32.0
+let job_notice_est : Double = 56.0
 
 // origin: job_parts_node.mbt:145:1:33:33
 let job_notice_ago_w : Double = 64.0
-
-// origin: job_parts_node.mbt:149:1:40:40
-fn job_notice_clock_col() -> ui::Style {
-  css_kept("w=S11")
-}
 
 // origin: job_parts_node.mbt:154:1:45:45
 let job_notice_time_words : ui::TextStyle = ui::text_style(size=.Meta, color=.Subtle, wrap=false)
@@ -4551,11 +4541,183 @@ let job_notice_time_words : ui::TextStyle = ui::text_style(size=.Meta, color=.Su
 // origin: job_parts_node.mbt:158:1:45:45
 let job_notice_meta_words : ui::TextStyle = ui::text_style(size=.Meta, color=.Fg, w=sf::grow)
 
-// origin: job_parts_node.mbt:162:1:43:43
-let job_notice_ui_words : ui::TextStyle = ui::text_style(size=.Ui, color=.Fg, w=sf::grow)
-
 // origin: job_parts_node.mbt:166:1:39:39
 let job_quiet_words : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, w=ui::Len::Full)
+
+// job_timeline_node.pion: a notice longer than this (UTF-16 units) folds to two lines till pressed, older than the
+// newest; its dot (the newest's bigger) and the rail's hairline in the words' ink at these shares.
+let job_notice_fold_at : Int = 90
+
+let job_dot_newest : Double = 6.0
+
+let job_dot_older : Double = 5.0
+
+let job_dot_older_share : Double = 0.22
+
+let job_rail_share : Double = 0.1
+
+/// The time of day's column at least (its words wider where they are: at 1.3 times, never cut), the rail's.
+let job_time_min : Double = 40.0
+
+let job_rail_w : Double = 14.0
+
+/// The command's copy key (22 across, its mark 12) and the last output's chevron.
+let job_copy_side : Double = 22.0
+
+let job_copy_icon : Double = 12.0
+
+let job_last_chevron : Double = 14.0
+
+/// A notice's block, the head of its day's (12 over it, 4 over the first; 6 under), its line: its time, its rail and its
+/// words 4 apart, from their tops; its words 12 over the next, the pointer's ground round them (job_line_pressed) where
+/// they fold.
+fn job_line_block() -> ui::Style {
+  css_kept("w=Full")
+}
+
+fn job_day_head() -> ui::Style {
+  css_kept("w=Full pt=S3 pb=S1_5")
+}
+
+fn job_day_head_first() -> ui::Style {
+  css_kept("w=Full pt=S1 pb=S1_5")
+}
+
+fn job_line_row() -> ui::Style {
+  css_kept("row w=Full gap=S1 align=AStart")
+}
+
+fn job_line_time() -> ui::Style {
+  style_kept("job_line_time", fn() { ui::style(min_w=.Fixed(job_time_min)) })
+}
+
+fn job_rail() -> ui::Style {
+  style_kept("job_rail", fn() { ui::style(w=.Fixed(job_rail_w), align=.ACenter) })
+}
+
+fn job_line_words() -> ui::Style {
+  style_kept("job_line_words", fn() { job_line_pressed().then(ui::style(gap=.S0)) })
+}
+
+/// A line's words pressed (a notice's, a run's): the pointer's ground 8 round them at their sides and 4 over and under,
+/// as far out as that (its words where they stand without it), 12 from the next line's words.
+fn job_line_pressed() -> ui::Style {
+  ui::style(px=.S2, py=.S1, mt=sf::room_of(-job_line_press_y), mb=.S2, radius=.Exact(job_line_press_round)).then(sf::outset_start(job_line_press_x)).then(sf::outset_end(job_line_press_x))
+}
+
+let job_line_press_x : Double = 8.0
+
+let job_line_press_y : Double = 4.0
+
+let job_line_press_round : Double = 8.0
+
+/// Its day (12, 500, muted), its time (12, subtle), its words (the ui's, the ink; two lines folded), in even figures.
+let job_day_words : ui::TextStyle = ui::text_style(size=.Caption, weight=.Medium, color=.Muted, wrap=false, tabular=true)
+
+let job_time_words : ui::TextStyle = ui::text_style(size=.Meta, color=.Subtle, wrap=false, tabular=true)
+
+let job_words_whole : ui::TextStyle = ui::text_style(size=.Ui, color=.Fg, w=sf::grow)
+
+let job_words_folded : ui::TextStyle = job_words_whole.then(ui::text_style(max_lines=2))
+
+/// The line under a job's name: 12 apart, 2 between its lines where it wraps; its word (500, its tone's ink), how long
+/// (muted), its exit code (red), how many notices (subtle).
+fn job_meta_row() -> ui::Style {
+  css_kept("row w=Full gap=S3 align=ACenter")
+}
+
+let job_state_words : ui::TextStyle = ui::text_style(size=.Meta, weight=.Medium, wrap=false)
+
+let job_when_words : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, wrap=false, tabular=true)
+
+let job_exit_words : ui::TextStyle = ui::text_style(size=.Meta, color=.Danger, wrap=false, tabular=true)
+
+let job_told_words : ui::TextStyle = ui::text_style(size=.Meta, color=.Subtle, wrap=false, tabular=true)
+
+/// Its command: on the faint ground in a hairline, round in the card's corner its padding in (14), 4 over and under, 10
+/// in at its start and 4 at its end; its copy key round in the bar's corner 4 in; mono 12, muted, a line till pressed.
+fn job_command_bar() -> ui::Style {
+  style_kept("job_command_bar", fn() {
+    ui::style(row=true, w=.Full, align=.AStart, gap=.S1, py=.S1, pl=.S2_5, pr=.S1, bg=sf::faint_ground, border=.B0_5, border_color=.Line, radius=.Exact(job_command_round()))
+  })
+}
+
+fn job_command_round() -> Double {
+  paint::concentric(sf::card_corner, ui::Space::px(.S3_5))
+}
+
+fn job_copy_key() -> ui::Style {
+  style_kept("job_copy_key", fn() {
+    ui::style(w=.Fixed(job_copy_side), h=.Fixed(job_copy_side), align=.ACenter, justify=.JCenter, radius=.Exact(paint::concentric(job_command_round(), ui::Space::px(.S1))))
+  })
+}
+
+let job_command_line : ui::TextStyle = ui::text_style(size=.Caption, color=.Muted, wrap=false, max_lines=1)
+
+let job_command_whole : ui::TextStyle = ui::text_style(size=.Caption, color=.Muted)
+
+/// Its last output: a hairline over it, 6 under all of it; pressed as a row (8 in, 8 out, 4 under the hairline, its
+/// parts 8 apart), 最后输出 (500, muted) and when (subtle) 8 apart, its last line (mono 12, muted) 2 under them.
+fn job_last_foot() -> ui::Style {
+  css_kept("w=Full pb=S1_5")
+}
+
+fn job_last_press() -> ui::Style {
+  // (round as the card it stands in its corners of, as far in as it is: its foot's 6, its start's 14 less 8)
+  style_kept("job_last_press", fn() {
+    ui::style(row=true, w=.Full, align=.ACenter, gap=.S2, py=.S2, px=.S2, mt=.S1, radius=.Exact(paint::concentric(sf::card_corner, ui::Space::px(.S1_5)))).then(sf::outset_start(8.0)).then(sf::outset_end(8.0))
+  })
+}
+
+fn job_last_text() -> ui::Style {
+  style_kept("job_last_text", fn() { ui::style(w=sf::grow, gap=.S0_5) })
+}
+
+fn job_last_head() -> ui::Style {
+  css_kept("row gap=S2 align=ACenter")
+}
+
+let job_last_label : ui::TextStyle = ui::text_style(size=.Meta, weight=.Medium, color=.Muted, wrap=false)
+
+let job_last_ago : ui::TextStyle = ui::text_style(size=.Meta, color=.Subtle, wrap=false, tabular=true)
+
+let job_last_mono : ui::TextStyle = ui::text_style(size=.Caption, color=.Muted, wrap=false, max_lines=1)
+
+/// What a job is for: a line or two under its name, muted, 2 under it.
+fn job_summary_box() -> ui::Style {
+  css_kept("w=Full pt=S0_5")
+}
+
+let job_summary_words : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, max_lines=2, w=.Full)
+
+/// Its pulse: capsules 4 by 12, 3 apart, 8 under the line over them; nothing new's at its words' ink at 14%.
+fn job_pulse_row() -> ui::Style {
+  style_kept("job_pulse_row", fn() { ui::style(row=true, gap=.Exact(3.0), pt=.S2, align=.AEnd) })
+}
+
+fn job_pulse_mark() -> ui::Style {
+  style_kept("job_pulse_mark", fn() { ui::style(w=.Fixed(job_pulse_w), h=.Fixed(job_pulse_h)) })
+}
+
+let job_pulse_w : Double = 4.0
+
+let job_pulse_h : Double = 12.0
+
+let job_pulse_quiet : Double = 0.14
+
+/// A run's line: its words, how long it took and its chevron 8 apart, from their tops (as a notice's: 12 over the next,
+/// the pointer's ground round them, 6 out); its side's words and chevron 4 apart; nothing new's words muted.
+fn job_run_words() -> ui::Style {
+  style_kept("job_run_words", fn() { job_line_pressed().then(ui::style(row=true, gap=.S2, align=.AStart)) })
+}
+
+fn job_run_side() -> ui::Style {
+  css_kept("row gap=S1 align=ACenter")
+}
+
+let job_run_quiet_words : ui::TextStyle = ui::text_style(size=.Ui, color=.Muted, w=sf::grow)
+
+let job_run_chevron : Double = 12.0
 
 // origin: landing_node.mbt:355:1:34:34
 fn code_field_box() -> ui::Style {

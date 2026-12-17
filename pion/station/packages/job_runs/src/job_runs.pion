@@ -1,0 +1,509 @@
+// A job's runs (`job_runs`): each time it woke its agent (`stillfail-job notify`) or said what came of it
+// (`stillfail-job report`, `job_manage` `report`), when, and what came of it: `running` till the turn its notice was
+// handed to ends, then `changed` (its agent posted, or ended `all_done`), `noop` (it went back to waiting saying
+// nothing) or `failed` (the turn failed, was stopped or cut off); a report says it outright, and a turn's end never
+// overrides one. What woke it (`trigger_text`) is kept for a job's own read alone (`GET /jobs/:id`), never in a chat's
+// view. Its newest JOB_RUNS_KEEP a job are kept, and they go with their job.
+//
+// One text for both stations' stores: the Pion station's (station_store, host_sessions) and the turns' own statements
+// both engines run (sessions_actors `actor_store.pion`: `startTurnFor`, `endTurn`, `endCutOff`, `bindJobRuns`);
+// the Node station's in-memory store says the same (station/src/store/job-runs.ts).
+//
+// A run is bound to the one turn its notice was handed to (`turn_id`, as that turn took it: `bound_at`, the later of
+// when it began and when the turn did) and settled only as that turn ends, by what its agent said from then on. A turn
+// that ends saying no state goes on in the next (a nudge, a resume), which takes its runs over as it begins, their
+// `bound_at` kept.
+
+import "base_codec"
+import "js_json"
+import "sql_db"
+
+/// How many runs a job keeps.
+pub let JOB_RUNS_KEEP : Int = 200
+
+/// How long a run's summary is at most (UTF-16 units), what a person reads of it.
+pub let JOB_RUN_SUMMARY_MOST : Int = 200
+
+/// How long a summary taken of a post or `all_done` is at most.
+pub let JOB_RUN_SAID_MOST : Int = 160
+
+/// The outcomes a report may say.
+pub let JOB_RUN_OUTCOMES : ImmArray[String] = ["changed", "ok", "noop", "failed"]
+
+/// Its table and indexes, a statement each.
+pub let JOB_RUNS_SCHEMA : ImmArray[String] = [
+  "CREATE TABLE IF NOT EXISTS job_runs (id TEXT PRIMARY KEY, job_id TEXT NOT NULL, trigger_kind TEXT NOT NULL, started_at INTEGER NOT NULL, ended_at INTEGER, outcome TEXT NOT NULL, summary TEXT NOT NULL DEFAULT '', trigger_text TEXT NOT NULL DEFAULT '', turn_id TEXT, bound_at INTEGER, history_entry INTEGER, message_seq INTEGER, exit_code INTEGER)",
+  "CREATE INDEX IF NOT EXISTS job_runs_by_job ON job_runs (job_id, started_at DESC)",
+  "CREATE INDEX IF NOT EXISTS job_runs_by_turn ON job_runs (turn_id) WHERE turn_id IS NOT NULL AND outcome = 'running'",
+]
+
+/// The table, its indexes, and the job's own `kind`, `summary` and how many runs it had in all (`run_count`: its runs
+/// kept are its newest JOB_RUNS_KEEP alone) (a store from before has none of them).
+pub fn install_job_runs(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+  for s in JOB_RUNS_SCHEMA {
+    db.exec(s)?
+  }
+  add_column_if_missing(db, "job_runs", "bound_at", "INTEGER")?
+  add_column_if_missing(db, "jobs", "kind", "TEXT")?
+  add_column_if_missing(db, "jobs", "summary", "TEXT")?
+  add_column_if_missing(db, "jobs", "run_count", "INTEGER NOT NULL DEFAULT 0")?
+  Ok(())
+}
+
+fn add_column_if_missing(db : sql_db::Db, table : String, column : String, col_type : String) -> Result[Unit, sql_db::SqlError] {
+  for r in db.all("PRAGMA table_info(" + table + ")", [])? {
+    if row_str(r, "name") == column {
+      return Ok(())
+    }
+  }
+  db.exec("ALTER TABLE " + table + " ADD COLUMN " + column + " " + col_type)
+}
+
+/// The statements the turns' runs are settled by: a store's own connection (`RunsDb::of`), or the one a turn's
+/// statements run on (sessions_actors `StoreDb`, in its transaction).
+pub struct RunsDb {
+  all : (String, Array[base_codec::Json]) -> Result[Array[Map[String, base_codec::Json]], sql_db::SqlError]
+  run : (String, Array[base_codec::Json]) -> Result[Int, sql_db::SqlError]
+}
+
+pub fn RunsDb::new(
+  all : (String, Array[base_codec::Json]) -> Result[Array[Map[String, base_codec::Json]], sql_db::SqlError],
+  run : (String, Array[base_codec::Json]) -> Result[Int, sql_db::SqlError],
+) -> RunsDb {
+  RunsDb::{ all, run }
+}
+
+pub fn RunsDb::of(db : sql_db::Db) -> RunsDb {
+  RunsDb::{
+    all: fn(s : String, p : Array[base_codec::Json]) -> Result[Array[Map[String, base_codec::Json]], sql_db::SqlError] { db.all(s, p) },
+    run: fn(s : String, p : Array[base_codec::Json]) -> Result[Int, sql_db::SqlError] { db.run(s, p) },
+  }
+}
+
+fn RunsDb::first(self : RunsDb, sql : String, params : Array[base_codec::Json]) -> Result[Option[Map[String, base_codec::Json]], sql_db::SqlError] {
+  let rows = (self.all)(sql, params)?
+  Ok(if rows.length() > 0 { Some(rows[0]) } else { None })
+}
+
+/// What a store with no table yet (a test's, one a station from before made) reads as none, `none`.
+fn absent[T](r : Result[T, sql_db::SqlError], none : T) -> Result[T, sql_db::SqlError] {
+  match r {
+    Err(e) if e.message.contains("no such table: job_runs") || e.message.contains("no such column: bound_at") => Ok(none)
+    _ => r
+  }
+}
+
+/// A run of job `job_id` begun at `at_ms` by `trigger` (`notify`, `report`), what woke it `text`, `outcome` its
+/// outcome so far (`running` till its turn ends), counted with the job's; its newest JOB_RUNS_KEEP kept. Its id.
+pub fn job_run_open_in_tx(t : sql_db::Db, job_id : String, trigger : String, at_ms : Int64, text : String, outcome~ : String = "running", summary~ : String = "", ended_at~ : Option[Int64] = None) -> Result[String, sql_db::SqlError] {
+  let row = t.first(
+    "INSERT INTO job_runs (id, job_id, trigger_kind, started_at, ended_at, outcome, summary, trigger_text) VALUES (lower(hex(randomblob(8))), ?1, ?2, ?3, ?4, ?5, ?6, ?7) RETURNING id",
+    [
+      base_codec::json_str(job_id),
+      base_codec::json_str(trigger),
+      sql_db::int64_to_json(at_ms),
+      match ended_at { Some(e) => sql_db::int64_to_json(e); None => base_codec::json_null() },
+      base_codec::json_str(outcome),
+      base_codec::json_str(summary),
+      base_codec::json_str(text),
+    ],
+  )?
+  let _ = t.run("UPDATE jobs SET run_count = run_count + 1 WHERE id = ?1", [base_codec::json_str(job_id)])?
+  let _ = t.run(
+    "DELETE FROM job_runs WHERE job_id = ?1 AND id NOT IN (SELECT id FROM job_runs INDEXED BY job_runs_by_job WHERE job_id = ?1 ORDER BY started_at DESC, rowid DESC LIMIT ?2)",
+    [base_codec::json_str(job_id), base_codec::json_int(JOB_RUNS_KEEP)],
+  )?
+  Ok(match row { Some(r) => row_str(r, "id"); None => "" })
+}
+
+/// Runs `runs`, still under way, handed to turn `turn` at `at_ms` (their notices given it as it began or into it as it
+/// ran): bound to it as of the latest of when each began, when the turn did and when it was handed, so nothing its agent
+/// said before it had it is its. A run handed again (its turn never took it) is bound to the one that did. One write:
+/// the caller's transaction, or one statement.
+pub fn job_runs_bind_turn(db : RunsDb, runs : Array[String], turn : String, at_ms : Int64) -> Result[Unit, sql_db::SqlError] {
+  if runs.length() == 0 || turn == "" {
+    return Ok(())
+  }
+  for id in runs {
+    let _ = absent((db.run)(
+      "UPDATE job_runs SET turn_id = ?2, bound_at = MAX(started_at, COALESCE((SELECT t.started_at FROM turns t WHERE t.id = ?2), started_at), ?3) WHERE id = ?1 AND outcome = 'running'",
+      [base_codec::json_str(id), base_codec::json_str(turn), sql_db::int64_to_json(at_ms)],
+    ), 0)?
+  }
+  Ok(())
+}
+
+/// Runs `runs` turn `turn` was handed and never read, handed back to wait for the next (a process ended before its
+/// runtime took what was steered into it): bound to none again and under way, what its end said of them, if it ended,
+/// taken back; one its job reported (no `bound_at`) left as it said. The jobs whose runs were, each once.
+pub fn job_runs_unbind(db : RunsDb, runs : Array[String], turn : String) -> Result[Array[String], sql_db::SqlError] {
+  let jobs : Array[String] = []
+  for id in runs {
+    for r in absent((db.all)(
+      "UPDATE job_runs SET turn_id = NULL, bound_at = NULL, outcome = 'running', summary = '', ended_at = NULL, message_seq = NULL WHERE id = ?1 AND turn_id = ?2 AND bound_at IS NOT NULL RETURNING job_id",
+      [base_codec::json_str(id), base_codec::json_str(turn)],
+    ), [])? {
+      let job = row_str(r, "job_id")
+      if !jobs.contains(job) {
+        jobs.push(job)
+      }
+    }
+  }
+  Ok(jobs)
+}
+
+/// Runs `runs`, still under way and handed to no turn, whose notices a stop took before any turn began (its runtime
+/// still opening): failed, `why`.
+/// The jobs whose runs were, each once.
+pub fn job_runs_stopped(db : RunsDb, runs : Array[String], why : String, now_ms : Int64) -> Result[Array[String], sql_db::SqlError] {
+  let jobs : Array[String] = []
+  for id in runs {
+    for r in absent((db.all)(
+      "UPDATE job_runs SET outcome = 'failed', summary = ?2, ended_at = ?3 WHERE id = ?1 AND turn_id IS NULL AND outcome = 'running' RETURNING job_id",
+      [base_codec::json_str(id), base_codec::json_str(why), sql_db::int64_to_json(now_ms)],
+    ), [])? {
+      let job = row_str(r, "job_id")
+      if !jobs.contains(job) {
+        jobs.push(job)
+      }
+    }
+  }
+  Ok(jobs)
+}
+
+/// Turn `turn` of session `key`, of `kind`, begins: the runs a turn of it before took and ended without settling (it
+/// said no state, so this one goes on with it) are its now, as of when they were first taken. A title's turn takes none.
+pub fn job_runs_inherit(db : RunsDb, key : String, turn : String, kind : String) -> Result[Int, sql_db::SqlError] {
+  if kind == "title" {
+    return Ok(0)
+  }
+  absent((db.run)(
+    "UPDATE job_runs SET turn_id = ?1 WHERE turn_id IS NOT NULL AND outcome = 'running' AND turn_id != ?1 AND EXISTS (SELECT 1 FROM turns t WHERE t.id = job_runs.turn_id AND t.session_key = ?2 AND t.ended_at IS NOT NULL)",
+    [base_codec::json_str(turn), base_codec::json_str(key)],
+  ), 0)
+}
+
+/// What came of the runs turn `turn` took as it ends `outcome` (`detail` why, `declared` the state it said): a turn that
+/// failed, was stopped or cut off, `failed` with why; one saying a state, `changed` with what its agent posted since
+/// each run was taken (its newest post's first sentence; its place where it is in the session's own chat) or its
+/// `all_done` (the turn's `need`), else `noop`. One ending with no state settles nothing: the turn after it takes them.
+/// Runs a report settled are left as it said. The jobs whose runs were settled, each once.
+pub fn job_runs_turn_ended(db : RunsDb, turn : String, outcome : String, detail : Option[String], declared : Option[String], now_ms : Int64) -> Result[Array[String], sql_db::SqlError] {
+  let jobs : Array[String] = []
+  let error = match outcome {
+    "failed" => Some(match detail { Some(d) if d != "" => d; _ => "failed" })
+    "aborted" => Some(aborted_words(detail))
+    _ => None
+  }
+  if error.is_none() && declared.is_none() {
+    return Ok(jobs)
+  }
+  let open = absent((db.all)(
+    "SELECT id, job_id, COALESCE(bound_at, started_at) AS since FROM job_runs INDEXED BY job_runs_by_turn WHERE turn_id = ?1 AND outcome = 'running'",
+    [base_codec::json_str(turn)],
+  ), [])?
+  if open.length() == 0 {
+    return Ok(jobs)
+  }
+  let row = db.first("SELECT session_key, need FROM turns WHERE id = ?1", [base_codec::json_str(turn)])?
+  let key = match row { Some(r) => row_str(r, "session_key"); None => "" }
+  let need = match row { Some(r) => row_str(r, "need"); None => "" }
+  // (what came of each, by when it was taken: most share one)
+  let said : Map[Int64, (String, String, Option[Int64])] = Map::new()
+  for r in open {
+    let since = row_i64(r, "since", now_ms)
+    let what = match said.get(since) {
+      Some(w) => w
+      None => {
+        let w = match error {
+          Some(e) => ("failed", job_run_summary_of(e, JOB_RUN_SUMMARY_MOST), None)
+          None => match newest_post_since(db, key, since)? {
+            Some((text, seq)) => ("changed", job_run_summary_of(text, JOB_RUN_SAID_MOST), seq)
+            // (all_done, as chat_state says it; `final`, a card closed while it waited)
+            None => if declared == Some("all_done") || declared == Some("final") { ("changed", job_run_summary_of(need, JOB_RUN_SAID_MOST), None) } else { ("noop", "", None) }
+          }
+        }
+        said.set(since, w)
+        w
+      }
+    }
+    let changed = (db.run)(
+      "UPDATE job_runs SET outcome = ?2, summary = ?3, message_seq = ?4, ended_at = ?5 WHERE id = ?1 AND outcome = 'running'",
+      [
+        sql_db::row_val(r, "id"),
+        base_codec::json_str(what.0),
+        base_codec::json_str(what.1),
+        match what.2 { Some(n) => sql_db::int64_to_json(n); None => base_codec::json_null() },
+        sql_db::int64_to_json(now_ms),
+      ],
+    )?
+    let job = row_str(r, "job_id")
+    if changed > 0 && !jobs.contains(job) {
+      jobs.push(job)
+    }
+  }
+  Ok(jobs)
+}
+
+/// Why a turn stopped, for its runs: a person's stop, or what ended it (a restart's cut: `other: cut off by restart`).
+fn aborted_words(detail : Option[String]) -> String {
+  match detail {
+    Some(d) if d.starts_with("other: ") => d.slice(7, d.length())
+    Some(d) if d != "" && d != "user" => d
+    _ => "stopped"
+  }
+}
+
+/// The turns of session `key` a restart cut off as of `at` (their `ended_at`, as store.ts `endCutOff` wrote it): the
+/// runs they took, failed.
+pub fn job_runs_cut_off(db : RunsDb, key : String, at : base_codec::Json, now_ms : Int64) -> Result[Array[String], sql_db::SqlError] {
+  let jobs : Array[String] = []
+  for t in (db.all)(
+    "SELECT id FROM turns WHERE session_key = ?1 AND ended_at = ?2 AND outcome = 'aborted' AND detail = 'other: cut off by restart'",
+    [base_codec::json_str(key), at],
+  )? {
+    for j in job_runs_turn_ended(db, row_str(t, "id"), "aborted", Some("other: cut off by restart"), None, now_ms)? {
+      if !jobs.contains(j) {
+        jobs.push(j)
+      }
+    }
+  }
+  Ok(jobs)
+}
+
+/// What session `key`'s agent last posted with words at or after `since_ms`, in a thread it is in (its newest
+/// THREADS_READ threads and its home thread, each by its newest POSTS_READ entries): its words, and its place where it
+/// is in the session's own chat (its home thread, the one a job's chat opens), else none.
+fn newest_post_since(db : RunsDb, key : String, since_ms : Int64) -> Result[Option[(String, Option[Int64])], sql_db::SqlError] {
+  let home = match db.first("SELECT id FROM threads WHERE home = ?1 LIMIT 1", [base_codec::json_str(key)])? {
+    Some(r) => Some(row_i64(r, "id", 0L))
+    None => None
+  }
+  let threads : Array[Int64] = []
+  for t in (db.all)(
+    "SELECT thread FROM thread_sessions WHERE session = ?1 AND left_at IS NULL ORDER BY thread DESC LIMIT ?2",
+    [base_codec::json_str(key), base_codec::json_int(THREADS_READ)],
+  )? {
+    threads.push(row_i64(t, "thread", 0L))
+  }
+  match home {
+    Some(h) if !threads.contains(h) => threads.push(h)
+    _ => ()
+  }
+  let mut best : Option[(Int64, String)] = None
+  let mut home_seq : Option[Int64] = None
+  for thread in threads {
+    match post_since(db, thread, key, since_ms)? {
+      Some((n, at, text)) => {
+        if home == Some(thread) {
+          home_seq = Some(n)
+        }
+        let newer = match best { Some((b, _)) => at > b; None => true }
+        if newer {
+          best = Some((at, text))
+        }
+      }
+      None => ()
+    }
+  }
+  Ok(match best { Some((_, text)) => Some((text, home_seq)); None => None })
+}
+
+/// How many of a session's threads, newest first, its runs' posts are looked for in (its home thread besides), and
+/// how far back in each: a turn's posts are its threads' newest.
+let THREADS_READ : Int = 64
+
+let POSTS_READ : Int = 400
+
+/// Its agent's newest post with words in `thread` at or after `since_ms`, among its newest POSTS_READ entries (a post
+/// with no words, a file alone, passed over).
+fn post_since(db : RunsDb, thread : Int64, key : String, since_ms : Int64) -> Result[Option[(Int64, Int64, String)], sql_db::SqlError] {
+  match db.first(
+    "SELECT n, at, text FROM (SELECT n, at, text, kind, author_kind, author FROM entries WHERE thread = ?1 ORDER BY n DESC LIMIT ?4) WHERE kind = 'message' AND author_kind = 'agent' AND author = ?2 AND at >= ?3 AND trim(COALESCE(text, '')) != '' ORDER BY n DESC LIMIT 1",
+    [sql_db::int64_to_json(thread), base_codec::json_str(key), sql_db::int64_to_json(since_ms), base_codec::json_int(POSTS_READ)],
+  )? {
+    Some(r) => Ok(Some((row_i64(r, "n", 0L), row_i64(r, "at", 0L), row_str(r, "text"))))
+    None => Ok(None)
+  }
+}
+
+/// What job `job_id` said came of its run, `outcome` with `summary`, ended now. An agent's (`job_manage` `report`,
+/// `cli` false) settles a run its own turn took (the session's turn under way), else one another turn took; the job's
+/// own (`stillfail-job report`, `cli`) a run a turn took, else its one run under way where no turn took any. A run
+/// whose notice no turn was handed yet is never settled by it: it gets a run of its own instead. A run it settles keeps
+/// its turn (where it was said) but no `bound_at`: said outright, no turn's end nor hand back changes it. False where
+/// the job is not there.
+pub fn job_run_report_in_tx(t : sql_db::Db, job_id : String, outcome : String, summary : String, now_ms : Int64, cli~ : Bool = false) -> Result[Bool, sql_db::SqlError] {
+  let job = match t.first("SELECT session_key FROM jobs WHERE id = ?1", [base_codec::json_str(job_id)])? {
+    Some(r) => r
+    None => return Ok(false)
+  }
+  let said = job_run_summary_of(summary, JOB_RUN_SUMMARY_MOST)
+  let id = base_codec::json_str(job_id)
+  let mut pick : Option[base_codec::Json] = None
+  if !cli {
+    match t.first(
+      "SELECT r.id FROM job_runs r INDEXED BY job_runs_by_job WHERE r.job_id = ?1 AND r.outcome = 'running' AND r.turn_id = (SELECT id FROM turns WHERE session_key = ?2 AND ended_at IS NULL ORDER BY started_at DESC, rowid DESC LIMIT 1) ORDER BY r.started_at DESC, r.rowid DESC LIMIT 1",
+      [id, sql_db::row_val(job, "session_key")],
+    )? {
+      Some(r) => pick = Some(sql_db::row_val(r, "id"))
+      None => ()
+    }
+  }
+  if pick.is_none() {
+    match t.first(
+      "SELECT id FROM job_runs INDEXED BY job_runs_by_job WHERE job_id = ?1 AND outcome = 'running' AND turn_id IS NOT NULL ORDER BY started_at DESC, rowid DESC LIMIT 1",
+      [id],
+    )? {
+      Some(r) => pick = Some(sql_db::row_val(r, "id"))
+      None => ()
+    }
+  }
+  if pick.is_none() && cli {
+    let open = t.all("SELECT id FROM job_runs INDEXED BY job_runs_by_job WHERE job_id = ?1 AND outcome = 'running' ORDER BY started_at DESC, rowid DESC LIMIT 2", [id])?
+    if open.length() == 1 {
+      pick = Some(sql_db::row_val(open[0], "id"))
+    }
+  }
+  match pick {
+    Some(run) => {
+      let changed = t.run(
+        "UPDATE job_runs SET outcome = ?2, summary = ?3, ended_at = COALESCE(ended_at, ?4), bound_at = NULL WHERE id = ?1 AND outcome = 'running'",
+        [run, base_codec::json_str(outcome), base_codec::json_str(said), sql_db::int64_to_json(now_ms)],
+      )?
+      if changed > 0 {
+        return Ok(true)
+      }
+    }
+    None => ()
+  }
+  let _ = job_run_open_in_tx(t, job_id, "report", now_ms, "", outcome=outcome, summary=said, ended_at=Some(now_ms))?
+  Ok(true)
+}
+
+/// Job `job_id`'s own summary (what a person reads it is for), "" none. False where the job is not there.
+pub fn job_set_summary(db : sql_db::Db, job_id : String, summary : String) -> Result[Bool, sql_db::SqlError] {
+  let said = job_run_summary_of(summary, JOB_RUN_SAID_MOST)
+  let n = db.run(
+    "UPDATE jobs SET summary = ?2 WHERE id = ?1",
+    [base_codec::json_str(job_id), if said == "" { base_codec::json_null() } else { base_codec::json_str(said) }],
+  )?
+  Ok(n > 0)
+}
+
+/// Whether `outcome` is one a report may say.
+pub fn job_run_outcome_ok(outcome : String) -> Bool {
+  JOB_RUN_OUTCOMES.contains(outcome)
+}
+
+/// A person's line of `text` (a post, a failure, a report): its marks of Markdown taken off, its first line with words,
+/// up to its first sentence's end, at most `most` UTF-16 units (cut with "…", never half a surrogate pair).
+pub fn job_run_summary_of(text : String, most : Int) -> String {
+  let mut line = ""
+  for raw in text.split("\n") {
+    let plain = unmarked(raw)
+    if plain != "" {
+      line = plain
+      break
+    }
+  }
+  let cut = first_sentence(line)
+  if js_json::utf16_len(cut) <= most {
+    return cut
+  }
+  let units = js_json::utf16_units(cut)
+  let mut end = most - 1
+  if end > 0 && units[end - 1] >= 0xD800 && units[end - 1] <= 0xDBFF {
+    end = end - 1
+  }
+  js_json::utf16_slice(cut, 0, end).trim() + "…"
+}
+
+/// A line without its Markdown: a heading's, quote's or list's lead, emphasis, code ticks, a link's address.
+fn unmarked(raw : String) -> String {
+  let mut s = raw.trim()
+  let mut again = true
+  while again {
+    again = false
+    for lead in ["#", ">", "- ", "* ", "+ "] {
+      if s.starts_with(lead) {
+        s = s.slice(lead.length(), s.length()).trim()
+        again = true
+      }
+    }
+  }
+  s = s.replace("**", "").replace("__", "").replace("`", "")
+  // ([words](address) to its words; a bracket of anything else kept as it is)
+  let sb = StringBuilder()
+  let mut rest = s
+  while true {
+    let open = rest.index_of("[")
+    if open < 0 {
+      break
+    }
+    let after = rest.slice(open + 1, rest.length())
+    let close = after.index_of("](")
+    let plain_close = after.index_of("]")
+    if close >= 0 && close == plain_close {
+      let tail = after.slice(close + 2, after.length())
+      let end = tail.index_of(")")
+      if end >= 0 {
+        sb.write_string(rest.slice(0, open))
+        sb.write_string(after.slice(0, close))
+        rest = tail.slice(end + 1, tail.length())
+        continue
+      }
+    }
+    sb.write_string(rest.slice(0, open + 1))
+    rest = after
+  }
+  sb.write_string(rest)
+  sb.to_string().trim()
+}
+
+/// `line` up to its first sentence's end: 。！？ anywhere, . ! ? before a space (not a name's dot).
+fn first_sentence(line : String) -> String {
+  let mut end = -1
+  for mark in ["。", "！", "？", ". ", "! ", "? "] {
+    let at = line.index_of(mark)
+    if at >= 0 {
+      let stop = at + (if mark.starts_with(".") || mark.starts_with("!") || mark.starts_with("?") { 1 } else { mark.length() })
+      if end < 0 || stop < end {
+        end = stop
+      }
+    }
+  }
+  if end >= 0 { line.slice(0, end) } else { line }
+}
+
+fn row_str(row : Map[String, base_codec::Json], name : String) -> String {
+  match row.get(name) {
+    Some(base_codec::Json::Str(s)) => s
+    _ => ""
+  }
+}
+
+fn row_i64(row : Map[String, base_codec::Json], name : String, default_val : Int64) -> Int64 {
+  match row.get(name) {
+    Some(base_codec::Json::Num(d, repr)) => if repr.length() > 0 { match sql_db::parse_int64_strict(repr) { Some(v) => v; None => d.to_int64() } } else { d.to_int64() }
+    _ => default_val
+  }
+}
+
+/// What a job's notice carries of the run it opened, as it waits to be handed to a turn (`#jobs` `notified` in the
+/// sessions program): at its end, past a record separator, never said to the agent (`notice_run_of` takes it off).
+let NOTICE_RUN_MARK : String = "\u{1e}job-run:"
+
+/// Notice `text` carrying run `run` ("" none: `text` as it is).
+pub fn notice_with_run(text : String, run : String) -> String {
+  if run == "" { text } else { text + NOTICE_RUN_MARK + run }
+}
+
+/// A waiting notice's words and the run it carries ("" none).
+pub fn notice_run_of(text : String) -> (String, String) {
+  let at = text.index_of(NOTICE_RUN_MARK)
+  if at < 0 {
+    return (text, "")
+  }
+  (text.slice(0, at), text.slice(at + NOTICE_RUN_MARK.length(), text.length()))
+}

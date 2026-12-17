@@ -6436,6 +6436,8 @@ let words_keys : String =
 "core-logic.jobs.every.jobs\u{1e}" +
 "core-logic.jobs.every.services\u{1e}" +
 "core-logic.jobs.every.watches\u{1e}" +
+"core-logic.jobs.exit_code\u{1e}" +
+"core-logic.jobs.notices\u{1e}" +
 "core-misc.auth.stale\u{1e}" +
 "core-misc.connect.feishu.denied\u{1e}" +
 "core-misc.connect.feishu.expired\u{1e}" +
@@ -7033,6 +7035,7 @@ let words_keys : String =
 "web-main.island.stop\u{1e}" +
 "web-main.island.unavailable\u{1e}" +
 "web-main.jobs.chip\u{1e}" +
+"web-main.jobs.config\u{1e}" +
 "web-main.jobs.inPanel\u{1e}" +
 "web-main.jobs.jobs\u{1e}" +
 "web-main.jobs.long\u{1e}" +
@@ -7043,9 +7046,18 @@ let words_keys : String =
 "web-main.jobs.none\u{1e}" +
 "web-main.jobs.noneInChat\u{1e}" +
 "web-main.jobs.noneNote\u{1e}" +
+"web-main.jobs.noopFolded\u{1e}" +
 "web-main.jobs.notices\u{1e}" +
 "web-main.jobs.others\u{1e}" +
+"web-main.jobs.outcome.changed\u{1e}" +
+"web-main.jobs.outcome.failed\u{1e}" +
+"web-main.jobs.outcome.noop\u{1e}" +
+"web-main.jobs.outcome.ok\u{1e}" +
+"web-main.jobs.outcome.running\u{1e}" +
 "web-main.jobs.output\u{1e}" +
+"web-main.jobs.progress\u{1e}" +
+"web-main.jobs.runCount\u{1e}" +
+"web-main.jobs.runs\u{1e}" +
 "web-main.jobs.services\u{1e}" +
 "web-main.jobs.show\u{1e}" +
 "web-main.jobs.stop\u{1e}" +
@@ -12039,6 +12051,8 @@ let en_packed : String =
 "Background jobs\u{1e}" +
 "Web services\u{1e}" +
 "Scheduled watches\u{1e}" +
+"Exit code {code}\u{1e}" +
+"{n} notices\u{1f}1 notice\u{1e}" +
 "Authorization or lock state changed; please retry\u{1e}" +
 "Authorization was declined in Feishu\u{1e}" +
 "QR code expired\u{1e}" +
@@ -12636,6 +12650,7 @@ let en_packed : String =
 "Stop following on Lock Screen\u{1e}" +
 "Couldn’t start the Live Activity.\u{1e}" +
 "Running {n}\u{1e}" +
+"Setup & log\u{1e}" +
 "Open in panel\u{1e}" +
 "Jobs\u{1e}" +
 "Long-running services and jobs\u{1e}" +
@@ -12646,9 +12661,18 @@ let en_packed : String =
 "No services or jobs yet\u{1e}" +
 "No services or jobs in this chat yet\u{1e}" +
 "Web pages and long-running jobs started by agents appear here\u{1e}" +
+"{n} checks, nothing new\u{1e}" +
 "Notices\u{1e}" +
 "Other running · {n}\u{1e}" +
+"Progress\u{1e}" +
+"Failed\u{1e}" +
+"Nothing new\u{1e}" +
+"Done\u{1e}" +
+"Running\u{1e}" +
 "Output\u{1e}" +
+"Progress\u{1e}" +
+"{n} runs\u{1f}1 run\u{1e}" +
+"Runs\u{1e}" +
 "Services\u{1e}" +
 "Show\u{1e}" +
 "Stop\u{1e}" +
@@ -17630,6 +17654,8 @@ let ja_packed : String =
 "バックグラウンドジョブ\u{1e}" +
 "Web サービス\u{1e}" +
 "定期監視\u{1e}" +
+"終了コード {code}\u{1e}" +
+"{n} 件の通知\u{1e}" +
 "認可またはロックの状態が変わりました。もう一度お試しください\u{1e}" +
 "Feishu で認可が拒否されました\u{1e}" +
 "QR コードの有効期限が切れました\u{1e}" +
@@ -18227,6 +18253,7 @@ let ja_packed : String =
 "ロック画面でのフォローをやめる\u{1e}" +
 "ライブアクティビティを開始できませんでした。\u{1e}" +
 "実行中 {n}\u{1e}" +
+"設定とログ\u{1e}" +
 "パネルで開く\u{1e}" +
 "ジョブ\u{1e}" +
 "長時間実行中のサービスとジョブ\u{1e}" +
@@ -18237,9 +18264,18 @@ let ja_packed : String =
 "サービスやジョブはまだありません\u{1e}" +
 "このチャットにはサービスやジョブがまだありません\u{1e}" +
 "Agent が起動した Web ページや長時間監視のジョブがここに表示されます\u{1e}" +
+"{n} 回チェック、変化なし\u{1e}" +
 "通知\u{1e}" +
 "その他の実行中 · {n}\u{1e}" +
+"進展あり\u{1e}" +
+"失敗\u{1e}" +
+"変化なし\u{1e}" +
+"完了\u{1e}" +
+"実行中\u{1e}" +
 "出力\u{1e}" +
+"進捗\u{1e}" +
+"{n} 回実行\u{1e}" +
+"実行履歴\u{1e}" +
 "サービス\u{1e}" +
 "表示\u{1e}" +
 "停止\u{1e}" +
@@ -23221,6 +23257,8 @@ let ko_packed : String =
 "백그라운드 작업\u{1e}" +
 "웹 서비스\u{1e}" +
 "예약 모니터링\u{1e}" +
+"종료 코드 {code}\u{1e}" +
+"알림 {n}개\u{1e}" +
 "권한 또는 잠금 상태가 변경되었습니다. 다시 시도하세요\u{1e}" +
 "Feishu에서 권한 부여가 거부되었습니다\u{1e}" +
 "QR 코드가 만료되었습니다\u{1e}" +
@@ -23818,6 +23856,7 @@ let ko_packed : String =
 "잠금 화면에서 팔로우 중단\u{1e}" +
 "실시간 현황을 시작할 수 없습니다.\u{1e}" +
 "실행 중 {n}\u{1e}" +
+"설정 및 로그\u{1e}" +
 "패널에서 열기\u{1e}" +
 "백그라운드 작업\u{1e}" +
 "장기 실행 서비스 및 작업\u{1e}" +
@@ -23828,9 +23867,18 @@ let ko_packed : String =
 "아직 서비스나 백그라운드 작업이 없습니다\u{1e}" +
 "이 대화에는 아직 서비스나 백그라운드 작업이 없습니다\u{1e}" +
 "agent가 시작한 웹페이지와 장기 모니터링 작업이 여기에 표시됩니다\u{1e}" +
+"{n}회 확인, 새 소식 없음\u{1e}" +
 "알림\u{1e}" +
 "기타 실행 중 · {n}\u{1e}" +
+"진전 있음\u{1e}" +
+"실패\u{1e}" +
+"새 소식 없음\u{1e}" +
+"완료\u{1e}" +
+"실행 중\u{1e}" +
 "출력\u{1e}" +
+"진행\u{1e}" +
+"{n}회 실행\u{1e}" +
+"실행 기록\u{1e}" +
 "서비스\u{1e}" +
 "내용 보기\u{1e}" +
 "중지\u{1e}" +
@@ -28812,6 +28860,8 @@ let zh_packed : String =
 "后台任务\u{1e}" +
 "网页服务\u{1e}" +
 "定时监控\u{1e}" +
+"退出码 {code}\u{1e}" +
+"{n} 条通知\u{1e}" +
 "授权或锁定状态已变化，请重试\u{1e}" +
 "已在飞书中拒绝授权\u{1e}" +
 "二维码已过期\u{1e}" +
@@ -29409,6 +29459,7 @@ let zh_packed : String =
 "停止在锁屏上关注\u{1e}" +
 "无法启动实时活动。\u{1e}" +
 "运行中 {n}\u{1e}" +
+"配置与日志\u{1e}" +
 "在侧栏查看\u{1e}" +
 "后台任务\u{1e}" +
 "长时间运行的服务和任务\u{1e}" +
@@ -29419,9 +29470,18 @@ let zh_packed : String =
 "暂无服务或后台任务\u{1e}" +
 "此对话中暂无服务或后台任务\u{1e}" +
 "agent 启动的网页和长期监控的任务会列在这里\u{1e}" +
+"{n} 次检查无新进展\u{1e}" +
 "通知\u{1e}" +
 "其他运行中 · {n}\u{1e}" +
+"有进展\u{1e}" +
+"失败\u{1e}" +
+"无新进展\u{1e}" +
+"已完成\u{1e}" +
+"运行中\u{1e}" +
 "输出\u{1e}" +
+"进度\u{1e}" +
+"{n} 次运行\u{1e}" +
+"执行记录\u{1e}" +
 "服务\u{1e}" +
 "显示内容\u{1e}" +
 "停止\u{1e}" +
@@ -34403,6 +34463,8 @@ let zh_tw_packed : String =
 "背景任務\u{1e}" +
 "網頁服務\u{1e}" +
 "定時監控\u{1e}" +
+"結束代碼 {code}\u{1e}" +
+"{n} 則通知\u{1e}" +
 "授權或鎖定狀態已變更，請重試\u{1e}" +
 "已在飛書中拒絕授權\u{1e}" +
 "QR Code 已過期\u{1e}" +
@@ -35000,6 +35062,7 @@ let zh_tw_packed : String =
 "停止在鎖定畫面上追蹤\u{1e}" +
 "無法啟動即時動態。\u{1e}" +
 "執行中 {n}\u{1e}" +
+"設定與日誌\u{1e}" +
 "在側欄查看\u{1e}" +
 "背景任務\u{1e}" +
 "長時間執行的服務和任務\u{1e}" +
@@ -35010,9 +35073,18 @@ let zh_tw_packed : String =
 "暫無服務或背景任務\u{1e}" +
 "此對話中暫無服務或背景任務\u{1e}" +
 "agent 啟動的網頁和長期監控的任務會列在這裡\u{1e}" +
+"{n} 次檢查無新進展\u{1e}" +
 "通知\u{1e}" +
 "其他執行中 · {n}\u{1e}" +
+"有進展\u{1e}" +
+"失敗\u{1e}" +
+"無新進展\u{1e}" +
+"已完成\u{1e}" +
+"執行中\u{1e}" +
 "輸出\u{1e}" +
+"進度\u{1e}" +
+"{n} 次執行\u{1e}" +
+"執行記錄\u{1e}" +
 "服務\u{1e}" +
 "顯示內容\u{1e}" +
 "停止\u{1e}" +
