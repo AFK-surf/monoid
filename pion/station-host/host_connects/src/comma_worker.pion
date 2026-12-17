@@ -550,9 +550,15 @@ pub fn run_comma_worker(
       ("x-salix-connector-instance-id", instance_id),
       ("User-Agent", "stillfail-station/" + host.version),
     ]
-    let ws = match ws_connect_headers(ws_url, headers, 15000) {
+    if host_runtime::cancelled(stop) { break }
+    let cancel_fd = host_runtime::subscribe(stop)
+    let dial = if cancel_fd < 0 { Err((0, "WebSocket cancel subscribe failed")) } else {
+      ws_connect_headers(ws_url, headers, 15000, cancel_fd=cancel_fd)
+    }
+    let ws = match dial {
       Ok(h) => h
       Err((status, err_msg)) => {
+        if cancel_fd >= 0 { host_runtime::unsubscribe(w, stop, cancel_fd) }
         if host_runtime::cancelled(stop) { break }
         if status == 401 || status == 403 {
           // P1-1: record the failed config signature so supervisor never spin-reconnects until config changes.
@@ -575,7 +581,6 @@ pub fn run_comma_worker(
     let pending : Map[String, PendingAsk] = Map::new()
     let posting : Map[String, PostingEntry] = Map::new()
     let inflight_in : Array[InflightInbound] = []
-    let cancel_fd = host_runtime::subscribe(stop)
     let mut should_stop = false
     let mut conn_cfg_err_logged = false
     let mut last_cfg_check = clock_now_ms(w)

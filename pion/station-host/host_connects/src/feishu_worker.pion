@@ -378,8 +378,11 @@ pub fn run_feishu_worker(
       backoff = if backoff < 8000L { backoff * 2L } else { 8000L }
       continue
     }
-    let ws = hc_ws_connect(ws_url.as_cstr(), 15000)
+    let cancel_fd = host_runtime::subscribe(stop)
+    let ws = ws_connect_cancel(ws_url, 15000, cancel_fd)
     if ws == 0L {
+      if cancel_fd >= 0 { host_runtime::unsubscribe(w, stop, cancel_fd) }
+      if host_runtime::cancelled(stop) { break }
       let _ = handle.apply_socket_event(cfg.id, SocketEvent::TransientError("feishu ws connect failed"))
       sleep_cancellable(w, stop, backoff)
       backoff = if backoff < 8000L { backoff * 2L } else { 8000L }
@@ -389,7 +392,6 @@ pub fn run_feishu_worker(
     let _ = handle.apply_socket_event(cfg.id, SocketEvent::Opened(cfg.feishu_app_id))
     let _ = on_change.send(true)
     let service = feishu_ws_service_id(ws_url)
-    let cancel_fd = host_runtime::subscribe(stop)
     let live = SlackSocketLiveness::new(clock_monotonic_us() / 1000L, ping_ms=ping_ms, stale_ms=stale_ms)
     // (what this connection reads again ends with it: the next one reads on from the positions kept)
     let conn = host_runtime::CancelToken::new()
