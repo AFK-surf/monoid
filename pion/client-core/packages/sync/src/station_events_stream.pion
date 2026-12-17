@@ -501,7 +501,9 @@ fn StationEvents::apply_sse_batch_parsed(self : StationEvents, events : Array[Pa
               (Some(th_u64), Some(base_codec::Json::Arr(xs))) => {
                 let seqs : Array[Int] = []
                 for xi in 0..<xs.length() {
-                  if j_str(xs[xi], "kind") == "message" && !j_has(xs[xi], "letter") {
+                  if j_str(xs[xi], "kind") == "edit" {
+                    collect_ask_settlement(memory_events, xs[xi])
+                  } else if j_str(xs[xi], "kind") == "message" && !j_has(xs[xi], "letter") {
                     match j_opt_u64(xs[xi], "n") {
                       Some(seq_u64) => seqs.push(seq_u64.to_int())
                       None => ()

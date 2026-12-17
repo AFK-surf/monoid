@@ -65,16 +65,39 @@ pub struct Sql {
   /// `PRAGMA wal_checkpoint(PASSIVE)` has to give back, so a WAL left to grow is never written whole in a turn a
   /// person waits on. Never counted on a temporary or read-only handle.
   mut wal_dirty_writes : Int64
+  /// What those writes put in the WAL, at least: each write's text and blob parameters or `WAL_ROW_BYTES` a row it changed,
+  /// whichever is more (an `exec`'s statement text, a row). Bulk writes (many rows, a large payload) fill the WAL in few
+  /// statements. A handle opened on a large WAL left by a process that ended without checkpointing starts with
+  /// `WAL_INHERITED_SEED_BYTES` owed. Cleared and never counted as `wal_dirty_writes` is.
+  mut wal_dirty_bytes : Int64
 }
 
+/// The least a row a write changes puts in the WAL: its page's share of a 4 KB page.
+pub let WAL_ROW_BYTES : Int64 = 512L
+
+/// A WAL file this large on disk as the database opens may hold frames a process that ended never checkpointed.
+pub let WAL_INHERITED_MIN_BYTES : Int64 = 8388608L
+
+/// What such a handle starts owing: enough for one quiet checkpoint when the app is next idle or hidden, never one at
+/// once on a cold start.
+pub let WAL_INHERITED_SEED_BYTES : Int64 = 4194304L
+
 fn Sql::made(sh : shell::Shell, id : Int, temporary : Bool, use_native : Bool) -> Sql {
-  Sql::{ shell: sh, id: id, verified_tables: Map::new(), indexes_later: Map::new(), tasks_later: Map::new(), temporary: temporary, on_failure: None, on_write: None, trace_reads: None, full_error: None, full_changed: false, bin_supported: true, closed: false, read_only: false, non_durable: false, page_bytes: 0L, occupied: None, generation: 0L, any_table_gen: 0L, table_gens: Map::new(), watches: Map::new(), next_scope: 0L, row_caches: Map::new(), list_caches: Map::new(), json_caches: Map::new(), soon_open: false, soon_deadline_ms: None, soon_ready: None, soon_commits: 0L, soon_losses: 0L, savepoint_seq: 0L, savepoint_depth: 0, in_soon_depth: 0, cancel_soon: None, soon_before_commit: [], soon_batches: 0L, use_native: use_native, wal_dirty_writes: 0L }
+  Sql::{ shell: sh, id: id, verified_tables: Map::new(), indexes_later: Map::new(), tasks_later: Map::new(), temporary: temporary, on_failure: None, on_write: None, trace_reads: None, full_error: None, full_changed: false, bin_supported: true, closed: false, read_only: false, non_durable: false, page_bytes: 0L, occupied: None, generation: 0L, any_table_gen: 0L, table_gens: Map::new(), watches: Map::new(), next_scope: 0L, row_caches: Map::new(), list_caches: Map::new(), json_caches: Map::new(), soon_open: false, soon_deadline_ms: None, soon_ready: None, soon_commits: 0L, soon_losses: 0L, savepoint_seq: 0L, savepoint_depth: 0, in_soon_depth: 0, cancel_soon: None, soon_before_commit: [], soon_batches: 0L, use_native: use_native, wal_dirty_writes: 0L, wal_dirty_bytes: 0L }
 }
 
 /// A handle on the host's own SQLite, as the driver opened it.
+/// Only the driver's own open samples the WAL file, once: no statement or commit looks at it after.
 fn made_by(r : Result[Int, shell::ShellError], sh : shell::Shell, temporary : Bool) -> SqlResult[Sql] {
   match r {
-    Ok(id) => SqlResult::Ok(Sql::made(sh, id, temporary, true))
+    Ok(id) => {
+      let db = Sql::made(sh, id, temporary, true)
+      if !temporary {
+        let f = the_driver().open_wal_bytes
+        if f(id) >= WAL_INHERITED_MIN_BYTES { db.wal_dirty_bytes = WAL_INHERITED_SEED_BYTES }
+      }
+      SqlResult::Ok(db)
+    }
     Err(e) => SqlResult::Err(e)
   }
 }
@@ -326,15 +349,50 @@ pub fn Sql::wal_dirty_writes(self : Sql) -> Int64 {
   self.wal_dirty_writes
 }
 
+/// What the writes counted since the WAL was last checkpointed put in it, at least (`wal_dirty_bytes`).
+pub fn Sql::wal_dirty_bytes(self : Sql) -> Int64 {
+  self.wal_dirty_bytes
+}
+
 /// A checkpoint gave the WAL back: nothing written since is left in it.
 pub fn Sql::clear_wal_dirty_writes(self : Sql) -> Unit {
   self.wal_dirty_writes = 0L
+  self.wal_dirty_bytes = 0L
 }
 
-fn Sql::note_wal_write(self : Sql) -> Unit {
+/// A write that changed `changed` rows (0: unknown, taken as one) with `payload` bytes of text and blobs.
+fn Sql::note_wal_write(self : Sql, changed : Int, payload : Int64) -> Unit {
   if !self.temporary && !self.read_only {
     self.wal_dirty_writes += 1L
+    let rows = (if changed > 0 { changed } else { 1 }).to_int64() * WAL_ROW_BYTES
+    self.wal_dirty_bytes += if payload > rows { payload } else { rows }
   }
+}
+
+/// The text and blob bytes of parameters given as JSON (UTF-16 units of text; a blob is an array of numbers).
+fn json_payload_bytes(params : Array[base_codec::Json]) -> Int64 {
+  let mut n = 0L
+  for p in params {
+    match p {
+      base_codec::Json::Str(s) => n += s.length().to_int64()
+      base_codec::Json::Arr(xs) => n += xs.length().to_int64()
+      _ => ()
+    }
+  }
+  n
+}
+
+/// The text and blob bytes of typed parameters.
+fn typed_payload_bytes(params : Array[SqlParam]) -> Int64 {
+  let mut n = 0L
+  for p in params {
+    match p {
+      SqlParam::Text(s) => n += s.length().to_int64()
+      SqlParam::Blob(b) => n += b.length().to_int64()
+      _ => ()
+    }
+  }
+  n
 }
 
 /// A transaction's own boundary: it writes no page of its own.
@@ -478,7 +536,7 @@ fn Sql::exec_now(self : Sql, sql : String, index_ddl : Bool = false, seen : Bool
     }
     shell::AskResult::Ok(_) => {
       if sql == "COMMIT" && self.full_error.is_some() { self.full_error = None; self.full_changed = true }
-      if !sql_tx_control(sql) { self.note_wal_write() }
+      if !sql_tx_control(sql) { self.note_wal_write(1, sql.length().to_int64()) }
       SqlResult::Ok(())
     }
   }
@@ -533,13 +591,20 @@ fn Sql::run_ask(self : Sql, sql : String, params : Array[base_codec::Json], type
     shell::AskResult::Err(e) => self.failed(e)
     shell::AskResult::Ok(base_codec::Json::Num(n, _)) => {
       let changed = n.to_int()
-      if changed > 0 { self.note_wal_write() }
+      if changed > 0 { self.note_wal_write(changed, payload_of(params, typed)) }
       SqlResult::Ok(changed)
     }
     shell::AskResult::Ok(_) => {
-      self.note_wal_write()
+      self.note_wal_write(0, payload_of(params, typed))
       SqlResult::Ok(0)
     }
+  }
+}
+
+fn payload_of(params : Array[base_codec::Json], typed : Option[Array[SqlParam]]) -> Int64 {
+  match typed {
+    Some(p) => typed_payload_bytes(p)
+    None => json_payload_bytes(params)
   }
 }
 
@@ -669,6 +734,7 @@ pub fn Sql::close(self : Sql) -> Unit {
   let _ = self.flush_soon()
   self.closed = true
   self.wal_dirty_writes = 0L
+  self.wal_dirty_bytes = 0L
   self.soon_before_commit.clear()
   self.on_failure = None
   self.on_write = None

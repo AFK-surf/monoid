@@ -3,11 +3,11 @@
 // target's list held apart.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { listOf, literalsOf, literalsOfPion, literalsOfTsx, run, TARGETS } from "../scripts/i18n-words.ts";
+import { carriedBlank, CARRIED_PACKED, CARRIED_TABLE_FILES, CARRIED_WEB, listOf, literalsOf, literalsOfPion, literalsOfTsx, run, TARGETS } from "../scripts/i18n-words.ts";
 
 function initTempGit(dir: string) {
   const env = {
@@ -228,6 +228,127 @@ test("the Pion targets read what ships: not tests, generated catalogs or the gat
   }
 });
 
+test("pion-app and pion-ui read what ships, blank what gen-carried writes, and check the rest as before", () => {
+  const dir = mkdtempSync(join(tmpdir(), "i18n-words-app-"));
+  const write = (path: string, text: string) => {
+    mkdirSync(dirname(join(dir, path)), { recursive: true });
+    writeFileSync(join(dir, path), text);
+  };
+  const app = "pion/app/packages/";
+  try {
+    mkdirSync(join(dir, "scripts"));
+    write(`${app}sfpages/src/a.pion`, 'let a = "甲"\n');
+    write(`${app}sfpages/src/a_test.pion`, 'let t = "测试"\n');
+    // (what no shipped build links, and a fixture mode's made-up data)
+    write(`${app}sffixture/src/f.pion`, 'let f = "夹具"\n');
+    write(`${app}sfstorybook/src/s.pion`, 'let s = "故事"\n');
+    write(`${app}app_state/src/x.pion`, 'let x = "状态"\n');
+    write(`${app}settings/src/fixture.pion`, 'let f = "夹具"\n');
+    write(`${app}settings/src/rigs_fixture.pion`, 'let f = "夹具"\n');
+    write(`${app}settings/src/usage_real.pion`, 'let f = "夹具"\n');
+    write(
+      `${app}sfbase/src/00_init_order.pion`,
+      [
+        'pub let read_only_words : String = "只读"',
+        "let words_keys : String =",
+        '"a.b\\u{1e}" +',
+        '""',
+        "let zh_packed : String =",
+        '"中文\\u{1e}" +',
+        '""',
+        "pub let page_js : String =",
+        "#|// 中文注释",
+        "// non-ui: test that line numbers survive the blanking",
+        'let after : String = "之后"',
+        'let tail : String = "尾巴"',
+        "",
+      ].join("\n"),
+    );
+    // (the web blocks are skipped in sfbase alone, a packed table in sfbase and settings alone)
+    write(`${app}settings/src/00_init_order.pion`, ["let zh_packed : String =", '"中文\\u{1e}" +', '""', "pub let viz_css : String =", "#|中文", ""].join("\n"));
+    write(`${app}sfpages/src/00_init_order.pion`, ["let zh_packed : String =", '"中文\\u{1e}" +', '""', ""].join("\n"));
+    // (a packed table in any other file is read, as the shape of one gen-carried does not write is)
+    write(`${app}sfbase/src/broken.pion`, 'let ja_packed : String =\n"日\\u{1e}" +\nlet x = 1\n');
+    write("pion/ui/packages/sf/src/default_words.pion", 'let d = "默认"\n');
+    write("pion/ui/packages/sf/src/b.pion", 'let b = "乙"\n');
+
+    write(TARGETS["pion-app"]!.list, TARGETS["pion-app"]!.header);
+    write(TARGETS["pion-ui"]!.list, TARGETS["pion-ui"]!.header);
+    const found = run(["--target", "pion-app"], dir);
+    assert.equal(found.code, 1);
+    const said = [...found.stderr.matchAll(/^\s*(\S+\.pion): (".*")$/gm)].map((m) => `${m[1]}: ${m[2]}`);
+    assert.deepEqual(said, [
+      `${app}settings/src/00_init_order.pion: "中文"`,
+      `${app}sfbase/src/00_init_order.pion: "只读"`,
+      `${app}sfbase/src/00_init_order.pion: "尾巴"`,
+      `${app}sfbase/src/broken.pion: "日\\\\u{1e}"`,
+      `${app}sfpages/src/00_init_order.pion: "中文\\\\u{1e}"`,
+      `${app}sfpages/src/a.pion: "甲"`,
+    ].sort());
+    assert.match(found.stderr, /sf::t\("…"\)/);
+    rmSync(join(dir, TARGETS["pion-app"]!.list));
+    assert.equal(run(["--target", "pion-app", "--init"], dir).code, 0);
+    assert.equal(run(["--target", "pion-app"], dir).code, 0);
+
+    const ui = run(["--target", "pion-ui"], dir);
+    assert.equal(ui.code, 1);
+    assert.match(ui.stderr, /pion\/ui\/packages\/sf\/src\/b\.pion: "乙"/);
+    assert.doesNotMatch(ui.stderr, /默认/);
+    assert.match(ui.stderr, /scripts\/pion-ui-words\.allow/);
+    rmSync(join(dir, TARGETS["pion-ui"]!.list));
+    assert.equal(run(["--target", "pion-ui", "--init"], dir).code, 0);
+    assert.deepEqual(listOf(readFileSync(join(dir, "scripts/pion-ui-words.allow"), "utf8")), ['pion/ui/packages/sf/src/b.pion: "乙"']);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a broken packed table is read, so the tables' shape and gen-carried's cannot part unseen", () => {
+  const head = (n: string) => `let ${n} : String =`;
+  const source = [head("ja_packed"), '"日\\u{1e}" +', "let x = 1", ""].join("\n");
+  assert.equal(carriedBlank(CARRIED_TABLE_FILES[0]!, source), source);
+  const whole = [head("ja_packed"), '"日\\u{1e}" +', '""', 'let y = "后"', ""].join("\n");
+  assert.equal(carriedBlank(CARRIED_TABLE_FILES[0]!, whole), ['""', '""', '""', 'let y = "后"', ""].join("\n"));
+  assert.equal(carriedBlank("sfpages/src/00_init_order.pion", whole), whole);
+});
+
+test("the gate's skipped shapes are what gen-carried.mjs writes", () => {
+  const gen = readFileSync(join(import.meta.dirname, "..", "pion/app/scripts/gen-carried.mjs"), "utf8");
+  const section = (name: string) => new RegExp(`const ${name} = \\[([\\s\\S]*?)\\n\\];?`).exec(gen)?.[1] ?? assert.fail(`no ${name}`);
+  const langs = [...section("LANGS").matchAll(/\["(\w+)",/g)].map((m) => `${m[1]}_packed`);
+  assert.deepEqual(langs, CARRIED_PACKED);
+  const packages = /const PACKAGES = \[([^\]]*)\]/.exec(gen)?.[1] ?? assert.fail("no PACKAGES");
+  assert.deepEqual([...packages.matchAll(/"packages\/(\w+)"/g)].map((m) => `${m[1]}/src/00_init_order.pion`), CARRIED_TABLE_FILES);
+  const web = [...section("WEB").matchAll(/\["(\w+)",/g)].map((m) => m[1]!);
+  assert.deepEqual([...web, ...[...gen.matchAll(/block\("(\w+)"/g)].map((m) => m[1]!).filter((n) => !web.includes(n))], CARRIED_WEB);
+});
+
+test("pion-app leaves out the packages no shipped build links: the complement of stillfail_host's and stillfail_web's dependency closure", () => {
+  const packages = join(import.meta.dirname, "..", "pion/app/packages");
+  const all = readdirSync(packages, { withFileTypes: true }).filter((e) => e.isDirectory() && existsSync(join(packages, e.name, "pion.toml"))).map((e) => e.name);
+  // (a package's [dependencies]: `path = "../x"` of the app's own, or the workspace's member of that name)
+  const needs = (name: string) => {
+    const dependencies = /^\[dependencies\]\n([\s\S]*?)(?=^\[|(?![\s\S]))/m.exec(readFileSync(join(packages, name, "pion.toml"), "utf8"))?.[1] ?? "";
+    const out: string[] = [];
+    for (const line of dependencies.split("\n")) {
+      const dep = /^(\w+)\s*=\s*(.*)$/.exec(line);
+      if (dep === null) continue;
+      const path = /path = "\.\.\/(\w+)"/.exec(dep[2]!)?.[1];
+      if (path !== undefined) out.push(path);
+      else if (/workspace = true/.test(dep[2]!) && all.includes(dep[1]!)) out.push(dep[1]!);
+    }
+    return out;
+  };
+  const shipped = new Set<string>();
+  const visit = (name: string) => {
+    if (shipped.has(name)) return;
+    shipped.add(name);
+    needs(name).forEach(visit);
+  };
+  ["stillfail_host", "stillfail_web"].forEach(visit);
+  assert.deepEqual(all.filter((n) => !shipped.has(n)).sort(), [...TARGETS["pion-app"]!.excludeDirs].sort());
+});
+
 test("each target reads its own files to its own list: --init, an empty list, --all, --update, --base", () => {
   const dir = mkdtempSync(join(tmpdir(), "i18n-words-run-"));
   const write = (path: string, text: string) => {
@@ -249,6 +370,8 @@ test("each target reads its own files to its own list: --init, an empty list, --
     write("pion/client-core/packages/views/src/v.pion", 'let v = "戊"\n');
     write("pion/station-main/packages/station_ops/src/o.pion", "let o = 1\n");
     write("pion/station-host/host_main/src/h.pion", "let h = 1\n");
+    write("pion/app/packages/sfpages/src/p.pion", "let p = 1\n");
+    write("pion/ui/packages/sf/src/u.pion", "let u = 1\n");
 
     // A target's list missing fails cleanly; --init names one list.
     assert.equal(run(["--target", "shared"], dir).code, 1);
@@ -260,6 +383,8 @@ test("each target reads its own files to its own list: --init, an empty list, --
     assert.equal(run(["--target", "pion-core", "--init"], dir).code, 0);
     assert.equal(run(["--target", "pion-station", "--init"], dir).code, 0);
     assert.equal(run(["--target", "pion-station-host", "--init"], dir).code, 0);
+    assert.equal(run(["--target", "pion-app", "--init"], dir).code, 0);
+    assert.equal(run(["--target", "pion-ui", "--init"], dir).code, 0);
     assert.deepEqual(listOf(read("scripts/shared-words.allow")), ['shared/c.ts: "丙"', 'shared/c.ts: "甲"', 'shared/sh.ts: "己"']);
     assert.deepEqual(listOf(read("scripts/station-words.allow")), ['station/src/s.ts: "乙"']);
     // An empty list is its header alone: no line after it.

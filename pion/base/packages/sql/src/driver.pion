@@ -34,6 +34,9 @@ pub struct SqlDriver {
   /// `cache_miss`, which the Rust shell does not say.
   pub cache_misses : () -> Int64
   pub turn_top : (Int64) -> base_codec::Json
+  /// The bytes of connection `id`'s WAL file as it opened (0: none, in memory or attached), sampled once then and
+  /// never after.
+  pub open_wal_bytes : (Int) -> Int64
 }
 
 // (the one driver of the process, set before any shell opens a database: an app's `main`; and the one last set, which

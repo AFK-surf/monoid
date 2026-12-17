@@ -544,7 +544,7 @@ fn handle_phone_control_op(
           }
           _ => ()
         }
-        let _ = store.replay_card_outcomes(now_ms)
+        store.flush_card_outbox(event_subs, now_ms)
         let _ = revoke_grant_teardown(phone_displays, grant_servers, doors, phones, id, email_lc, workspace)
         let shown = phone_request_shown_json(store, ended)
         emit_device_event(event_subs, DeviceEvent::{
@@ -568,7 +568,7 @@ fn handle_phone_control_op(
     match store.sign_phone_request(email_lc, id, workspace, signed, now_ms=now_ms) {
       Err(why) => { let _ = reply.send(PhoneControlReply::{ status: 422, body: phone_msg_json(why) }) }
       Ok(updated) => {
-        let _ = store.replay_card_outcomes(now_ms)
+        store.flush_card_outbox(event_subs, now_ms)
         let shown = phone_request_shown_json(store, updated)
         emit_device_event(event_subs, DeviceEvent::{
           name: "adb-grant",
@@ -648,7 +648,7 @@ fn handle_phone_control_op(
     match store.settle_phone_request_atomic(updated, true, true, email_lc, now_ms, None) {
       Err(e) => { let _ = reply.send(PhoneControlReply::{ status: 422, body: phone_msg_json(e) }) }
       Ok(_) => {
-        let _ = store.replay_card_outcomes(now_ms)
+        store.flush_card_outbox(event_subs, now_ms)
         let shown = phone_request_shown_json(store, updated)
         emit_device_event(event_subs, DeviceEvent::{
           name: "adb-grant",
@@ -664,4 +664,17 @@ fn handle_phone_control_op(
     return
   }
   let _ = reply.send(PhoneControlReply::{ status: 400, body: phone_msg_json(phone_tr(lang, product, "station.adb.unknownAsk")) })
+}
+
+fn notify_card_outbox(subs : Array[DeviceEventsQueue]) -> Unit {
+  for q in subs { q.wake_card_outbox() }
+}
+
+// Only sessions can publish the chat edit and shared row. Standalone devices own their replay.
+fn DevicesStore::flush_card_outbox(self : DevicesStore, subs : Array[DeviceEventsQueue], now_ms : Int64) -> Unit {
+  if self.external_card_outbox {
+    notify_card_outbox(subs)
+  } else {
+    let _ = self.replay_card_outcomes(now_ms)
+  }
 }

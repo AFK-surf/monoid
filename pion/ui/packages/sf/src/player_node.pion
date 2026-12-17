@@ -1,4 +1,5 @@
 import "collections"
+import "comma_tokens"
 import "comma_ui"
 import "dmath"
 import "glass"
@@ -1294,6 +1295,7 @@ fn tool_shapes_sized(name : String, size : Double) -> Array[paint::Shape] {
 /// chosen as it closes. The node.
 
 fn speed_node(parent : view::View, pn : PlayerNode, ink : () -> MediaInk, label : () -> String, phone~ : Bool, tips? : TipLayer, loc~ : String = "") -> view::View {
+  let comma = comma_look_now()
   let words = fn() {
     pn.said()
     speed_label(pn.p.speed())
@@ -1309,7 +1311,6 @@ fn speed_node(parent : view::View, pn : PlayerNode, ink : () -> MediaInk, label 
     .lines_up(.Is(Some(.Middle)), loc="src/controls/player_node.pion@ui")
     .presses(.By(fn() { pn.on() }))
     |> ignore
-    let comma = comma_look_now()
     let hot = fn() { lit() || d.open() || d.hovered() || d.pressed() || d.focus_shown() }
     if comma {
       v
@@ -1346,7 +1347,7 @@ fn speed_node(parent : view::View, pn : PlayerNode, ink : () -> MediaInk, label 
       w
       .words_runs(.By(fn() { if comma { [text::span(words(), weight=500, color=if player_is_picture_ink(ink()) { comma_player_key(ink(), hot()) } else { ink().text })] } else { [text::span(words(), weight=media_strong, mono=true, color=ink().text)] } }), loc="src/controls/player_node.pion@ui")
       .words_look(.By(fn() {
-        if comma_look_now() { return comma_player_words(500) }
+        if comma { return comma_player_words(500) }
         let (px, line) = ui::tree_theme().text_size(.Meta)
         view::WordsLook::{ size: px, weight: 400, line: line, wrap: false, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, tabular: Option::None }
       }), loc="src/controls/player_node.pion@ui")
@@ -1390,6 +1391,7 @@ fn speed_node(parent : view::View, pn : PlayerNode, ink : () -> MediaInk, label 
 /// dragging), the time where it points over it (a desktop's). Read out a slider of where it is.
 
 fn timeline_node(parent : view::View, pn : PlayerNode, h : Double, ink : () -> MediaInk, pointed~ : Bool, loc~ : String = "") -> Unit {
+  let comma = comma_look_now()
   let dur = fn() { pn.status().duration }
   let part = fn(ms : Double) {
     let d = dur()
@@ -1418,7 +1420,7 @@ fn timeline_node(parent : view::View, pn : PlayerNode, h : Double, ink : () -> M
       // time where a frame starts), the frame let go on sent once let go (Media::scrub_done); let go before that where
       // it went down, a tap, there at once,
       // played or paused as it was (Media::seek_near: the nearest key frame)
-      let inset = if comma_look_now() { 0.0 } else { player_track_inset }
+      let inset = if comma { 0.0 } else { player_track_inset }
       let pending : signals::Ref[Option[(Double, Double)]] = signals::ref_new(Option::None)
       let dragging = signals::ref_new(false)
       let held_due : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
@@ -1578,7 +1580,7 @@ fn timeline_node(parent : view::View, pn : PlayerNode, h : Double, ink : () -> M
           let look = glass::ScrubberLook::new(track_color=fn() { alpha(ink().text, media_track_share) }, fill_color=fn() { ink().text }, buffered=Some(fn() { part(pn.status().buffered) }), buffered_color=Some(fn() { alpha(ink().text, media_came_share) }), focus_shown=Some(fn() { sl.focus_shown() }), focus_color=Some(fn() { ui::tree_theme().focus }), disabled=fn() { sl.disabled() })
           v.box(fn(slot) {
             slot.height(.Is(Some(h)), loc="src/controls/player_node.pion@ui").fills_across(.Is(true), loc="src/controls/player_node.pion@ui") |> ignore
-            if comma_look_now() {
+            if comma {
               comma_player_track(slot, h, ink, shown, swell, fn() { sl.focus_shown() }, fn() { sl.disabled() }, buffered=fn() { part(pn.status().buffered) })
             } else {
               glass::fluid_scrubber_look(slot, fn(_) { shown() }, fn(n) { swell.shown(n) }, look, loc=loc)
@@ -1797,6 +1799,7 @@ fn PlayerNode::keys(self : PlayerNode, n : view::View, on_back : () -> Unit, fly
 /// theirs); the controls over its foot; the pointer along the top or over the foot keeping them while it is there.
 
 fn desk_player_node(parent : view::View, pn : PlayerNode, file : ViewerFile, title : String, stage : () -> (Double, Double), back_label : () -> String, on_back : () -> Unit, still : () -> String, flying : () -> Bool, going : () -> Bool, move_beside : () -> Option[() -> Unit], window : () -> Option[() -> Unit], back_to_main : Option[() -> Unit], copy_video : Option[() -> Unit], loc~ : String = "") -> Unit {
+  let comma = comma_look_now()
   parent.box(made_for=loc, fn(n) {
     let z = pn.v.zoom
     let picture = fn() { !pn.audio(pn.status()) }
@@ -1914,10 +1917,11 @@ fn desk_player_node(parent : view::View, pn : PlayerNode, file : ViewerFile, tit
       let facts = fn() {
         let s = pn.status()
         let f = if picture() { film_facts(file.facts, s, pn.frames()) } else { "" }
-        if comma_look_now() { joined([pn.pl.which(), f, file_size(file.size)], "　　") } else { joined([pn.pl.which(), file_size(file.size), f], " · ") }
+        // non-ui: ideographic space layout spacer
+        if comma { joined([pn.pl.which(), f, file_size(file.size)], "　　") } else { joined([pn.pl.which(), file_size(file.size), f], " · ") }
       }
       viewer_bar_watch_back(b, fn(v) { pn.watch_focus(v) })
-      if comma_look_now() { b.lends(player_bar_lent, true) |> ignore }
+      if comma { b.lends(player_bar_lent, true) |> ignore }
       viewer_bar_backdrop_lend(b, fn() { if picture() { .DarkScrim } else { .NoBackdrop } })
       viewer_bar_node(b, back_label, fn() { title }, facts, fn() { file.title }, fn() { away() || !pn.wanted() }, fn(_) { 1.0 }, fn() { viewer_room_of(b).0 }, fn() { stage().0 }, bar_ink, fn(row, corner) {
         // what a song waits on, once it has waited, beside its tools (player_wait_node; a film's under the bar)
@@ -1995,20 +1999,19 @@ fn desk_player_node(parent : view::View, pn : PlayerNode, file : ViewerFile, tit
       l.box(fn(g) { g.grow(.Is(1.0), loc="src/controls/player_node.pion@ui") |> ignore }, loc="src/controls/player_node.pion@ui") |> ignore
       l.box(fn(bar) {
         let narrow = fn() { desk_narrow(bar_w()) }
-        let comma = comma_look_now()
         let bar_outer_w = fn() { dmin(if comma { 680.0 } else { media_bar_most }, dmax(0.0, bar_w() - 2.0 * media_bar_in)) }
         let bar_inner_w = fn() { dmax(0.0, bar_outer_w() - 2.0 * (if comma { 14.0 } else { media_bar_pad })) }
         bar
         .width(.By(fn() { Some(bar_outer_w()) }), loc="src/controls/player_node.pion@ui")
         .padding(.By(fn() { if comma { (14.0, 10.0, 14.0, 10.0) } else { (media_bar_pad, if narrow() { desk_time_over } else { media_bar_top }, media_bar_pad, media_bar_foot()) } }), loc="src/controls/player_node.pion@ui")
-        .radius(.By(fn() { if comma_look_now() { comma_float_corner } else { ui::tree_theme().corner(.Xl3) } }), loc="src/controls/player_node.pion@ui")
+        .radius(.By(fn() { if comma { comma_float_corner } else { ui::tree_theme().corner(.Xl3) } }), loc="src/controls/player_node.pion@ui")
         .alpha(.By(fn() { if away() { 0.0 } else { pn.shown.shown(bar) } }), loc="src/controls/player_node.pion@ui")
         .hides(.By(fn() { away() || pn.faded.get() }), loc="src/controls/player_node.pion@ui")
         .presses(.By(fn() { pn.on() && !flying() && !away() }))
         |> ignore
         if embedded {
           bar.ground(.Is(no_ground), loc="src/controls/player_node.pion@ui") |> ignore
-        } else if comma_look_now() {
+        } else if comma {
           comma_player_surface(bar, picture)
         } else {
           glass::liquid_capsule_decorate(bar, glass=fn(spot) { player_surface_glass(ink, spot) }, active=fn() { !away() && pn.shown.shown(bar) > 0.001 }, shadow=glass_control_shadow, solid_edge=fn() { player_solid_edge(ink) }, clips=false)
@@ -2054,14 +2057,14 @@ fn desk_player_node(parent : view::View, pn : PlayerNode, file : ViewerFile, tit
 /// then volume slider, then paired prev/next, then paired frame-step into ⋯).
 
 fn desk_controls_node(parent : view::View, pn : PlayerNode, file : ViewerFile, ink : () -> MediaInk, narrow : () -> Bool, bar_inner_w : () -> Double, tips : TipLayer, loc~ : String = "") -> Unit {
+  let comma = comma_look_now()
   parent.box(made_for=loc, fn(bar) {
-    let comma = comma_look_now()
-    let gap = if comma { 4.0 } else { keys_apart(size=media_key_d) }
+    let gap = if comma { comma_tokens::space_xs } else { keys_apart(size=media_key_d) }
     let on = fn() { pn.on() }
     let picture = fn() { !pn.audio(pn.status()) }
     let ready = fn() { pn.status().duration > 0.0 }
     bar.show(at_once=true, narrow, fn(line) {
-      line.min_height(.Is(Some(desk_time_h)), loc="src/controls/player_node.pion@ui").padding(.Is((if comma_look_now() { 0.0 } else { ui::Space::S2_5.px() }, 0.0, 0.0, 0.0)), loc="src/controls/player_node.pion@ui").lines_up(.Is(Option::None), loc="src/controls/player_node.pion@ui") |> ignore
+      line.min_height(.Is(Some(desk_time_h)), loc="src/controls/player_node.pion@ui").padding(.Is((if comma { 0.0 } else { ui::Space::S2_5.px() }, 0.0, 0.0, 0.0)), loc="src/controls/player_node.pion@ui").lines_up(.Is(Option::None), loc="src/controls/player_node.pion@ui") |> ignore
       line.box(fn(g) { g.grow(.Is(1.0), loc="src/controls/player_node.pion@ui") |> ignore }, loc="src/controls/player_node.pion@ui") |> ignore
       where_node(line, pn, ink, .Meta, leading=.L4, loc="src/controls/player_node.pion@ui") |> ignore
       line.box(fn(g) { g.grow(.Is(1.0), loc="src/controls/player_node.pion@ui") |> ignore }, loc="src/controls/player_node.pion@ui") |> ignore
@@ -2151,7 +2154,7 @@ fn desk_controls_node(parent : view::View, pn : PlayerNode, file : ViewerFile, i
       if !comma { next_episode() }
       if comma {
         row.show(at_once=true, fn() { picture() && frames_fit() }, fn(line) {
-          line.width(.Is(Some(0.5))).height(.Is(Some(14.0))).margin(.Is((4.0, 0.0, 4.0, 0.0))).ground(.By(fn() { if pn.embedded { theme().p.line } else { comma_ui::dark_stage_surface_edge } })) |> ignore
+          line.width(.Is(Some(comma_surface_edge_w))).height(.Is(Some(14.0))).margin(.Is((comma_tokens::space_xs, 0.0, comma_tokens::space_xs, 0.0))).ground(.By(fn() { if pn.embedded { theme().p.line } else { comma_ui::dark_stage_surface_edge } })) |> ignore
         })
         previous_frame()
         next_frame()
@@ -2296,6 +2299,7 @@ fn more_node(slot : view::View, pn : PlayerNode, ink : () -> MediaInk, on : () -
 /// along (in twentieths), how loud on it in the words, a 10 head.
 
 fn volume_node(parent : view::View, pn : PlayerNode, ink : () -> MediaInk, tips : TipLayer, show_slider~ : () -> Bool = fn() { true }, loc~ : String = "") -> Unit {
+  let comma = comma_look_now()
   let silent = fn() {
     pn.said()
     let (volume, muted) = pn.p.volume()
@@ -2398,9 +2402,9 @@ fn volume_node(parent : view::View, pn : PlayerNode, ink : () -> MediaInk, tips 
             0.0
           }
         }, fn(target) { swell.go(v, target, motion::snappy_damped, loc="src/controls/player_node.pion@ui") })
-        v.width(.Is(Some(if comma_look_now() { 52.0 } else { desk_volume_w })), loc="src/controls/player_node.pion@ui").height(.Is(Some(media_timeline_h())), loc="src/controls/player_node.pion@ui").lies_along(.Is(.Middle), loc="src/controls/player_node.pion@ui") |> ignore
+        v.width(.Is(Some(if comma { 52.0 } else { desk_volume_w })), loc="src/controls/player_node.pion@ui").height(.Is(Some(media_timeline_h())), loc="src/controls/player_node.pion@ui").lies_along(.Is(.Middle), loc="src/controls/player_node.pion@ui") |> ignore
         let look = glass::ScrubberLook::new(track_color=fn() { alpha(ink().text, media_track_share) }, fill_color=fn() { ink().text }, focus_shown=Some(fn() { sl.focus_shown() }), focus_color=Some(fn() { ui::tree_theme().focus }), disabled=fn() { sl.disabled() })
-        if comma_look_now() {
+        if comma {
           comma_player_track(v, media_timeline_h(), ink, shown, swell, fn() { sl.focus_shown() }, fn() { sl.disabled() })
         } else {
           glass::fluid_scrubber_look(v, fn(_) { shown() }, fn(n) { swell.shown(n) }, look, loc=loc)
@@ -2421,9 +2425,9 @@ fn volume_node(parent : view::View, pn : PlayerNode, ink : () -> MediaInk, tips 
 /// away while a finger takes it down, once it was taken down, and as it goes.
 
 fn phone_player_node(parent : view::View, pn : PlayerNode, file : ViewerFile, title : String, stage : () -> (Double, Double), on_back : () -> Unit, still : () -> String, flying : () -> Bool, going : () -> Bool, back_to_main : Option[() -> Unit], copy_video : Option[() -> Unit], loc~ : String = "") -> Unit {
+  let comma = comma_look_now()
   parent.box(made_for=loc, fn(n) {
-    let comma = comma_look_now()
-    let top_h = if comma { 48.0 } else { phone_top_pill_h }
+    let top_h = if comma { comma_tokens::space_6xl } else { phone_top_pill_h }
     let picture = fn() { !pn.audio(pn.status()) }
     let ink = fn() { media_ink(picture()) }
     let back = fn() {
@@ -2527,7 +2531,7 @@ fn phone_player_node(parent : view::View, pn : PlayerNode, file : ViewerFile, ti
       top.box(fn(place) {
         place
         .padding(.By(fn() {
-          let (l, r) = sides_clear_of(if comma_look_now() { 12.0 } else { ui::Space::S2.px() })
+          let (l, r) = sides_clear_of(if comma { comma_tokens::space_lg } else { ui::Space::S2.px() })
           (l, ui::Space::S1_5.px(), r, ui::Space::S1_5.px())
         }), loc="src/controls/player_node.pion@ui")
         |> ignore
@@ -2546,7 +2550,7 @@ fn phone_player_node(parent : view::View, pn : PlayerNode, file : ViewerFile, ti
             .height(.Is(Some(top_h)), loc="src/controls/player_node.pion@ui")
             .padding(.Is((phone_top_pill_pad, phone_top_pill_pad, phone_top_pill_pad, phone_top_pill_pad)), loc="src/controls/player_node.pion@ui")
             .gap(.Is(phone_top_pill_gap), loc="src/controls/player_node.pion@ui")
-            .radius(.Is(if comma { 8.0 } else { top_h / 2.0 }), loc="src/controls/player_node.pion@ui")
+            .radius(.Is(if comma { comma_tokens::radius_md } else { top_h / 2.0 }), loc="src/controls/player_node.pion@ui")
             .lines_up(.Is(Some(.Middle)), loc="src/controls/player_node.pion@ui")
             .shrink(.Is(0.0), loc="src/controls/player_node.pion@ui")
             .presses(.By(live))
@@ -2603,7 +2607,7 @@ fn phone_player_node(parent : view::View, pn : PlayerNode, file : ViewerFile, ti
               }
             }, loc="src/controls/player_node.pion@ui")
             left.show(at_once=true, fn() { pn.pl.many() || (copy_video is Some(_) && picture()) }, fn(bal) {
-              bal.width(.Is(Some(if comma_look_now() { 44.0 + phone_top_pill_gap } else { phone_top_pill_extra })), loc="src/controls/player_node.pion@ui").shrink(.Is(1.0), loc="src/controls/player_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/player_node.pion@ui") |> ignore
+              bal.width(.Is(Some(if comma { 44.0 + phone_top_pill_gap } else { phone_top_pill_extra })), loc="src/controls/player_node.pion@ui").shrink(.Is(1.0), loc="src/controls/player_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/player_node.pion@ui") |> ignore
             }, loc="src/controls/player_node.pion@ui")
           }, loc="src/controls/player_node.pion@ui")
           |> ignore
@@ -2625,7 +2629,7 @@ fn phone_player_node(parent : view::View, pn : PlayerNode, file : ViewerFile, ti
                 .lies_along(.Is(.Middle), loc="src/controls/player_node.pion@ui")
                 .min_height(.Is(Some(top_h)), loc="src/controls/player_node.pion@ui")
                 .padding(.Is((16.0, player_pill_pad_y, 16.0, player_pill_pad_y)), loc="src/controls/player_node.pion@ui")
-                .radius(.Is(if comma { 8.0 } else { top_h / 2.0 }), loc="src/controls/player_node.pion@ui")
+                .radius(.Is(if comma { comma_tokens::radius_md } else { top_h / 2.0 }), loc="src/controls/player_node.pion@ui")
                 .min_width(.Is(Some(0.0)), loc="src/controls/player_node.pion@ui")
                 .max_width(.Is(Some(1.0e9)), within=true, loc="src/controls/player_node.pion@ui")
                 |> ignore
@@ -2714,7 +2718,7 @@ fn phone_player_node(parent : view::View, pn : PlayerNode, file : ViewerFile, ti
             // (clear of the corners of what holds the stage, none of the window's bars beside it)
             (ui::Space::S2.px(), ui::Space::S2.px(), ui::Space::S2.px(), pane_corner)
           } else {
-            let (lp, rp) = sides_clear_of(if comma_look_now() { 12.0 } else { ui::Space::S2.px() })
+            let (lp, rp) = sides_clear_of(if comma { comma_tokens::space_lg } else { ui::Space::S2.px() })
             (lp, ui::Space::S2.px(), rp, ui::Space::S2.px())
           }
         }), loc="src/controls/player_node.pion@ui")
@@ -2727,15 +2731,15 @@ fn phone_player_node(parent : view::View, pn : PlayerNode, file : ViewerFile, ti
           c
           .width_share(.Is(1.0), loc="src/controls/player_node.pion@ui")
           .max_width(.Is(Some(phone_controls_most)), loc="src/controls/player_node.pion@ui")
-          .padding(.Is(if comma_look_now() { if embedded { (14.0, 10.0, 14.0, 10.0) } else { (14.0, 4.0, 14.0, 4.0) } } else { (phone_keys_in, ui::Space::S2.px(), phone_keys_in, phone_controls_foot()) }), loc="src/controls/player_node.pion@ui")
-          .radius(.By(fn() { if comma_look_now() { comma_float_corner } else { ui::tree_theme().corner(.Xl3) } }), loc="src/controls/player_node.pion@ui")
+          .padding(.Is(if comma { if embedded { (14.0, 10.0, 14.0, 10.0) } else { (14.0, 4.0, 14.0, 4.0) } } else { (phone_keys_in, ui::Space::S2.px(), phone_keys_in, phone_controls_foot()) }), loc="src/controls/player_node.pion@ui")
+          .radius(.By(fn() { if comma { comma_float_corner } else { ui::tree_theme().corner(.Xl3) } }), loc="src/controls/player_node.pion@ui")
           .presses(.By(live))
           // (a finger down anywhere on them keeps them a while)
           .on_drag(fn(d) { if d.kind == view::DragIs::Down { pn.wake() } })
           |> ignore
           if embedded {
             c.ground(.Is(no_ground), loc="src/controls/player_node.pion@ui") |> ignore
-          } else if comma_look_now() {
+          } else if comma {
             comma_player_surface(c, picture)
           } else {
             glass::liquid_capsule_decorate(c, glass=fn(spot) { player_surface_glass(ink, spot) }, active=fn() { !away() && shown(place) > 0.001 }, shadow=glass_control_shadow, solid_edge=fn() { player_solid_edge(ink) })
@@ -2792,11 +2796,12 @@ fn sides_clear_of(more : Double) -> (Double, Double) {
 /// fill (sideways), sideways (a film's). Taking presses while `on()`.
 
 fn phone_controls_node(parent : view::View, pn : PlayerNode, ink : () -> MediaInk, on : () -> Bool, loc~ : String = "") -> Unit {
+  let comma = comma_look_now()
   parent.box(made_for=loc, fn(c) {
     let picture = fn() { !pn.audio(pn.status()) }
     let inspect = fn() { picture() && !pn.plays() && pn.status().duration > 0.0 }
     // Eight 44pt touch targets cannot share the 338pt available on a 390pt phone.
-    let split = comma_look_now() && !pn.embedded
+    let split = comma && !pn.embedded
     let key = fn(parent : view::View, icon : () -> String, label : () -> String, press : () -> Unit, lit : () -> Bool) {
       media_key_node(parent, icon, label, on, ink, press, side=phone_key_side, faint=false, ripples=true, lit=lit, focus_pn=pn, loc="src/controls/player_node.pion@ui") |> ignore
     }
@@ -2821,7 +2826,7 @@ fn phone_controls_node(parent : view::View, pn : PlayerNode, ink : () -> MediaIn
     // (embedded, a line as tall as a desktop's said over its timeline, so the room over them is known:
     // phone_embedded_foot)
     c.box(fn(w) {
-      w.padding(.Is((if comma_look_now() { 0.0 } else { ui::Space::S2_5.px() }, 0.0, 0.0, 0.0)), loc="src/controls/player_node.pion@ui").row(.Is(true), loc="src/controls/player_node.pion@ui") |> ignore
+      w.padding(.Is((if comma { 0.0 } else { ui::Space::S2_5.px() }, 0.0, 0.0, 0.0)), loc="src/controls/player_node.pion@ui").row(.Is(true), loc="src/controls/player_node.pion@ui") |> ignore
       if split {
         w.lines_up(.Is(Some(.Middle))).fits(.Is(true)) |> ignore
         where_node(w, pn, ink, .Meta, loc=loc).grow(.Is(1.0)).shrink(.Is(1.0)).min_width(.Is(Some(0.0))) |> ignore
@@ -2836,7 +2841,7 @@ fn phone_controls_node(parent : view::View, pn : PlayerNode, ink : () -> MediaIn
     |> ignore
     timeline_node(c, pn, if split { 20.0 } else { phone_timeline_h() }, ink, pointed=false, loc="src/controls/player_node.pion@ui")
     c.box(fn(row) {
-      row.row(.Is(true), loc="src/controls/player_node.pion@ui").min_height(.Is(Some(phone_row_h())), loc="src/controls/player_node.pion@ui").lines_up(.Is(Some(.Middle)), loc="src/controls/player_node.pion@ui").gap(.Is(if comma_look_now() { 0.0 } else { keys_apart(size=phone_key_side) }), loc="src/controls/player_node.pion@ui").fits(.Is(true), loc="src/controls/player_node.pion@ui") |> ignore
+      row.row(.Is(true), loc="src/controls/player_node.pion@ui").min_height(.Is(Some(phone_row_h())), loc="src/controls/player_node.pion@ui").lines_up(.Is(Some(.Middle)), loc="src/controls/player_node.pion@ui").gap(.Is(if comma { 0.0 } else { keys_apart(size=phone_key_side) }), loc="src/controls/player_node.pion@ui").fits(.Is(true), loc="src/controls/player_node.pion@ui") |> ignore
       // (the one before and the one after, where the folder has others: the first to leave short of room)
       let step = fn(slot : view::View, icon : String, label : String, other : () -> Option[String]) {
         slot.drops(.Is(phone_drop_steps), loc="src/controls/player_node.pion@ui") |> ignore

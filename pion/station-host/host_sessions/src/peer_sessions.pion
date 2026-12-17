@@ -33,6 +33,7 @@ let PEER_CHAT_READS : ImmArray[String] = ["session.list","session.read","session
 let PEER_CHAT_WRITES : ImmArray[String] = [
   "session.open","session.create","session.create.preset","session.create.speed","session.create.preset.speed","session.create.preset.tui",
   "session.archive","session.notice","session.configure","thread.classify",
+  "session.handoff","session.handoff.activate","session.handoff.abort",
 ]
 
 fn Remoting::peer_session(self : Remoting, w : World, s : Scope, engine : SessionEngine, owner : TurnOwner, waits : WaitPool, req : host_mesh::PeerRequest, request : base_codec::Json) -> Bool {
@@ -67,6 +68,46 @@ fn Remoting::peer_session(self : Remoting, w : World, s : Scope, engine : Sessio
     "session.archive" => match archive_for_peer(w,self,owner,cloud,ws,field(request,"chat").trim()) {
       Ok(v) => Ok(peer_text(v))
       Err(e) => Err(e)
+    }
+    "session.handoff" => {
+      if req.outside || req.allow_rig {
+        Err(reject("not a full station of this workspace"))
+      } else {
+        let here = field(cloud, "station")
+        let here_name = field(cloud, "name")
+        match handoff_handle_prepare(Some(w), self.db, owner, self.data, cloud, here, here_name, req.peer, ws, request, owner.wall_ms(w)) {
+          Ok(v) => Ok(v)
+          Err(e) => Err(reject(e))
+        }
+      }
+    }
+    "session.handoff.activate" => {
+      if req.outside || req.allow_rig {
+        Err(reject("not a full station of this workspace"))
+      } else {
+        match handoff_handle_activate(self.db, owner, self.data, req.peer, ws, request, owner.wall_ms(w)) {
+          Ok(v) => {
+            self.notified = true
+            let target_key = field(v, "session")
+            match deliver_pending(w, s, engine, self.db, owner, only_keys=if target_key != "" { Some([target_key]) } else { None }) {
+              Err(e) => io_eprintln(w, e)
+              _ => ()
+            }
+            Ok(v)
+          }
+          Err(e) => Err(reject(e))
+        }
+      }
+    }
+    "session.handoff.abort" => {
+      if req.outside || req.allow_rig {
+        Err(reject("not a full station of this workspace"))
+      } else {
+        match handoff_handle_abort(self.db, owner, self.data, req.peer, ws, request) {
+          Ok(v) => Ok(v)
+          Err(e) => Err(reject(e))
+        }
+      }
     }
     "session.configure" => peer_configure(w,s,engine,self,owner,cloud,ws,req.peer,request)
     "session.notice" => peer_notice(self,cloud,ws,req.peer,request)

@@ -98,6 +98,7 @@ pub struct SearchView {
   pub messages : Array[FoundMessage]
   pub messages_more : Bool
   pub groups : Array[FoundGroup]
+  pub local_reading : Bool
   pub reading : Bool
   pub wait_text : Option[String]
   pub failing : Array[String]
@@ -186,6 +187,7 @@ pub fn search_view(v : codec::Json) -> SearchView {
         }),
       }
     }),
+    local_reading: settings::flag(s, "localReading"),
     reading: settings::flag(wait, "reading"),
     wait_text: settings::opt_text(wait, "text"),
     failing: collections::arr_map(settings::items(wait, "failing"), fn(f) { settings::text(Some(f), "text") }),

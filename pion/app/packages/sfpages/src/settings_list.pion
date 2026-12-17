@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "comma_tokens"
 import "hostapi"
 import "settings"
 import "sf"
@@ -535,8 +536,10 @@ fn settings_children_of(row : SettingsRow, core : settings::Core, here : setting
       if settings::flag(lock, "locked") {
         [("my-devices", sf::t("web-pages.security.myDevices"), .Security, "受信任设备 我的设备 本机 续期 移除 trusted my device"), ("other-members", sf::t("web-pages.security.otherMembers"), .Security, "其他成员 成员设备 member device"), ("turn-off", sf::t("web-pages.security.turnOff"), .Security, "关闭安全模式 停用 turn off disable")]
       } else if security_org_name(settings::workspace_view(core, here).value, here.workspace) != "" {
+        // non-ui: settings search keywords
         [("signing", sf::t("web-pages.security.trustedDevices"), .Security, "受信任设备 签名设备 trusted signing device")]
       } else {
+        // non-ui: settings search keywords
         [("turn-on", sf::t("web-pages.security.turnOn"), .SecurityOpen, "开启安全模式 启用 turn on enable"), ("signing", sf::t("web-pages.security.trustedDevices"), .Security, "受信任设备 签名设备 trusted signing device")]
       }
     }
@@ -599,6 +602,7 @@ fn settings_children_of(row : SettingsRow, core : settings::Core, here : setting
     "profiles" =>
     [("quota", sf::t("android-settings.quota.title"), .ProfilesOverview, "额度 配额 用量池 速率 概览 allowance quota pool overview"), ("manage", sf::t("web-pages.profiles.sharing.title"), .ProfilesManage(""), "批量管理 共享 迁移 刷新额度 删除 batch manage share move refresh delete"), ("add", sf::t("android-misc.bar.action.profiles"), .Profiles(""), "添加账号 添加 Profile 登录 Claude Codex Gemini OpenAI Anthropic API")]
     "archiving" =>
+    // non-ui: settings search keywords
     [("suggest", sf::t("web-pages.appearance.archive.title"), .Archiving, "提示归档 做完就提示 archive hint suggest"), ("automatic", sf::t("web-pages.archiving.auto.title"), .Archiving, "自动归档 空闲天数 Slack 归档 idle days auto archive")]
     "backup" =>
     [("batch", sf::t("web-pages.backup.batch.title"), .Backup, "统一备份设置 批量应用 自动互备 备份方式 unified backup mode"), ("s3", sf::t("web-pages.stations.copies.s3Heading"), .Backup, "R2 S3 Cloudflare 对象存储 加密密钥 恢复密钥 object storage")]
@@ -1262,10 +1266,11 @@ fn settings_space_node(parent : view::View, row : () -> Option[SettingsRow], sti
   }
   parent.box(fn(t) {
     let side = sf::row_tile_side_node(parent, t)
+    let comma = sf::comma_look_now()
     t
     .width(.By(side), loc="src/sfpages/settings_list.pion@stillfail")
     .height(.By(side), loc="src/sfpages/settings_list.pion@stillfail")
-    .radius(.By(fn() { if sf::comma_look_now() { sf::comma_control_corner } else { ui::tree_theme().corner(sf::small_radius) } }), loc="src/sfpages/settings_list.pion@stillfail")
+    .radius(.By(fn() { if comma { comma_tokens::radius_md } else { ui::tree_theme().corner(sf::small_radius) } }), loc="src/sfpages/settings_list.pion@stillfail")
     // Comma rows have 16 pt of padding. Pictures have a transparent ground (0L).
     // The chip behind an emoji, glyph or initial keeps its 8 pt corner.
     .clips(.Is(true), loc="src/sfpages/settings_list.pion@stillfail")
@@ -1274,7 +1279,7 @@ fn settings_space_node(parent : view::View, row : () -> Option[SettingsRow], sti
     .lies_along(.Is(.Middle), loc="src/sfpages/settings_list.pion@stillfail")
     .ground(.By(fn() {
       let p = sf::theme().p
-      if !picture() { p.chip } else if sf::comma_look_now() { 0L } else { p.card }
+      if !picture() { p.chip } else if comma { 0L } else { p.card }
     }), loc="src/sfpages/settings_list.pion@stillfail")
     |> ignore
     let ink = fn() { sf::theme().p.text }

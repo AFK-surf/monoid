@@ -6,31 +6,6 @@ import "host_runtime"
 import "station_ops"
 import "station_rig"
 
-fn execute_reload_rig_grants(
-  cfg : DevicesConfig,
-  store : DevicesStore,
-  rigs : Map[String, RigState],
-  rig_tunnels : Map[Int64, ActiveRigTunnel],
-  rig_mod : station_rig::Rig,
-  event_subs : Array[DeviceEventsQueue],
-  now_ms : Int64,
-  now_secs : Int64,
-  ws_opt : Option[String],
-  rig_id : String,
-  reply : Channel[Result[Unit, String]],
-) -> Option[String] {
-  rig_mod.grants.reload()
-  let sub_reply : Channel[Result[Unit, String]] = Channel::new(1)
-  handle_reload_rig_grants(cfg, store, rigs, rig_tunnels, now_secs, ws_opt, rig_id, sub_reply, event_subs=Some(event_subs), now_ms=now_ms)
-  sync_all_rig_person_chains_to_grants(cfg, store, rigs, rig_mod)
-  let rec_err = match recover_undelivered_local_rig_grants(cfg, store, rigs, rig_mod, event_subs, now_ms, now_secs) {
-    Ok(_) => None
-    Err(e) => Some(e)
-  }
-  let _ = reply.send(sub_reply.recv().unwrap_or(Err("reload_rig_grants failed")))
-  rec_err
-}
-
 fn handle_command(
   w : World,
   s : Scope,
@@ -122,7 +97,11 @@ fn handle_command(
         None => ()
       }
     }
-    DeviceCommand::SubscribeDeviceEvents(q) => event_subs.push(q)
+    DeviceCommand::SubscribeDeviceEvents(q) => {
+      event_subs.push(q)
+      // The startup replay may have run before sessions subscribed.
+      if store.external_card_outbox && store.card_outcome_heads_count().unwrap_or(0) > 0 { q.wake_card_outbox() }
+    }
     DeviceCommand::PushPhoneState(phone_key, adb_state, message, reply) => {
       match phones.get(phone_key) {
         None => { let _ = reply.send(Err("phone not online: " + phone_key)) }
@@ -720,7 +699,7 @@ fn handle_decide_phone_grant(
   }
   match store.settle_phone_request_atomic(updated, true, true, ascii_lower(dec.email), now_ms, card) {
     Ok(_) => {
-      let _ = store.replay_card_outcomes(now_ms)
+      store.flush_card_outbox(event_subs, now_ms)
       emit_device_event(event_subs, DeviceEvent::{
         name: "adb-grant",
         data_json: phone_request_shown_json(store, updated),
@@ -788,7 +767,7 @@ fn handle_revoke_phone_grant(
   match store.settle_phone_request_atomic(ended, false, true, ascii_lower(email), now_ms, None) {
     Err(e) => { let _ = reply.send(Err(e)) }
     Ok(_) => {
-      let _ = store.replay_card_outcomes(now_ms)
+      store.flush_card_outbox(event_subs, now_ms)
       on_revoked()
       let _ = revoke_grant_teardown(phone_displays, grant_servers, doors, phones, id, ascii_lower(email), workspace)
       emit_device_event(event_subs, DeviceEvent::{

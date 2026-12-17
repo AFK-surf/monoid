@@ -346,7 +346,7 @@ fn by_hand(step : String) -> Unit {
     core::call("auth.complete", params=codec::Json::Object(params), on_done=fn(r) {
       match r {
         Ok(codec::Json::Object(m)) => {
-          state.status = "已登录：\{str(m.get("account"), "email")}"
+          state.status = "已登录：\{str(m.get("account"), "email")}" // non-ui: SignIn.status is only written to the host log (SIGN_IN); no page reads it
           hostapi::log("AUTH_DONE " + str(collections::ordered_map_get_mapkey(m, "account"), "email"))
         }
         Ok(_) => hostapi::log("AUTH_DONE")
@@ -481,7 +481,7 @@ fn login_back() -> Unit {
 /// STILLFAIL_AUTH_LOGIN: the sign-in as a login command. What it prints is for whoever runs it (a station's login reads the
 /// page's address from $BROWSER, or from here); its exit code says how it went.
 fn login_command() -> Unit {
-  state.status = "正在等浏览器登录…"
+  state.status = "正在等浏览器登录…" // non-ui: SignIn.status is only written to the host log (SIGN_IN); no page reads it
   loopback_sign_in(fn(r) {
     match r {
       Ok(email) => {
@@ -509,7 +509,7 @@ pub fn sign_in() -> Unit {
     }
     state.busy = true
     state.waiting = false
-    state.status = "正在浏览器里登录…"
+    state.status = "正在浏览器里登录…" // non-ui: SignIn.status is only written to the host log (SIGN_IN); no page reads it
     told()
     loopback_sign_in(fn(r) {
       ended(r)
@@ -521,7 +521,7 @@ pub fn sign_in() -> Unit {
     return
   }
   state.busy = true
-  state.status = "正在打开登录页…"
+  state.status = "正在打开登录页…" // non-ui: SignIn.status is only written to the host log (SIGN_IN); no page reads it
   told()
   core::sign_in(fn(r) {
     ended(match r {
@@ -545,15 +545,15 @@ fn ended(r : Result[String, String]) -> Unit {
   match r {
     Ok(email) => {
       state.failed = ""
-      state.status = "已登录：\{email}"
+      state.status = "已登录：\{email}" // non-ui: SignIn.status is only written to the host log (SIGN_IN); no page reads it
     }
     Err("cancelled") => {
       state.failed = ""
-      state.status = "没有登录：已取消"
+      state.status = "没有登录：已取消" // non-ui: SignIn.status is only written to the host log (SIGN_IN); no page reads it
     }
     Err(why) => {
       state.failed = if why == "" { "!" } else { why }
-      state.status = "没有登录：\{why}"
+      state.status = "没有登录：\{why}" // non-ui: SignIn.status is only written to the host log (SIGN_IN); no page reads it
     }
   }
   told()

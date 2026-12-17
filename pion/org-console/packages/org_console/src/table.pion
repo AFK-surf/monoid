@@ -170,11 +170,15 @@ fn table(n : view::View,a : App,layer : comma_ui::Layer) -> Unit {
       let name=title_of(a,kind,x)
       if i>0 {comma_ui::divider_node(list)}
       compact(list,fn(r){
-        r.height(if a.narrow {64.0}else{44.0}).gap(0.0)
-        if a.detail==kind && a.record.stringify()==x.stringify() {r.ground(c.bg_active)}
-        comma_ui::plain_button_node(r,fn(){name},fn(){inspect(a,x)},fn(b){
+        // (the row's own ground, 8pt past the columns on each side and 2pt clear of the lines between rows, is its
+        // chosen and pointed look whole: its trailing chevron or menu within it, the column words where the header's are)
+        r.height(if a.narrow {60.0}else{40.0}).gap(0.0).margin((-8.0,2.0,-8.0,2.0)).pad_xy(8.0,0.0).radius(comma_tokens::radius_sm).points(true)
+        let chosen=a.detail==kind && a.record.stringify()==x.stringify()
+        let press=comma_ui::plain_button_node(r,fn(){name},fn(){inspect(a,x)},fn(b){
+          // (the focus ring's corners, its ground the row's)
+          b.radius(comma_tokens::radius_sm)
           if a.narrow {
-            b.row(true).fill().lines_up(view::Along::Middle).height(64.0)
+            b.row(true).fill().lines_up(view::Along::Middle).height(60.0)
             b.box(fn(stack){
               stack.fill().gap(2.0)
               compact(stack,fn(first){
@@ -183,23 +187,28 @@ fn table(n : view::View,a : App,layer : comma_ui::Layer) -> Unit {
                 if kind=="members" && str(x,"name")!="" {single(first,str(x,"name"),c.text_tertiary,small=true)}
               })
               compact(stack,fn(meta){
+                meta.gap(12.0)
                 if kind=="stations" && warned(x) {comma_ui::icon_node(meta,comma_icons::outlined_exclamation_triangle,16.0,fn(){c.fg_warning_primary})}
                 let pair=match kind {"members"=>("role","status"),"stations"=>("ver","bindings"),"workspaces"=>("owner","hub"),"events"=>if a.page=="overview" {("target","actor")}else{("actor","time")},"keys"=>("prefix","status"),_=>("id","workspaces")}
                 let right=(if pair.1=="hub" {tr(a,"hub")+" "}else{""})+value_of(a,x,pair.1)
                 let left=value_of(a,x,pair.0)
                 if left!="" {single(meta,left,c.text_tertiary,small=true)}
-                if left!="" && right!="" {single(meta,"·",c.text_tertiary,small=true)}
                 if right!="" {single(meta,right,c.text_tertiary,small=true)}
               })
             })
             comma_ui::icon_node(b,comma_icons::outlined_chevron_right_small,20.0,fn(){c.text_tertiary}).margin((0.0,0.0,0.0,22.0))
-          }else{b.height(44.0);cells(b,a,x,false)}
-        },disabled=fn(){a.writing})
-        if !a.narrow {
+          }else if kind=="events" {
+            b.row(true).fill().lines_up(view::Along::Middle).height(40.0).gap(0.0)
+            b.box(fn(cols){cells(cols,a,x,false)})
+            b.box(fn(end){end.width(tail).center().rigid();comma_ui::icon_node(end,comma_icons::outlined_chevron_right_small,16.0,fn(){c.text_tertiary})})
+          }else{b.height(40.0);cells(b,a,x,false)}
+        },disabled=fn(){a.writing},hover_ground=false)
+        // (a finger's press lights the row as the pointer does; a press on its menu does not)
+        r.ground(fn(){if chosen {c.bg_active}else if !a.writing && (hovering(r) || press.pressed()) {c.bg_secondary_hover}else{0L}})
+        if !a.narrow && kind!="events" {
           r.box(fn(end){
             end.width(tail).center().rigid()
-            if kind=="events" {comma_ui::icon_node(end,comma_icons::outlined_chevron_right_small,16.0,fn(){c.text_tertiary})}
-            else if kind=="pendingStations" {action(end,a,"claim",x)}
+            if kind=="pendingStations" {action(end,a,"claim",x)}
             else {row_menu(end,a,layer,x,name)}
           })
         }
@@ -208,10 +217,20 @@ fn table(n : view::View,a : App,layer : comma_ui::Layer) -> Unit {
   })
 }
 
+// (the pointer over it or over what it holds: a mouse's alone, a finger shows its press where it lifts)
+fn hovering(v : view::View) -> Bool {
+  match ui::pointing() {
+    ui::Pointing::Mouse => v.pointed_in()
+    ui::Pointing::Finger => false
+  }
+}
+
 fn prop(n : view::View,label : String,value : String) -> Unit {
   let c=page_colors()
-  compact(n,fn(row){
-    row.box(fn(b){b.width(104.0);text(b,label,c.text_tertiary,role=comma_tokens::type_mini)})
+  n.box(fn(row){
+    // (the label on the value's first line however many it takes: 12/16 words 2pt down beside 14/20)
+    row.row(true).lines_up(view::Along::Start).gap(comma_tokens::space_sm).rigid()
+    row.box(fn(b){b.width(104.0).margin((0.0,2.0,0.0,0.0));text(b,label,c.text_tertiary,role=comma_tokens::type_mini)})
     row.box(fn(v){v.fill();text(v,if value=="" {"—"}else{value},c.text_primary)})
   })
 }

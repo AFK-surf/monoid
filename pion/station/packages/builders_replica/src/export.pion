@@ -29,6 +29,10 @@ pub let TRANSCRIPT_PASS_FILES : Int = 512
 // goes in a pass of its own). Where every chunk is found written a pass reads about eight times this, past that by at
 // most its last file (replica-export.ts TRANSCRIPT_PASS_BYTES).
 pub let TRANSCRIPT_PASS_BYTES : Int = 67108864
+// What a look at the sessions told packs in a workspace it walked itself (weighted as `TRANSCRIPT_PASS_BYTES`, the
+// smaller of the two): that pass paid for the walk and the rows already, so it leaves the rest to the look going on from
+// where it stopped, which walks nothing and packs within `TRANSCRIPT_PASS_BYTES`, as a whole sweep does.
+pub let FRESH_SESSIONS_PASS_BYTES : Int = 8388608
 pub let TRANSCRIPT_PASS_DELETES : Int = 2000
 pub let CHUNK_GC_GRACE_MS : Double = 600000.0
 /// How many bytes of chunk files `chunks/` keeps (`chunk_cache.pion`): a staging cache, each chunk made again from its
@@ -309,6 +313,7 @@ pub struct Exporter {
   chunk_bytes : Int
   transcript_pass_files : Int
   transcript_pass_bytes : Int
+  fresh_sessions_pass_bytes : Int
   transcript_pass_deletes : Int
   chunk_gc_grace_ms : Double
   chunk_cache_bytes : Double
@@ -426,6 +431,7 @@ pub fn Exporter::new(
   chunk_bytes : Int = CHUNK_PLAIN_BYTES,
   transcript_pass_files : Int = TRANSCRIPT_PASS_FILES,
   transcript_pass_bytes : Int = TRANSCRIPT_PASS_BYTES,
+  fresh_sessions_pass_bytes : Int = FRESH_SESSIONS_PASS_BYTES,
   transcript_pass_deletes : Int = TRANSCRIPT_PASS_DELETES,
   chunk_gc_grace_ms : Double = CHUNK_GC_GRACE_MS,
   chunk_cache_bytes : Double = CHUNK_CACHE_MAX_BYTES,
@@ -499,6 +505,7 @@ pub fn Exporter::new(
     chunk_bytes: if chunk_bytes > 0 { chunk_bytes } else { CHUNK_PLAIN_BYTES },
     transcript_pass_files: if transcript_pass_files > 0 { transcript_pass_files } else { TRANSCRIPT_PASS_FILES },
     transcript_pass_bytes: if transcript_pass_bytes > 0 { transcript_pass_bytes } else { TRANSCRIPT_PASS_BYTES },
+    fresh_sessions_pass_bytes: if fresh_sessions_pass_bytes > 0 { fresh_sessions_pass_bytes } else { FRESH_SESSIONS_PASS_BYTES },
     transcript_pass_deletes: if transcript_pass_deletes > 0 { transcript_pass_deletes } else { TRANSCRIPT_PASS_DELETES },
     chunk_gc_grace_ms: if chunk_gc_grace_ms >= 0.0 { chunk_gc_grace_ms } else { CHUNK_GC_GRACE_MS },
     chunk_cache_bytes: if chunk_cache_bytes >= 0.0 { chunk_cache_bytes } else { CHUNK_CACHE_MAX_BYTES },
@@ -1300,10 +1307,19 @@ fn Exporter::gen_of(self : Exporter, ws : String) -> Result[String, String] {
   let _ = self.transcript_cursor.remove(ws)
   let _ = self.transcript_scan_done.remove(ws)
   let _ = self.transcript_ws_done.remove(ws)
-  self.sweep_ws_cache = None
-  self.tr_sessions_resume = None
+  // (what a sweep or a look cut short knew of this workspace goes with it; another's, as a place with nothing in it begun
+  // again each pass, stays)
+  match self.sweep_ws_cache {
+    Some((cws, _)) => if cws == ws { self.sweep_ws_cache = None }
+    None => ()
+  }
+  match self.tr_sessions_resume {
+    Some(r) => if r.ws == ws || map_has(r.done_ws, ws) { self.tr_sessions_resume = None }
+    None => ()
+  }
   if dropped > 0 {
     self.transcripts_pending = true
+    self.tr_sessions_resume = None
     self.forget_refs()
   }
   Ok(gen)
@@ -5355,6 +5371,12 @@ fn Exporter::export_transcript_sessions(
     // run at rest by)
     let mut trunc_cursor : Option[String] = None
     let pending_tf : Array[Array[base_codec::Json]] = []
+    // (a workspace walked by this pass packs within `fresh_sessions_pass_bytes`, the look going on within the whole)
+    let pass_bytes : Int64 = if resumed.is_none() && self.fresh_sessions_pass_bytes < self.transcript_pass_bytes {
+      self.fresh_sessions_pass_bytes.to_int64()
+    } else {
+      self.transcript_pass_bytes.to_int64()
+    }
     for pi in start..<paths.length() {
       let path = paths[pi]
       let looked = match discovery.files.get(path) {
@@ -5399,7 +5421,7 @@ fn Exporter::export_transcript_sessions(
         }
         continue
       }
-      if done_files > 0 && (done_files >= self.transcript_pass_files || done_bytes >= self.transcript_pass_bytes.to_int64()) {
+      if done_files > 0 && (done_files >= self.transcript_pass_files || done_bytes >= pass_bytes) {
         truncated = true
         self.diag.tr_trunc = true
         trunc_cursor = Some(path)

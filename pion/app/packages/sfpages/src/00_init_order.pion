@@ -938,7 +938,7 @@ fn state_lead_line_base() -> ui::Style {
 
 // origin: chat_mark.mbt:98:1:30:30
 fn state_slot() -> ui::Style {
-  css_kept("w=S2_5 h=S3_5")
+  if sf::comma_look() { css_kept("w=S3_5 h=S3_5") } else { css_kept("w=S2_5 h=S3_5") }
 }
 
 // origin: chat_mark.mbt:102:1:29:29
@@ -1209,7 +1209,7 @@ pub let row_last : ui::Style = ui::css("w=Full")
 
 // origin: chat_row.mbt:198:1:29:29
 fn mark_slot() -> ui::Style {
-  css_kept("w=S2_5 align=ACenter")
+  if sf::comma_look() { css_kept("w=S3_5 align=ACenter") } else { css_kept("w=S2_5 align=ACenter") }
 }
 
 // origin: chat_row.mbt:206:1:33:33
@@ -18169,6 +18169,8 @@ let subchats_foot_words : ui::TextStyle = ui::text_style(size=.Ui, color=.Muted,
 // origin: subchats_node.mbt:1013:1:41:41
 let subchats_foot_hot : ui::TextStyle = ui::text_style(size=.Ui, color=.Fg, wrap=false)
 
+pub let finder_local_batch_ms : Double = 80.0
+
 // origin: switcher.mbt:105:1:23:23
 let finder : Finder = Finder::{
   kind: signals::signal("", same=fn(a, b) { a == b }),
@@ -18179,6 +18181,7 @@ let finder : Finder = Finder::{
   query: "",
   kept: signals::signal(Option::None, same=fn(_, _) { false }),
   kept_of: (-1, finder_default_key()),
+  failed_of: finder_default_key(),
   failed: signals::signal(false, same=fn(a, b) { a == b }),
   asked: signals::signal("", same=fn(a, b) { a == b }),
   listed: sf::LiveArray::new(),
@@ -18192,6 +18195,8 @@ let finder : Finder = Finder::{
   station: signals::signal(""),
   project: signals::signal(Option::None),
   released: signals::signal(false),
+  flush_batch: fn() { },
+  enter_ready: fn() { true },
   open_gen: signals::signal(0),
   pending_reset: Option::None,
   pointer_lock: false,

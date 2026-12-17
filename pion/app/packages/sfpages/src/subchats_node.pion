@@ -729,7 +729,7 @@ pub fn subchat_row_body_node(row : view::View, item : () -> Option[sfbase::Opene
   }, corner_shown=fn() { !agents().is_empty() }, corner_w=fn() { row_agents_w_node(row, agents()) }, end_slot=kind_slot_w, corner_end=fn() { row_agents_end_w_node(row, agents()) }, fn(h) {
     h.show(fn() { tone() != "" }, along_row=true, fn(m) {
       sf::style_node(m, fn() { mark_slot() }, in_row=true, loc="src/sfpages/subchats_node.pion@stillfail")
-      chat_mark_node(m, tone, echoed=fn() { line_kind() == 2 && lead() == "wait" })
+      chat_mark_node(m, tone, echoed=fn() { line_kind() == 2 && lead() == "wait" }, task_icon=true)
     }, loc="src/sfpages/subchats_node.pion@stillfail")
     h.box(fn(n) {
       n.grow(.Is(1.0), loc="src/sfpages/subchats_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/subchats_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/subchats_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/subchats_node.pion@stillfail") |> ignore

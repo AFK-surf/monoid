@@ -1216,8 +1216,8 @@ fn ClientCore::evaluate_profiles_overview_topic(self : ClientCore, id : Int64, t
   // (made again as the workspace's stations are said again, `views.ts` `profilesOverview`'s `#stationsOr`)
   let said = base_codec::json_stringify(self.workspace_doc_json(ws_scope))
   // (what is kept of every station's pace that none is held of yet, read at once: `pace_preload`)
-  self.pace_preload(ws_scope, stations)
-  let pools = self.profiles_overview.project(ws_scope, items, fn(st : String) -> base_codec::Json { self.profile_pace_for_read(st) }, self.choose_now(), self.utc_offset_min, said=said)
+  let raw = self.pace_preload_overview(ws_scope, stations)
+  let pools = self.profiles_overview.project(ws_scope, items, fn(st : String) -> base_codec::Json { self.profile_pace_for_read(st) }, self.choose_now(), self.utc_offset_min, said=said, raw=Some(raw))
   Some(protocol::CoreEvent::Value(id, present::as_shaped("ProfilesOverviewView", pools), None))
 }
 
@@ -1248,8 +1248,8 @@ fn ClientCore::evaluate_model_cache_topic(self : ClientCore, id : Int64, topic :
   }
   let scope_ws = match topic.param("scope") { Some(base_codec::Json::Str(s)) => s; _ => self.workspace }
   let stations = self.model_cache_stations(scope_ws)
-  self.pace_preload(scope_ws, stations)
-  let rows = present::model_caches(stations, fn(st : String) -> base_codec::Json { self.profile_pace_for_read(st) }, self.rt.now(), span, self.lang)
+  let raw = self.pace_preload_cache(scope_ws, stations)
+  let rows = present::model_caches(stations, fn(st : String) -> base_codec::Json { self.profile_pace_for_read(st) }, self.rt.now(), span, self.lang, raw=Some(raw))
   Some(protocol::CoreEvent::Value(id, present::as_shaped("ModelCacheView", rows), None))
 }
 

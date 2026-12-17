@@ -45,18 +45,29 @@ fn foot_jobs_of(src : sfbase::Source, workspace : () -> Option[sfbase::Workspace
 }
 
 ///|
+/// Smoothstep top scroll-edge fade span on the sidebar foot's topmost band. Kept strictly shorter than `foot_band`'s
+/// `pt = S4` (16pt) so the scrim reaches 100% opacity 4pt above the 32pt foot pills and scrolled chat rows never
+/// bleed through the semi-transparent `运行中 N` or station trouble controls.
+let foot_fade_top : Double = 12.0
+
+///|
 /// How tall the lists' foot band is where it shows (lists_foot_node's: foot_band's room round its line, the trouble's
 /// row or the chip, the taller), none where it does not: what the lists under it leave clear at their foot, their last
 /// row and their bar.
 fn lists_foot_h(src : sfbase::Source, workspace : () -> Option[sfbase::Workspace]) -> Double {
-  let trouble = foot_trouble_of(src, workspace) is Some(_)
-  let jobs = foot_jobs_of(src, workspace) > 0
-  // (a sign-in waited for, an agent driving a screen: a line of its own over the rest, as tall as the trouble's)
-  let live = if sfbase::remote_workspace_on(src) && sfpages::remote_urgent_count(src) > 0 { 2.0 * ui::Space::S2.px() + ui::Space::S8.px() } else { 0.0 }
-  if !trouble && !jobs {
-    return live
+  let live = sfbase::remote_workspace_on(src) && sfpages::remote_urgent_count(src) > 0
+  let band = foot_trouble_of(src, workspace) is Some(_) || foot_jobs_of(src, workspace) > 0
+  if !live && !band {
+    return 0.0
   }
-  live + 2.0 * ui::Space::S2.px() + ui::Space::S8.px()
+  // Topmost foot row carries `pt=S4` (16pt) so its 12pt scroll fade finishes 4pt clear of the 32pt control row;
+  // a second stacked row underneath omits top padding (`pt=0`) and shares one continuous opaque ground.
+  let top_row = ui::Space::S4.px() + ui::Space::S8.px() + ui::Space::S2.px()
+  if live && band {
+    top_row + ui::Space::S8.px() + ui::Space::S2.px()
+  } else {
+    top_row
+  }
 }
 
 ///|
@@ -68,59 +79,70 @@ fn lists_foot_h(src : sfbase::Source, workspace : () -> Option[sfbase::Workspace
 fn lists_foot_node(o : view::View, src : sfbase::Source, workspace : () -> Option[sfbase::Workspace], at : () -> SideAt, scrim_active : () -> Bool) -> Unit {
   let trouble = fn() { foot_trouble_of(src, workspace) }
   let jobs = fn() { foot_jobs_of(src, workspace) }
+  let live_shows = fn() { sfbase::remote_workspace_on(src) && sfpages::remote_urgent_count(src) > 0 }
   let band_shows = fn() { trouble() is Some(_) || jobs() > 0 }
-  // (a sign-in waited for, an agent driving a screen (远程's tabs and windows that want the person), a line of its own
-  // over the band, the lists left clear over it: lists_foot_h; the rest the rail's 远程's count says, quietly)
-  // (the new 远程's alone: 实验性功能's remoteWorkspace)
-  o.show(at_once=true, fn() { sfbase::remote_workspace_on(src) && sfpages::remote_urgent_count(src) > 0 }, fn(line) {
-    sf::style_node(line, fn() { foot_band().then(ui::style(pb=sf::room_of(ui::Space::S2.px() + (if band_shows() { 0.0 } else { side_foot_inset(at().bar) })))) }, loc="src/sfdesk/lists.pion@stillfail")
-    line.fades(.Is((0.0, 14.0, 0.0, 0.0)), smooth=true, loc="src/sfdesk/lists.pion@stillfail") |> ignore
-    line.box(fn(scrim) {
-      scrim.over(.Is(true), loc="src/sfdesk/lists.pion@stillfail").width_share(.Is(1.0), loc="src/sfdesk/lists.pion@stillfail").height_share(.Is(1.0), loc="src/sfdesk/lists.pion@stillfail") |> ignore
-      scrim.ground(.By(fn() { if scrim_active() { at().ground } else { 0L } }), loc="src/sfdesk/lists.pion@stillfail") |> ignore
-    }, loc="src/sfdesk/lists.pion@stillfail")
-    |> ignore
-    foot_live_node(line, src)
-  }, loc="src/sfdesk/lists.pion@stillfail")
-  o.show(at_once=true, band_shows, fn(band) {
-    sf::style_node(band, fn() {
-      foot_band().then(ui::style(pb=sf::room_of(ui::Space::S2.px() + side_foot_inset(at().bar))))
-    }, loc="src/sfdesk/lists.pion@stillfail")
-    band.fades(.Is((0.0, 14.0, 0.0, 0.0)), smooth=true, loc="src/sfdesk/lists.pion@stillfail") |> ignore
-    band.box(fn(scrim) {
-      scrim
-      .over(.Is(true), loc="src/sfdesk/lists.pion@stillfail")
-      .width_share(.Is(1.0), loc="src/sfdesk/lists.pion@stillfail")
-      .height_share(.Is(1.0), loc="src/sfdesk/lists.pion@stillfail")
+  // Keep both optional foot rows grouped in one child of `o` (whose `lies_along(.Between)` separates top band and foot).
+  o.show(at_once=true, fn() { live_shows() || band_shows() }, fn(foot) {
+    foot.width_share(.Is(1.0), loc="src/sfdesk/lists.pion@stillfail") |> ignore
+    // (a sign-in waited for, an agent driving a screen (远程's tabs and windows that want the person), a line of its own
+    // over the band, the lists left clear over it: lists_foot_h; the rest the rail's 远程's count says, quietly)
+    // (the new 远程's alone: 实验性功能's remoteWorkspace)
+    foot.show(at_once=true, live_shows, fn(line) {
+      sf::style_node(line, fn() { foot_band().then(ui::style(pb=sf::room_of(ui::Space::S2.px() + (if band_shows() { 0.0 } else { side_foot_inset(at().bar) })))) }, loc="src/sfdesk/lists.pion@stillfail")
+      line.fades(.Is((0.0, foot_fade_top, 0.0, 0.0)), smooth=true, loc="src/sfdesk/lists.pion@stillfail") |> ignore
+      line.box(fn(scrim) {
+        scrim.over(.Is(true), loc="src/sfdesk/lists.pion@stillfail").width_share(.Is(1.0), loc="src/sfdesk/lists.pion@stillfail").height_share(.Is(1.0), loc="src/sfdesk/lists.pion@stillfail") |> ignore
+        signals::untracked(fn() { scrim.pointed() }) |> ignore
+        scrim.ground(.By(fn() { if scrim_active() { at().ground } else { 0L } }), loc="src/sfdesk/lists.pion@stillfail") |> ignore
+      }, loc="src/sfdesk/lists.pion@stillfail")
       |> ignore
-      signals::untracked(fn() { scrim.pointed() }) |> ignore
-      scrim.ground(.By(fn() { if scrim_active() { at().ground } else { 0L } }), loc="src/sfdesk/lists.pion@stillfail") |> ignore
+      foot_live_node(line, src)
     }, loc="src/sfdesk/lists.pion@stillfail")
-    |> ignore
-    band.show(at_once=true, fn() { trouble() is Some(_) }, fn(k) {
-      k.drawn_clear_of(band) |> ignore
-      // (what the band's row leaves to the chip at its end is the trouble's: its row w=Full in it, as the old foot's)
-      k.grow(.Is(1.0), loc="src/sfdesk/lists.pion@stillfail").shrink(.Is(1.0), loc="src/sfdesk/lists.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfdesk/lists.pion@stillfail") |> ignore
-      let words = fn() { settings::text(trouble(), "text") }
-      // (@sf.count_chip_node's Row: the stations' glyph and the words, red while one fails, the pointer's ground under
-      // the hand)
-      sf::count_chip_node(k, words, fn(_) { sfbase::go_place("stations", kept=true) |> ignore }, lead=fn(r) {
-        sf::station_glyph_node(r, fn() {
-          match workspace() {
-            Some(w) => sfbase::stations_at_glance(src, w.id).0
-            Option::None => sf::GlyphCounts::{ online: 0, dim: 0, failing: 0, working: 0, asleep: false, connecting: 0 }
-          }
-        }, foot_glyph, fn() { sf::theme().p.text }, fn() { sf::theme().p.red }, loc="src/sfdesk/lists.pion@stillfail")
+    foot.show(at_once=true, band_shows, fn(band) {
+      sf::style_node(band, fn() {
+        let base = if live_shows() {
+          foot_band().then(ui::style(pt=sf::room_of(0.0)))
+        } else {
+          foot_band()
+        }
+        base.then(ui::style(pb=sf::room_of(ui::Space::S2.px() + side_foot_inset(at().bar))))
+      }, loc="src/sfdesk/lists.pion@stillfail")
+      band.fades(.By(fn() { (0.0, if live_shows() { 0.0 } else { foot_fade_top }, 0.0, 0.0) }), smooth=true, loc="src/sfdesk/lists.pion@stillfail") |> ignore
+      band.box(fn(scrim) {
+        scrim
+        .over(.Is(true), loc="src/sfdesk/lists.pion@stillfail")
+        .width_share(.Is(1.0), loc="src/sfdesk/lists.pion@stillfail")
+        .height_share(.Is(1.0), loc="src/sfdesk/lists.pion@stillfail")
         |> ignore
-      }, alarm=fn() { settings::text(trouble(), "state") == "error" }, look=sf::ChipLook::Row, loc="src/sfdesk/lists.pion@stillfail")
+        signals::untracked(fn() { scrim.pointed() }) |> ignore
+        scrim.ground(.By(fn() { if scrim_active() { at().ground } else { 0L } }), loc="src/sfdesk/lists.pion@stillfail") |> ignore
+      }, loc="src/sfdesk/lists.pion@stillfail")
       |> ignore
-    }, loc="src/sfdesk/lists.pion@stillfail")
-    band.show(at_once=true, fn() { jobs() > 0 }, fn(k) {
-      k.drawn_clear_of(band) |> ignore
-      // (@sf.count_chip_node's Small, a plain button: its press opens or closes the 运行中 list beside it, presented
-      // over it; its dot the online green)
-      let chip = sf::count_chip_node(k, fn() { sf::t("web-main.jobs.chip", args=[("n", jobs().to_string())]) }, fn(_) { wide.jobs_open.set(!wide.jobs_open.untracked()) }, dot=fn() { "online" }, look=.Small, named=fn() { sf::t("web-main.jobs.long") }, loc="src/sfdesk/lists.pion@stillfail")
-      open_jobs_pop_node(chip, src, workspace, fn() { trouble() is Some(_) })
+      band.show(at_once=true, fn() { trouble() is Some(_) }, fn(k) {
+        k.drawn_clear_of(band) |> ignore
+        // (what the band's row leaves to the chip at its end is the trouble's: its row w=Full in it, as the old foot's)
+        k.grow(.Is(1.0), loc="src/sfdesk/lists.pion@stillfail").shrink(.Is(1.0), loc="src/sfdesk/lists.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfdesk/lists.pion@stillfail") |> ignore
+        let words = fn() { settings::text(trouble(), "text") }
+        // (@sf.count_chip_node's Row: the stations' glyph and the words, red while one fails, the pointer's ground under
+        // the hand)
+        sf::count_chip_node(k, words, fn(_) { sfbase::go_place("stations", kept=true) |> ignore }, lead=fn(r) {
+          sf::station_glyph_node(r, fn() {
+            match workspace() {
+              Some(w) => sfbase::stations_at_glance(src, w.id).0
+              Option::None => sf::GlyphCounts::{ online: 0, dim: 0, failing: 0, working: 0, asleep: false, connecting: 0 }
+            }
+          }, foot_glyph, fn() { sf::theme().p.text }, fn() { sf::theme().p.red }, loc="src/sfdesk/lists.pion@stillfail")
+          |> ignore
+        }, alarm=fn() { settings::text(trouble(), "state") == "error" }, look=sf::ChipLook::Row, loc="src/sfdesk/lists.pion@stillfail")
+        |> ignore
+      }, loc="src/sfdesk/lists.pion@stillfail")
+      band.show(at_once=true, fn() { jobs() > 0 }, fn(k) {
+        k.drawn_clear_of(band) |> ignore
+        // (@sf.count_chip_node's Small, a plain button: its press opens or closes the 运行中 list beside it, presented
+        // over it; its dot the online green)
+        let chip = sf::count_chip_node(k, fn() { sf::t("web-main.jobs.chip", args=[("n", jobs().to_string())]) }, fn(_) { wide.jobs_open.set(!wide.jobs_open.untracked()) }, dot=fn() { "online" }, look=.Small, named=fn() { sf::t("web-main.jobs.long") }, loc="src/sfdesk/lists.pion@stillfail")
+        open_jobs_pop_node(chip, src, workspace, fn() { trouble() is Some(_) })
+      }, loc="src/sfdesk/lists.pion@stillfail")
     }, loc="src/sfdesk/lists.pion@stillfail")
   }, loc="src/sfdesk/lists.pion@stillfail")
 }

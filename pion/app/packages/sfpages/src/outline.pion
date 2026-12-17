@@ -55,10 +55,10 @@ struct OutlineItem {
 fn outline_place_label(surface : String) -> String {
   match surface {
     "slack" => "Slack"
-    "feishu" => "飞书"
-    "weixin" => "微信"
+    "feishu" => sf::t("web-pages.connect.feishu.name")
+    "weixin" => sf::t("web-pages.connect.weixin.name")
     "telegram" => "Telegram"
-    "group" => "群聊"
+    "group" => sf::t("web-main.outline.place.group")
     "comma" => "Comma"
     _ => ""
   }

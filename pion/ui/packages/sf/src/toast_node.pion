@@ -61,7 +61,7 @@ pub fn toast_rest(key : String) -> Option[Double] {
 pub fn toaster_node(parent : view::View, toasts : () -> Array[Toast], duration : (Toast) -> Double, bottom : () -> Double, acted : (String) -> Unit, gone : (String) -> Unit, key? : String, w? : Double, label? : String, loc~ : String = "") -> view::View {
   let key = match key { Some(x) => x, None => "toast" }
   let w = match w { Some(x) => x, None => toast_max }
-  let label = match label { Some(x) => x, None => "通知" }
+  let label = match label { Some(x) => x, None => signals::untracked(fn() { t("web-main.toasts.label") }) }
 
   parent.box(made_for=loc, fn(v) {
     // (the window less what the system's bars reach in over its sides: View::clear)

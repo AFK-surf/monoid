@@ -105,3 +105,86 @@ fn ov_merge_speeds(inputs : Array[OvSpeedInput], prev : Option[OvSpeeds], dirty 
   }
   out
 }
+
+/// Only the raw speed lists, never this derived index, go into a prefix or a tail.
+pub fn ov_speed_agg_json(compact : base_codec::Json) -> base_codec::Json {
+  let pm = OvPaceMemo::new()
+  let rows = fn(key : String) -> base_codec::Json {
+    let pools : Array[base_codec::Json] = []
+    for pair in ov_aggregate(cj_at(compact, key), memo=Some(pm), compact=true) {
+      let values : Array[base_codec::Json] = []
+      for k in pair.1.by.keys() {
+        match pair.1.by.get(k) {
+          Some((o, ms)) => values.push(base_codec::json_arr([base_codec::json_num(Double::from_bits(k)), base_codec::json_num(o), base_codec::json_num(ms)]))
+          None => ()
+        }
+      }
+      pools.push(base_codec::json_arr([base_codec::json_str(pair.0), base_codec::json_arr(values)]))
+    }
+    base_codec::json_arr(pools)
+  }
+  base_codec::json_obj([("q", rows("speedQuarters")), ("h", rows("speedHours"))])
+}
+
+fn PaceCursor::speeds(self : PaceCursor, agg : Bool, memo : OvPaceMemo) -> Array[(String, OvTook)] {
+  let out : Array[(String, OvTook)] = []
+  self.expect(91)
+  if self.take(93) { return out }
+  while self.ok {
+    self.expect(91)
+    if agg {
+      let pool = self.word()
+      let t = OvTook::{ by: Map::new() }
+      out.push((pool, t))
+      self.expect(44)
+      self.expect(91)
+      if !self.take(93) {
+        while self.ok {
+          self.expect(91)
+          let at = self.hour()
+          self.expect(44)
+          let o = self.number()
+          self.expect(44)
+          let ms = self.number()
+          self.expect(93)
+          t.add(at, o, ms)
+          if self.take(93) { break }
+          self.expect(44)
+        }
+      }
+    } else {
+      let at = self.hour()
+      self.expect(44)
+      let m = self.word()
+      self.expect(44)
+      let o = self.number()
+      self.expect(44)
+      let ms = self.number()
+      if ms > 0.0 {
+        match memo.speed_pool_of(m) {
+          Some(pool) => ov_add_speed(out, pool, at, o, ms)
+          None => ()
+        }
+      }
+    }
+    self.expect(93)
+    if self.take(93) { break }
+    self.expect(44)
+  }
+  out
+}
+
+fn PaceRaw::speeds(self : PaceRaw, st : String, memo : Option[OvPaceMemo]) -> Option[OvSpeedInput] {
+  match self.input { Some(v) if v.st == st => return Some(v); _ => () }
+  let pm = match memo { Some(m) => m; None => OvPaceMemo::new() }
+  let r = pace_cursor(self.text, pos=self.speed)
+  let agg = self.split >= 2
+  if !r.literal(if agg { ",\"speedAgg\":{\"q\":" } else { ",\"speedHours\":" }) { return None }
+  let first = r.speeds(agg, pm)
+  if !r.literal(if agg { ",\"h\":" } else { ",\"speedQuarters\":" }) { return None }
+  let second = r.speeds(agg, pm)
+  if agg { r.expect(125) }
+  if !r.ok || r.pos != self.cache { return None }
+  self.input = Some(OvSpeedInput::{ st, compact: true, quarters: self.token, hours: self.token, q: if agg { first } else { second }, h: if agg { second } else { first } })
+  self.input
+}

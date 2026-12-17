@@ -495,8 +495,9 @@ fn ClientCore::merge_search(
     shown[i] = search_title_excerpt(shown[i], said.get(search_chat_key(shown[i])).unwrap_or(""), words)
   }
   // (chats not ready to be found yet, or this device's messages still being looked through: never said empty meanwhile)
-  let reading = waiting.length() > 0 || (words.length() > 0 && search_wants(kind, "chat") && self.chat_find_reading()) ||
+  let local_reading = (words.length() > 0 && search_wants(kind, "chat") && self.chat_find_reading()) ||
   (words.length() > 0 && search_wants(kind, "message") && self.search_said_reading(topic))
+  let reading = waiting.length() > 0 || local_reading
   let text = if waiting.length() == 0 {
     base_codec::json_null()
   } else if waiting.length() == 1 {
@@ -527,6 +528,7 @@ fn ClientCore::merge_search(
   if notes.length() > 0 {
     fields.push(("note", base_codec::json_str(notes.join(" · "))))
   }
+  if local_reading { fields.push(("localReading", base_codec::json_bool(true))) }
   base_codec::json_obj(fields)
 }
 

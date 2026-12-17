@@ -1832,7 +1832,7 @@ fn vault_accounts_node(s : view::View, core : settings::Core, all : VaultAll) ->
       if signals::untracked(find) == "" {
         vault_accounts_open.set(!signals::untracked(open))
       }
-    }, note=fn() { if open() { "" } else { collections::arr_map(all.accounts.get(), fn(a) { a.1 }).join("、") } }, folds=open, lead=.LeadMade(fn(l) { l.width(.Is(Some(vt_no_mark_w)), loc="src/sfpages/vault.pion@stillfail") |> ignore }), loc="src/sfpages/vault.pion@stillfail")
+    }, note=fn() { if open() { "" } else { collections::arr_map(all.accounts.get(), fn(a) { a.1 }).join(sf::t("web-main.list.separator")) } }, folds=open, lead=.LeadMade(fn(l) { l.width(.Is(Some(vt_no_mark_w)), loc="src/sfpages/vault.pion@stillfail") |> ignore }), loc="src/sfpages/vault.pion@stillfail")
     sf::fold_part_node(g, open, fn(o) {
       o.each(fn() { all.accounts.get() }, fn(a) { a.0 }, at_once=true, fn(row, a) {
         let av = fn() { a.get() }

@@ -213,3 +213,54 @@ test "opened pack leaves chat triggers alone and adds constant work to an unrela
   om_must(with_pack <= without_pack + 20L, "constant cursor setup only")
   s.dispose()
 }
+
+test "queued opened packs survive reads and unrelated writes but stop at changed or uncertain children" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  for mode in ["read", "other", "local", "parent", "child", "unknown", "loose"] {
+    let name = "pack-carry-" + mode
+    let c = co_open(rt, s, name, 0, fresh_schema=true)
+    let db = c.db
+    let raw = pack_children(32)
+    let extra : Array[base_codec::Json] = []
+    for i in 20..<32 { extra.push(co_parent("sub-" + i.to_string(), 100 + i, [])) }
+    let _ = dns_ok(c.events.apply_snapshot(base_codec::json_arr(extra)))
+    if mode == "loose" { raw.push(pack_child(99)) }
+    om_run(db, "UPDATE chat SET unread=1 WHERE id='parent-0'")
+    let other = oc_station_b(c, rt)
+    let expected = pack_show(c, raw)
+    om_must(c.opened_pack.pending.length() == 1, "queued " + mode)
+    let before = db.table_generation("chat")
+    let parents = db.table_generation("chat_opened")
+    match mode {
+      "read" => om_must(dns_ok(c.show_read_asked(CO_ST, 7, 30)), "read")
+      "parent" => om_run(db, "INSERT OR REPLACE INTO chat_opened VALUES ('ws/a','unrelated',0,'[]')")
+      "unknown" => {
+        om_run(db, "UPDATE chat SET title='Unknown' WHERE id='parent-1'")
+        (c.events.on_rows_untracked)(CO_ST, Some((before, db.table_generation("chat"))), None, None)
+      }
+      _ => {
+        let ev = if mode == "other" { other } else { c.events }
+        let id = if mode == "child" || mode == "other" { "sub-3" } else { "other" }
+        let _ = dns_ok(ev.apply_snapshot(base_codec::json_arr([oc_row(id, id, if mode == "child" { 103 } else { 401 }, "New title")])))
+      }
+    }
+    om_must(if mode == "parent" { db.table_generation("chat_opened") > parents } else { db.table_generation("chat") > before }, "write " + mode)
+    c.flush_all_md_stores()
+    let safe = mode != "child" && mode != "unknown" && mode != "loose"
+    om_must(om_int(db, "SELECT count(*) FROM chat_opened_pack") == (if safe { 1 } else { 0 }), "flush " + mode)
+    let cold = om_core_again(rt, s, name)
+    let start = s.ran.length()
+    let shown = pack_show(cold, raw)
+    if safe {
+      om_must(shown == expected && co_ran(s, start, "FROM chat_opened_pack") == 1, "cold " + mode)
+      for stmt in ["FROM moved", "chat_opened_named", "FROM chat ", "JOIN chat "] {
+        om_must(co_ran(s, start, stmt) == 0, mode + " read " + stmt)
+      }
+    } else {
+      om_must(shown == pack_full(rt, s, name, raw), "fresh " + mode)
+      if mode == "child" { om_must(shown.contains("New title"), "updated title") }
+    }
+  }
+  s.dispose()
+}

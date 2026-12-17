@@ -941,10 +941,7 @@ fn ClientCore::vault_deleted_here(self : ClientCore, ws : String, id : String) -
 
 /// A request answered here, never shown as waiting again (`markSettled`, `SETTLED_KEEP` of them).
 fn ClientCore::vault_mark_settled(self : ClientCore, id : String) -> Unit {
-  if self.workspace_marks.note_vault_settled(id) {
-    self.device_touch("workspaceMarks")
-    self.push_topic_changes("workspaceMarks")
-  }
+  self.ask_mark_settled("vault:" + id)
   if self.vault.settled.contains(id) {
     return
   }

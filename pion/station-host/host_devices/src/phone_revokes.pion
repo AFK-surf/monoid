@@ -23,6 +23,7 @@ pub struct DeviceEventsQueue {
   closed : AtomicInt
   wake : Channel[Bool]
   wake_pending : AtomicInt
+  card_outbox_pending : AtomicInt
 }
 
 pub fn DeviceEventsQueue::new() -> DeviceEventsQueue {
@@ -32,7 +33,30 @@ pub fn DeviceEventsQueue::new() -> DeviceEventsQueue {
     closed: AtomicInt::new(0),
     wake: Channel::new(1),
     wake_pending: AtomicInt::new(0),
+    card_outbox_pending: AtomicInt::new(0),
   }
+}
+
+pub fn DeviceEventsQueue::wake_card_outbox(self : DeviceEventsQueue) -> Unit {
+  let send = self.items.with_lock(fn(_held) {
+    if self.closed.load() != 0 {
+      false
+    } else {
+      self.card_outbox_pending.store(1)
+      let need = self.wake_pending.load() == 0
+      if need { self.wake_pending.store(1) }
+      need
+    }
+  })
+  if send { let _ = self.wake.send(true) }
+}
+
+pub fn DeviceEventsQueue::take_card_outbox_wake(self : DeviceEventsQueue) -> Bool {
+  self.items.with_lock(fn(_held) {
+    let pending = self.card_outbox_pending.load() != 0
+    self.card_outbox_pending.store(0)
+    pending
+  })
 }
 
 pub fn DeviceEventsQueue::push(self : DeviceEventsQueue, ev : DeviceEvent) -> Unit {
@@ -636,7 +660,7 @@ fn sweep_expired_phone_tunnels(
         }
         let owner_lc = ascii_lower(rec.owner)
         let _ = store.settle_phone_request_atomic(ended, false, true, owner_lc, now_ms, None)
-        let _ = store.replay_card_outcomes(now_ms)
+        store.flush_card_outbox(event_subs, now_ms)
         let ws = store.session_workspace(rec.session).unwrap_or(None).unwrap_or(store.home_workspace)
         emit_device_event(event_subs, DeviceEvent::{
           name: "adb-grant",
@@ -713,7 +737,7 @@ fn sweep_expired_phone_tunnels(
           }
           let owner_lc = ascii_lower(rec.owner)
           let _ = store.settle_phone_request_atomic(ended, false, true, owner_lc, now_ms, None)
-          let _ = store.replay_card_outcomes(now_ms)
+          store.flush_card_outbox(event_subs, now_ms)
           emit_device_event(event_subs, DeviceEvent::{
             name: "adb-grant",
             data_json: phone_request_shown_json(store, ended),

@@ -49,6 +49,7 @@ pub enum Command {
   // `GET /admin-api/sessions/:key/files` or `/parts`: its key, which and its query.
   SessionFile(String,String,String)
   Compact(String)
+  SessionHandoff(String, String)
   Retry(String, String)
   Evict(String)
   Archive(String)
@@ -80,6 +81,11 @@ pub enum Request {
   // A fresh conversation's station chosen: its route key, connect, channel, thread, the station and its attempt, the
   // thread to be pinned and marked before the job hands it the message (connect_route_intents.pion).
   ConnectRouteChosen(String, String, String, String, String, Int)
+  CrossStationHandoffDone(CrossStationHandoffOutcome)
+  CrossStationHandoffRecovered(ImmArray[String], ImmArray[String], Int)
+  HandoffLocalRouteCas(String, String, String, String, String, Channel[Result[Unit, String]])
+  HandoffPreparedVerified(String, Bool, Bool)
+  HandoffActivateDone(String, Bool)
   CommaRpc(host_connects::CommaInboundRpc)
   GroupRpc(host_connects::GroupInboundRpc)
   TarLockAcquired(Int64, Result[station_sys::FlockHandle, String])
@@ -424,6 +430,10 @@ pub fn register(routes : host_http::Routes, box : host_runtime::Mailbox[Request]
     routes.pattern("POST","/admin-api/sessions/:key/compact",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
       let key = http::url_decode(req.path.split("/")[3].replace("+","%2B"))
       host_http::Handler::Later(fn(_ : json::JsonValue, done : host_http::Pending) -> Unit { dispatch_later(box, Command::Compact(key), done) })
+    }))
+    routes.pattern("POST","/admin-api/sessions/:key/handoff",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
+      let key = http::url_decode(req.path.split("/")[3].replace("+","%2B"))
+      host_http::Handler::Later(fn(body : json::JsonValue, done : host_http::Pending) -> Unit { dispatch_later(box, Command::SessionHandoff(key, json::stringify(body)), done) })
     }))
     routes.pattern("POST","/admin-api/sessions/:key/retry",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
       let key = http::url_decode(req.path.split("/")[3].replace("+","%2B"))

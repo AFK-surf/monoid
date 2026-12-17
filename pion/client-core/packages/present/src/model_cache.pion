@@ -248,10 +248,22 @@ fn mc_nums(n : Array[Double]) -> Array[base_codec::Json] {
 
 /// `modelCaches`: the models' caching of `stations` over `span` (`h6`, `h24`, `d7`) at `now_ms`, as `{rows, hidden}`:
 /// those that took in most over the span first, then over the week.
-pub fn model_caches(stations : Array[String], pace : (String) -> base_codec::Json, now_ms : Int64, span : String, lang : String) -> base_codec::Json {
+pub fn model_caches(stations : Array[String], pace : (String) -> base_codec::Json, now_ms : Int64, span : String, lang : String, raw : Option[Map[String, String]] = None) -> base_codec::Json {
   let hours = mc_buckets()
   let quarters = mc_buckets()
+  let names : Map[String, String] = Map::new()
   for st in stations {
+    match raw {
+      Some(rows) => match rows.get(st) {
+        Some(text) => {
+          if mc_read_text(text, hours, quarters, span, names) { continue }
+          // A late bad tuple must not leave any earlier contributions doubled.
+          return model_caches(stations, pace, now_ms, span, lang)
+        }
+        None => ()
+      }
+      None => ()
+    }
     let said = pace(st)
     let compact = ov_pace_compact(said)
     mc_merge(hours, cj_at(said, "cacheHours"), compact~)
@@ -319,4 +331,62 @@ pub fn model_caches(stations : Array[String], pace : (String) -> base_codec::Jso
     }
   }
   base_codec::json_obj([("rows", base_codec::json_arr(rows)), ("hidden", ov_json_num((ranked.length() - rows.length()).to_double()))])
+}
+
+/// Cache-only rows start at the first field. Old compact documents have
+/// the same lists after the speed lists.
+pub fn pace_cache_text(raw : PaceRaw) -> String {
+  "{" + raw.text.slice(raw.cache + 1, raw.text.length())
+}
+
+fn PaceCursor::cache_rows(self : PaceCursor, into : McBuckets, names : Map[String, String]) -> Bool {
+  if !self.take(91) { return false }
+  if self.take(93) { return true }
+  while self.ok {
+    if !self.take(91) { return false }
+    let at = self.hour()
+    self.expect(44)
+    let m = self.word()
+    self.expect(44)
+    let runtime = self.word()
+    if !self.ok || m == "" || runtime == "" { return false }
+    let name = match names.get(m) {
+      Some(key) => key
+      None => {
+        let key = model_key(m)
+        names.set(m, key)
+        key
+      }
+    }
+    let by = mc_of(into, runtime + "/" + name)
+    let key = mc_at(at)
+    let dst = match by.get(key) {
+      Some(v) => v
+      None => {
+        let v = mc_zero()
+        by.set(key, v)
+        v
+      }
+    }
+    for j in 0..<9 {
+      if !self.take(44) { return false }
+      dst.n[j] = dst.n[j] + self.number()
+    }
+    if self.take(44) {
+      dst.penalty = dst.penalty + self.number()
+    } else { dst.priced = false }
+    if !self.ok || !self.take(93) { return false }
+    if self.take(93) { return true }
+    self.expect(44)
+  }
+  false
+}
+
+fn mc_read_text(text : String, hours : McBuckets, quarters : McBuckets, span : String, names : Map[String, String]) -> Bool {
+  let r = pace_cursor(text)
+  if !r.literal("{\"cacheHours\":") || !r.cache_rows(hours, names) || !r.literal(",\"cacheQuarters\":") { return false }
+  if span != "h6" { return r.peek() == 91 && text.ends_with("}") }
+  if !r.cache_rows(quarters, names) { return false }
+  if r.literal(",\"nowAt\":") { let _ = r.number() }
+  r.ok && r.take(125) && r.pos == text.length()
 }

@@ -278,7 +278,7 @@ fn suite_wave8_system_cards_live(w : World) -> Unit {
     let pw_svc = host_passwords::PasswordsService::new(db_path, data, "st-w8", stop)
     scope(w, fn(s : Scope) -> Unit {
       let dev_cfg = host_devices::DevicesConfig::{ db_path: db_path, home_workspace: "ws", self_pid: 1 }
-      let dev_svc = match host_devices::DevicesService::start(w, s, dev_cfg, stop, clock=Some(dev_clock)) {
+      let dev_svc = match host_devices::DevicesService::start(w, s, dev_cfg, stop, clock=Some(dev_clock), external_card_outbox=true) {
         Ok(d) => d
         Err(e) => panic("DevicesService::start: " + e)
       }

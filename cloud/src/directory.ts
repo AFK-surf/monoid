@@ -921,8 +921,8 @@ export class Directory extends DurableObject<Env> {
     return this.#orgs.adminGetOrg(id);
   }
 
-  adminUpdateOrg(by: string, id: string, input: Record<string, unknown>) {
-    return this.#orgs.adminUpdateOrg(by, id, input);
+  adminUpdateOrg(id: string, input: Record<string, unknown>) {
+    return this.#orgs.adminUpdateOrg(id, input);
   }
 
   orgsOf(sub: string) {

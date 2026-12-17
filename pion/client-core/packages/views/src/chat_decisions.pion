@@ -29,11 +29,59 @@ fn live_ask(s : base_codec::Json) -> Option[String] {
 
 let LIVE_ASK_FIELDS : Array[String] = ["login", "station", "vault", "vaultAsk", "passwordAsk", "signinAsk", "phoneAsk", "rigAsk", "pluginAsk"]
 
-fn shown_card_settled(s : base_codec::Json) -> Bool {
-  match base_codec::json_get(s, "vaultAsk") {
-    Some(ask) => j_str(ask, "status").length() > 0
-    None => false
+let SYSTEM_ASKS : Array[(String, String, String, String)] = [
+  ("vault", "vaultAsk", "request", "vault:"),
+  ("adb", "phoneAsk", "request", "phone:"),
+  ("rig", "rigAsk", "request", "rig:"),
+  ("password", "passwordAsk", "request", "password:"),
+  ("signin", "signinAsk", "id", "signin:"),
+  ("plugin", "pluginAsk", "request", "plugin:"),
+]
+
+fn card_ask_key(card : base_codec::Json) -> Option[String] {
+  for spec in SYSTEM_ASKS {
+    if spec.0 == "vault" {
+      if let Some(id) = card_vault_request_id(card) { return Some("vault:" + id) }
+    } else if let Some(id) = vc_trimmed(vc_get(base_codec::json_get(card, spec.0), spec.2)) {
+      return Some(spec.3 + id)
+    }
+    if let Some(id) = vc_trimmed(vc_get(base_codec::json_get(card, spec.1), spec.2)) { return Some(spec.3 + id) }
   }
+  None
+}
+
+// The sign-in may still need a password saved even after the browser is done (sfpages signin_over).
+fn ask_over(field : String, ask : base_codec::Json) -> Bool {
+  let status = j_str(ask, "status")
+  if field != "signin" { return status != "" && status != "pending" }
+  match status {
+    "denied" | "withdrawn" | "expired" | "ended" => true
+    "done" => j_str(ask, "save") == "" || j_str(ask, "kept") != ""
+    _ => false
+  }
+}
+
+fn shown_card_settled(s : base_codec::Json) -> Bool {
+  for spec in SYSTEM_ASKS {
+    if let Some(ask) = base_codec::json_get(s, spec.1) { return ask_over(spec.0, ask) }
+  }
+  false
+}
+
+pub fn settled_edit_outcome(card : base_codec::Json) -> Option[(String, Bool)] {
+  for spec in SYSTEM_ASKS {
+    if let Some(outcome) = vc_get(base_codec::json_get(card, spec.0), "outcome") {
+      if !ask_over(spec.0, outcome) { continue }
+      if let Some(id) = vc_trimmed(vc_get(base_codec::json_get(card, spec.0), spec.2)) {
+        let status = j_str(outcome, "status")
+        let answered = status == "granted" || (status == "denied" && j_str(outcome, "why") == "") ||
+        status == "approved" || status == "rejected" ||
+        (spec.0 == "signin" && status == "done")
+        return Some((spec.3 + id, answered))
+      }
+    }
+  }
+  None
 }
 
 /// Whether a shown card (`project_card`, `decisions.ts` `cardShown`) is a system card: never settled by a person's

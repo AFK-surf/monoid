@@ -329,6 +329,13 @@ fn apply_filters(a : App, clear : Bool) -> Unit {
   audit(a, false, "")
 }
 
+// (a date's bound said in the reader's zone, as the table shows its times (layout.pion `timestamp`), to the UTC second:
+// the zone's offset at that moment, read again there for a bound across a change of summer time)
+fn local_day(wall : Int64) -> Int64 {
+  let first = wall - ui::utc_offset_min(wall.to_double() * 1000.0).to_int64() * 60L
+  wall - ui::utc_offset_min(first.to_double() * 1000.0).to_int64() * 60L
+}
+
 fn audit(a : App, more : Bool, format : String) -> Unit {
   let filters = if more || format != "" {
     if a.events.length() == 0 || more && a.cursor == "" { return }
@@ -339,7 +346,7 @@ fn audit(a : App, more : Bool, format : String) -> Unit {
       let date = a.filter[i].text().trim()
       if date != "" {
         match time::Timestamp::parse_rfc3339(date + (if i == 1 { "T00:00:00Z" } else { "T23:59:59Z" })) {
-          Ok(t) => filters.push((if i == 1 { "from" } else { "to" }, q(t.as_second().to_string())))
+          Ok(t) => filters.push((if i == 1 { "from" } else { "to" }, q(local_day(t.as_second()).to_string())))
           Err(_) => { a.error = tr(a, "dateError"); draw(a); return }
         }
       }
