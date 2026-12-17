@@ -96,7 +96,7 @@ fn read_capped(w : World, f : fs::File, limit : Int64) -> Result[Bytes, Int] {
   while true {
     if n == buf.length() {
       let probe = Bytes::new(1)
-      if checked(fs::read_into(w, f, probe, 0, 1))? == 0 { return Ok(buf) }
+      match fs::read_into(w, f, probe, 0, 1) { Ok(0) => return Ok(buf); Ok(_) => (); Err(e) => return Err(fs_code(e)) }
       if n == cap { return Err(-6) }
       let grow = if n < 4096 { 4096 } else if n > cap / 2 { cap } else { n * 2 }
       let larger = Bytes::new(if grow > cap { cap } else { grow })
@@ -105,7 +105,7 @@ fn read_capped(w : World, f : fs::File, limit : Int64) -> Result[Bytes, Int] {
       n = n + 1
       buf = larger
     } else {
-      let got = checked(fs::read_into(w, f, buf, n, buf.length() - n))?
+      let got = match fs::read_into(w, f, buf, n, buf.length() - n) { Ok(v) => v; Err(e) => return Err(fs_code(e)) }
       if got == 0 { return Ok(buf.slice(0, n)) }
       n = n + got
     }
@@ -116,9 +116,9 @@ fn read_capped(w : World, f : fs::File, limit : Int64) -> Result[Bytes, Int] {
 pub fn read_file_strict_capped(path : String, max_bytes : Int64) -> Result[Bytes, StrictReadErr] {
   if max_bytes < 0L { return Err(StrictReadErr::Other) }
   let w = require_world()
-  let f = match checked(fs::open(w, path, STRICT_OPTS)) {
+  let f = match fs::open(w, path, STRICT_OPTS) {
     Ok(v) => v
-    Err(c) => return Err(if c == -2 { StrictReadErr::NotFound } else if c == -3 { StrictReadErr::PermissionDenied } else { StrictReadErr::Other })
+    Err(e) => return Err(match fs_code(e) { -2 => StrictReadErr::NotFound; -3 => StrictReadErr::PermissionDenied; _ => StrictReadErr::Other })
   }
   let result = read_capped(w, f, if max_bytes > 1073741824L { 1073741824L } else { max_bytes })
   let _ = fs::close(w, f)
@@ -212,13 +212,15 @@ fn finish_ro(w : World, f : fs::File) -> Result[ReadOnlyFile, Int] {
 
 pub fn file_open_ro(path : String) -> Result[ReadOnlyFile, Int] {
   let w = require_world()
-  finish_ro(w, checked(fs::open(w, path, RO_OPTS))?)
+  // Windows must allow non-surrogate reparse points such as cloud files.
+  let opened = if fs::is_windows() { fs::open(w, path, RO_OPTS) } else { fs::open_read_nofollow(w, path) }
+  match opened { Ok(f) => finish_ro(w, f); Err(e) => Err(fs_code(e)) }
 }
 
 pub fn ReadOnlyFile::pread(self : ReadOnlyFile, offset : Int64, len : Int64) -> Result[Bytes, Int] {
   if self.handle <= 0L || !valid_span(offset, len) { return Err(-6) }
   let stream = match borrow_file(self.handle, false) { Some(v) => v; None => return Err(-2) }
-  let result = stream.io.with_lock(fn(f) { read_at_all(stream.world, f, offset, len) })
+  let result = stream.with_lock(fn(s) { read_at_all(s.world, s.file, offset, len) })
   let _ = release_file(self.handle, false, false)
   result
 }
@@ -228,7 +230,7 @@ pub fn ReadOnlyFile::close(self : ReadOnlyFile) -> Bool { release_file(self.hand
 pub fn file_pwrite(handle : Int64, offset : Int64, data : Bytes) -> Result[Unit, Int] {
   if handle <= 0L || !valid_span(offset, data.length().to_int64()) { return Err(-6) }
   let stream = match borrow_file(handle, true) { Some(v) => v; None => return Err(-2) }
-  let result = stream.io.with_lock(fn(f) { write_at_all(stream.world, f, offset, data) })
+  let result = stream.with_lock(fn(s) { write_at_all(s.world, s.file, offset, data) })
   let _ = release_file(handle, true, false)
   result
 }
