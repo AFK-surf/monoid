@@ -322,3 +322,47 @@ globalStyle(`${metricsTable} thead th`, { color: vars.muted });
 globalStyle(`${metricsTable} tr > :first-child`, { textAlign: "start", paddingInlineStart: "0" });
 globalStyle(`${metricsTable} tr > :last-child`, { paddingInlineEnd: "0" });
 globalStyle(`${metricsTable} tbody tr:last-child > *`, { borderBottom: "0" });
+
+// ── an organization's dialog: compact boxes, its four quotas two by two, each stepped with − and + ──
+const BOX = "8px"; // own corner: the compact form's boxes, smaller than a page's --r-field pill
+const focusRing = { borderColor: vars.fieldFocus, boxShadow: `0 0 0 3px color-mix(in srgb, ${vars.fieldFocus} 22%, transparent)` };
+export const orgForm = style({ display: "grid", gap: "16px" });
+export const orgInput = style({});
+globalStyle(`input${orgInput}${orgInput}`, {
+  height: "36px", minHeight: "36px", padding: "0 10px", borderRadius: BOX, cornerShape: "round",
+});
+globalStyle(`input${orgInput}${orgInput}:focus`, focusRing);
+export const orgSize = style({ display: "grid", gap: "6px" });
+export const orgSizeLabel = style({ fontSize: vars.textUi, fontWeight: "500" });
+export const quotaGrid = style({
+  display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: "12px 16px",
+  "@media": { [NARROW]: { gridTemplateColumns: "minmax(0, 1fr)" } },
+});
+export const quota = style({ display: "grid", alignContent: "start", gap: "6px", minWidth: "0" });
+export const quotaTop = style({ display: "flex", alignItems: "baseline", justifyContent: "space-between", gap: "8px", minWidth: "0" });
+globalStyle(`${quotaTop} > label`, { fontSize: vars.textUi, fontWeight: "500", whiteSpace: "nowrap" });
+globalStyle(`${quotaTop} > span`, {
+  fontSize: vars.textMeta, color: vars.subtle, fontVariantNumeric: "tabular-nums", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap",
+});
+export const stepper = style({
+  display: "grid", gridTemplateColumns: "34px minmax(0, 1fr) 34px", alignItems: "stretch", height: "36px",
+  border: `1px solid ${vars.lineStrong}`, borderRadius: BOX, background: vars.canvas, overflow: "hidden",
+  transition: `border-color ${vars.dur} ${vars.easeOut}, box-shadow ${vars.dur} ${vars.easeOut}`,
+  selectors: {
+    "&:hover": { borderColor: vars.fieldHover },
+    "&:focus-within": focusRing,
+    [`${quota}[data-invalid] &`]: { borderColor: vars.red },
+  },
+});
+globalStyle(`${stepper} > input`, {
+  minWidth: "0", width: "100%", border: "0", padding: "0 4px", background: "transparent", outline: "none",
+  fontSize: vars.textInput, textAlign: "center", fontVariantNumeric: "tabular-nums", color: vars.text,
+});
+globalStyle(`${stepper} > button`, {
+  display: "grid", placeItems: "center", padding: "0", border: "0", background: "transparent", color: vars.muted, transition: `background ${vars.dur} ${vars.easeOut}`,
+});
+globalStyle(`${stepper} > button:hover:not(:disabled)`, { background: vars.hover, color: vars.text });
+globalStyle(`${stepper} > button:disabled`, { color: vars.subtle, opacity: "0.5", cursor: "default" });
+globalStyle(`${stepper} > button:first-child`, { borderRight: `1px solid ${vars.line}` });
+globalStyle(`${stepper} > button:last-child`, { borderLeft: `1px solid ${vars.line}` });
+export const quotaError = style({ fontSize: vars.textMeta, color: vars.red });
