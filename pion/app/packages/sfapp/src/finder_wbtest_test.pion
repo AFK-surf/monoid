@@ -1328,7 +1328,7 @@ test "finder search phone timestamps share a trailing edge with or without a sub
 }
 
 // The topic and commands can arrive in either order, even between two layouts.
-fn finder_stream(h? : Double, chat_count? : Int, delay_files? : Bool) -> (ui::Tester, signals::Signal[Int], () -> Unit) {
+fn finder_stream(h? : Double, chat_count? : Int, delay_files? : Bool, start? : String, remote? : Bool) -> (ui::Tester, signals::Signal[Int], () -> Unit) {
   new_run()
   let base = sffixture::fixture("home")
   let wave = signals::signal(0)
@@ -1338,6 +1338,10 @@ fn finder_stream(h? : Double, chat_count? : Int, delay_files? : Bool) -> (ui::Te
     let n = wave.get()
     let args = Some(codec::Json::Object(params))
     let query = settings::text(args, "query")
+    if query == "" && remote.unwrap_or(false) {
+      let recent = settings::obj([("station", codec::Json::String("ws1/st1")), ("id", codec::Json::String("old")), ("session", codec::Json::String("old")), ("title", codec::Json::String("Recent chat"))])
+      return sfbase::Topic::{ value: Some(settings::obj([("items", codec::Json::Array([recent]))])), version: 1, error: None }
+    }
     if query == "" || n == 0 || (query == "qzxy" && n < 3) {
       return sfbase::Topic::{ value: None, error: None, version: 0 }
     }
@@ -1360,7 +1364,7 @@ fn finder_stream(h? : Double, chat_count? : Int, delay_files? : Bool) -> (ui::Te
         messages.push(settings::obj([("chat", settings::obj([("session", codec::Json::String("s\{i}")), ("title", codec::Json::String("Thread\{i}"))])), ("station", codec::Json::String("ws1/st1")), ("seq", codec::Json::Number(i.to_double(), None)), ("text", codec::Json::String("Msg\{i}"))]))
       }
     }
-    let value = settings::obj([("items", codec::Json::Array(chats)), ("messages", codec::Json::Array(messages)), ("groups", codec::Json::Array(groups)), ("wait", settings::obj([("reading", if n == 1 { codec::Json::True } else { codec::Json::False })]))])
+    let value = settings::obj([("items", codec::Json::Array(chats)), ("messages", codec::Json::Array(messages)), ("groups", codec::Json::Array(groups)), ("localReading", if n == 1 { codec::Json::True } else { codec::Json::False }), ("wait", settings::obj([("reading", if n == 1 || remote.unwrap_or(false) { codec::Json::True } else { codec::Json::False })]))])
     sfbase::Topic::{ value: Some(value), version: n, error: None }
   }, call: fn(name, params, done) {
     if name == "commands.find" {
@@ -1372,7 +1376,7 @@ fn finder_stream(h? : Double, chat_count? : Int, delay_files? : Bool) -> (ui::Te
   t.key(ui::key_of_char('k'), mods=ui::mod_cmd)
   t.run_for(ui::move_most_ms)
   // Avoid synchronous matches on the IDs of local commands.
-  t.type_text("qzx")
+  t.type_text(start.unwrap_or("qzx"))
   t.draw()
   (t, wave, fn() {
     let items = collections::arr_map(["chat.new", "settings", "shortcuts"], fn(id) {
@@ -1407,7 +1411,7 @@ fn finder_stream_selected(t : ui::Tester, label : String, top? : Bool) -> Unit {
 test "finder search streaming commands before messages, then chats" {
   let (t, wave, commands) = finder_stream()
   wave.set(1)
-  t.draw()
+  t.run_for(sfpages::finder_local_batch_ms)
   finder_stream_selected(t, "Msg1")
   let list = switcher_lists(t, switcher_panel_rect(t))[0]
   if !collections::arr_iter(t.words()).any(fn(r) { r.0 == sf::t("web-main.switcher.messages") && r.2 >= list.y && r.2 < list.y + sf::theme().chat_list.found.head_h }) {
@@ -1424,7 +1428,7 @@ test "finder search streaming commands before messages, then chats" {
 test "finder search streaming chats before messages across layouts" {
   let (t, wave, _) = finder_stream()
   wave.set(1)
-  t.draw()
+  t.run_for(sfpages::finder_local_batch_ms)
   finder_stream_selected(t, "Msg1")
   wave.set(2)
   t.draw()
@@ -1447,14 +1451,14 @@ test "finder search streaming chats before the first message layout" {
   let (t, wave, _) = finder_stream()
   wave.set(1)
   wave.set(2)
-  t.draw()
+  t.run_for(sfpages::finder_local_batch_ms)
   finder_stream_selected(t, "Chat1")
 }
 
 test "finder search streaming keeps the reading position when chats arrive" {
   let (t, wave, _) = finder_stream()
   wave.set(1)
-  t.draw()
+  t.run_for(sfpages::finder_local_batch_ms)
   let list = switcher_lists(t, switcher_panel_rect(t))[0]
   t.wheel(list.x + list.w / 2.0, list.y + list.h / 2.0, 135.0)
   t.run_for(ui::move_most_ms)
@@ -1470,13 +1474,13 @@ test "finder search streaming keeps the reading position when chats arrive" {
 test "finder search streaming resets before the new query has a value" {
   let (t, wave, _) = finder_stream()
   wave.set(2)
-  t.draw()
+  t.run_for(sfpages::finder_local_batch_ms)
   let list = switcher_lists(t, switcher_panel_rect(t))[0]
   t.wheel(list.x + list.w / 2.0, list.y + list.h / 2.0, 135.0)
   t.run_for(ui::move_most_ms)
   if finder_stream_offset(t) <= 100.0 { panic("Expected a scrolled list") }
   t.type_text("y")
-  t.draw()
+  t.run_for(sfpages::finder_local_batch_ms)
   finder_stream_selected(t, "Chat1")
   wave.set(3)
   t.draw()
@@ -1486,7 +1490,7 @@ test "finder search streaming resets before the new query has a value" {
 test "finder search streaming keeps the message chosen with the keyboard" {
   let (t, wave, _) = finder_stream(h=900.0, chat_count=1)
   wave.set(1)
-  t.draw()
+  t.run_for(sfpages::finder_local_batch_ms)
   t.key(ui::key_code_down)
   t.key(ui::key_code_down)
   t.run_for(ui::move_most_ms)
@@ -1515,7 +1519,7 @@ test "finder search streaming hover does not hide new chats above messages" {
 test "finder search streaming switching tabs resets before files arrive" {
   let (t, wave, _) = finder_stream(delay_files=true)
   wave.set(2)
-  t.draw()
+  t.run_for(sfpages::finder_local_batch_ms)
   let list = switcher_lists(t, switcher_panel_rect(t))[0]
   t.wheel(list.x + list.w / 2.0, list.y + list.h / 2.0, 135.0)
   t.run_for(ui::move_most_ms)
@@ -1531,7 +1535,7 @@ test "finder search streaming switching tabs resets before files arrive" {
 test "finder search streaming preserves the hovered message below the top" {
   let (t, wave, _) = finder_stream()
   wave.set(1)
-  t.draw()
+  t.run_for(sfpages::finder_local_batch_ms)
   let list = switcher_lists(t, switcher_panel_rect(t))[0]
   t.wheel(list.x + list.w / 2.0, list.y + list.h / 2.0, 135.0)
   t.run_for(ui::move_most_ms)
@@ -1545,4 +1549,117 @@ test "finder search streaming preserves the hovered message below the top" {
   t.draw()
   if (collections::opt_unwrap(board_words_at(t, "Msg4")).1 - y).abs() >= 0.5 { panic("The hovered message moved") }
   finder_stream_selected(t, "Msg4", top=false)
+}
+
+fn finder_batch_held(t : ui::Tester) -> Unit {
+  if t.find("Recent chat").is_none() || t.find("Msg1").is_some() || t.find("Cmd chat.new").is_some() {
+    panic("Partial results replaced the recent chat")
+  }
+}
+
+test "finder local batch commits all local sources before the station replies" {
+  let (t, wave, commands) = finder_stream(h=1100.0, chat_count=1, remote=true)
+  t.run_for(10.0)
+  wave.set(1)
+  t.draw()
+  finder_batch_held(t)
+  t.run_for(20.0)
+  commands()
+  t.draw()
+  finder_batch_held(t)
+  t.run_for(20.0)
+  wave.set(2)
+  t.draw()
+  finder_stream_selected(t, "Cmd chat.new")
+  if t.find("Chat1").is_none() || t.find("Msg1").is_none() { panic("Missing local results") }
+  t.assert_idle()
+}
+
+test "finder local batch deadline stays fixed and later replies stream" {
+  let (t, wave, _) = finder_stream(remote=true)
+  t.run_for(10.0)
+  wave.set(1)
+  t.draw()
+  t.run_for(60.0)
+  finder_batch_held(t)
+  t.run_for(10.0)
+  finder_stream_selected(t, "Msg1")
+  t.run_for(70.0)
+  wave.set(2)
+  t.draw()
+  finder_stream_selected(t, "Chat1")
+}
+
+test "finder local batch restarts only when typing another query" {
+  let (t, wave, _) = finder_stream(start="q", remote=true)
+  wave.set(1)
+  t.draw()
+  for letter in ["z", "x"] {
+    t.run_for(40.0)
+    finder_batch_held(t)
+    t.type_text(letter)
+    t.draw()
+  }
+  t.run_for(79.0)
+  finder_batch_held(t)
+  t.run_for(1.0)
+  finder_stream_selected(t, "Msg1")
+}
+
+test "finder local batch Enter waits for a current target then opens it immediately" {
+  let (t, wave, _) = finder_stream(remote=true)
+  t.run_for(5.0)
+  t.enter()
+  t.draw()
+  if !sfdesk::switcher_open() { panic("Enter opened the previous query") }
+  wave.set(2)
+  t.draw()
+  t.run_for(15.0)
+  t.enter()
+  t.run_for(ui::move_most_ms)
+  match sfbase::app.nav.top() {
+    .Chat(r) if r.title == "Chat1" => ()
+    _ => panic("Enter missed the current chat")
+  }
+  let (late, _, _) = finder_stream(remote=true)
+  late.run_for(sfpages::finder_local_batch_ms + 5.0)
+  late.enter()
+  late.draw()
+  if !sfdesk::switcher_open() { panic("Enter opened a stale chat after the deadline") }
+}
+
+test "finder local batch cancels on clear and close" {
+  let (t, wave, _) = finder_stream(remote=true)
+  wave.set(1)
+  t.draw()
+  t.run_for(10.0)
+  t.clear()
+  t.draw()
+  finder_batch_held(t)
+  t.run_for(90.0)
+  finder_batch_held(t)
+  t.type_text("qzx")
+  t.draw()
+  t.run_for(10.0)
+  t.key(ui::key_of_char('k'), mods=ui::mod_cmd)
+  t.run_for(75.0)
+  finder_batch_held(t)
+  t.run_for(ui::move_most_ms)
+  if sfdesk::switcher_open() { panic("Search stayed open") }
+  t.assert_idle()
+}
+
+test "finder local batch Down then Enter opens the second current chat" {
+  let (t, wave, _) = finder_stream(remote=true)
+  t.run_for(15.0)
+  wave.set(2)
+  t.draw()
+  t.run_for(5.0)
+  t.key(ui::key_code_down)
+  t.enter()
+  t.run_for(ui::move_most_ms)
+  match sfbase::app.nav.top() {
+    .Chat(r) if r.title == "Chat2" => ()
+    _ => panic("Down then Enter missed the second current chat")
+  }
 }

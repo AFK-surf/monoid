@@ -18169,6 +18169,8 @@ let subchats_foot_words : ui::TextStyle = ui::text_style(size=.Ui, color=.Muted,
 // origin: subchats_node.mbt:1013:1:41:41
 let subchats_foot_hot : ui::TextStyle = ui::text_style(size=.Ui, color=.Fg, wrap=false)
 
+pub let finder_local_batch_ms : Double = 80.0
+
 // origin: switcher.mbt:105:1:23:23
 let finder : Finder = Finder::{
   kind: signals::signal("", same=fn(a, b) { a == b }),
@@ -18179,6 +18181,7 @@ let finder : Finder = Finder::{
   query: "",
   kept: signals::signal(Option::None, same=fn(_, _) { false }),
   kept_of: (-1, finder_default_key()),
+  failed_of: finder_default_key(),
   failed: signals::signal(false, same=fn(a, b) { a == b }),
   asked: signals::signal("", same=fn(a, b) { a == b }),
   listed: sf::LiveArray::new(),
@@ -18192,6 +18195,8 @@ let finder : Finder = Finder::{
   station: signals::signal(""),
   project: signals::signal(Option::None),
   released: signals::signal(false),
+  flush_batch: fn() { },
+  enter_ready: fn() { true },
   open_gen: signals::signal(0),
   pending_reset: Option::None,
   pointer_lock: false,
