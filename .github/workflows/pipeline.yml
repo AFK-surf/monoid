@@ -2636,13 +2636,12 @@ jobs:
           fi
           export PATH="$(dirname "$compiler"):$PATH"
           source scripts/station-host-macos-cleanup.sh
-          job_tmp=$(mktemp -d /private/tmp/sf-ci-XXXXXX)
+          make_macos_job_tmp
           test_pid=
           cleanup() {
             trap '' INT TERM
             stop_tree "$test_pid" || return 1
-            find "$job_tmp" -type d ! -perm -0700 -exec chmod u+rwx {} \; 2>/dev/null || true
-            rm -rf "$job_tmp"
+            cleanup_macos_job_tmp
           }
           trap cleanup EXIT
           trap 'exit 130' INT
@@ -2733,13 +2732,12 @@ jobs:
           fi
           export PATH="$(dirname "$compiler"):$PATH"
           source scripts/station-host-macos-cleanup.sh
-          job_tmp=$(mktemp -d /private/tmp/sf-ci-XXXXXX)
+          make_macos_job_tmp
           test_pid=
           cleanup() {
             trap '' INT TERM
             stop_tree "$test_pid" || return 1
-            find "$job_tmp" -type d ! -perm -0700 -exec chmod u+rwx {} \; 2>/dev/null || true
-            rm -rf "$job_tmp"
+            cleanup_macos_job_tmp
           }
           trap cleanup EXIT
           trap 'exit 130' INT
@@ -2841,14 +2839,13 @@ jobs:
           pt_bin="$RUNNER_TEMP/host-mesh-integration-darwin-arm64"
           upkeep_bin="$RUNNER_TEMP/host-upkeep-contract-darwin-arm64"
           source scripts/station-host-macos-cleanup.sh
-          job_tmp=$(mktemp -d /private/tmp/sf-ci-XXXXXX)
+          make_macos_job_tmp
           p_bin= p_dbg= p_fast= p_hc_a= p_hc_b= p_hc_tail= p_hr= p_up= p_pack=
           cleanup() {
             trap '' INT TERM
             stop_tree "$p_bin" "$p_dbg" "$p_fast" "$p_hc_a" "$p_hc_b" "$p_hc_tail" "$p_hr" "$p_up" "$p_pack" || return 1
             rm -f "$rt_bin" "$st_bin" "$hub_rig_bin" "$hc_bin" "$pt_bin" "$upkeep_bin"
-            find "$job_tmp" -type d ! -perm -0700 -exec chmod u+rwx {} \; 2>/dev/null || true
-            rm -rf "$job_tmp"
+            cleanup_macos_job_tmp
           }
           trap cleanup EXIT
           trap 'exit 130' INT

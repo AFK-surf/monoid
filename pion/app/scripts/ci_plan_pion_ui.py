@@ -973,6 +973,7 @@ _MAIN_IGNORED_SCRIPT_FILES = frozenset({
     "scripts/sqlite-table-lock.py",
     "scripts/stable-published.ts",
     "scripts/station-bundle.sh",
+    "scripts/station-host-macos-cleanup-test.sh",
     "scripts/station-host-macos-cleanup.sh",
     "scripts/station-pion-sync.ts",
     "scripts/station-slice.sh",
