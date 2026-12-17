@@ -50,6 +50,9 @@ function fakeL4es() {
     access: ACCESS,
     /** What L4ES answers a sandbox's or a volume's delete with. */
     deleted: 204,
+    /** The volume deletes L4ES refuses with 409 before it takes one: the sandbox's node not yet done ending it (L4ES
+     * answers the sandbox's delete at once and ends a placed one afterwards). */
+    volumeBusy: 0,
     /** Whether the token's member is still in the L4ES workspace (else its volumes are not listed to it either: 404). */
     member: true,
     create: { status: 201, body: JSON.stringify({ id: 34, name: "x", state: "pending" }) },
@@ -96,6 +99,10 @@ function fakeL4es() {
       return { status: 204 };
     }
     if (request.method === "POST" && url.pathname === "/api/workspaces/21/sandboxes") return { ...state.create, headers: { "content-type": "application/json" } };
+    if (request.method === "DELETE" && state.member && url.pathname.startsWith("/api/workspaces/21/volumes/") && state.volumeBusy > 0) {
+      state.volumeBusy--;
+      return json(409, { error: "The volume is attached to an active sandbox." });
+    }
     if (request.method === "DELETE") return state.member ? { status: state.deleted } : json(404, { error: "You are not a member of a workspace named 21." });
     if (request.method === "GET" && url.pathname === "/api/workspaces/21/volumes") return state.member ? json(200, { volumes: [] }) : json(404, { error: "You are not a member of a workspace named 21." });
     if (request.method === "GET" && url.pathname.startsWith("/api/workspaces/21/sandboxes/")) return { ...state.sandbox, headers: { "content-type": "application/json" } };
@@ -469,6 +476,58 @@ test("A macOS serverless station runs L4ES's macOS image, its data on its own vo
   assert.deepEqual(l4es.calls.slice(before).filter((c) => c.method === "DELETE").map((c) => c.path), [
     `/api/workspaces/21/sandboxes/monoid-${managed.id}?force=1`, `/api/workspaces/21/volumes/monoid-${managed.id}`,
   ]);
+});
+
+/** An owner's workspace connected to L4ES, Hub configured, and a macOS serverless station made there and enrolled. */
+async function madeStation(h: Harness, l4es: ReturnType<typeof fakeL4es>) {
+  const { owner, admin, root } = await setUp(h);
+  l4es.state.code = "the-code";
+  await authorize(h, owner, root, l4es, (state) => ({ code: "the-code", state }));
+  assert.equal((await admin("POST", "/v1/admin/hub", { mode: "allowlist", url: "wss://hub.example.test/" })).status, 200);
+  const made = await owner("POST", root + "/serverless-stations", { system: "macos" });
+  assert.equal(made.status, 200);
+  const { managed } = await made.json() as { managed: { id: string } };
+  const sent = JSON.parse(l4es.calls.filter((c) => c.method === "POST" && c.path === "/api/workspaces/21/sandboxes").at(-1)!.body) as { secrets: { STILLFAIL_ENROLL_TOKEN: string } };
+  const station = await enrollStation(h, sent.secrets.STILLFAIL_ENROLL_TOKEN);
+  assert.equal(station.status, 200);
+  const view = async () => await (await owner("GET", root)).json() as { managed?: { id: string }[]; stations: { id: string }[] };
+  assert.ok((await view()).stations.some((s) => s.id === station.id));
+  return { owner, root, managed, station, view };
+}
+
+test("One delete removes a serverless station while L4ES still ends its sandbox", async (t) => {
+  const l4es = fakeL4es();
+  const h = await harness({ l4es: { respond: l4es.respond } });
+  t.after(() => h.close());
+  const { owner, root, managed, station, view } = await madeStation(h, l4es);
+  // The sandbox's delete answered at once; its volume refused twice while the node ends the sandbox.
+  l4es.state.volumeBusy = 2;
+  const before = l4es.calls.length;
+  assert.equal((await owner("DELETE", `${root}/serverless-stations/${managed.id}`)).status, 200);
+  const volume = `DELETE /api/workspaces/21/volumes/monoid-${managed.id}`;
+  assert.deepEqual(l4es.calls.slice(before).map((c) => `${c.method} ${c.path}`), [`DELETE /api/workspaces/21/sandboxes/monoid-${managed.id}?force=1`, volume, volume, volume]);
+  const after = await view();
+  assert.ok(!after.stations.some((s) => s.id === station.id));
+  assert.ok(!("managed" in after));
+});
+
+test("A serverless station's volume still busy past the wait keeps the station, for the person to delete again", async (t) => {
+  const l4es = fakeL4es();
+  const h = await harness({ l4es: { respond: l4es.respond }, l4esVolumeWaitMs: 1_500 });
+  t.after(() => h.close());
+  const { owner, root, managed, station, view } = await madeStation(h, l4es);
+  l4es.state.volumeBusy = 100;
+  const before = l4es.calls.length;
+  const refused = await owner("DELETE", `${root}/serverless-stations/${managed.id}`);
+  assert.equal(refused.status, 502);
+  assert.equal((await refused.json() as { error: string }).error, "l4es_unavailable");
+  // Waited 500 ms, then 1 s: three tries of the volume, then no more.
+  assert.equal(l4es.calls.slice(before).filter((c) => c.path === `/api/workspaces/21/volumes/monoid-${managed.id}`).length, 3);
+  assert.ok((await view()).stations.some((s) => s.id === station.id));
+  // L4ES done: the next delete removes it.
+  l4es.state.volumeBusy = 0;
+  assert.equal((await owner("DELETE", `${root}/serverless-stations/${managed.id}`)).status, 200);
+  assert.ok(!(await view()).stations.some((s) => s.id === station.id));
 });
 
 test("A macOS station's boot command enrolls once, starts the station, and ends with 0 only at its sleep", () => {
