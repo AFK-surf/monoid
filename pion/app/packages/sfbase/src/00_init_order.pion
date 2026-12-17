@@ -6596,6 +6596,7 @@ let words_keys : String =
 "web-main.attention.filter.action\u{1e}" +
 "web-main.attention.filter.all\u{1e}" +
 "web-main.attention.filter.history\u{1e}" +
+"web-main.attention.filter.status\u{1e}" +
 "web-main.attention.filter.unread\u{1e}" +
 "web-main.attention.inboxTitle\u{1e}" +
 "web-main.attention.label\u{1e}" +
@@ -6632,7 +6633,9 @@ let words_keys : String =
 "web-main.attention.snooze.tomorrow\u{1e}" +
 "web-main.attention.snoozedHeader\u{1e}" +
 "web-main.attention.space.all\u{1e}" +
-"web-main.attention.space.current\u{1e}" +
+"web-main.attention.space.currentMuted\u{1e}" +
+"web-main.attention.space.currentNamed\u{1e}" +
+"web-main.attention.space.label\u{1e}" +
 "web-main.attention.space.muted\u{1e}" +
 "web-main.attention.unsnooze\u{1e}" +
 "web-main.attention.untitled\u{1e}" +
@@ -12175,6 +12178,7 @@ let en_packed : String =
 "Needs attention\u{1e}" +
 "All\u{1e}" +
 "Recent notifications\u{1e}" +
+"Status\u{1e}" +
 "Unread only\u{1e}" +
 "Inbox\u{1e}" +
 "{n} items to do, click to view\u{1f}1 item to do, click to view\u{1e}" +
@@ -12211,7 +12215,9 @@ let en_packed : String =
 "Tomorrow 9:00\u{1e}" +
 "Snoozed {n}\u{1e}" +
 "All workspaces\u{1e}" +
-"This workspace\u{1e}" +
+"{name} (current, muted)\u{1e}" +
+"{name} (current)\u{1e}" +
+"Workspace\u{1e}" +
 "{name} (muted)\u{1e}" +
 "Restore\u{1e}" +
 "New chat\u{1e}" +
@@ -17742,6 +17748,7 @@ let ja_packed : String =
 "要対応のみ\u{1e}" +
 "すべて\u{1e}" +
 "最近の通知履歴\u{1e}" +
+"状態\u{1e}" +
 "未読のみ\u{1e}" +
 "受信トレイ\u{1e}" +
 "{n} 件の要対応（クリックして表示）\u{1e}" +
@@ -17778,7 +17785,9 @@ let ja_packed : String =
 "明朝 9:00\u{1e}" +
 "スヌーズ中 {n}\u{1e}" +
 "すべてのワークスペース\u{1e}" +
-"このワークスペース\u{1e}" +
+"{name}（現在、ミュート中）\u{1e}" +
+"{name}（現在）\u{1e}" +
+"ワークスペース\u{1e}" +
 "{name}（ミュート中）\u{1e}" +
 "今すぐ戻す\u{1e}" +
 "新しいチャット\u{1e}" +
@@ -23309,6 +23318,7 @@ let ko_packed : String =
 "처리 필요만\u{1e}" +
 "전체\u{1e}" +
 "최근 알림 기록\u{1e}" +
+"상태\u{1e}" +
 "읽지 않음만\u{1e}" +
 "받은 편지함\u{1e}" +
 "할 일 {n}개, 클릭하여 보기\u{1e}" +
@@ -23345,7 +23355,9 @@ let ko_packed : String =
 "내일 오전 9:00\u{1e}" +
 "보류됨 {n}\u{1e}" +
 "모든 워크스페이스\u{1e}" +
-"현재 워크스페이스\u{1e}" +
+"{name} (현재, 음소거됨)\u{1e}" +
+"{name} (현재)\u{1e}" +
+"워크스페이스\u{1e}" +
 "{name} (음소거됨)\u{1e}" +
 "지금 복원\u{1e}" +
 "새 대화\u{1e}" +
@@ -28876,6 +28888,7 @@ let zh_packed : String =
 "仅需处理\u{1e}" +
 "全部\u{1e}" +
 "最近通知记录\u{1e}" +
+"状态\u{1e}" +
 "仅未读\u{1e}" +
 "收件箱\u{1e}" +
 "{n} 个待处理，点击查看\u{1e}" +
@@ -28912,7 +28925,9 @@ let zh_packed : String =
 "明早 9:00\u{1e}" +
 "已延后 {n}\u{1e}" +
 "全部空间\u{1e}" +
-"当前空间\u{1e}" +
+"{name}（当前，已静音）\u{1e}" +
+"{name}（当前）\u{1e}" +
+"空间\u{1e}" +
 "{name}（已静音）\u{1e}" +
 "提前恢复\u{1e}" +
 "新对话\u{1e}" +
@@ -34443,6 +34458,7 @@ let zh_tw_packed : String =
 "僅需處理\u{1e}" +
 "全部\u{1e}" +
 "最近通知記錄\u{1e}" +
+"狀態\u{1e}" +
 "僅未讀\u{1e}" +
 "收件匣\u{1e}" +
 "{n} 個待處理，點擊查看\u{1e}" +
@@ -34479,7 +34495,9 @@ let zh_tw_packed : String =
 "明早 9:00\u{1e}" +
 "已延後 {n}\u{1e}" +
 "全部空間\u{1e}" +
-"目前空間\u{1e}" +
+"{name}（目前，已靜音）\u{1e}" +
+"{name}（目前）\u{1e}" +
+"空間\u{1e}" +
 "{name}（已靜音）\u{1e}" +
 "提前恢復\u{1e}" +
 "新對話\u{1e}" +
