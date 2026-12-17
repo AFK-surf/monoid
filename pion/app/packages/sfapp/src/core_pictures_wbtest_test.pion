@@ -146,7 +146,7 @@ test "a row's people each lie over the one after them, none under both its neigh
     let person = fn(id : String, name : String) -> codec::Json {
       codec::Json::Object(collections::ordered_map_from_array([("id", codec::to_json(id)), ("shown", codec::Json::Object(collections::ordered_map_from_array([("name", codec::to_json(name)), ("display", codec::to_json(name)), ("mine", codec::to_json(false))])))]))
     }
-    for creator in ["", "lin"] {
+    for creator in ["", "lin", "mo", "kai"] {
       let item = sfbase::chat_item(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("c1")), ("people", codec::Json::Array([person("lin", "Lin"), person("mo", "Mo"), person("kai", "Kai")])), ("creator", codec::Json::Object(collections::ordered_map_from_array([("id", codec::to_json(creator))])))])))
       let t = ui::Tester::tree(fn(root) {
         ui::set_tree_theme(sf::ui_theme_now)
@@ -160,10 +160,19 @@ test "a row's people each lie over the one after them, none under both its neigh
       let lin = drawn_in(t, sf::avatar_color("lin"))
       let mo = drawn_in(t, sf::avatar_color("mo"))
       let kai = drawn_in(t, sf::avatar_color("kai"))
-      // (left to right Lin, Mo, Kai; drawn Kai, Mo, Lin: each over the one after it)
+      // (left to right Lin, Mo, Kai; drawn so each side climbs toward who started it, none under both its neighbours)
       if !(lin[0].1 < mo[0].1 && mo[0].1 < kai[0].1) { panic("platform \{platform} creator '\{creator}': not laid Lin, Mo, Kai") }
-      if !(lin[0].0 > mo[0].0 && mo[0].0 > kai[0].0) {
-        panic("platform \{platform} creator '\{creator}': drawn \{lin[0].0}, \{mo[0].0}, \{kai[0].0}: each must lie over the one after it")
+      let drawn = "drawn \{lin[0].0}, \{mo[0].0}, \{kai[0].0}"
+      if creator == "mo" {
+        if !(mo[0].0 > lin[0].0 && mo[0].0 > kai[0].0) {
+          panic("platform \{platform} creator 'mo': \{drawn}: Mo over both its neighbours")
+        }
+      } else if creator == "kai" {
+        if !(lin[0].0 < mo[0].0 && mo[0].0 < kai[0].0) {
+          panic("platform \{platform} creator 'kai': \{drawn}: each under the one after it, Kai over all")
+        }
+      } else if !(lin[0].0 > mo[0].0 && mo[0].0 > kai[0].0) {
+        panic("platform \{platform} creator '\{creator}': \{drawn}: each must lie over the one after it")
       }
     }
   }
