@@ -975,8 +975,9 @@ fn fix_new_chat_of(f : Fixture) -> codec::Json {
     return codec::Json::Object(collections::ordered_map_from_array([("kept", codec::Json::String(n.station)), ("any", codec::Json::False), ("waiting", codec::Json::False)]))
   }
   // (newchat-first: a workspace with no station yet; newchat-noneup: it has some, none reached; -serverless: one of
-  // them a serverless station asleep, the settings' fixture's workspace listing it)
-  if f.mode == "newchat-first" || f.mode == "newchat-noneup" || f.mode == "newchat-noneup-serverless" {
+  // them a serverless station asleep, the settings' fixture's workspace listing it; -waking, -wakefailed: a person's
+  // ask to wake it under way, or failed, on `doing`)
+  if f.mode == "newchat-first" || f.mode == "newchat-noneup" || f.mode.starts_with("newchat-noneup-serverless") {
     return codec::Json::Object(collections::ordered_map_from_array([("kept", codec::Json::String("")), ("stations", codec::Json::Array([])), ("any", (if f.mode != "newchat-first" { codec::Json::True } else { codec::Json::False })), ("waiting", codec::Json::False)]))
   }
   // Its station has no profile, or its only available profiles are disabled.

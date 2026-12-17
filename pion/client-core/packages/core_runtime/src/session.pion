@@ -151,6 +151,9 @@ struct RuntimeSession {
   device_seed : DeviceSeed
   // the wakes heard (`client.wake`, wake.pion): each told to the stations by its count
   mut wakes : Int
+  /// A person's asks to wake a serverless station not yet answered, by `<workspace>/<station>` (the primary's alone,
+  /// wake_asleep.pion `AsleepCall`).
+  asleep_calls : Map[String, AsleepCall]
   /// The topics a frame said again, waiting their turn after the app's messages (`drain.pion` `FrameRefreshes`).
   refreshes : FrameRefreshes
   // what this run read of each account's sign-ins, by its sub (login_sessions.pion)
@@ -638,6 +641,7 @@ fn new_runtime_session(
     chat_emit_cache: core_bus::ChatEmitCache::new(),
     md_stores: Map::new(),
     mesh_transports: Map::new(),
+    asleep_calls: Map::new(),
     sign_out_routes: Map::new(),
     hub_pool: None,
     slots: SlotSet::new(),

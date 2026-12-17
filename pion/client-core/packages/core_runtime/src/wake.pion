@@ -26,7 +26,7 @@ pub struct Wake {
   pub retry : Bool
   pub station : String
   /// A serverless station a person asked to wake (`<workspace>/<station>`, "" none): woken by the Hub where it keeps
-  /// it asleep, whatever else the wake tries again (`wake_asleep`).
+  /// it asleep, whatever else the wake tries again (wake_asleep.pion).
   pub asleep : String
 }
 
@@ -207,8 +207,8 @@ pub fn runtime_wake(sess : RuntimeSession, wake : Wake, device : Bool = true) ->
       }
     }
   }
-  // (a serverless station asked to wake: on the Hub socket the wake leaves, redialled where it was suspect; each
-  // account's slot its own Hub pool, the one whose workspace it is waking it, `tell_other_slots`)
+  // (a serverless station a person asked to wake: on the Hub socket redialled above where it was suspect, by the slot
+  // of the account that holds its workspace, its ask answered once the wake ends, wake_asleep.pion)
   if wake.asleep.length() > 0 {
     wake_asleep(sess, wake)
   }
@@ -257,31 +257,6 @@ pub fn runtime_wake(sess : RuntimeSession, wake : Wake, device : Bool = true) ->
   let _ = sess.core.rt.fork_quiet_named("wake-stagger", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
     wake_stagger_k(sess, left, 0, fk)
   })
-}
-
-/// A person's ask to wake serverless station `wake.asleep` (`<workspace>/<station>`), one slept before anything was
-/// asked of it: where this slot's Hub keeps it asleep, the Hub asked to wake it as a write to it would; once the Hub
-/// says it is up, its stream and mesh link tried again (a wake of that station alone, `device=false`: the shell's
-/// connections, reset by the wake asked, are not reset twice). A station not asleep, or of another slot's workspace,
-/// is left be.
-fn wake_asleep(sess : RuntimeSession, wake : Wake) -> Unit {
-  let at = wake.asleep.index_of("/")
-  if at <= 0 || at + 1 >= wake.asleep.length() {
-    return
-  }
-  let ws = wake.asleep.slice(0, at)
-  let station = wake.asleep.slice(at + 1, wake.asleep.length())
-  let epoch = sess.core.account_epoch
-  match sess.hub_pool {
-    Some(pool) => pool.wake_asleep_k(ws, station, fn(woke : effect::Exit[Bool]) -> Unit {
-      match woke {
-        effect::Exit::Succeeded(true) if !sess.stopped && sess.core.account_epoch == epoch =>
-        runtime_wake(sess, Wake::{ ..wake, at: sess.sh.rt.now(), away: 0L, network: false, retry: true, station: wake.asleep, asleep: "" }, device=false)
-        _ => ()
-      }
-    })
-    None => ()
-  }
 }
 
 /// One station told of a wake: a transport on a mesh of its own told as its own (one on the shared mesh tells nothing
@@ -372,7 +347,11 @@ fn handle_wake_call(sess : RuntimeSession, id : Int64, params : base_codec::Json
   if wake.station != "" && sess.core.station_events(wake.station).is_some() {
     (span.own_fn)("station", mesh::SpanValue::Str(wake.station))
   }
+  // (a person's ask to wake a serverless station: answered once its wake ends, wake_asleep.pion)
+  let held = wake.asleep.length() > 0 && hold_asleep_call(sess, id, wake.asleep)
   runtime_wake(sess, wake)
   (span.end_fn)()
-  emit_reply(sess, protocol::CoreEvent::Ok(id, base_codec::json_obj([]), None))
+  if !held {
+    emit_reply(sess, protocol::CoreEvent::Ok(id, base_codec::json_obj([]), None))
+  }
 }

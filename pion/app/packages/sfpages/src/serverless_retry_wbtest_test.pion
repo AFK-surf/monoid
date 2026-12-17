@@ -54,9 +54,8 @@ test "with none of its stations up, a new chat offers the serverless station tha
 }
 
 ///|
-test "a new chat says a serverless station waking from its 唤醒 till its cold start's bound, and offers it again after" {
-  if new_serverless_waking(-1.0, 1000.0) { panic("waking with none asked") }
-  if !new_serverless_waking(1000.0, 1000.0) { panic("not waking at the press") }
-  if !new_serverless_waking(1000.0, 1000.0 + 240000.0) { panic("given up before a macOS cold start") }
-  if new_serverless_waking(1000.0, 1000.0 + new_wake_shown_ms) { panic("waking past its bound") }
+test "a person's ask to wake names the serverless station alone, as its doing row is matched" {
+  let (core, here) = serverless_retry_core()
+  if asleep_of(core, here, "st2") != "ws1/st2" { panic("the serverless station not named") }
+  if asleep_of(core, here, "st1") != "" { panic("another station named") }
 }

@@ -745,7 +745,11 @@ fn station_actions_node(a : view::View, core : settings::Core, here : () -> sett
       // tried again now (station_retry's: the core's `client.wake`, every station at once; a serverless one also asked
       // to wake, which the core has the Hub do where it sleeps)
       2 => {
-        let trying = fn() { settings::flag(settings::field(s(), "link"), "retrying") || settings::is_doing(core, ["client.wake"], []) }
+        // (a serverless one busy while its wake is under way, as the core says it; any other while a retry is)
+        let trying = fn() {
+          settings::flag(settings::field(s(), "link"), "retrying") ||
+          settings::is_doing(core, ["client.wake"], [("asleep", asleep_of(core, here(), settings::text(s(), "id")))])
+        }
         sf::button_node(e, fn() { sf::t("common.retry") }, fn() {
           let where_ = signals::untracked(here)
           let station = settings::text(signals::untracked(s), "id")

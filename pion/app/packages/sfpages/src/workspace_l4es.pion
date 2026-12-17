@@ -39,10 +39,19 @@ pub fn serverless_down(core : settings::Core, here : settings::Here) -> Option[c
 /// serverless one also asked to wake (`asleep`), which the core has the Hub wake where it sleeps.
 pub fn retry_params(core : settings::Core, here : settings::Here, id : String) -> Array[(String, codec::Json)] {
   let out : Array[(String, codec::Json)] = [("away", codec::Json::Number(0.0, Option::None)), ("network", codec::Json::True), ("retry", codec::Json::True)]
-  if managed_station(core, here, id) is Some(_) {
-    out.push(("asleep", settings::str(here.workspace + "/" + id)))
+  match asleep_of(core, here, id) {
+    "" => ()
+    asleep => out.push(("asleep", settings::str(asleep)))
   }
   out
+}
+
+///|
+/// Station `id` of workspace `here` as a person's ask to wake it names it (`client.wake {asleep}`, its `doing` row's
+/// `asleep`): `<workspace>/<id>` for a serverless station of the workspace's, "" for any other (a retry of every
+/// station, none woken).
+pub fn asleep_of(core : settings::Core, here : settings::Here, id : String) -> String {
+  if managed_station(core, here, id) is Some(_) { here.workspace + "/" + id } else { "" }
 }
 
 ///|

@@ -1966,8 +1966,11 @@ pub fn fixture_topic_inner(f : Fixture, name : String, params : collections::Ord
     "longJobs" if f.mode.contains("stations-overview-fleet") => Some(fleet_long_jobs())
     "longJobs" if f.mode == "settings-jobs" => Some(long_every_view())
     "longJobs" if f.mode == "settings-jobs-queued" => Some(long_every_view_queued())
-    // (a new chat with none up beside a serverless station asleep: the workspace as the settings' fixture lists it)
-    "workspace" if f.mode == "newchat-noneup-serverless" => settings::fixture_topic(f.mode, name, params)
+    // (a new chat with none up beside a serverless station asleep: the workspace as the settings' fixture lists it,
+    // a person's ask to wake it on `doing` as the core shows it under way or failed)
+    "workspace" if f.mode.starts_with("newchat-noneup-serverless") => settings::fixture_topic(f.mode, name, params)
+    "doing" if f.mode == "newchat-noneup-serverless-waking" || f.mode == "newchat-noneup-serverless-wakefailed" =>
+    Some(newchat_wake_doing(f.mode == "newchat-noneup-serverless-wakefailed"))
     "longJobs" if !decide_mode(f.mode) => Some(codec::Json::Object(collections::ordered_map_from_array([("groups", codec::Json::Array([])), ("lit", codec::Json::False), ("ids", codec::Json::Array([]))])))
     _ =>
     match decide_fixture_topic(f, name, params) {
@@ -4092,4 +4095,19 @@ fn restart_many_chats() -> Array[codec::Json] {
     out.push(codec::Json::Object(collections::ordered_map_from_array(fields)))
   }
   out
+}
+
+///|
+/// The `doing` of a new chat whose person asked its serverless station (Maple, st2) woken: under way, or failed with
+/// the core's words for it (`station.core.wakeFailed`).
+fn newchat_wake_doing(failed : Bool) -> codec::Json {
+  let row : Array[(String, codec::Json)] = [
+    ("call", codec::Json::String("client.wake")),
+    ("stage", codec::Json::String(if failed { "failed" } else { "running" })),
+    ("params", codec::Json::Object(collections::ordered_map_from_array([("asleep", codec::Json::String("ws1/st2"))]))),
+  ]
+  if failed {
+    row.push(("error", codec::Json::String("无法唤醒这台站。请重试，或让工作区管理员检查这台站。")))
+  }
+  codec::Json::Object(collections::ordered_map_from_array([("doing", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array(row))]))]))
 }

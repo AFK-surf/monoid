@@ -1,5 +1,5 @@
-// A person's wake of one station (`HubClientPool::wake_asleep_k`, `client.wake {station, retry}`): only a station the
-// Hub keeps asleep is woken, by the Hub, and the ask answers once the Hub says it is up.
+// A person's wake of one station (`HubClientPool::wake_asleep_k`, `client.wake {asleep}`): only a station the Hub keeps
+// asleep is woken, by the Hub, and the ask answers once the Hub says it is up, or how its wake ended.
 
 fn wake_asleep_welcomed(h : FakeHub, stations : String) -> Unit {
   h.control("{\"type\":\"challenge\",\"nonce\":\"nonce\"}")
@@ -66,5 +66,35 @@ test "a station asleep behind a Hub that wakes none is not woken" {
   h.control("{\"type\":\"client.stations.ok\",\"id\":\"s:b\",\"workspace\":\"b\",\"stations\":[]}")
   hub_must(wake_asleep_sent(h).length() == 0, "no wake asked of the Hub")
   hub_must(got.length() == 1 && got[0] is effect::Exit::Succeeded(false), "nothing it can wake")
+  h.stop()
+}
+
+test "a Hub wait that ends before the station is up says so apart from a failed wake" {
+  let h = FakeHub::new()
+  let got : Array[effect::Exit[Bool]] = []
+  h.pool.wake_asleep_k("a", "station", fn(ex : effect::Exit[Bool]) -> Unit { got.push(ex) })
+  h.drain()
+  wake_asleep_welcomed(h, "[{\"station\":\"station\",\"status\":\"sleeping\",\"mode\":\"serverless\"}]")
+  let sent = wake_asleep_sent(h)
+  h.control("{\"type\":\"client.wake.err\",\"id\":\"" + j_str(sent[0], "id") + "\",\"code\":\"timeout\",\"error\":\"station did not wake in time\"}")
+  hub_must(got.length() == 1 && got[0] is effect::Exit::Failed(effect::EffectError::Custom("station_wake_timeout")), "still starting")
+  h.pool.wake_asleep_k("a", "station", fn(ex : effect::Exit[Bool]) -> Unit { got.push(ex) })
+  h.drain()
+  let again = wake_asleep_sent(h)
+  hub_must(again.length() == 2, "asked again")
+  h.control("{\"type\":\"client.wake.err\",\"id\":\"" + j_str(again[1], "id") + "\",\"code\":\"wake_failed\",\"error\":\"station failed to wake\"}")
+  hub_must(got.length() == 2 && got[1] is effect::Exit::Failed(effect::EffectError::Custom("station_wake_failed")), "failed")
+  h.stop()
+}
+
+test "a write's wake the Hub does not finish in time fails the write as a failed wake" {
+  let h = FakeHub::new()
+  let out : Array[effect::Exit[HttpReply]] = []
+  h.request("POST", "/threads/1/messages", out, headers=[(WAKE_HEADER, "1"), ("idempotency-key", "wake-timeout")])
+  wake_asleep_welcomed(h, "[{\"station\":\"station\",\"status\":\"sleeping\",\"mode\":\"serverless\"}]")
+  let sent = wake_asleep_sent(h)
+  hub_must(sent.length() == 1, "the Hub asked to wake it")
+  h.control("{\"type\":\"client.wake.err\",\"id\":\"" + j_str(sent[0], "id") + "\",\"code\":\"timeout\",\"error\":\"station did not wake in time\"}")
+  hub_must(out.length() == 1 && out[0] is effect::Exit::Failed(effect::EffectError::Custom("station_wake_failed")), "the write failed as a failed wake")
   h.stop()
 }
