@@ -149,8 +149,9 @@ fn inherited_from(a : App,id : String) -> Option[(codec::Json,codec::Json)] {
   best
 }
 
-fn rule_body(kind : String,id : String,role : String) -> String {
-  obj([("principal_type",q(kind)),("principal_id",q(id)),("role",q(role)),("expires_at","null")])
+// (`expires` the rule's end in seconds, or "null" for always)
+fn rule_body(kind : String,id : String,role : String,expires~ : String = "null") -> String {
+  obj([("principal_type",q(kind)),("principal_id",q(id)),("role",q(role)),("expires_at",expires)])
 }
 
 // Checking a department lets it in at once; one its parent already lets in is raised to admin; one let in by its own
@@ -168,9 +169,11 @@ fn tree_press(a : App,ws : String,t : codec::Json) -> Unit {
 }
 
 // A rule's role changed in the order that never leaves its people out: the new rule first, then the old one taken away.
+// The new rule ends when the old one did: a rule for a while never becomes one for always.
 fn switch_role(a : App,ws : String,r : codec::Json,role : String) -> Unit {
   if a.busy || str(r,"role")==role {return}
-  write_chain(a,[("POST","/workspaces/"+ws+"/access",rule_body(str(r,"principal_type"),str(r,"principal_id"),role)),("DELETE","/workspaces/"+ws+"/access/"+str(r,"id"),"")])
+  let ends=str(r,"expires_at")
+  write_chain(a,[("POST","/workspaces/"+ws+"/access",rule_body(str(r,"principal_type"),str(r,"principal_id"),role,expires=if ends=="" {"null"} else {ends})),("DELETE","/workspaces/"+ws+"/access/"+str(r,"id"),"")])
 }
 
 fn space_access(n : view::View,a : App,layer : comma_ui::Layer,ws : codec::Json) -> Unit {
