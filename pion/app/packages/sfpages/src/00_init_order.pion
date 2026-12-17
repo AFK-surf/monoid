@@ -18173,6 +18173,7 @@ let subchats_foot_hot : ui::TextStyle = ui::text_style(size=.Ui, color=.Fg, wrap
 let finder : Finder = Finder::{
   kind: signals::signal("", same=fn(a, b) { a == b }),
   chosen: signals::signal(0, same=fn(a, b) { a == b }),
+  chosen_by_key: false,
   chosen_shown: false,
   field: ui::Field::new(),
   query: "",

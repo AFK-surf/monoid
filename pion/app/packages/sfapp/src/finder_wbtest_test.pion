@@ -1,3 +1,4 @@
+import "codec"
 import "collections"
 import "dmath"
 import "paint"
@@ -6,6 +7,8 @@ import "sf"
 import "sfbase"
 import "sfdesk"
 import "sfpages"
+import "sffixture"
+import "signals"
 import "ui"
 import "utf16"
 import "view"
@@ -1322,4 +1325,224 @@ test "finder search phone timestamps share a trailing edge with or without a sub
   let u = finder_tester(390.0, 2, false, "签名")
   let job = collections::opt_unwrap(board_words_at(u, "签名检查页"))
   if !collections::arr_iter(u.words()).any(fn(b) { b.0 == "Willow" && b.1 == job.0 && b.2 > job.1 && b.2 < job.1 + 35.0 }) { panic("Station without time must stay left") }
+}
+
+// The topic and commands can arrive in either order, even between two layouts.
+fn finder_stream(h? : Double, chat_count? : Int, delay_files? : Bool) -> (ui::Tester, signals::Signal[Int], () -> Unit) {
+  new_run()
+  let base = sffixture::fixture("home")
+  let wave = signals::signal(0)
+  let calls : Array[Made] = []
+  let src = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    if name != "search" { return (base.topic_read)(name, params) }
+    let n = wave.get()
+    let args = Some(codec::Json::Object(params))
+    let query = settings::text(args, "query")
+    if query == "" || n == 0 || (query == "qzxy" && n < 3) {
+      return sfbase::Topic::{ value: None, error: None, version: 0 }
+    }
+    let chats : Array[codec::Json] = []
+    let messages : Array[codec::Json] = []
+    let groups : Array[codec::Json] = []
+    if settings::text(args, "kind") == "file" {
+      if delay_files.unwrap_or(false) && n == 2 { return sfbase::Topic::{ value: None, error: None, version: 0 } }
+      let files : Array[codec::Json] = []
+      let add = fn(title : String) {
+        files.push(settings::obj([("kind", codec::Json::String("file")), ("key", codec::Json::String(title)), ("title", codec::Json::String(title))]))
+      }
+      if n > 1 { for i in 1..<5 { add("File_New\{i}") } }
+      for i in 1..<7 { add("File_Old\{i}") }
+      groups.push(settings::obj([("kind", codec::Json::String("file")), ("items", codec::Json::Array(files))]))
+    } else {
+      for i in 1..<6 {
+        let chat = settings::obj([("station", codec::Json::String("ws1/st1")), ("id", codec::Json::String("c\{i}")), ("session", codec::Json::String("s\{i}")), ("title", codec::Json::String(if n == 3 { "Updated\{i}" } else { "Chat\{i}" }))])
+        if n > 1 && i <= chat_count.unwrap_or(5) { chats.push(chat) }
+        messages.push(settings::obj([("chat", settings::obj([("session", codec::Json::String("s\{i}")), ("title", codec::Json::String("Thread\{i}"))])), ("station", codec::Json::String("ws1/st1")), ("seq", codec::Json::Number(i.to_double(), None)), ("text", codec::Json::String("Msg\{i}"))]))
+      }
+    }
+    let value = settings::obj([("items", codec::Json::Array(chats)), ("messages", codec::Json::Array(messages)), ("groups", codec::Json::Array(groups)), ("wait", settings::obj([("reading", if n == 1 { codec::Json::True } else { codec::Json::False })]))])
+    sfbase::Topic::{ value: Some(value), version: n, error: None }
+  }, call: fn(name, params, done) {
+    if name == "commands.find" {
+      calls.push(Made::{ name: name, params: params, bytes: None, done: done })
+    } else { (base.call)(name, params, done) }
+  } }
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=h.unwrap_or(405.0), platform=0, loc="src/sfapp/finder_wbtest_test.pion:1370@stillfail")
+  t.draw()
+  t.key(ui::key_of_char('k'), mods=ui::mod_cmd)
+  t.run_for(ui::move_most_ms)
+  // Avoid synchronous matches on the IDs of local commands.
+  t.type_text("qzx")
+  t.draw()
+  (t, wave, fn() {
+    let items = collections::arr_map(["chat.new", "settings", "shortcuts"], fn(id) {
+      settings::obj([("id", codec::Json::String(id)), ("label", codec::Json::String("Cmd " + id))])
+    })
+    let group = settings::obj([("group", codec::Json::String("actions")), ("title", codec::Json::String("Actions")), ("commands", codec::Json::Array(items))])
+    (calls[calls.length() - 1].done)(Ok(settings::obj([("groups", codec::Json::Array([group]))])))
+  })
+}
+
+fn finder_stream_offset(t : ui::Tester) -> Double {
+  let list = switcher_lists(t, switcher_panel_rect(t))[0]
+  scrolled_lists(t, fn(b) { b.index == list.index })[0].0
+}
+
+fn finder_stream_selected(t : ui::Tester, label : String, top? : Bool) -> Unit {
+  let list = switcher_lists(t, switcher_panel_rect(t))[0]
+  if top.unwrap_or(true) {
+    let offset = finder_stream_offset(t)
+    if offset.abs() >= 0.5 { panic("Expected \{label} at top, offset \{offset}") }
+  }
+  let (_, y, _, h) = collections::opt_unwrap(board_words_at(t, label))
+  let mid = y + h / 2.0
+  let lit = collections::arr_filter(t.drawn_instances(), fn(a) {
+    a[5] == 0.0 && a[3] > 2.0 && (a[0] - list.x).abs() < 0.5 && (a[2] - list.w).abs() < 0.5
+  })
+  if lit.length() != 1 || mid < lit[0][1] || mid > lit[0][1] + lit[0][3] || mid < list.y || mid > list.y + list.h {
+    panic("Expected visible selection on \{label}")
+  }
+}
+
+test "finder search streaming commands before messages, then chats" {
+  let (t, wave, commands) = finder_stream()
+  wave.set(1)
+  t.draw()
+  finder_stream_selected(t, "Msg1")
+  let list = switcher_lists(t, switcher_panel_rect(t))[0]
+  if !collections::arr_iter(t.words()).any(fn(r) { r.0 == sf::t("web-main.switcher.messages") && r.2 >= list.y && r.2 < list.y + sf::theme().chat_list.found.head_h }) {
+    panic("Missing messages heading at top")
+  }
+  commands()
+  t.draw()
+  finder_stream_selected(t, "Cmd chat.new")
+  wave.set(2)
+  t.draw()
+  finder_stream_selected(t, "Cmd chat.new")
+}
+
+test "finder search streaming chats before messages across layouts" {
+  let (t, wave, _) = finder_stream()
+  wave.set(1)
+  t.draw()
+  finder_stream_selected(t, "Msg1")
+  wave.set(2)
+  t.draw()
+  finder_stream_selected(t, "Chat1")
+}
+
+test "finder search streaming files without headings" {
+  let (t, wave, _) = finder_stream()
+  t.tap_text("文件")
+  t.run_for(ui::move_most_ms)
+  wave.set(1)
+  t.draw()
+  finder_stream_selected(t, "File_Old1")
+  wave.set(2)
+  t.draw()
+  finder_stream_selected(t, "File_New1")
+}
+
+test "finder search streaming chats before the first message layout" {
+  let (t, wave, _) = finder_stream()
+  wave.set(1)
+  wave.set(2)
+  t.draw()
+  finder_stream_selected(t, "Chat1")
+}
+
+test "finder search streaming keeps the reading position when chats arrive" {
+  let (t, wave, _) = finder_stream()
+  wave.set(1)
+  t.draw()
+  let list = switcher_lists(t, switcher_panel_rect(t))[0]
+  t.wheel(list.x + list.w / 2.0, list.y + list.h / 2.0, 135.0)
+  t.run_for(ui::move_most_ms)
+  // Leave room below the viewport even after the waiting row disappears.
+  let (offset, limit) = scrolled_lists(t, fn(b) { b.index == list.index })[0]
+  if offset <= 100.0 || limit - offset < sf::theme().chat_list.found.quiet_h { panic("Expected a scroll away from both ends") }
+  let y = collections::opt_unwrap(board_words_at(t, "Msg4")).1
+  wave.set(2)
+  t.draw()
+  if finder_stream_offset(t) <= 100.0 || (collections::opt_unwrap(board_words_at(t, "Msg4")).1 - y).abs() > 0.5 { panic("Lost the message being read") }
+}
+
+test "finder search streaming resets before the new query has a value" {
+  let (t, wave, _) = finder_stream()
+  wave.set(2)
+  t.draw()
+  let list = switcher_lists(t, switcher_panel_rect(t))[0]
+  t.wheel(list.x + list.w / 2.0, list.y + list.h / 2.0, 135.0)
+  t.run_for(ui::move_most_ms)
+  if finder_stream_offset(t) <= 100.0 { panic("Expected a scrolled list") }
+  t.type_text("y")
+  t.draw()
+  finder_stream_selected(t, "Chat1")
+  wave.set(3)
+  t.draw()
+  finder_stream_selected(t, "Updated1")
+}
+
+test "finder search streaming keeps the message chosen with the keyboard" {
+  let (t, wave, _) = finder_stream(h=900.0, chat_count=1)
+  wave.set(1)
+  t.draw()
+  t.key(ui::key_code_down)
+  t.key(ui::key_code_down)
+  t.run_for(ui::move_most_ms)
+  finder_stream_selected(t, "Msg3", top=false)
+  wave.set(2)
+  t.draw()
+  finder_stream_selected(t, "Msg3", top=false)
+}
+
+test "finder search streaming hover does not hide new chats above messages" {
+  let (t, wave, _) = finder_stream(h=520.0)
+  wave.set(1)
+  t.run_for(ui::move_most_ms)
+  let list = switcher_lists(t, switcher_panel_rect(t))[0]
+  let (_, y, _, h) = collections::opt_unwrap(board_words_at(t, "Msg3"))
+  t.move_to(list.x + list.w / 2.0, y + h / 2.0)
+  t.run_for(ui::move_most_ms)
+  finder_stream_selected(t, "Msg3")
+  wave.set(2)
+  t.draw()
+  finder_stream_selected(t, "Chat1")
+  t.run_for(ui::move_most_ms)
+  finder_stream_selected(t, "Chat1")
+}
+
+test "finder search streaming switching tabs resets before files arrive" {
+  let (t, wave, _) = finder_stream(delay_files=true)
+  wave.set(2)
+  t.draw()
+  let list = switcher_lists(t, switcher_panel_rect(t))[0]
+  t.wheel(list.x + list.w / 2.0, list.y + list.h / 2.0, 135.0)
+  t.run_for(ui::move_most_ms)
+  if finder_stream_offset(t) <= 100.0 { panic("Expected a scrolled list") }
+  t.tap_text("文件")
+  t.draw()
+  if sfpages::finder_kind() != "file" || finder_stream_offset(t).abs() >= 0.5 { panic("Tab did not reset before files arrived") }
+  wave.set(1)
+  t.draw()
+  finder_stream_selected(t, "File_Old1")
+}
+
+test "finder search streaming preserves the hovered message below the top" {
+  let (t, wave, _) = finder_stream()
+  wave.set(1)
+  t.draw()
+  let list = switcher_lists(t, switcher_panel_rect(t))[0]
+  t.wheel(list.x + list.w / 2.0, list.y + list.h / 2.0, 135.0)
+  t.run_for(ui::move_most_ms)
+  let (offset, limit) = scrolled_lists(t, fn(b) { b.index == list.index })[0]
+  if offset <= 100.0 || limit - offset < sf::theme().chat_list.found.quiet_h { panic("Expected a scroll away from both ends") }
+  let (_, y, _, h) = collections::opt_unwrap(board_words_at(t, "Msg4"))
+  t.move_to(list.x + list.w / 2.0, y + h / 2.0)
+  t.run_for(ui::move_most_ms)
+  finder_stream_selected(t, "Msg4", top=false)
+  wave.set(2)
+  t.draw()
+  if (collections::opt_unwrap(board_words_at(t, "Msg4")).1 - y).abs() >= 0.5 { panic("The hovered message moved") }
+  finder_stream_selected(t, "Msg4", top=false)
 }
