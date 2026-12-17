@@ -1300,6 +1300,15 @@ let open_jobs_all : collections::OrderedMap[String, Bool] = collections::ordered
 // origin: open_jobs.mbt:17:1:50:50
 let open_jobs_gone : sf::LiveMap[String, Int] = sf::LiveMap::new()
 
+// How many stops of open_jobs_gone's are done (each wakes what lets them go, a stop done after what lists it no longer
+// did never left behind), and how many 运行中 lists are open (what reads every job: none, none lets go of what only it
+// would).
+// monoid-process-global: open_jobs_gone's, which every window's lists share (a stop is the core's, not a window's)
+let open_jobs_settled : signals::Signal[Int] = signals::signal(0)
+
+// monoid-process-global: open_jobs_gone's, which every window's lists share
+let open_jobs_every_open : signals::Ref[Int] = signals::ref_new(0)
+
 // origin: open_jobs.mbt:21:1:52:52
 let open_jobs_others : sf::LiveMap[String, Bool] = sf::LiveMap::new()
 

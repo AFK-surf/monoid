@@ -318,7 +318,7 @@ fn foot_jobs_tester(long : codec::Json, inbox : Bool, trouble : Bool, comma? : B
     }
     match held {
       // (a stop held unanswered till the test answers it)
-      Some(h) if name.ends_with(".stop") => h.push((name, params, done))
+      Some(h) if name.ends_with(".stop") || name.ends_with(".close") => h.push((name, params, done))
       _ => (base.call)(name, params, done)
     }
   }, topic_read: fn(name, params) {
@@ -1139,4 +1139,83 @@ test "wide: the 运行中 list offers no 全部停止 till every job is read; on
   every_now.set(Some(foot_long_of([old, preview], [])))
   t.run_for(ui::move_most_ms)
   if at("preview") is Option::None { panic("one listed again under the id let go of not shown") }
+}
+
+///|
+/// A simulator of the viewer's own up long (an hour and more), of no chat.
+fn foot_sim() -> codec::Json {
+  sffixture::long_screen("screen:simulator:s1", "Pixel 11", "Willow · 安卓模拟器", "2 小时", "screen.close", "simulator:s1", "", "关闭")
+}
+
+///|
+/// The list's row `name` stopped by its stop under the hand (`label` its stop's).
+fn foot_row_stop(t : ui::Tester, name : String, label : String) -> Unit {
+  let (x, y, _, h) = match collections::arr_iter(t.words()).find_first(fn(w) { w.0 == name && w.5 > 0.0 && w.1 > 40.0 && w.2 > 300.0 }) {
+    Some(w) => (w.1, w.2, w.3, w.4)
+    _ => panic("no " + name + " in the list: " + collections::arr_map(t.words(), fn(w) { w.0 }).join("|"))
+  }
+  t.move_to(x + 4.0, y + h / 2.0)
+  t.run_for(ui::move_most_ms)
+  match collections::arr_iter(t.semantics()).find_first(fn(s) { s.role == view::Role::Button && !s.hidden && s.label == label }) {
+    Some(k) => t.tap(k.rect.0 + k.rect.2 / 2.0, k.rect.1 + k.rect.3 / 2.0)
+    _ => panic("no " + label + " on " + name + "'s row")
+  }
+  t.run_for(ui::move_most_ms)
+}
+
+///|
+test "wide: the last simulator up long stopped from the list, the list gone with it, its stop done and then not listed: booted again under its id, on the foot again, in the list" {
+  for late in [false, true] {
+    let at = "listed before its stop was done=\{late}"
+    let long_now : signals::Signal[codec::Json] = signals::signal(foot_long_of([foot_sim()], []))
+    let every_now : signals::Signal[Option[codec::Json]] = signals::signal(Some(foot_long_of([foot_sim()], [])))
+    let held : Array[(String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit)] = []
+    let t = foot_jobs_tester(foot_long_of([foot_sim()], []), true, false, held~, long_now~, every_now~)
+    foot_jobs_opened(t) |> ignore
+    foot_row_stop(t, "Pixel 11", "关闭 Pixel 11")
+    if held.length() != 1 { panic(at + ": its stop asked \{held.length()}") }
+    if t.find("运行中 1") is Some(_) { panic(at + ": the chip still on the foot") }
+    // (its stop done, then not listed; or not listed while its stop is on its way, then done)
+    if late {
+      long_now.set(foot_long_of([], []))
+      every_now.set(Some(foot_long_of([], [])))
+      t.run_for(ui::move_most_ms)
+      (held[0].2)(Ok(codec::Json::Null))
+    } else {
+      (held[0].2)(Ok(codec::Json::Null))
+      t.run_for(ui::move_most_ms)
+      long_now.set(foot_long_of([], []))
+      every_now.set(Some(foot_long_of([], [])))
+    }
+    t.run_for(ui::move_most_ms)
+    // (booted again under its id, up long again)
+    long_now.set(foot_long_of([foot_sim()], []))
+    every_now.set(Some(foot_long_of([foot_sim()], [])))
+    t.run_for(ui::move_most_ms)
+    if t.find("运行中 1") is Option::None { panic(at + ": not on the foot again: " + collections::arr_map(t.words(), fn(w) { w.0 }).join("|")) }
+    if !sfdesk::wide.jobs_open.get() {
+      foot_jobs_opened(t) |> ignore
+    }
+    if !collections::arr_iter(t.words()).any(fn(w) { w.0 == "Pixel 11" && w.2 > 300.0 }) { panic(at + ": not in the list again") }
+  }
+}
+
+///|
+test "wide: a short-lived preview stopped from the open list, every job told without it before its stop is done: listed again under its id at once after, shown" {
+  let old = foot_chat_job("old-1", "ws1/st1", "Willow", "c-arch", true)
+  let preview = foot_chat_job("preview", "ws1/st1", "Willow", "c-arch", true, service=true)
+  let long_now : signals::Signal[codec::Json] = signals::signal(foot_long_of([old], []))
+  let every_now : signals::Signal[Option[codec::Json]] = signals::signal(Some(foot_long_of([old, preview], [])))
+  let held : Array[(String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit)] = []
+  let t = foot_jobs_tester(foot_long_of([old], []), true, false, held~, long_now~, every_now~)
+  foot_jobs_opened(t) |> ignore
+  foot_row_stop(t, "preview", "停止「preview」")
+  if held.length() != 1 { panic("its stop asked \{held.length()}") }
+  every_now.set(Some(foot_long_of([old], [])))
+  t.run_for(ui::move_most_ms)
+  (held[0].2)(Ok(codec::Json::Null))
+  t.run_for(ui::move_most_ms)
+  every_now.set(Some(foot_long_of([old, preview], [])))
+  t.run_for(ui::move_most_ms)
+  if !collections::arr_iter(t.words()).any(fn(w) { w.0 == "preview" && w.5 > 0.0 }) { panic("listed again under its id, not shown") }
 }
