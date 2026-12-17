@@ -637,9 +637,14 @@ test "a loading image drops its timer while parked and shows progress when scrol
     if !parked.v { break }
   }
   t.run_for(coming_in_ms + ui::move_most_ms)
+  if parked.v || blocks.length() != 1 || tree.subtree_timeline_count(blocks[0]) != 0 { panic("expected the same image to wake and finish its progress timer") }
+  // The first notch wakes the row while its bottom-left badge still sits below the 650pt viewport (y=791.6)
+  // and is rightly culled by off-window culling; scroll one more notch to bring the badge into view.
+  t.wheel(195.0, 325.0, 300.0)
+  t.frame()
   let shade = match sf::video_shade { .Data(v) => v, _ => panic("expected the progress badge colour") }
   let badges = collections::arr_filter(t.drawn_rect_corners(), fn(r) { r.4 == shade })
-  if parked.v || blocks.length() != 1 || badges.length() != 1 || tree.subtree_timeline_count(blocks[0]) != 0 { panic("expected one progress badge on the same image after wake") }
+  if parked.v || blocks.length() != 1 || badges.length() != 1 || badges[0].1 < 0.0 || badges[0].1 + badges[0].3 > 650.0 || tree.subtree_timeline_count(blocks[0]) != 0 { panic("expected one visible progress badge on the same image after wake") }
   t.dispose()
 }
 

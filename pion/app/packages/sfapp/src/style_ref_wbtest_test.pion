@@ -181,16 +181,20 @@ test "styles: screens with kit's components (switches, a sheet), drawn as before
   // Removing narrow_shell's duplicate full-screen ground drops only instance 0 (201 bytes in light, 205 in dark).
   // All other instance lines and the entire wide draw lists match byte for byte.
   // Invar 515cee39 only repacks A8 atlas u/v origins (slots 12 and 13) for 32 kind 11 icons in narrow settings per theme.
+  // Invar 0f1b8407 (6c21dd72 and #1796) culls offscreen rows in flattened lists. Each narrow
+  // me-reading theme loses five instances below the 844-point viewport (y = 846 and 873.5).
+  // Only kind 11 atlas UV slots 12 and 13 change on the remaining instances. Visible geometry
+  // and colors stay the same. All six wide draw lists match byte for byte.
   inspect_eq((out.to_string()).to_string(), (
-    #|settings narrow 39860:ded00bdb
-    #|station narrow 76742:da1addb
-    #|me-reading narrow 33569:95dbfd30
+    #|settings narrow 39874:75e4970f
+    #|station narrow 76740:f50b69ab
+    #|me-reading narrow 32584:5356ca8
     #|settings wide 57516:479c3891
     #|station wide 85532:e93343fb
     #|me-reading wide 51290:b456e34f
-    #|settings-dark narrow 39849:d5cbf871
-    #|station-dark narrow 76446:35de0702
-    #|me-reading-dark narrow 33642:646aa201
+    #|settings-dark narrow 39863:dad42cd1
+    #|station-dark narrow 76444:ac62873c
+    #|me-reading-dark narrow 32619:a394dfb
     #|settings-dark wide 57116:1c25fb8c
     #|station-dark wide 84959:431210c8
     #|me-reading-dark wide 51021:b089ee27
