@@ -134,8 +134,10 @@ fn message_image_node(parent : view::View, src : sfbase::Source, place : Message
     sf::style_node(f, fn() {
       let base = if key() != "!" || letterbox() { image_frame() } else { image_frame_waiting() }
       // The reveal node clips both the preview and the decoded picture in Comma.
-      // Keep the frame clip for a smaller, letterboxed picture or the failure placeholder.
-      let base = if sf::comma_look() && !letterbox() && key() != "!" {
+      // Keep the frame clip for a smaller, letterboxed picture or the failure placeholder, and while the preview flies
+      // back into it: a flight divides only the flying node's own corners by its scale, so a cut inside it would come
+      // in that many times rounder.
+      let base = if sf::comma_look() && !letterbox() && key() != "!" && !f.flying_now() {
         base.then(ui::style(clip=false))
       } else {
         base
@@ -226,10 +228,12 @@ fn message_image_node(parent : view::View, src : sfbase::Source, place : Message
           let picture = fn(v : view::View) {
             let iv = sf::image_reveal_node(v, key, likeness, pw, ph, held=as_is, comes=place.said, start_crop=start_crop, decoded_for=decode_box, flies=flies, corner=corner, loc="src/sfpages/message_media_node.pion@stillfail")
             if sf::comma_look_now() {
-              // (its edge on the picture's own cut node: the picture drawn within the edge's inner rim, never under it)
+              // (its edge on the picture's own cut node: the picture drawn within the edge's inner rim, never under it;
+              // none while the preview flies back into the frame, which cuts it then)
+              let rests = fn() { !f.flying_now() }
               iv
-              .radius(.Is(sf::look_corner(corner)), loc="src/sfpages/message_media_node.pion@stillfail")
-              .edge(.By(fn() { sf::surface_outline() }), loc="src/sfpages/message_media_node.pion@stillfail")
+              .radius(.By(fn() { if rests() { sf::look_corner(corner) } else { 0.0 } }), loc="src/sfpages/message_media_node.pion@stillfail")
+              .edge(.By(fn() { if rests() { sf::surface_outline() } else { (0.0, 0L) } }), loc="src/sfpages/message_media_node.pion@stillfail")
               |> ignore
             }
           }

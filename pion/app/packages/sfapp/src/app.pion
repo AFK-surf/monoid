@@ -1382,11 +1382,7 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
     } else if sfbase::preview_open() || sfbase::tab_full.get() is Option::Some(_) || sfpages::publish_open() {
       false
     } else {
-      // Matches `drive_viewer.mbt` (`picture = !(kind == "audio" || mime.has_prefix("audio/"))`).
-      match sfbase::app.nav.top() {
-        .DrivePlay(at) => sfbase::preview_kind(at.path).0 != Some(sfbase::PKind::KAudio)
-        _ => false
-      }
+      page_on_dark_stage(sfbase::app.nav.top())
     }
   }, dock=fn() {
     // (a workspace's own window: its workspace back in the first, sfbase's workspace_window_dock)
@@ -1840,12 +1836,34 @@ pub fn lone_window_tree(src : sfbase::Source, wid : Int) -> (view::View) -> Unit
     sfbase::toasts_node(root, fn() { toast_bottom_now(root) }) |> ignore
     sf::loupe_node(root, fn() { true }, loc="src/sfapp/app.pion@stillfail")
     // (a station's screen's or a terminal's window: its dock 收入远程标签栏, as its bar's)
-    sf::window_keys_node(root, line=fn() { .Bar }, dark=fn() { sfnoel::noel_open() }, dock=lone_dock(root, wid, src), dock_label=fn() {
+    sf::window_keys_node(root, line=fn() { .Bar }, dark=fn() {
+      if sfbase::preview_video_open() || sfnoel::noel_open() {
+        true
+      } else if sfbase::preview_open() {
+        false
+      } else {
+        match sfbase::window_here_page(wid) {
+          Some(p) => page_on_dark_stage(p)
+          Option::None => false
+        }
+      }
+    }, dock=lone_dock(root, wid, src), dock_label=fn() {
       match sfbase::window_here_page(wid) {
         Some(sfbase::Page::Screen(_)) | Some(sfbase::Page::Terminal(_)) if sfbase::remote_workspace_on(src) => sf::t("web-pages.remote.arc.toTab")
         _ => sf::t("web-pages.window.backToMain")
       }
     }, loc="src/sfapp/app.pion@stillfail")
+  }
+}
+
+///|
+/// Whether page `p` draws a black stage under the window's own keys: a drive file played, not a song (`drive_viewer.mbt`'s
+/// `picture = !(kind == "audio" || mime.has_prefix("audio/"))`). A film's tab is none: its player stands framed on the
+/// page's own ground under the page's bar.
+fn page_on_dark_stage(p : sfbase::Page) -> Bool {
+  match p {
+    .DrivePlay(at) => sfbase::preview_kind(at.path).0 != Some(sfbase::PKind::KAudio)
+    _ => false
   }
 }
 

@@ -1,8 +1,10 @@
+import "comma_ui"
 import "collections"
 import "dmath"
 import "sf"
 import "sfbase"
 import "sfdesk"
+import "sffixture"
 import "signals"
 import "ui"
 import "view"
@@ -1237,4 +1239,88 @@ test "in Comma's look on Windows laid out Small the window's buttons stand as fa
   }
   sf::set_comma_look(false)
   if fails.length() > 0 { panic("comma small band: " + fails.join("; ")) }
+}
+
+///|
+/// The ground of the window's own buttons' pill round `关闭窗口` in Comma's look, in the window in place: the
+/// colour of the smallest box drawn round all of the close key and more (its 0xRRGGBBAA, as the drawing has it).
+fn comma_keys_ground(t : ui::Tester, label : String) -> Int64 {
+  guard named_at(t, "关闭窗口") is Some((cx, cy, cw, ch)) else { panic("\{label}: no 关闭窗口") }
+  let round = collections::arr_filter(t.drawn_instances(), fn(a) {
+    a.length() > 11 && a[0] <= cx && a[0] + a[2] >= cx + cw && a[1] <= cy && a[1] + a[3] >= cy + ch && a[2] > cw * 2.0 && a[3] < ch * 2.0 && a[11] > 0.5
+  })
+  guard round.length() > 0 else {
+    let all = collections::arr_filter(t.drawn_instances(), fn(a) { a[0] <= cx + cw && a[0] + a[2] >= cx && a[1] <= cy + ch && a[1] + a[3] >= cy })
+    let said = collections::arr_map(all, fn(a) { "k\{a[5]} \{a[0]},\{a[1]} \{a[2]}x\{a[3]} a\{a[11]}" })
+    panic("\{label}: no pill drawn round 关闭窗口 \{cx},\{cy} \{cw}x\{ch}: \{said.join(" | ")}")
+  }
+  let mut best = round[0]
+  for a in round {
+    if a[2] * a[3] < best[2] * best[3] {
+      best = a
+    }
+  }
+  let ch = fn(v : Double) { (v * 255.0 + 0.5).floor().to_int64() }
+  (ch(best[8]) << 24) | (ch(best[9]) << 16) | (ch(best[10]) << 8) | ch(best[11])
+}
+
+///|
+///|
+/// The made-up chat on a 1280 by 800 Windows window in Comma's look (its prefs' as the fixture is made under the
+/// Tester's env), light.
+fn comma_light_tester() -> ui::Tester {
+  new_run()
+  let kept : Array[sfbase::Source] = []
+  let made = fn() -> sfbase::Source {
+    if kept.length() == 0 {
+      kept.push(sffixture::fixture("chat"))
+      sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+    }
+    kept[0]
+  }
+  let t = ui::Tester::new(fn(c) { view(c, made()) }, tree=fn(root) { app_tree(made())(root) }, w=1280.0, h=800.0, platform=3, window_corner=8.0, window_inset=true, env=[("STILLFAIL_LOOK", "comma")], loc="src/sfapp/window_keys_wbtest_test.pion:1290@stillfail")
+  t.set_dark(false)
+  t.run_for(ui::move_most_ms)
+  if !sf::comma_look_now() {
+    panic("not in Comma's look")
+  }
+  t
+}
+
+test "in Comma's look, Light mode: a window of its own's buttons stand on the dark stage's pill over a film previewed in it or played from the drive, on the page's ground over a film's tab" {
+  let clip = sfbase::Attachment::{ ..flight_photo(), name: "clip.mp4", path: "uploads/fx/clip.mp4", duration: 12.0 }
+  let chat = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let film_tab = sfbase::TabFull::{ chat, tab: sfbase::view_tab_key("ws1/st1", "s-c1", clip, Option::None, false) }
+  let stage = comma_ui::dark_stage_surface_bg
+  let near = fn(a : Int64, b : Int64) {
+    let d = fn(s : Int) { (((a >> s) & 0xFFL) - ((b >> s) & 0xFFL)).abs() <= 2L }
+    d(24) && d(16) && d(8) && d(0)
+  }
+  // (what the window shows, whether a film is previewed over it there, whether its keys stand on the dark stage)
+  let cases : Array[(String, sfbase::Page, Bool, Bool)] = [
+    ("a chat's window", .Chat(chat), false, false),
+    ("a film previewed in a chat's window", .Chat(chat), true, true),
+    ("a drive film played in a window", .DrivePlay(sfbase::DriveAt::{ station: "ws1/st1", root: Some(sffixture::fix_docs), path: "clip.mp4" }), false, true),
+    ("a film's tab in a window", .SideTab(film_tab), false, false),
+  ]
+  for c in cases {
+    let t = comma_light_tester()
+    t.set_window_opens(true)
+    t.set_windows_in_process(true)
+    t.run_for(ui::move_most_ms)
+    if !sfbase::open_window(c.1) {
+      panic("\{c.0}: no window opened")
+    }
+    t.run_for(ui::move_most_ms)
+    let (wid, _) = t.windows_beside()[0]
+    if c.2 {
+      t.in_window(wid, fn() { sfbase::open_preview("ws1/st1", "s-c1", clip) })
+      t.run_for(ui::move_most_ms)
+    }
+    let ground : signals::Ref[Int64] = signals::ref_new(0L)
+    t.in_window(wid, fn() { ground.v = comma_keys_ground(t, c.0) })
+    if near(ground.v, stage) != c.3 {
+      panic("\{c.0}: the window's buttons on \{ground.v}, the dark stage's \{stage} wanted \{c.3}")
+    }
+  }
 }
