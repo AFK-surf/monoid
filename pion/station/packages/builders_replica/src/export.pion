@@ -5285,9 +5285,16 @@ fn Exporter::export_transcript_sessions(
     if resumed.is_some() {
       self.diag.tr_resume = true
     }
-    let seals : Option[TrSeals] = match resumed {
-      None => if sealing { Some(TrSeals::{ ws, recs: [] }) } else { None }
-      Some(_) => None
+    // The runs being noted, the files of this workspace found as their rows say and the time they are judged by: a
+    // look cut short keeps those not yet judged (a path of theirs not reached) for the next to go on with.
+    // (gone on with: the earlier of the two times, should the clock have gone back; a run current now not kept)
+    let (seals, unchanged_at, seal_now) : (Option[TrSeals], Map[String, (Double, Double)], Double) = match resumed {
+      None => (if sealing { Some(TrSeals::{ ws, recs: [] }) } else { None }, Map::new(), now)
+      Some(r) => (tr_seals_not_current(r.seals, ws_sessions), r.unchanged_at, if r.seal_now < now { r.seal_now } else { now })
+    }
+    let resumed_cursor : Option[String] = match resumed {
+      Some(r) => Some(r.cursor)
+      None => None
     }
     let (ws_st, agy, start) = match resumed {
       Some(r) => (r.ws_st, r.agy, sorted_at(r.ws_st.found_keys, r.cursor))
@@ -5344,8 +5351,9 @@ fn Exporter::export_transcript_sessions(
     }
     self.tr_rows_asked = self.tr_rows_asked + asked.length()
     let active : Map[String, Bool] = Map::new()
-    // The files whose rows say them as they are, by their mtime (what `seal_tr_runs` takes a run at rest by).
-    let unchanged_at : Map[String, Double] = Map::new()
+    // (`unchanged_at`: the files whose rows say them as they are, by their size and mtime, what `seal_tr_runs` takes a
+    // run at rest by)
+    let mut trunc_cursor : Option[String] = None
     let pending_tf : Array[Array[base_codec::Json]] = []
     for pi in start..<paths.length() {
       let path = paths[pi]
@@ -5387,14 +5395,14 @@ fn Exporter::export_transcript_sessions(
       if unchanged {
         active.set(path, true)
         if seals.is_some() {
-          unchanged_at.set(path, mtime_ms)
+          unchanged_at.set(path, (size, mtime_ms))
         }
         continue
       }
       if done_files > 0 && (done_files >= self.transcript_pass_files || done_bytes >= self.transcript_pass_bytes.to_int64()) {
         truncated = true
         self.diag.tr_trunc = true
-        self.tr_sessions_resume = Some(TrSessionsResume::{ done_ws, ws, ws_st, agy, cursor: path })
+        trunc_cursor = Some(path)
         break
       }
       let t_pack = host_shim::now_ms()
@@ -5457,12 +5465,26 @@ fn Exporter::export_transcript_sessions(
       let _ = existing_by_path.remove(wal)
       say_kept(ws, jval_obj([("tr_del", jval_str(wal))]))
     }
-    if !truncated {
-      done_ws.set(ws, true)
-      match seals {
-        Some(sl) => self.seal_tr_runs(sl, ws_st, unchanged_at, now)
-        None => ()
+    // Each run judged by what was reached, one with a path not reached yet kept for the look going on from there.
+    let remaining : Array[TrSealRec] = match seals {
+      Some(sl) => self.seal_tr_runs(sl, ws_st, unchanged_at, seal_now, trunc_cursor, resumed_cursor)
+      None => []
+    }
+    match trunc_cursor {
+      Some(cur) => {
+        let kept = remaining.length() > 0
+        self.tr_sessions_resume = Some(TrSessionsResume::{
+          done_ws,
+          ws,
+          ws_st,
+          agy,
+          cursor: cur,
+          seals: if kept { Some(TrSeals::{ ws, recs: remaining }) } else { None },
+          unchanged_at: tr_unchanged_of(remaining, unchanged_at),
+          seal_now,
+        })
       }
+      None => done_ws.set(ws, true)
     }
   }
   self.looks = self.looks + finder.asked()
@@ -5564,6 +5586,8 @@ fn Exporter::find_session_transcripts(
     }
     let rec = TrSealRec::{
       key: sk,
+      session: key,
+      id: src.id,
       room,
       // (its directories stamped before each is read, its files' stats put where the scan takes them)
       stats: TrDiscovery::{
@@ -5602,8 +5626,21 @@ fn Exporter::find_sources_transcripts(
   agy : Array[(String, String)],
   rec : Option[TrSealRec],
 ) -> Result[Array[(String, String)], String] {
-  let add_unreadable_dir = fn(d : String) -> Unit { arr_push_unique_str(ws_st.unreadable_dirs, d) }
-  let add_unreadable_path = fn(p : String) -> Unit { ws_st.unreadable_paths.set(p, true) }
+  // (what could not be read while a run is noted never lets it be taken as at rest)
+  let add_unreadable_dir = fn(d : String) -> Unit {
+    arr_push_unique_str(ws_st.unreadable_dirs, d)
+    match rec {
+      Some(r) => r.unsealable = true
+      None => ()
+    }
+  }
+  let add_unreadable_path = fn(p : String) -> Unit {
+    ws_st.unreadable_paths.set(p, true)
+    match rec {
+      Some(r) => r.unsealable = true
+      None => ()
+    }
+  }
   // (the directories a run noted walks are stamped by its own stats, the files' stats shared)
   let walk_stats = match rec {
     Some(r) => r.stats
@@ -5851,6 +5888,9 @@ let TR_SEALED_MOST : Int = 4096
 /// look is through: the paths looked at by themselves, the directories walked (`stats`), the transcripts found.
 struct TrSealRec {
   key : String
+  // (its session's key and its own id: a run current again by a look going on is not kept)
+  session : String
+  id : String
   room : Option[String]
   stats : TrDiscovery
   direct : Array[(String, Option[(Double, Double)])]
@@ -5913,15 +5953,29 @@ fn Exporter::sealed_still(self : Exporter, key : String, room : Option[String]) 
   still
 }
 
-/// Keeps each run of `seals` found at rest (`SealedTrRun`) by the look at its workspace just through: none unreadable
-/// or failed to pack there, every directory walked for it stamped as settled, each of its files and the paths looked at
-/// for it unchanged (`unchanged`: the mtime of each file whose row says it as it is) and none written within
-/// `TR_SEAL_QUIET_MS` of `now`.
-fn Exporter::seal_tr_runs(self : Exporter, seals : TrSeals, ws_st : WsTrState, unchanged : Map[String, Double], now : Double) -> Unit {
-  if ws_st.unreadable_dirs.length() > 0 || ws_st.unreadable_paths.length() > 0 || ws_st.pack_failed.length() > 0 {
-    return
+/// Keeps each run of `seals` found at rest (`SealedTrRun`) by the look at its workspace: every directory walked for it
+/// stamped as settled, nothing of it unreadable or failed to pack, each of its files and the paths looked at for it
+/// unchanged (`unchanged`: the mtime of each file whose row says it as it is) and none written within `TR_SEAL_QUIET_MS`
+/// of `now`. A directory of the workspace unread keeps all from it (the finder's failures are kept for every run of a
+/// pass, told to the first alone). A look cut short at `trunc_cursor` reached only the paths before it (`found_keys`
+/// order): a run with any path there or after, nothing it reached failing it, is returned to be judged by the look going
+/// on from there. That look (from `resumed_cursor`) keeps one only once what the look before reached of it is so still
+/// (`tr_rec_still`).
+fn Exporter::seal_tr_runs(
+  self : Exporter,
+  seals : TrSeals,
+  ws_st : WsTrState,
+  unchanged : Map[String, (Double, Double)],
+  now : Double,
+  trunc_cursor : Option[String],
+  resumed_cursor : Option[String],
+) -> Array[TrSealRec] {
+  let remaining : Array[TrSealRec] = []
+  if ws_st.unreadable_dirs.length() > 0 {
+    return remaining
   }
   let quiet_before = now - TR_SEAL_QUIET_MS
+  let failed = fn(p : String) -> Bool { map_has(ws_st.unreadable_paths, p) || map_has(ws_st.pack_failed, p) }
   for ri in 0..<seals.recs.length() {
     let rec = seals.recs[ri]
     if rec.unsealable {
@@ -5938,32 +5992,64 @@ fn Exporter::seal_tr_runs(self : Exporter, seals : TrSeals, ws_st : WsTrState, u
         }
       }
     }
-    for fi in 0..<rec.found.length() {
-      if !ok {
-        break
-      }
-      match unchanged.get(rec.found[fi]) {
-        Some(mtime) => if mtime > quiet_before { ok = false }
-        None => ok = false
-      }
-    }
     for di in 0..<rec.direct.length() {
       if !ok {
         break
       }
-      match rec.direct[di].1 {
+      let (p, was) = rec.direct[di]
+      if failed(p) {
+        ok = false
+        break
+      }
+      match was {
         Some((_, mtime)) => if mtime > quiet_before { ok = false }
         None => ()
       }
     }
-    if ok {
-      // (bounded: runs of sessions gone are never looked at again to be dropped)
-      if self.sealed_tr_runs.length() >= TR_SEALED_MOST {
-        self.sealed_tr_runs = Map::new()
+    let mut deferred = false
+    for fi in 0..<rec.found.length() {
+      if !ok {
+        break
       }
-      self.sealed_tr_runs.set(rec.key, SealedTrRun::{ room: rec.room, direct: rec.direct, dir_stamps: dirs })
+      let p = rec.found[fi]
+      // (not reached yet: the same order the scan goes in, `sort_strings_utf16`)
+      let reached = match trunc_cursor {
+        Some(cur) => utf16_compare(p, cur) < 0
+        None => true
+      }
+      if !reached {
+        deferred = true
+        continue
+      }
+      if failed(p) {
+        ok = false
+        break
+      }
+      match unchanged.get(p) {
+        Some((_, mtime)) => if mtime > quiet_before { ok = false }
+        None => ok = false
+      }
     }
+    if !ok {
+      continue
+    }
+    if deferred {
+      remaining.push(rec)
+      continue
+    }
+    // Reached by a look before this one: each path looked at again, as it was then (written in place since, its
+    // directory unchanged, it is looked at whole).
+    match resumed_cursor {
+      Some(rc) => if !self.tr_rec_still(rec, unchanged, rc) { continue }
+      None => ()
+    }
+    // (bounded: runs of sessions gone are never looked at again to be dropped)
+    if self.sealed_tr_runs.length() >= TR_SEALED_MOST {
+      self.sealed_tr_runs = Map::new()
+    }
+    self.sealed_tr_runs.set(rec.key, SealedTrRun::{ room: rec.room, direct: rec.direct, dir_stamps: dirs })
   }
+  remaining
 }
 
 // Listings and the stats they supply can serve several workspaces in one pass. Take the
@@ -6011,14 +6097,87 @@ struct WsTrState {
   pack_failed : Map[String, Bool]
 }
 
+/// Whether what a look before this one reached of `rec` (its paths before `cursor`, each it looked at by itself) is as
+/// that look found it.
+fn Exporter::tr_rec_still(self : Exporter, rec : TrSealRec, unchanged : Map[String, (Double, Double)], cursor : String) -> Bool {
+  for fi in 0..<rec.found.length() {
+    let p = rec.found[fi]
+    if utf16_compare(p, cursor) >= 0 {
+      continue
+    }
+    let (size, mtime) = match unchanged.get(p) {
+      Some(v) => v
+      None => return false
+    }
+    match self.lstat_checked(p) {
+      Ok(Some(("file", sz, _, mt))) => if sz != size || floor_double(mt) != mtime { return false }
+      _ => return false
+    }
+  }
+  for di in 0..<rec.direct.length() {
+    let (p, was) = rec.direct[di]
+    let same = match (was, self.lstat_checked(p)) {
+      (None, Ok(None)) => true
+      (Some((size, mtime)), Ok(Some(("file", sz, _, mt)))) => sz == size && floor_double(mt) == mtime
+      _ => false
+    }
+    if !same {
+      return false
+    }
+  }
+  true
+}
+
+/// The runs of `seals` not current now by `sessions` (each session's current run read again this pass); none where a
+/// run's session is not among them.
+fn tr_seals_not_current(seals : Option[TrSeals], sessions : Array[TrSession]) -> Option[TrSeals] {
+  let sl = match seals {
+    Some(s) => s
+    None => return None
+  }
+  let cur : Map[String, String] = Map::new()
+  for i in 0..<sessions.length() {
+    cur.set(sessions[i].key, sessions[i].runtime_session_id.unwrap_or(""))
+  }
+  let recs : Array[TrSealRec] = []
+  for i in 0..<sl.recs.length() {
+    let rec = sl.recs[i]
+    match cur.get(rec.session) {
+      Some(c) => if c != rec.id { recs.push(rec) }
+      None => ()
+    }
+  }
+  if recs.length() > 0 { Some(TrSeals::{ ws: sl.ws, recs }) } else { None }
+}
+
+/// What of `unchanged` the runs `recs` were found at: kept for the look going on with them.
+fn tr_unchanged_of(recs : Array[TrSealRec], unchanged : Map[String, (Double, Double)]) -> Map[String, (Double, Double)] {
+  let out : Map[String, (Double, Double)] = Map::new()
+  for ri in 0..<recs.length() {
+    let found = recs[ri].found
+    for fi in 0..<found.length() {
+      match unchanged.get(found[fi]) {
+        Some(v) => out.set(found[fi], v)
+        None => ()
+      }
+    }
+  }
+  out
+}
+
 /// Where a look at the sessions told was cut short (`export_transcript_sessions`): the workspaces it finished, and the
-/// one it stopped in as then found (`found_keys` sorted), with its AGY databases and where it stopped.
+/// one it stopped in as then found (`found_keys` sorted), with its AGY databases and where it stopped; the runs noted
+/// there with a path not reached yet (`seals`), their files reached as their rows say (`unchanged_at`: size and mtime)
+/// and the time the look began (`seal_now`), which `seal_tr_runs` judges them by once the rest is reached.
 struct TrSessionsResume {
   done_ws : Map[String, Bool]
   ws : String
   ws_st : WsTrState
   agy : Array[(String, String)]
   cursor : String
+  seals : Option[TrSeals]
+  unchanged_at : Map[String, (Double, Double)]
+  seal_now : Double
 }
 
 /// A whole sweep's pass: each workspace not done this sweep, its sessions' transcripts found (or, for the one a pass
