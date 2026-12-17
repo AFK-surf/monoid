@@ -58,17 +58,56 @@ pub fn stops_node(parent : view::View, labels : () -> Array[String], chosen : ()
     shown.set(i)
     on_pick(i)
   }
-  let count = signals::untracked(fn() { labels().length() })
   if comma_look_set.untracked() {
+    // (Comma's: its slider stepping from level to level, a dot for each (`stops`), the level it is at said at its end in a room
+    // as wide as the widest level's name, so the slider never moves as the name changes; made again as the number of
+    // levels changes: another model's)
     return parent.box(made_for=loc, fn(wrap) {
       wrap.reacts(at_start=false, fn() { (chosen(), state.resets.get()) }, fn(k) { told(k.0) })
-      wrap.by_room(fn(inner, room) {
-        let widths = fn() { Array::make(count, dmax(0.0, room.width() - 4.0) / dmax(1.0, count.to_double())) }
-        comma_segmented_node(inner, labels, fn() { shown.get() }, pick_it, 2.0, 0.0, widths, button_height, fn() { theme().t.ui }, said, loc=loc) |> ignore
-      }, loc="src/controls/stops_node.pion@ui") |> ignore
-      wrap.width_share(.Is(1.0), loc="src/controls/stops_node.pion@ui").shrink(.Is(1.0), loc="src/controls/stops_node.pion@ui").height(.By(fn() { Some(button_height()) }), loc="src/controls/stops_node.pion@ui") |> ignore
+      wrap
+      .width_share(.Is(1.0), loc="src/controls/stops_node.pion@ui")
+      .shrink(.Is(1.0), loc="src/controls/stops_node.pion@ui")
+      .min_width(.Is(Some(0.0)), loc="src/controls/stops_node.pion@ui")
+      .height(.By(fn() { Some(button_height()) }), loc="src/controls/stops_node.pion@ui")
+      |> ignore
+      wrap.pick(fn() { labels().length() }, fn(host, n) {
+        host
+        .row(.Is(true), loc="src/controls/stops_node.pion@ui")
+        .lines_up(.Is(Some(.Middle)), loc="src/controls/stops_node.pion@ui")
+        .gap(.Is(comma_tokens::space_lg), loc="src/controls/stops_node.pion@ui")
+        .grow(.Is(1.0), loc="src/controls/stops_node.pion@ui")
+        .min_width(.Is(Some(0.0)), loc="src/controls/stops_node.pion@ui")
+        |> ignore
+        host.box(fn(track) {
+          track.grow(.Is(1.0), loc="src/controls/stops_node.pion@ui").shrink(.Is(1.0), loc="src/controls/stops_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/stops_node.pion@ui") |> ignore
+          comma_ui::slider_control_node(track, fn() { dmax(0.0, shown.get().to_double()) }, fn(v) { pick_it(dmath::round_half_up(v).to_int()) },
+            fn() { said }, least=0.0, most=dmax(1.0, (n - 1).to_double()), step=1.0, stops=n, track_color=fn() { comma_ui::colors().bg_quaternary }, fill_color=fn() { theme().p.accent }, handle_bg=fn() {
+              if theme().dark { theme().p.accent } else { comma_ui::colors().slider_handle_bg }
+            }, handle_border=fn() {
+              if theme().dark { comma_ui::colors().slider_handle_border } else { theme().p.accent }
+            }, value_text=fn(v) { collections::arr_get(labels(), dmath::round_half_up(v).to_int()).unwrap_or("") }, loc=loc)
+          |> ignore
+        }, loc="src/controls/stops_node.pion@ui")
+        |> ignore
+        host.box(fn(said_at) {
+          said_at
+          .row(.Is(true), loc="src/controls/stops_node.pion@ui")
+          .lies_along(.Is(.End), loc="src/controls/stops_node.pion@ui")
+          .shrink(.Is(0.0), loc="src/controls/stops_node.pion@ui")
+          .width(.By(fn() {
+            let size = node_sp(said_at, theme().t.ui)
+            Some(collections::arr_fold(labels(), 0.0, fn(m, l) { dmax(m, node_words_w(l, size, weight=500)) }).ceil())
+          }), loc="src/controls/stops_node.pion@ui")
+          |> ignore
+          // (the interface's size, 500, never wrapped)
+          let look = ui::text_style(size=.Ui, weight=ui::Weight::Medium, wrap=false)
+          words_node(said_at, fn() { collections::arr_get(labels(), shown.get()).unwrap_or("") }, fn() { look }, loc="src/controls/stops_node.pion@ui") |> ignore
+        }, loc="src/controls/stops_node.pion@ui")
+        |> ignore
+      }, at_once=true, loc="src/controls/stops_node.pion@ui")
     }, loc="src/controls/stops_node.pion@ui")
   }
+  let count = signals::untracked(fn() { labels().length() })
   let last = dmax(1.0, (count - 1).to_double())
   let pad = ui::Space::px(.S1)
   let high = signals::untracked(button_height)

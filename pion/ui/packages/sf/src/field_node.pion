@@ -200,84 +200,94 @@ fn field_frame(parent : view::View, field : ui::Field, disabled : () -> Bool, in
 
   let made : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
   let live = fn() { !disabled() }
-  let comma = comma_look_set.untracked()
-  let mount = fn(f : view::View) -> Unit {
-    let faded = if comma { 0.6 } else { field_disabled_alpha }
-    let seen = motion::NodeWay::new(if signals::untracked(disabled) { faded } else { 1.0 })
-    f.reacts(disabled, fn(off) { seen.go_ms(f, if off { faded } else { 1.0 }, dur_ms, loc="src/controls/field_node.pion@ui") })
-    f.alpha(.By(fn() { seen.shown(f) }), loc="src/controls/field_node.pion@ui") |> ignore
-    if !comma {
-      f.ground(.By(fn() { ui::tree_theme().color(if solid { .Bg } else { .Surface }) }), loc="src/controls/field_node.pion@ui") |> ignore
-      match corner {
-        Some(k) => f.radius(.Is(look_corner(k)), loc="src/controls/field_node.pion@ui") |> ignore
-        None => f.radius(.By(fn() { if small { 1.0e6 } else { field_round() } }), loc="src/controls/field_node.pion@ui") |> ignore
+  let enable_editor = fn() {
+    let v = collections::opt_unwrap(made.v)
+    v.presses(.By(live)).focusable(.By(live), keys=0) |> ignore
+  }
+  if comma_look_set.untracked() {
+    // (Comma's frame: its fade, presses, cursor, edge and ring are input_frame_node's; the editor focused by a press
+    // keeps the resting edge, its ring shown for the keyboard's focus alone)
+    let small_corner = small && in_small_panel_node(parent)
+    // (its editor, made in the frame after its paint is bound: told as it is)
+    let has_editor = signals::signal(false)
+    let writing = fn() { has_editor.get() && live() && collections::opt_unwrap(made.v).focus_shown() }
+    let bad = invalid.unwrap_or(fn() { false })
+    let frame : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+    // (its edge input_frame_node's, but at rest under the hand with Increase Contrast on the field's hover ink, as the
+    // default look's field is: comma_ui::field_edge's `high_contrast`)
+    let edge = fn() {
+      let c = comma_ui::colors()
+      match (bad(), writing()) {
+        (true, true) => (2.0, c.border_error_solid)
+        (true, false) => (comma_tokens::border_width_default, c.border_error)
+        (false, true) => (2.0, c.border_brand)
+        (false, false) => {
+          let hot = has_editor.get() && live() && collections::opt_unwrap(frame.v).pointed_in()
+          comma_ui::field_edge(hot~, high_contrast=ui::more_contrast(), high_contrast_ink=ui::tree_theme().color(.FieldHover))
+        }
       }
+    }
+    comma_ui::input_frame_node(parent, writing, disabled=disabled, invalid=bad, multiline=!row, active=comma_look,
+      shadow_outside=true, edge~, loc=loc,
+      radius_by=fn() {
+        match corner {
+          Some(k) => look_corner(k)
+          None => if small_corner { comma_menu_row_corner } else { field_round() }
+        }
+      }, fn(f) {
+        frame.v = Some(f)
+        ui::field_backdrop(f, field, enabled=live)
+        // (its padding the field's to a press, as field_backdrop has it, but lit under the hand and showing the frame's
+        // cursor disabled too: not-allowed, where field_backdrop's would show none)
+        f.presses(.Is(true)).cursor(.By(fn() { Some(if disabled() { view::Cursor::NotAllowed } else { view::Cursor::IBeam }) })) |> ignore
+        made.v = Some(body(f))
+        has_editor.set(true)
+        enable_editor()
+    }) |> ignore
+    return collections::opt_unwrap(made.v)
+  }
+  let mount = fn(f : view::View) -> Unit {
+    let seen = motion::NodeWay::new(if signals::untracked(disabled) { field_disabled_alpha } else { 1.0 })
+    f.reacts(disabled, fn(off) { seen.go_ms(f, if off { field_disabled_alpha } else { 1.0 }, dur_ms, loc="src/controls/field_node.pion@ui") })
+    f.alpha(.By(fn() { seen.shown(f) }), loc="src/controls/field_node.pion@ui") |> ignore
+    f.ground(.By(fn() { ui::tree_theme().color(if solid { .Bg } else { .Surface }) }), loc="src/controls/field_node.pion@ui") |> ignore
+    match corner {
+      Some(k) => f.radius(.Is(look_corner(k)), loc="src/controls/field_node.pion@ui") |> ignore
+      None => f.radius(.By(fn() { if small { 1.0e6 } else { field_round() } }), loc="src/controls/field_node.pion@ui") |> ignore
     }
     // (pointed at as a whole, as the old frame's box is by its id: lit with the pointer on its padding too; a press
     // there its field's, as on the field: the caret, its menu to paste)
     ui::field_backdrop(f, field, enabled=live)
     made.v = Some(body(f))
   }
-  let enable_editor = fn() {
+  parent.box(made_for=loc, fn(f) {
+    f.row(.Is(row), loc="src/controls/field_node.pion@ui")
+    .lines_up(.Is(if row { Some(.Middle) } else { Option::None }), loc="src/controls/field_node.pion@ui")
+    |> ignore
+    mount(f)
     let v = collections::opt_unwrap(made.v)
-    v.presses(.By(live)).focusable(.By(live), keys=0) |> ignore
-  }
-  if comma {
-    let frame : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
-    let writing = fn() { live() && collections::opt_unwrap(made.v).focus_shown() }
-    comma_ui::input_frame_node(parent, writing, disabled=disabled, invalid=invalid.unwrap_or(fn() { false }),
-      row=row, multiline=!row, min_width_zero=false, manage_alpha=false, points_disabled=false,
-      active=comma_look, shadow_outside=true, loc=loc,
-      before_decorate=fn(f) {
-        frame.v = Some(f)
-        mount(f)
-        // Keep hover on the frame even when the editor cannot take a press.
-        f.presses(.Is(true)) |> ignore
-      },
-      cursor_by=fn() { Some(if disabled() { view::Cursor::NotAllowed } else { view::Cursor::IBeam }) },
-      radius_by=fn() {
-        match corner {
-          Some(k) => look_corner(k)
-          None => if small && in_small_panel_node(collections::opt_unwrap(frame.v)) { comma_menu_row_corner } else { field_round() }
-        }
-      },
-      edge_override=fn() {
-        if ui::more_contrast() && live() && collections::opt_unwrap(frame.v).pointed_in() {
-          Some((comma_control_edge_w, ui::tree_theme().color(.FieldHover)))
-        } else {
-          None
-        }
-      }, fn(_) { enable_editor() }) |> ignore
-  } else {
-    parent.box(made_for=loc, fn(f) {
-      f.row(.Is(row), loc="src/controls/field_node.pion@ui")
-      .lines_up(.Is(if row { Some(.Middle) } else { Option::None }), loc="src/controls/field_node.pion@ui")
-      |> ignore
-      mount(f)
-      let v = collections::opt_unwrap(made.v)
-      let hot = fn() {
-        v.focused() ||
-        (match ui::pointing() {
-          .Mouse => f.pointed_in()
-          .Finger => v.press_shown() || f.press_shown()
-        })
+    let hot = fn() {
+      v.focused() ||
+      (match ui::pointing() {
+        .Mouse => f.pointed_in()
+        .Finger => v.press_shown() || f.press_shown()
+      })
+    }
+    let hot_w = motion::NodeWay::new(if signals::untracked(hot) { 1.0 } else { 0.0 })
+    f.reacts(hot, at_start=false, fn(h) { hot_w.go_ms(f, if h { 1.0 } else { 0.0 }, dur_ms, loc="src/controls/field_node.pion@ui") })
+    f.edge(.By(fn() {
+      let p = hot_w.shown(f)
+      if p <= 0.0 {
+        field_edge(hot=false, solid=solid)
+      } else if p >= 1.0 {
+        field_edge(hot=true, solid=solid)
+      } else {
+        (control_edge_now(), mix(field_edge(hot=true, solid=solid).1, p, field_edge(hot=false, solid=solid).1))
       }
-      let hot_w = motion::NodeWay::new(if signals::untracked(hot) { 1.0 } else { 0.0 })
-      f.reacts(hot, at_start=false, fn(h) { hot_w.go_ms(f, if h { 1.0 } else { 0.0 }, dur_ms, loc="src/controls/field_node.pion@ui") })
-      f.edge(.By(fn() {
-        let p = hot_w.shown(f)
-        if p <= 0.0 {
-          field_edge(hot=false, solid=solid)
-        } else if p >= 1.0 {
-          field_edge(hot=true, solid=solid)
-        } else {
-          (control_edge_now(), mix(field_edge(hot=true, solid=solid).1, p, field_edge(hot=false, solid=solid).1))
-        }
-      }), loc="src/controls/field_node.pion@ui")
-      |> ignore
-      enable_editor()
-    }, loc="src/controls/field_node.pion@ui") |> ignore
-  }
+    }), loc="src/controls/field_node.pion@ui")
+    |> ignore
+    enable_editor()
+  }, loc="src/controls/field_node.pion@ui") |> ignore
   collections::opt_unwrap(made.v)
 }
 
