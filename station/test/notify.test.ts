@@ -384,3 +384,46 @@ test("a chat read, archived or put aside on one device is dismissed on the perso
   assert.equal(posted.length, before);
   notifier.close();
 });
+
+test("Live Activity clears a request on the first resumed turn even when read on a desktop first", async (t) => {
+  const scope = Effect.runSync(Scope.make());
+  t.after(() => Effect.runPromise(Scope.close(scope, Exit.void)));
+  const clock = Effect.runSync(Scope.provide(TestClock.make(), scope));
+  let told!: (change: any) => void;
+  let last: { startedAt: number; endedAt: number | null } = { startedAt: 0, endedAt: 1 };
+  const store: any = {
+    subscribe: (f: any) => ((told = f), () => {}), lastTurn: () => last, openerOf: () => null,
+    sessionWs: () => "ws", pendingCardHeader: () => [{ n: 4 }, { type: "options", move: {} }],
+  };
+  const cloud: any = { state: {}, provider: () => "stillfail", home: () => "ws", membership: () => ({}), removed: () => false };
+  const notice = { to: ["ada@example.test"], session: "k", kind: "block", thread: 7, seq: 4, text: "", at: 1 };
+  const readers: any = { read: async () => JSON.stringify([notice]) };
+  const posted: any[] = [];
+  const notifier = new Notifier(store, readers, cloud, async (notices, _ws, dismiss) => void posted.push({ notices, dismiss }), { clock });
+  t.after(() => notifier.close());
+  const tick = async () => {
+    await new Promise((resolve) => setImmediate(resolve));
+    await Effect.runPromise(clock.adjust("1 second"));
+    await new Promise((resolve) => setImmediate(resolve));
+  };
+  told({ type: "session", key: "k" });
+  await tick();
+  assert.equal(posted[0].notices[0].requestKind, "approval");
+  notifier.seen("k", "ada@example.test");
+  await tick();
+  assert.equal(posted[1].dismiss[0].resumed, undefined);
+  last = { startedAt: 2001, endedAt: null };
+  told({ type: "session", key: "k" });
+  told({ type: "session", key: "k" });
+  await tick();
+  assert.deepEqual(posted[2].dismiss, [{ session: "k", to: ["ada@example.test"], at: 2001, resumed: true }]);
+  notice.kind = "failed";
+  last = { startedAt: 2001, endedAt: 3001 };
+  told({ type: "session", key: "k" });
+  await tick();
+  assert.equal(posted[3].notices[0].kind, "failed");
+  last = { startedAt: 4001, endedAt: null };
+  told({ type: "session", key: "k" });
+  await tick();
+  assert.deepEqual(posted[4].dismiss, [{ session: "k", to: ["ada@example.test"], at: 4001, resumed: true }]);
+});

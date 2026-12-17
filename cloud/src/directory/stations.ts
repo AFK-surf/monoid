@@ -543,8 +543,13 @@ export class DirectoryStations {
       const { sid } = ws.deserializeAttachment() as { sid?: string };
       if (ws.readyState === WebSocket.OPEN && (sids === null || sid === undefined || sids.includes(sid))) ws.close(1008, "session ended");
     }
-    if (sids === null) this.#db.run("DELETE FROM push WHERE sub = ?", sub);
-    else for (const sid of sids) this.#db.run("DELETE FROM push WHERE sub = ? AND sid = ?", sub, sid);
+    if (sids === null) {
+      this.#db.run("DELETE FROM push WHERE sub = ?", sub);
+      this.#db.run("DELETE FROM activity_push WHERE sub = ?", sub);
+    } else for (const sid of sids) {
+      this.#db.run("DELETE FROM push WHERE sub = ? AND sid = ?", sub, sid);
+      this.#db.run("DELETE FROM activity_push WHERE sub = ? AND sid = ?", sub, sid);
+    }
     for (const row of this.#db.rows("SELECT workspace FROM members WHERE sub = ?", sub)) {
       const workspace = row.workspace as string;
       if (sids === null) this.revoke(workspace, "sub", sub);

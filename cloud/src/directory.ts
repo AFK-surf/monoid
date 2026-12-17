@@ -21,6 +21,7 @@ import { setCloud, type Lang } from "./i18n.ts";
 import { MeshRelayEvents } from "./mesh-relay-events";
 import type { MeshRelay } from "./mesh-relay-registry";
 import type { Shows } from "./noticeText";
+import { activityPushes, dropActivity, saveActivity, type LiveChange, type LivePush, type LiveRegistration } from "./liveActivity";
 import type { QuarantineChange, RelayListed, RelayQuarantineRow, RelayTokenInput } from "./relay-registry";
 import type { Listed, Relays, relays } from "./relays";
 import type { AccountEvent, AdminAuditEntry, AdminFeedback, AdminHubConfig, AdminKeyScope, AdminKeyView, AdminLocksInventory, AdminPending, AdminUser, AdminWorkspace, DeviceView, FeedbackStatus, HubPublicKeyEntry, InviteCodeView, LockHead, LockRequestView, MeView, PendingInvitation, ProvisionKeyView, Role, StationEvent, WorkspaceFeedback, WorkspaceSummary, WorkspaceView } from "./types";
@@ -547,6 +548,21 @@ export class Directory extends DurableObject<Env> {
 
   revokeSessions(sub: string, sids: string[] | null): Promise<void> {
     return this.#stations.revokeSessions(sub, sids);
+  }
+
+  async registerActivity(sub: string, sid: string, registration: LiveRegistration): Promise<boolean> {
+    if (!saveActivity(this.#db, sub, sid, registration)) return false;
+    await this.#sockets.activityExpiry(registration.expires);
+    return true;
+  }
+
+  advanceActivities(station: string, workspace: string, changes: LiveChange[], now: number): LivePush[] {
+    return activityPushes(this.#db, station, workspace, changes, now);
+  }
+
+  dropActivity(token: string): void {
+    // A delayed 410 for the old token cannot remove a rotation.
+    dropActivity(this.#db, token);
   }
 
   registerPush(sub: string, sid: string, device: PushDevice, lang: Lang = "zh", shows: Shows | null = null): void {

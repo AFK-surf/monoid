@@ -17,6 +17,7 @@
 #                   checkout's commits), STILLFAIL_IOS_VERSION its marketing version (default 0.1.<build>)
 # STILLFAIL_IOS_PRODUCT  stillfail (the default) or monoid: one monoid identity for TestFlight and the App Store (its names,
 #                   and the cloud and product its Info.plist's StillfailEnvironment says before the core starts)
+# STILLFAIL_IOS_ACTIVITY=0 omits the widget and its menu when a release lacks the extension profile.
 # STILLFAIL_CORE    pion, the only core (anything else refused)
 set -eE
 trap 'echo "ios.sh: line $LINENO: \`$BASH_COMMAND\` failed ($?)" >&2' ERR
@@ -119,6 +120,8 @@ plutil -create xml1 $ENT
 # the shell (and what it needs of the system: scripts/core.sh shell's native-static-libs for iOS)
 SYSTEM=(-framework AuthenticationServices -framework Security -framework LocalAuthentication -framework SystemConfiguration
   -framework Network -framework CoreFoundation -framework MetricKit -liconv -Wl,-dead_strip)
+. "$D/ios-activity.sh"
+activity_host
 shell_libs=$(bash "$D/core.sh" shell-libs $CORE_TARGET)
 # shellcheck disable=SC2086 # the shell's link line, a word each; SECT the entitlements', none or one
 STILLFAIL_CORE=pion STILLFAIL_UI_WORK=out/pion-ui/$PLAT sh "$D/link-stillfail.sh" $PLAT $APPDIR/mbui \
@@ -152,7 +155,13 @@ for p in $APPDIR/Info.plist $EXT/Info.plist; do plutil -replace InvarAppGroup -s
 . "$D/ios-bundle.sh"
 app_bundle
 # nothing of Hermes in the bundle, its program (and its extension's) loading and naming none
-sh "$D/check-zero-hermes.sh" ios "$APPDIR" "$APPDIR/mbui" "$EXT/Share"
+PROGRAMS=("$APPDIR/mbui" "$EXT/Share")
+if [ "${STILLFAIL_IOS_ACTIVITY:-1}" = 1 ]; then
+  ACTIVITY=$APPDIR/PlugIns/ChatActivity.appex
+  activity_bundle
+  PROGRAMS+=("$ACTIVITY/ChatActivity")
+fi
+sh "$D/check-zero-hermes.sh" ios "$APPDIR" "${PROGRAMS[@]}"
 # its extension signed first, then the app (ad hoc: the simulator asks no more; a device's: the packer's)
 if [ $IOS_SDK = iphonesimulator ]; then
   codesign -s - --force --entitlements $ENT $EXT >/dev/null 2>&1

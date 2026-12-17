@@ -38,3 +38,18 @@ for lang in en zh-Hans zh-Hant ja ko; do
 done
 clang -fobjc-arc -framework Foundation "$D/ios-product-test.m" "$D/../ios/share_said.m" -o "$T/product-test"
 "$T/product-test" "$T/MBUI.app/Info.plist"
+
+A="$D/../ios/activity"
+for locale in en zh-Hans zh-Hant ja ko; do
+  strings="$A/$locale.lproj/Localizable.strings"
+  plutil -lint -s "$strings"
+  for key in approval reply attention failed running unavailable done chat more; do
+    [ -n "$(plutil -extract "$key" raw -o - "$strings")" ]
+    case "$key" in
+      chat|more) ;;
+      *) grep -q "\"summary\.$key\" = \".*%d" "$strings" ;;
+    esac
+  done
+done
+swiftc -parse-as-library "$A/ChatActivity.swift" "$A/FollowedChats.swift" "$D/ios-activity-test.swift" -o "$T/activity-test"
+"$T/activity-test"

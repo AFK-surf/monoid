@@ -8,7 +8,8 @@
 import { clock, readJson, readText, reply } from "./auth";
 import type { PushDevice, PushRegistration } from "./directory";
 import type { Env } from "./env";
-import { apnsKeys, apnsPushAny } from "./apns";
+import { apnsActivity, apnsKeys, apnsPushAny } from "./apns";
+import { activityTag, liveRegistration, type LiveChange } from "./liveActivity";
 import { fcmPushAny, serviceAccounts } from "./fcm";
 import { langOf, requestLang, type Lang } from "./i18n.ts";
 import { chatTag, line, noticeBodyFor, shown, showsOf, type Shows } from "./noticeText";
@@ -57,7 +58,8 @@ const unpadded = (value: unknown) => (typeof value === "string" ? value.replace(
 export async function registration(request: Request, env: Env, sub: string, sid: string): Promise<Response> {
   let input: Record<string, unknown>;
   try {
-    input = await readJson(request);
+    // Up to eight followed chats can each have 32 hashed agent keys.
+    input = await readJson(request, 32 * 1024);
   } catch {
     return reply({ error: "invalid_request" }, 400);
   }
@@ -67,6 +69,15 @@ export async function registration(request: Request, env: Env, sub: string, sid:
     else if (validApnsToken(input.token)) await dir.unregisterPush(sub, { token: input.token.toLowerCase() });
     else if (validToken(input.token)) await dir.unregisterPush(sub, { token: input.token });
     else return reply({ error: "invalid_request" }, 400);
+    return new Response(null, { status: 204 });
+  }
+  if (input.kind === "liveactivity") {
+    const reg = liveRegistration(input, clock.now());
+    if (!reg) return reply({ error: "invalid_request" }, 400);
+    if (!apnsKeys(env.APNS_KEY, env.APNS_KEY_MORE).some((k) => k.topic === reg.app)) {
+      return reply({ error: "push_not_configured" }, 503);
+    }
+    if (!await dir.registerActivity(sub, sid, reg)) return reply({ error: "forbidden" }, 403);
     return new Response(null, { status: 204 });
   }
   let device: PushDevice;
@@ -95,6 +106,7 @@ export async function registration(request: Request, env: Env, sub: string, sid:
 interface Notice {
   to: string[];
   audience?: "managers";
+  requestKind?: "approval" | "reply";
   kind: string;
   session: string;
   title: string;
@@ -117,11 +129,13 @@ function notice(value: unknown): Notice | null {
   if (typeof n.text !== "string" || (n.title !== undefined && typeof n.title !== "string") || (n.by !== undefined && n.by !== null && typeof n.by !== "string")) return null;
   const at = typeof n.at === "number" && Number.isFinite(n.at) ? Math.floor(n.at) : clock.now();
   const seq = typeof n.seq === "number" && Number.isSafeInteger(n.seq) && n.seq >= 0 ? n.seq : undefined;
-  return { to, ...(audience ? { audience } : {}), kind: n.kind, session: n.session, title: (n.title as string | undefined) ?? "", by: (n.by as string | null | undefined) || undefined, text: n.text, at, seq };
+  const requestKind = n.requestKind === "approval" || n.requestKind === "reply" ? n.requestKind : undefined;
+  return { to, ...(audience ? { audience } : {}), requestKind, kind: n.kind, session: n.session, title: (n.title as string | undefined) ?? "", by: (n.by as string | null | undefined) || undefined, text: n.text, at, seq };
 }
 
 /** A chat read, archived or put aside on one device: its notifications taken off the others (`dismiss`). */
 interface Dismiss {
+  resumed?: boolean;
   to: string[];
   session: string;
   at: number;
@@ -133,7 +147,7 @@ function dismissal(value: unknown): Dismiss | null {
   const to = Array.isArray(d.to) ? d.to.filter((e): e is string => typeof e === "string" && e.includes("@") && e.length <= 320).slice(0, MAX_TO) : [];
   if (!to.length || typeof d.session !== "string" || !d.session || d.session.length > 512) return null;
   const at = typeof d.at === "number" && Number.isFinite(d.at) ? Math.floor(d.at) : clock.now();
-  return { to, session: d.session, at };
+  return { to, session: d.session, at, resumed: d.resumed === true };
 }
 
 /**
@@ -218,6 +232,10 @@ export async function stationNotify(request: Request, env: Env): Promise<Respons
     if (n.audience === "managers" || n.kind === "billed") continue;
     for (const email of n.to) for (const device of targets.devices[email.toLowerCase()] ?? []) if (device.sub && device.shows?.suppressWhenActive !== false) asking.add(device.sub);
   }
+  // A desktop in front can silence an alert. It must not freeze the user's Live Activity.
+  const activities = updateActivities(env, station, targets.workspace, notices, dismiss, now).catch(() => {
+    console.warn("ActivityKit delivery failed");
+  });
   const presence = asking.size ? await presenceOf(env, asking) : new Map<string, ActivePresence[]>();
   for (const n of notices) {
     const base = `${targets.workspace}/${station}`;
@@ -273,6 +291,8 @@ export async function stationNotify(request: Request, env: Env): Promise<Respons
   // A chat read elsewhere: taken off each phone it was pushed to, silently (FCM data, APNs background); never a
   // browser's, whose pushes must each show something (`userVisibleOnly`).
   for (const d of dismiss) {
+    // A resumed turn updates the Live Activity only. A separate read clears alerts.
+    if (d.resumed) continue;
     const groupTag = `${targets.workspace}/${station}/${d.session}`;
     const seen = new Set<string>();
     for (const email of d.to) for (const device of targets.devices[email.toLowerCase()] ?? []) {
@@ -285,7 +305,35 @@ export async function stationNotify(request: Request, env: Env): Promise<Respons
       });
     }
   }
-  return reply({ sent: await deliver(env, dir, sends) });
+  const [sent] = await Promise.all([deliver(env, dir, sends), activities]);
+  return reply({ sent });
+}
+
+async function updateActivities(env: Env, station: string, workspace: string, notices: Notice[], dismiss: Dismiss[], now: number): Promise<void> {
+  const keys = apnsKeys(env.APNS_KEY, env.APNS_KEY_MORE);
+  if (!keys.length) return;
+  const changes: LiveChange[] = [];
+  for (const n of notices) {
+    if (n.audience || !n.session || !n.to.length) continue;
+    const phase = n.kind === "approve" ? "approval"
+      : n.kind === "wait" || n.kind === "block" ? n.requestKind ?? "attention"
+      : n.kind === "done" || n.kind === "failed" ? n.kind : null;
+    if (phase) changes.push({ phase, tag: await activityTag(workspace, station, n.session), to: n.to, at: n.at });
+  }
+  for (const d of dismiss) {
+    // Seeing a request on another device doesn't mean it was answered. A new turn does.
+    if (d.resumed) changes.push({ phase: "running", tag: await activityTag(workspace, station, d.session), to: d.to, at: d.at });
+  }
+  if (!changes.length) return;
+  const dir = env.DIRECTORY.getByName("primary");
+  const updates = await dir.advanceActivities(station, workspace, changes, now);
+  await Promise.all(updates.map(async (push) => {
+    const key = keys.find((k) => k.topic === push.app);
+    if (!key) return;
+    const result = await apnsActivity(key, push).catch(() => "failed");
+    if (result === "gone") await dir.dropActivity(push.token);
+    if (result === "failed") console.warn("ActivityKit push failed");
+  }));
 }
 
 /** A device to push to and what it is told, made as it is pushed (in its language); `silent` a dismissal no one sees. */

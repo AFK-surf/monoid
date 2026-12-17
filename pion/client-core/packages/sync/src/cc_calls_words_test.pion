@@ -520,3 +520,27 @@ test "B1b push: a push.register whose giving lands after a letting go puts no #p
   held[last](Ok(base_codec::json_null()))
   ww_must(core.push_pushing, "given again: pushing")
 }
+
+test "push.register routes a Live Activity only to the current workspace owner and never persists its token" {
+  let rt = effect::Runtime::new()
+  let core = ops_core(rt, SimAccountDb::new(rt), HeldStation::new())
+  core.auth_store.register_account(views::StoredAccount::{ sub: "u-bob", email: "bo@example.com", name: "Bo", picture: "", access: "a", refresh: "r", access_expires: 0L })
+  core.set_workspace_owner_reader(fn(ws) { if ws == OPS_WS { Some("u-alice") } else { None } })
+  let kept : Map[String, Bytes] = Map::new()
+  core.set_asks_host(ww_host(kept))
+  let asked : Array[String] = []
+  let held : Array[() -> Bool] = []
+  core.set_cloud_op_executor(fn(sub, method, path, body, _retry, still, _k) {
+    asked.push(sub + " " + method + " " + path + " " + base_codec::json_stringify(body.unwrap_or(base_codec::Json::Null)))
+    held.push(still)
+  })
+  let request = fn(who : String) -> String {
+    "{\"id\":1,\"call\":\"push.register\",\"params\":{\"event\":\"register\",\"account\":\"" + who + "\",\"workspace\":\"" + OPS_WS + "\",\"revision\":100,\"registration\":{\"kind\":\"liveactivity\",\"token\":\"private\",\"rows\":[{}]}}}"
+  }
+  ww_must(ww_code(ww_now(core, request("u-bob"))) == "auth_stale", "another account")
+  ww_later(core, request("u-alice"))
+  ww_must(asked.length() == 1 && asked[0].starts_with("u-alice POST /v1/push ") && asked[0].contains("liveactivity"), "one account")
+  ww_must(held[0]() && kept.get(PUSH_KEY).is_none() && !core.push_pushing, "independent of alerts")
+  core.set_workspace_owner_reader(fn(_) { Some("u-bob") })
+  ww_must(!held[0](), "must still own it at send time")
+}

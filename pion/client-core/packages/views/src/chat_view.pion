@@ -62,6 +62,23 @@ fn system_card_kind(card : base_codec::Json) -> Option[String] {
   }
 }
 
+/// The compact watch row omits menu details. Consult its card only after the projected tone
+/// confirms the viewer still has an unanswered request.
+pub fn watch_request(row : base_codec::Json, ask : Option[base_codec::Json]) -> String {
+  if j_str(row, "tone") != "wait" { return "" }
+  match ask {
+    Some(request) if !j_bool(request, "dismissed") => {
+      let card = base_codec::json_get(request, "card").unwrap_or(base_codec::Json::Null)
+      if system_card_kind(card).is_some() { return "approval" }
+      match j_str(card, "type") {
+        "text" | "options" => "reply"
+        _ => "attention"
+      }
+    }
+    _ => if j_str(row, "stateLead") == "need" { "reply" } else { "attention" }
+  }
+}
+
 /// Which option of a station approval card `opt` (the `index`th of `all`) is (`decisions.ts` `systemOptionId`): its id,
 /// or on a card from before ids (two closing options, one recommended) the recommended one confirming.
 fn system_option_id(

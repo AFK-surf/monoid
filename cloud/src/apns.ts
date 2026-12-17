@@ -6,6 +6,7 @@
 // team's key: the others are APNS_KEY_MORE (one key's JSON, or a list), each with its topic. A token is tried with
 // the topic it was last sent to, then the others (another app's token is answered DeviceTokenNotForTopic), and the
 // topic that took it is kept with its registration (push.ts).
+import type { LivePush } from "./liveActivity";
 import { importPKCS8, SignJWT } from "jose";
 import { errorText, failureWorthTelling, type Outcome, type PushFailed } from "./webpush";
 
@@ -63,6 +64,31 @@ function providerToken(key: ApnsKey): Promise<string> {
     if (cached.get(key.keyId)?.token === token) cached.delete(key.keyId);
   });
   return token;
+}
+
+/** The ActivityKit channel has its own token, topic and payload. Never fall back to alert delivery. */
+export async function apnsActivity(key: ApnsKey, push: LivePush): Promise<Outcome> {
+  const host = push.sandbox ? "api.sandbox.push.apple.com" : "api.push.apple.com";
+  const response = await fetch("https://" + host + "/3/device/" + push.token, {
+    method: "POST",
+    headers: {
+      authorization: "bearer " + await providerToken(key),
+      "apns-topic": key.topic + ".push-type.liveactivity",
+      "apns-push-type": "liveactivity",
+      "apns-priority": push.urgent ? "10" : "5",
+      "apns-expiration": String(push.aps["dismissal-date"] ?? push.aps["stale-date"]),
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({ aps: push.aps }),
+  });
+  if (response.ok) {
+    await response.body?.cancel();
+    return "sent";
+  }
+  const text = await response.text().catch(() => "");
+  if (text.includes("ExpiredProviderToken") || text.includes("InvalidProviderToken")) cached.delete(key.keyId);
+  if (response.status === 410 || text.includes("BadDeviceToken")) return "gone";
+  return "failed";
 }
 
 /** APNs' collapse id (at most 64 bytes) for a notice's tag: a newer push of the same chat replaces the one shown. */

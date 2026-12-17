@@ -2,7 +2,7 @@
 // speech file (stillfail_speech_{apple.m,android.c,linux.c,win.c}) defines `sf_speech_said_utf8` (what
 // `speech.capabilities` says, answered through `reply` before it returns) and `sf_speech_tell_utf8` (`speech.start`,
 // `speech.stop`), each answering whether the name was its own. The desktops' station calls (station_calls_utf8.h) hand
-// them every name they do not take; iOS and Android, with no station of their own, hand them to the host alone
+// them every name they do not take; iOS shares the table with ActivityKit and Android uses speech alone
 // (`SF_SPEECH_CALLS_ALONE`, in their speech file). `name` and `arg` are borrowed and never NUL-terminated: read by
 // length alone.
 #ifndef SF_SPEECH_CALLS_UTF8_H
