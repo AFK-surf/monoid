@@ -1,5 +1,7 @@
 import "codec"
 import "collections"
+import "comma_tokens"
+import "comma_ui"
 import "motion"
 import "paint"
 import "sf"
@@ -388,8 +390,8 @@ fn radio_chip_grid_node(parent : view::View, said : () -> String, pairs : Array[
             .lines_up(view::Live::Is(Some(.Middle)), loc="src/sfpages/sidebar.pion@stillfail")
             .ground(view::Live::By(fn() {
               let t = sf::theme()
-              let on_bg = if sf::comma_look() { t.p.selected } else { sf::alpha(t.p.accent, if t.dark { 0.18 } else { 0.11 }) }
-              let off_bg = if sf::comma_look() { t.p.raised } else { ui::tree_theme().color(.Tint) }
+              // (Comma's: chosen on the selected ground, the rest raised; else the accent's tint)
+              let (on_bg, off_bg) = if sf::comma_look() { (t.p.selected, t.p.raised) } else { (sf::alpha(t.p.accent, if t.dark { 0.18 } else { 0.11 }), ui::tree_theme().color(.Tint)) }
               let p = chosen_w.shown(chip)
               if p <= 0.0 {
                 off_bg
@@ -402,7 +404,7 @@ fn radio_chip_grid_node(parent : view::View, said : () -> String, pairs : Array[
             .edge(view::Live::By(fn() {
               if sf::comma_look() {
                 let p = sf::theme().p
-                (1.0, if item.chosen() { p.line_strong } else { p.line })
+                comma_ui::surface_hairline(edge_w=comma_tokens::border_width_default, color=fn() { if item.chosen() { p.line_strong } else { p.line } })
               } else {
                 (0.0, 0L)
               }

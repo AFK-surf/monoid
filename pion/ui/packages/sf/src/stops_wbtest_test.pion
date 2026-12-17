@@ -354,3 +354,41 @@ test "stops: held and dragged fast, its thumb drawn whole down a box that cuts w
   t.run_for(ui::move_most_ms * 2.0)
   if !(chosen.get() == 0) { panic("assert_eq failed at stops_wbtest.mbt:358") }
 }
+
+///|
+test "stops: Comma's at none of its levels says its unset name, muted, in the room its levels' names keep; its first stop tapped is picked" {
+  let labels = ["Low", "Medium", "High", "Maximum"]
+  let (chosen, state, picks) = (signals::signal(-1), Stops::new(), ({ let v : Array[Int] = []; v }))
+  let t = ui::Tester::new(fn(_c) { }, w=360.0, h=200.0, platform=2, loc="src/controls/stops_wbtest.mbt:150:11-150:69@ui")
+  set_comma_look(true)
+  ui::set_view_app(fn(root) {
+    root.padding(.Is((20.0, 20.0, 20.0, 20.0)), loc="src/controls/stops_wbtest.mbt:152:5-152:47@ui") |> ignore
+    root.box(fn(r) {
+      r.row(.Is(true), loc="src/controls/stops_wbtest.mbt:154:7-154:22@ui") |> ignore
+      stops_node(r, fn() { labels }, fn() { chosen.get() }, state, said="思考深度", on_pick=fn(i) { picks.push(i) }, unset=fn() { "默认" }, loc="src/controls/stops_wbtest.mbt:155:7-155:113@ui")
+      |> ignore
+    }, loc="src/controls/stops_wbtest.mbt:153:5-157:7@ui")
+    |> ignore
+  })
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  let s = t.get(view::Role::Slider, label="思考深度")
+  if !(s.value == "默认") { panic("unset readout said \{s.value}") }
+  if !(stops_named(t, labels) == []) { panic("a level named while at none") }
+  if !(collections::arr_iter(t.words()).any(fn(w) { w.0 == "默认" })) { panic("unset name not drawn") }
+  let ink_of = fn(w : String) { collections::arr_map(collections::arr_filter(collections::opt_unwrap(ui::view_tree()).drawn(), fn(d) { d.words == w }), fn(d) { d.ink }) }
+  if ink_of("默认") != [ui::tree_theme().color(.Muted)] { panic("unset name not muted") }
+  let (x, y, w, h) = s.rect
+  // its first stop tapped: the thumb already rests there, picked all the same, the track where it was
+  t.tap(x + 3.0, y + h / 2.0)
+  t.run_for(ui::move_most_ms)
+  if !(picks == [0]) { panic("first stop not picked: \{picks.length()}") }
+  if !(stops_named(t, labels) == ["Low"]) { panic("first level not named") }
+  let after = t.get(view::Role::Slider, label="思考深度")
+  if !(after.value == "Low") { panic("picked readout said \{after.value}") }
+  if after.rect.0 != x || after.rect.2 != w { panic("track moved as its name changed") }
+  let named = ink_of("Low")
+  if named.length() != 1 || named[0] == ui::tree_theme().color(.Muted) { panic("a chosen level muted") }
+  t.dispose()
+  set_comma_look(false)
+}

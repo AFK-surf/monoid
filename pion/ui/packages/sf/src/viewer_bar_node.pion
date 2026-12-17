@@ -81,7 +81,7 @@ fn viewer_bars_at_once(n : view::View) -> Bool {
 /// node as it is drawn (the viewer's fade). A press on it where nothing of it takes one is its own, moving the window
 /// while it has none of the system's title bar (the app's own top row). Its tips in `tips`. The bar's node.
 
-pub fn viewer_bar_node(parent : view::View, back : () -> String, name : () -> String, meta : () -> String, title : () -> String, hidden : () -> Bool, shown : (view::View) -> Double, top : () -> Double, width : () -> Double, ink : () -> ViewerInk, tools : (view::View, view::Live[Double]) -> Unit, went : () -> Unit, tips : TipLayer, middle? : (view::View) -> Unit, middle_shown? : () -> Bool, loc~ : String = "") -> view::View {
+pub fn viewer_bar_node(parent : view::View, back : () -> String, name : () -> String, meta : () -> String, title : () -> String, hidden : () -> Bool, shown : (view::View) -> Double, top : () -> Double, width : () -> Double, ink : () -> ViewerInk, tools : (view::View, view::Live[Double]) -> Unit, went : () -> Unit, tips : TipLayer, middle? : (view::View) -> Unit, middle_shown? : () -> Bool, bare_tools? : Bool, loc~ : String = "") -> view::View {
   let middle_shown = match middle_shown { Some(v) => v, None => fn() { true } }
 
   // (what stands in the name's place while `middle_shown` says so (a screen's tabs: viewer_bar's `middle`))
@@ -270,7 +270,22 @@ pub fn viewer_bar_node(parent : view::View, back : () -> String, name : () -> St
           |> ignore
           end.show(at_once=true, held, fn(g) { g.grow(.Is(1.0), loc="src/controls/viewer_bar_node.pion@ui") |> ignore }, loc="src/controls/viewer_bar_node.pion@ui")
           let pill_corner = bar_tools_pill_corner
+          // (`bare_tools` in Comma's look: tools that are whole buttons of their own, each its ground, line and
+          // corner, stand in a plain row, never in a capsule round them: a frame round frames)
+          let bare = bare_tools.unwrap_or(false) && comma_look_now()
           end.box(fn(pill) {
+            if bare {
+              pill
+              .row(.Is(true), loc="src/controls/viewer_bar_node.pion@ui")
+              .lines_up(.Is(Some(.Middle)), loc="src/controls/viewer_bar_node.pion@ui")
+              .gap(.Is(ui::Space::px(.S2)), loc="src/controls/viewer_bar_node.pion@ui")
+              .gone_empty(.Is(true), loc="src/controls/viewer_bar_node.pion@ui")
+              .fits(.Is(true), loc="src/controls/viewer_bar_node.pion@ui")
+              .keeps_held(.Is(true), loc="src/controls/viewer_bar_node.pion@ui")
+              |> ignore
+              tools(pill, bar_tool_corner())
+              return
+            }
             pill
             .row(.Is(true), loc="src/controls/viewer_bar_node.pion@ui")
             .lines_up(.Is(Some(.Middle)), loc="src/controls/viewer_bar_node.pion@ui")

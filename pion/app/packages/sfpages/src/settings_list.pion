@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "comma_tokens"
 import "hostapi"
 import "settings"
 import "sf"
@@ -1265,10 +1266,11 @@ fn settings_space_node(parent : view::View, row : () -> Option[SettingsRow], sti
   }
   parent.box(fn(t) {
     let side = sf::row_tile_side_node(parent, t)
+    let comma = sf::comma_look_now()
     t
     .width(.By(side), loc="src/sfpages/settings_list.pion@stillfail")
     .height(.By(side), loc="src/sfpages/settings_list.pion@stillfail")
-    .radius(.By(fn() { if sf::comma_look_now() { sf::comma_control_corner } else { ui::tree_theme().corner(sf::small_radius) } }), loc="src/sfpages/settings_list.pion@stillfail")
+    .radius(.By(fn() { if comma { comma_tokens::radius_md } else { ui::tree_theme().corner(sf::small_radius) } }), loc="src/sfpages/settings_list.pion@stillfail")
     // Comma rows have 16 pt of padding. Pictures have a transparent ground (0L).
     // The chip behind an emoji, glyph or initial keeps its 8 pt corner.
     .clips(.Is(true), loc="src/sfpages/settings_list.pion@stillfail")
@@ -1277,7 +1279,7 @@ fn settings_space_node(parent : view::View, row : () -> Option[SettingsRow], sti
     .lies_along(.Is(.Middle), loc="src/sfpages/settings_list.pion@stillfail")
     .ground(.By(fn() {
       let p = sf::theme().p
-      if !picture() { p.chip } else if sf::comma_look_now() { 0L } else { p.card }
+      if !picture() { p.chip } else if comma { 0L } else { p.card }
     }), loc="src/sfpages/settings_list.pion@stillfail")
     |> ignore
     let ink = fn() { sf::theme().p.text }

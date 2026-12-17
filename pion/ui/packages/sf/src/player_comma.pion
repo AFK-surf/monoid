@@ -1,3 +1,4 @@
+import "comma_tokens"
 import "comma_ui"
 import "motion"
 import "ui"
@@ -72,7 +73,7 @@ fn comma_phone_key_face(v : view::View, ink : () -> MediaInk, active : () -> Boo
     .lies_along(.Is(.Middle))
     .min_width(.Is(Some(32.0)))
     .height(.Is(Some(32.0)))
-    .radius(.Is(8.0))
+    .radius(.Is(comma_tokens::radius_md))
     .ground(.By(fn() {
       if !active() { return no_ground }
       let k = ink()

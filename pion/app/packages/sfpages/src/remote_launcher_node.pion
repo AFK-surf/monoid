@@ -1,5 +1,7 @@
 import "codec"
 import "collections"
+import "comma_tokens"
+import "comma_ui"
 import "settings"
 import "sf"
 import "sfbase"
@@ -527,6 +529,19 @@ fn remote_machine_keys_node(k : view::View, src : sfbase::Source, address : Stri
 }
 
 ///|
+/// A light key's face on `k` (remote_words_key_node's, remote_icon_key_node's): in Comma's look a secondary control's
+/// (comma_ui's): a control's corner, a raised ground and a surface's hairline; else round on a faint ground of the ink.
+/// The hover's ground under the hand either way.
+fn remote_key_face(k : view::View) -> Unit {
+  let t = fn() { sf::theme() }
+  k
+  .radius(.By(fn() { if sf::comma_look() { comma_tokens::radius_sm } else { remote_row_key / 2.0 } }), loc="src/sfpages/remote_launcher_node.pion@stillfail")
+  .ground(.By(fn() { if sf::lit_node(k) { t().p.hover } else if sf::comma_look() { t().p.raised } else { sf::alpha(t().p.text, remote_row_key_tint) } }), loc="src/sfpages/remote_launcher_node.pion@stillfail")
+  .edge(.By(fn() { if sf::comma_look() { comma_ui::surface_hairline(edge_w=comma_tokens::border_width_0_5, color=fn() { t().p.line }) } else { (0.0, 0L) } }), loc="src/sfpages/remote_launcher_node.pion@stillfail")
+  |> ignore
+}
+
+///|
 /// A light key of a machine's line in `p` (its mark and `label`, remote_row_key high): a faint ground of the ink (Comma's
 /// look: a secondary button's raised ground and line), the hover's under the hand; pressed, `press`.
 fn remote_words_key_node(p : view::View, label : () -> String, icon : String, press : () -> Unit) -> Unit {
@@ -535,15 +550,11 @@ fn remote_words_key_node(p : view::View, label : () -> String, icon : String, pr
     k
     .row(.Is(true), loc="src/sfpages/remote_launcher_node.pion@stillfail")
     .height(.Is(Some(remote_row_key)), loc="src/sfpages/remote_launcher_node.pion@stillfail")
-    // (Comma's: a control's corner; else round)
-    .radius(.By(fn() { if sf::comma_look() { sf::comma_icon_key_corner } else { remote_row_key / 2.0 } }), loc="src/sfpages/remote_launcher_node.pion@stillfail")
     .padding(.Is((remote_row_key_pad, 0.0, remote_row_key_pad, 0.0)), loc="src/sfpages/remote_launcher_node.pion@stillfail")
     .gap(.Is(remote_row_key_gap), loc="src/sfpages/remote_launcher_node.pion@stillfail")
     .lines_up(.Is(Some(.Middle)), loc="src/sfpages/remote_launcher_node.pion@stillfail")
-    // (Comma's: a secondary button, a raised ground and a surface's line; else a faint ground of the ink)
-    .ground(.By(fn() { if sf::lit_node(k) { t().p.hover } else if sf::comma_look() { t().p.raised } else { sf::alpha(t().p.text, remote_row_key_tint) } }), loc="src/sfpages/remote_launcher_node.pion@stillfail")
-    .edge(.By(fn() { if sf::comma_look() { (sf::surface_edge_w(), t().p.line) } else { (0.0, 0L) } }), loc="src/sfpages/remote_launcher_node.pion@stillfail")
     |> ignore
+    remote_key_face(k)
     sf::icon_node(k, icon, remote_row_key_icon, .By(fn() { t().p.text }), loc="src/sfpages/remote_launcher_node.pion@stillfail") |> ignore
     sf::words_node(k, label, fn() { ui::text_style(size=.Meta, weight=.Medium, wrap=false) }, loc="src/sfpages/remote_launcher_node.pion@stillfail") |> ignore
   }, loc="src/sfpages/remote_launcher_node.pion@stillfail")
@@ -563,10 +574,8 @@ fn remote_icon_key_node(p : view::View, icon : String, said : () -> String, labe
     .height(.Is(Some(remote_row_key)), loc="src/sfpages/remote_launcher_node.pion@stillfail")
     .lines_up(.Is(Some(.Middle)), loc="src/sfpages/remote_launcher_node.pion@stillfail")
     .lies_along(.Is(.Middle), loc="src/sfpages/remote_launcher_node.pion@stillfail")
-    .radius(.By(fn() { if sf::comma_look() { sf::comma_icon_key_corner } else { remote_row_key / 2.0 } }), loc="src/sfpages/remote_launcher_node.pion@stillfail")
-    .ground(.By(fn() { if sf::lit_node(k) { t().p.hover } else if sf::comma_look() { t().p.raised } else { sf::alpha(t().p.text, remote_row_key_tint) } }), loc="src/sfpages/remote_launcher_node.pion@stillfail")
-    .edge(.By(fn() { if sf::comma_look() { (sf::surface_edge_w(), t().p.line) } else { (0.0, 0L) } }), loc="src/sfpages/remote_launcher_node.pion@stillfail")
     |> ignore
+    remote_key_face(k)
     sf::icon_node(k, icon, remote_row_key_icon, .By(fn() { t().p.text }), loc="src/sfpages/remote_launcher_node.pion@stillfail") |> ignore
   }, loc="src/sfpages/remote_launcher_node.pion@stillfail")
   sf::tip_node(tips, key, label, side=.Bottom) |> ignore
