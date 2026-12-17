@@ -16,8 +16,8 @@ let dead_pings : Int = 3
 pub let probe_ms : Int = 5000
 pub let race_grace_ms : Int = 1000
 pub let retire_ms : Int = 10000
-pub let backup_keep_alive_ms : Int = 5000
-pub let backup_idle_ms : Int = 15000
+pub let backup_keep_alive_ms : Int = 15000
+pub let backup_idle_ms : Int = 45000
 
 pub struct BackupTiming {
   pub keep_alive_ms : Int
