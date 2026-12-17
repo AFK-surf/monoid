@@ -1,16 +1,26 @@
 import "base_codec"
 
-// A person's retry of one station (`client.wake {station, retry}`, wake.pion `wake_asleep`): a serverless station the
-// Hub keeps asleep, never asked anything since it slept, is woken by the Hub; a retry of every station wakes none.
+// A person's ask to wake a serverless station (`client.wake {asleep}`, wake.pion `wake_asleep`): one the Hub keeps
+// asleep, never asked anything since it slept, is woken by the Hub, in whichever account's slot holds its workspace;
+// once the Hub says it is up, the station is tried again. What else the wake tries again stays a wake of every station.
 
 fn retry_wake_hub(stations : String) -> (Harness, RuntimeSession) {
-  let url = "ws://localhost:8000/v1/hub/ws"
   let h = Harness::new(hub_key=true)
   let sess = signed_in_session(h)
   read_me(h, sess)
   let me = me_json("u-a", [IT_WS1])
-  rsm_answer_me(h, me.slice(0, me.length() - 1) + ",\"hub_url\":\"" + url + "\"}")
+  rsm_answer_me(h, me.slice(0, me.length() - 1) + ",\"hub_url\":\"" + retry_wake_url + "\"}")
   answer_workspace(h, IT_WS1, [])
+  retry_wake_dialled(h, stations)
+  (h, sess)
+}
+
+let retry_wake_url : String = "ws://localhost:8000/v1/hub/ws"
+
+/// The Hub socket dialled (its grant, its open, its welcome, the workspace's roster `stations`), as a sign-in dials
+/// it or a person's retry redials it.
+fn retry_wake_dialled(h : Harness, stations : String) -> Unit {
+  let url = retry_wake_url
   guard h.take_fetch(IT_ORIGIN + "/v1/hub/token") is Some(grant) else { panic("no Hub grant requested") }
   h.reply(grant, 200, "{\"hub_url\":\"" + url + "\",\"client_id\":\"test\",\"token\":\"grant\",\"workspaces\":[\"" + IT_WS1 + "\"]}")
   let open = take_hub_ws_call(h, "ws.open", url=url)
@@ -21,39 +31,87 @@ fn retry_wake_hub(stations : String) -> (Harness, RuntimeSession) {
   hub_ws_reply(h, "{\"type\":\"welcome\",\"caps\":[\"streams-v1\",\"client-wake\"]}")
   let roster = hub_ws_sent(h, "client.stations")
   hub_ws_reply(h, "{\"type\":\"client.stations.ok\",\"id\":\"" + roster + "\",\"workspace\":\"" + IT_WS1 + "\",\"stations\":" + stations + "}")
-  (h, sess)
 }
 
-/// The `client.wake` frames sent to the Hub so far, for station `station`.
-fn retry_wakes_sent(h : Harness, station : String) -> Int {
+/// The `client.wake` frames sent to the Hub for station `station` not taken yet: each answered as sent, its id kept.
+fn retry_wakes_sent(h : Harness, station : String) -> Array[String] {
   let _ = h.rt.run_ready()
-  let mut n = 0
+  let ids : Array[String] = []
   for call in h.held {
-    if call.op != "ws.send" {
+    if call.taken || call.op != "ws.send" {
       continue
     }
     guard base_codec::json_get(call.args, "text") is Some(base_codec::Json::Str(text)) else { continue }
     guard base_codec::json_parse(text) is base_codec::JsonParseResult::Ok(frame) else { continue }
     if base_codec::json_get(frame, "type") is Some(base_codec::Json::Str("client.wake")) &&
-    base_codec::json_get(frame, "station") is Some(base_codec::Json::Str(s)) && s == station {
-      n += 1
+    base_codec::json_get(frame, "station") is Some(base_codec::Json::Str(s)) &&
+    s == station {
+      guard base_codec::json_get(frame, "id") is Some(base_codec::Json::Str(id)) else { continue }
+      call.taken = true
+      h.sh.answer(call.id, base_codec::json_obj([]))
+      ids.push(id)
     }
   }
-  n
+  let _ = h.rt.run_ready()
+  ids
 }
 
-test "runtime Hub: a person's retry of a serverless station asleep asks the Hub to wake it" {
-  let (h, sess) = retry_wake_hub("[{\"station\":\"st1\",\"status\":\"sleeping\",\"mode\":\"serverless\"}]")
-  send(h, sess, "{\"id\":90,\"call\":\"client.wake\",\"params\":{\"away\":0,\"network\":true,\"retry\":true,\"station\":\"" + IT_WS1 + "/st1\"}}")
-  runtime_integration_must(retry_wakes_sent(h, "st1") == 1, "the Hub asked to wake the station")
+let retry_wake_asleep : String = "[{\"station\":\"st1\",\"status\":\"sleeping\",\"mode\":\"serverless\"}]"
+
+test "a person's ask to wake a serverless station asleep has the Hub wake it, and tries it again once up" {
+  let (h, sess) = retry_wake_hub(retry_wake_asleep)
+  let wakes = sess.wakes
+  send(h, sess, "{\"id\":90,\"call\":\"client.wake\",\"params\":{\"away\":0,\"network\":true,\"retry\":true,\"asleep\":\"" + IT_WS1 + "/st1\"}}")
+  // (the retry lets go of the Hub socket and dials it again: the wake goes on the new one)
+  let _ = take_hub_ws_call(h, "ws.close")
+  let _ = take_hub_ws_call(h, "ws.next")
+  retry_wake_dialled(h, retry_wake_asleep)
+  let sent = retry_wakes_sent(h, "st1")
+  runtime_integration_must(sent.length() == 1, "the Hub asked to wake the station")
+  runtime_integration_must(sess.wakes == wakes + 1, "the wake asked, once")
+  hub_ws_reply(h, "{\"type\":\"client.wake.ok\",\"id\":\"" + sent[0] + "\",\"status\":\"online\"}")
+  runtime_integration_must(sess.wakes == wakes + 2, "the station tried again once the Hub says it is up")
   clear_hub_pool(sess)
   let _ = h.rt.run_ready()
 }
 
-test "runtime Hub: a retry of every station wakes no serverless station asleep" {
-  let (h, sess) = retry_wake_hub("[{\"station\":\"st1\",\"status\":\"sleeping\",\"mode\":\"serverless\"}]")
+test "a serverless station the Hub fails to wake is not tried again" {
+  let (h, sess) = retry_wake_hub(retry_wake_asleep)
+  let wakes = sess.wakes
+  send(h, sess, "{\"id\":92,\"call\":\"client.wake\",\"params\":{\"away\":0,\"network\":true,\"retry\":true,\"asleep\":\"" + IT_WS1 + "/st1\"}}")
+  // (the retry lets go of the Hub socket and dials it again: the wake goes on the new one)
+  let _ = take_hub_ws_call(h, "ws.close")
+  let _ = take_hub_ws_call(h, "ws.next")
+  retry_wake_dialled(h, retry_wake_asleep)
+  let sent = retry_wakes_sent(h, "st1")
+  runtime_integration_must(sent.length() == 1, "the Hub asked to wake the station")
+  hub_ws_reply(h, "{\"type\":\"client.wake.err\",\"id\":\"" + sent[0] + "\",\"code\":\"station_wake_failed\"}")
+  runtime_integration_must(sess.wakes == wakes + 1, "no try after a failed wake")
+  clear_hub_pool(sess)
+  let _ = h.rt.run_ready()
+}
+
+test "another account's slot, told a person's ask to wake, wakes its own serverless station" {
+  let (h, sess) = retry_wake_hub(retry_wake_asleep)
+  // (as `tell_other_slots` tells each slot beside the primary: no device of its own)
+  runtime_wake(sess, wake_of(h.rt.now(), base_codec::json_obj([("retry", base_codec::json_bool(true)), ("asleep", base_codec::json_str(IT_WS1 + "/st1"))])), device=false)
+  let _ = take_hub_ws_call(h, "ws.close")
+  let _ = take_hub_ws_call(h, "ws.next")
+  retry_wake_dialled(h, retry_wake_asleep)
+  runtime_integration_must(retry_wakes_sent(h, "st1").length() == 1, "the Hub asked to wake the station")
+  clear_hub_pool(sess)
+  let _ = h.rt.run_ready()
+}
+
+test "a retry of every station wakes no serverless station asleep" {
+  let (h, sess) = retry_wake_hub(retry_wake_asleep)
   send(h, sess, "{\"id\":91,\"call\":\"client.wake\",\"params\":{\"away\":0,\"network\":true,\"retry\":true}}")
-  runtime_integration_must(retry_wakes_sent(h, "st1") == 0, "no wake asked of the Hub")
+  runtime_integration_must(retry_wakes_sent(h, "st1").length() == 0, "no wake asked of the Hub")
   clear_hub_pool(sess)
   let _ = h.rt.run_ready()
+}
+
+test "an ask to wake a serverless station keeps the wake one of every station" {
+  let wake = wake_of(0L, base_codec::json_obj([("retry", base_codec::json_bool(true)), ("asleep", base_codec::json_str("ws/st1"))]))
+  runtime_integration_must(wake.station == "" && wake.asleep == "ws/st1" && wake.retry, "every station tried again, one woken")
 }

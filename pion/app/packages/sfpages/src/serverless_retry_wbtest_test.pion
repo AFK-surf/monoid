@@ -6,8 +6,8 @@ import "signals"
 import "ui"
 
 // A person's retry of a serverless station (workspace_l4es.pion retry_params, serverless_down): the station page's 重试
-// and a new chat's 唤醒 ask the core to wake that station alone, which the core has the Hub wake where it sleeps; any
-// other station's retry stays a retry of every station.
+// and a new chat's 唤醒 stay a retry of every station (the Hub's and cloud's connections with them) and ask the core to
+// wake that station too, which the core has the Hub do where it sleeps; any other station's retry asks no wake.
 
 ///|
 /// The workspace's settings over the made-up core with one serverless station joined as Maple (st2) and one still
@@ -24,22 +24,24 @@ fn serverless_retry_core() -> (settings::Core, settings::Here) {
 }
 
 ///|
-fn serverless_retry_station(params : Array[(String, codec::Json)]) -> String {
-  settings::text(Some(settings::obj(params)), "station")
+fn serverless_retry_said(params : Array[(String, codec::Json)], key : String) -> String {
+  settings::text(Some(settings::obj(params)), key)
 }
 
 ///|
-test "a serverless station's retry wakes that station alone" {
+test "a serverless station's retry tries every station again and asks that one woken" {
   let (core, here) = serverless_retry_core()
   let params = retry_params(core, here, "st2")
-  if serverless_retry_station(params) != "ws1/st2" { panic("not that station alone") }
+  if serverless_retry_said(params, "asleep") != "ws1/st2" { panic("that station not asked woken") }
+  if serverless_retry_said(params, "station") != "" { panic("not a retry of every station") }
   if !settings::flag(Some(settings::obj(params)), "retry") { panic("not a person's retry") }
 }
 
 ///|
-test "any other station's retry is a retry of every station" {
+test "any other station's retry is a retry of every station, asking none woken" {
   let (core, here) = serverless_retry_core()
-  if serverless_retry_station(retry_params(core, here, "st1")) != "" { panic("a station named") }
+  let params = retry_params(core, here, "st1")
+  if serverless_retry_said(params, "station") != "" || serverless_retry_said(params, "asleep") != "" { panic("a station named") }
 }
 
 ///|
@@ -49,4 +51,12 @@ test "with none of its stations up, a new chat offers the serverless station tha
     Some(m) => if settings::text(Some(m), "station") != "st2" { panic("not the joined one") }
     None => panic("none offered")
   }
+}
+
+///|
+test "a new chat says a serverless station waking from its 唤醒 till its cold start's bound, and offers it again after" {
+  if new_serverless_waking(-1.0, 1000.0) { panic("waking with none asked") }
+  if !new_serverless_waking(1000.0, 1000.0) { panic("not waking at the press") }
+  if !new_serverless_waking(1000.0, 1000.0 + 240000.0) { panic("given up before a macOS cold start") }
+  if new_serverless_waking(1000.0, 1000.0 + new_wake_shown_ms) { panic("waking past its bound") }
 }

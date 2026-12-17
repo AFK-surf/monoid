@@ -1966,6 +1966,8 @@ pub fn fixture_topic_inner(f : Fixture, name : String, params : collections::Ord
     "longJobs" if f.mode.contains("stations-overview-fleet") => Some(fleet_long_jobs())
     "longJobs" if f.mode == "settings-jobs" => Some(long_every_view())
     "longJobs" if f.mode == "settings-jobs-queued" => Some(long_every_view_queued())
+    // (a new chat with none up beside a serverless station asleep: the workspace as the settings' fixture lists it)
+    "workspace" if f.mode == "newchat-noneup-serverless" => settings::fixture_topic(f.mode, name, params)
     "longJobs" if !decide_mode(f.mode) => Some(codec::Json::Object(collections::ordered_map_from_array([("groups", codec::Json::Array([])), ("lit", codec::Json::False), ("ids", codec::Json::Array([]))])))
     _ =>
     match decide_fixture_topic(f, name, params) {

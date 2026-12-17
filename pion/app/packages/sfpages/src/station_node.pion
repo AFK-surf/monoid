@@ -742,8 +742,8 @@ fn station_actions_node(a : view::View, core : settings::Core, here : () -> sett
         sf::button_node(e, fn() { sf::t("web-pages.localStation.start") }, fn() { local_start(core, signals::untracked(stopped)) }, tone=.Ghost, busy=working, disabled=working, loc="src/sfpages/station_node.pion@stillfail")
         |> ignore
       }
-      // tried again now (station_retry's: the core's `client.wake`, every station at once; a serverless one alone, which
-      // the core has the Hub wake where it sleeps)
+      // tried again now (station_retry's: the core's `client.wake`, every station at once; a serverless one also asked
+      // to wake, which the core has the Hub do where it sleeps)
       2 => {
         let trying = fn() { settings::flag(settings::field(s(), "link"), "retrying") || settings::is_doing(core, ["client.wake"], []) }
         sf::button_node(e, fn() { sf::t("common.retry") }, fn() {

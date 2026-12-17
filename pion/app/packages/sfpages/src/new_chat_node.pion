@@ -221,14 +221,23 @@ pub fn new_chat_node(v : view::View, src : sfbase::Source, w : sfbase::Workspace
           // every few seconds while shown, as 本机 Station's page reads it, so 启动 stays busy till it runs)
           let stopped = fn() { new_here_stopped(w) }
           let starting = signals::signal(false, same=fn(a, b) { a == b })
-          // (else a serverless station of it, asleep: woken from here, the Hub asked as the core's retry of it asks)
+          // (else a serverless station of it, asleep: woken from here, the Hub asked as the core's retry of it asks; said
+          // waking from the press till it is up, which this page then leaves, or `new_wake_shown_ms` gone by)
           let asleep = fn() { serverless_down(frame.core, settings::here_of(frame.core, w.id, w.name)) }
+          let woke_at = signals::signal(-1.0, same=fn(a, b) { a == b })
+          let clock = signals::signal(0.0, same=fn(a, b) { a == b })
+          let waking = fn() { new_serverless_waking(woke_at.get(), clock.get()) || settings::is_doing(frame.core, ["client.wake"], []) }
           if settings::local_station_managed() {
             p.while_active_every(settings::local_read_ms, fn() { settings::local_station_heard(hostapi::app_said("local_station")) }, loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore
           }
+          // (the clock read while a wake is said, every few seconds of it shown: nothing asked of the core or cloud)
+          p.while_active_every(new_wake_tick_ms, fn() {
+            if signals::untracked(fn() { woke_at.get() }) >= 0.0 { clock.set((src.now)()) }
+          }, loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore
           new_alone_node(p, "illus_station_offline", fn() { sf::t("android-chat.new.offline.title") }, fn() {
             match (stopped(), asleep()) {
               (Some(s), _) => sf::t("web-main.newChat.hereStopped", args=[("name", local_station_name(Some(s), settings::local_machine_pc()))])
+              (Option::None, Some(m)) if waking() => sf::t("web-main.newChat.serverlessWaking", args=[("name", settings::text(Some(m), "name"))])
               (Option::None, Some(m)) => sf::t("web-main.newChat.serverlessAsleep", args=[("name", settings::text(Some(m), "name"))])
               _ => sf::t("android-chat.new.offline.text", args=[("app", sf::product())])
             }
@@ -237,8 +246,10 @@ pub fn new_chat_node(v : view::View, src : sfbase::Source, w : sfbase::Workspace
               if which == 2 {
                 b.box(fn(r) {
                   sf::style_node(r, fn() { new_first_acts() }, loc="src/sfpages/new_chat_node.pion@stillfail")
-                  let waking = fn() { settings::is_doing(frame.core, ["client.wake"], []) }
                   sf::button_node(r, fn() { sf::t("web-main.newChat.wakeServerless", args=[("name", settings::text(asleep(), "name"))]) }, fn() {
+                    let now = (src.now)()
+                    woke_at.set(now)
+                    clock.set(now)
                     let here = settings::here_of(frame.core, w.id, w.name)
                     let station = settings::text(signals::untracked(asleep), "station")
                     settings::act(frame.core, sf::t("web-main.newChat.wakeServerless", args=[("name", settings::text(signals::untracked(asleep), "name"))]), "client.wake", settings::obj(retry_params(frame.core, here, station)))
@@ -1268,6 +1279,21 @@ fn first_station_acts_node(a : view::View, core : settings::Core, w : sfbase::Wo
       sf::button_node(b, fn() { sf::t("web-pages.settings.stations.add") }, fn() { sfbase::open_page(.Place("stations")) }, tone=.Primary, icon="plus", loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore
     }
   }, loc="src/sfpages/new_chat_node.pion@stillfail")
+}
+
+///|
+/// How long a new chat says a serverless station it asked woken is waking, its 唤醒 busy: a macOS one's cold start
+/// (about 4 minutes) with room; it leaves the page once up, and a wake that failed is offered again after it.
+let new_wake_shown_ms : Double = 300000.0
+
+///|
+/// How often that page reads its clock while it says a wake.
+let new_wake_tick_ms : Double = 5000.0
+
+///|
+/// Whether a wake asked at `asked_at` (-1 none) is still said waking at `now`.
+fn new_serverless_waking(asked_at : Double, now : Double) -> Bool {
+  asked_at >= 0.0 && now - asked_at < new_wake_shown_ms
 }
 
 ///|

@@ -25,6 +25,9 @@ pub struct Wake {
   pub network : Bool
   pub retry : Bool
   pub station : String
+  /// A serverless station a person asked to wake (`<workspace>/<station>`, "" none): woken by the Hub where it keeps
+  /// it asleep, whatever else the wake tries again (`wake_asleep`).
+  pub asleep : String
 }
 
 pub fn Wake::left(self : Wake) -> Int64 {
@@ -84,11 +87,13 @@ pub fn wake_of(at : Int64, params : base_codec::Json) -> Wake {
     }
   }
   let retry = flag("retry")
-  let station = match base_codec::json_get(params, "station") {
-    Some(base_codec::Json::Str(s)) => s
-    _ => ""
+  let text = fn(key : String) -> String {
+    match base_codec::json_get(params, key) {
+      Some(base_codec::Json::Str(s)) => s
+      _ => ""
+    }
   }
-  Wake::{ at: at, away: away, network: flag("network") && !retry, retry: retry, station: station }
+  Wake::{ at: at, away: away, network: flag("network") && !retry, retry: retry, station: text("station"), asleep: text("asleep") }
 }
 
 /// The stations a wake is told to, those of the workspace in view first, each once (`#prioritizedOpenLinks`, as
@@ -179,9 +184,6 @@ pub fn runtime_wake(sess : RuntimeSession, wake : Wake, device : Bool = true) ->
     ordered.push(st)
   }
   let stagger = wake_staggers(wake, counts, ordered.length())
-  if device && wake.retry && wake.station.length() > 0 {
-    wake_asleep(sess, wake)
-  }
   // (what is asked again as the wake fails what was under way goes on new connections: `resetConnections`)
   if device && wake.suspects_connections() {
     sess.sh.tell("reset", base_codec::json_obj([]))
@@ -204,6 +206,11 @@ pub fn runtime_wake(sess : RuntimeSession, wake : Wake, device : Bool = true) ->
         None => ()
       }
     }
+  }
+  // (a serverless station asked to wake: on the Hub socket the wake leaves, redialled where it was suspect; each
+  // account's slot its own Hub pool, the one whose workspace it is waking it, `tell_other_slots`)
+  if wake.asleep.length() > 0 {
+    wake_asleep(sess, wake)
   }
   // (the stations' one mesh told once, whatever the stations on it: `mesh.ts` `#watch`; a wake that neither checks nor
   // suspects them leaves the links be)
@@ -252,25 +259,24 @@ pub fn runtime_wake(sess : RuntimeSession, wake : Wake, device : Bool = true) ->
   })
 }
 
-/// A person's retry of one station (`wake.station`, `<workspace>/<station>`) the Hub keeps asleep, a serverless one
-/// slept before anything was asked of it: the Hub asked to wake it as a write to it would, and once it says the station
-/// is up, the station tried again as the retry did. A station not asleep is left to the retry alone.
+/// A person's ask to wake serverless station `wake.asleep` (`<workspace>/<station>`), one slept before anything was
+/// asked of it: where this slot's Hub keeps it asleep, the Hub asked to wake it as a write to it would; once the Hub
+/// says it is up, its stream and mesh link tried again (a wake of that station alone, `device=false`: the shell's
+/// connections, reset by the wake asked, are not reset twice). A station not asleep, or of another slot's workspace,
+/// is left be.
 fn wake_asleep(sess : RuntimeSession, wake : Wake) -> Unit {
-  let at = wake.station.index_of("/")
-  let (ws, station) = if at > 0 {
-    (wake.station.slice(0, at), wake.station.slice(at + 1, wake.station.length()))
-  } else {
-    (sess.core.workspace, wake.station)
-  }
-  if ws.length() == 0 || station.length() == 0 {
+  let at = wake.asleep.index_of("/")
+  if at <= 0 || at + 1 >= wake.asleep.length() {
     return
   }
+  let ws = wake.asleep.slice(0, at)
+  let station = wake.asleep.slice(at + 1, wake.asleep.length())
   let epoch = sess.core.account_epoch
   match sess.hub_pool {
     Some(pool) => pool.wake_asleep_k(ws, station, fn(woke : effect::Exit[Bool]) -> Unit {
       match woke {
         effect::Exit::Succeeded(true) if !sess.stopped && sess.core.account_epoch == epoch =>
-        runtime_wake(sess, Wake::{ ..wake, at: sess.sh.rt.now() }, device=false)
+        runtime_wake(sess, Wake::{ ..wake, at: sess.sh.rt.now(), away: 0L, network: false, retry: true, station: wake.asleep, asleep: "" }, device=false)
         _ => ()
       }
     })

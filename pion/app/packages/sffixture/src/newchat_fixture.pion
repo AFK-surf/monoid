@@ -974,9 +974,10 @@ fn fix_new_chat_of(f : Fixture) -> codec::Json {
   if f.mode == "newchat-reading" || slow {
     return codec::Json::Object(collections::ordered_map_from_array([("kept", codec::Json::String(n.station)), ("any", codec::Json::False), ("waiting", codec::Json::False)]))
   }
-  // (newchat-first: a workspace with no station yet; newchat-noneup: it has some, none reached)
-  if f.mode == "newchat-first" || f.mode == "newchat-noneup" {
-    return codec::Json::Object(collections::ordered_map_from_array([("kept", codec::Json::String("")), ("stations", codec::Json::Array([])), ("any", (if f.mode == "newchat-noneup" { codec::Json::True } else { codec::Json::False })), ("waiting", codec::Json::False)]))
+  // (newchat-first: a workspace with no station yet; newchat-noneup: it has some, none reached; -serverless: one of
+  // them a serverless station asleep, the settings' fixture's workspace listing it)
+  if f.mode == "newchat-first" || f.mode == "newchat-noneup" || f.mode == "newchat-noneup-serverless" {
+    return codec::Json::Object(collections::ordered_map_from_array([("kept", codec::Json::String("")), ("stations", codec::Json::Array([])), ("any", (if f.mode != "newchat-first" { codec::Json::True } else { codec::Json::False })), ("waiting", codec::Json::False)]))
   }
   // Its station has no profile, or its only available profiles are disabled.
   if f.mode == "newchat-noprofile" || f.mode == "newchat-noprofile-offer" || f.mode == "newchat-disabled" || f.mode == "newchat-scope" {
