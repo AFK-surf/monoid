@@ -1361,7 +1361,7 @@ fn finder_stream(h? : Double, chat_count? : Int, delay_files? : Bool, start? : S
     } else {
       for i in 1..<(if partial.unwrap_or(false) { 4 } else { 6 }) {
         let chat = settings::obj([("station", codec::Json::String("ws1/st1")), ("id", codec::Json::String("c\{i}")), ("session", codec::Json::String("s\{i}")), ("title", codec::Json::String(if n == 3 { "Updated\{i}" } else { "Chat\{i}" }))])
-        if n > 1 && i <= chat_count.unwrap_or(5) { chats.push(chat) }
+        if n > 1 && (n == 4 || i <= chat_count.unwrap_or(5)) { chats.push(chat) }
         messages.push(settings::obj([("chat", settings::obj([("session", codec::Json::String("s\{i}")), ("title", codec::Json::String("Thread\{i}"))])), ("station", codec::Json::String("ws1/st1")), ("seq", codec::Json::Number(i.to_double(), None)), ("text", codec::Json::String("Msg\{i}"))]))
       }
     }
@@ -1434,6 +1434,7 @@ test "finder search streaming chats before messages across layouts" {
   wave.set(2)
   t.draw()
   finder_stream_selected(t, "Chat1")
+  finder_no_banner(t)
 }
 
 test "finder search streaming files without headings" {
@@ -2122,6 +2123,7 @@ test "finder pages a single category in place and resets on edit" {
   let list = switcher_lists(t,switcher_panel_rect(t))[0]
   t.wheel(list.x + list.w/2.0,list.y + list.h/2.0,2500.0)
   t.run_for(ui::move_most_ms)
+  finder_no_banner(t)
   if !windows.contains(100) || finder_stream_offset(t) < 1000.0 { panic("expected a second page in place " + windows.length().to_string()) }
   t.type_text("s")
   t.run_for(ui::move_most_ms)
@@ -2176,4 +2178,98 @@ test "finder omits commands for an exclusion without positive words" {
   let t = finder_tester(1280.0,0,false,"-draft")
   t.run_for(ui::move_most_ms)
   if t.find("新建对话") is Some(_) && board_words_at(t,"通用") is Some(_) { panic("empty command search") }
+}
+
+fn finder_no_banner(t : ui::Tester) -> Unit {
+  if collections::arr_iter(t.words()).any(fn(r) { r.0.contains("条新结果") }) { panic("Unexpected refresh prompt") }
+}
+
+fn finder_pending_chats() -> ui::Tester {
+  let (t, wave, _) = finder_stream(h=900.0, chat_count=3)
+  wave.set(1)
+  t.run_for(sfpages::finder_local_batch_ms)
+  t.key(ui::key_code_down)
+  t.run_for(ui::move_most_ms)
+  finder_stream_selected(t, "Msg2", top=false)
+  wave.set(2)
+  t.run_for(ui::move_most_ms)
+  t.run_for(sf::later_ms)
+  if t.find(sf::t("common.reading")) is Some(_) { panic("The station already replied") }
+  if board_words_at(t, "Chat1").is_some() { panic("Late chats displaced the selected message before refresh") }
+  if t.find("对话 3") is Some(_) || t.find("有 3 条新结果 · 更新") is None { panic("Expected pending chats and unchanged tab count") }
+  finder_stream_selected(t, "Msg2", top=false)
+  t
+}
+
+test "finder late results wait for refresh after keyboard navigation" {
+  let t = finder_pending_chats()
+  t.tap_text("有 3 条新结果 · 更新")
+  t.run_for(ui::move_most_ms)
+  finder_no_banner(t)
+  finder_stream_selected(t, "Chat1")
+  if t.find("对话 3") is None { panic("Missing refreshed chat count") }
+  t.type_text("y")
+  if sfpages::finder_field().text() != "qzxy" { panic("Refresh took focus from search") }
+}
+
+test "finder late results leave Enter on the visible message" {
+  let t = finder_pending_chats()
+  t.enter()
+  t.run_for(ui::move_most_ms)
+  match sfbase::app.nav.top() {
+    .Chat(r) if r.title == "Thread2" => ()
+    _ => panic("Enter opened a different result")
+  }
+}
+
+test "finder late results coalesce while scrolling until keyboard refresh" {
+  let (t, wave, _) = finder_stream(chat_count=3)
+  wave.set(1)
+  t.run_for(sfpages::finder_local_batch_ms)
+  let list = switcher_lists(t, switcher_panel_rect(t))[0]
+  t.wheel(list.x + list.w / 2.0, list.y + list.h / 2.0, 135.0)
+  t.run_for(ui::move_most_ms)
+  let y = collections::opt_unwrap(board_words_at(t, "Msg4")).1
+  for batch in [(2, "有 3 条新结果 · 更新"), (4, "有 5 条新结果 · 更新")] {
+    let (n, label) = batch
+    wave.set(n)
+    t.run_for(ui::move_most_ms)
+    if t.find(label) is None || (collections::opt_unwrap(board_words_at(t, "Msg4")).1 - y).abs() >= 0.5 { panic(label) }
+  }
+  t.key(ui::key_of_char('r'), mods=ui::mod_cmd)
+  t.run_for(ui::move_most_ms)
+  finder_no_banner(t)
+  finder_stream_selected(t, "Chat1")
+  if t.find("对话 5") is None { panic("Refresh missed the last station") }
+}
+
+test "finder late results remove the waiting row without new hits" {
+  let (t, wave, _) = finder_stream(h=1100.0, chat_count=0)
+  wave.set(1)
+  t.run_for(sfpages::finder_local_batch_ms)
+  t.key(ui::key_code_down)
+  t.run_for(ui::move_most_ms)
+  t.run_for(sf::later_ms)
+  let reading = sf::t("common.reading")
+  if t.find(reading) is None { panic("Expected a waiting row") }
+  wave.set(2)
+  t.run_for(ui::move_most_ms)
+  if t.find(reading) is Some(_) { panic("Waiting row survived the last reply") }
+  finder_no_banner(t)
+}
+
+test "finder late results clear on edit tab filter and close" {
+  for change in 0..<4 {
+    let t = finder_pending_chats()
+    if change == 0 { t.type_text("y") }
+    if change == 1 { t.key(ui::key_tab) }
+    if change == 2 {
+      finder_funnel(t)
+      t.tap_text("仅当前工作区")
+      finder_dismiss(t)
+    }
+    if change == 3 { t.key(ui::key_escape); t.run_for(ui::move_most_ms); t.key(ui::key_escape) }
+    t.run_for(ui::move_most_ms)
+    finder_no_banner(t)
+  }
 }

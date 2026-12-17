@@ -3,6 +3,7 @@ import "codec"
 import "collections"
 import "dmath"
 import "headless"
+import "motion"
 import "settings"
 import "sf"
 import "sfbase"
@@ -199,6 +200,9 @@ struct Finder {
   project : signals::Signal[Option[String]]
   released : signals::Signal[Bool]
   open_gen : signals::Signal[Int]
+  late_count : signals::Signal[Int]
+  mut apply_late : () -> Bool
+  mut late_generation : Int
   mut flush_batch : () -> Unit
   mut enter_ready : () -> Bool
   mut pending_reset : Option[SearchFilterKey]
@@ -234,6 +238,7 @@ fn finder_reset() -> Unit {
 /// What one opening of the search leaves behind, put back as it closes (its frame says when): the `search` topic it
 /// read last let go of.
 pub fn finder_release() -> Unit {
+  finder.late_count.set(0)
   finder.released.set(true)
   finder_unsubscribe()
   finder.query = ""
@@ -684,6 +689,21 @@ fn pickable(l : FindLine) -> Bool {
   }
 }
 
+fn finder_late_new_count(was : Array[FindLine], next : Array[FindLine]) -> Int {
+  let seen : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
+  for line in was { seen.set(finder_key(line), true) }
+  let mut added = 0
+  for line in next {
+    match line {
+      FindLine::Chat(_) | FindLine::Message(_) | FindLine::Item(_) | FindLine::Command(_, _) => {
+        if !collections::ordered_map_contains_mapkey(seen, finder_key(line)) { added += 1 }
+      }
+      _ => ()
+    }
+  }
+  added
+}
+
 ///|
 /// A line's key: what it is, so the pointer and the list keep it.
 fn finder_key(line : FindLine) -> String {
@@ -817,6 +837,7 @@ pub fn finder_keys_node(v : view::View, escape? : () -> Unit) -> Unit {
     finder_reset_page(); finder.kind.set(tabs[(i + (if back { tabs.length() - 1 } else { 1 })) % tabs.length()])
     true
   }
+  v.on_action("finder.refresh", fn(_) { (finder.apply_late)() }, can=fn() { finder.late_count.untracked() > 0 }) |> ignore
   v.on_action("finder.next", fn(_) { cycle(false) }).on_action("finder.previous", fn(_) { cycle(true) }) |> ignore
   let step = fn(by : Int) -> Bool {
     (finder.flush_batch)()
@@ -1036,8 +1057,13 @@ pub fn finder_list_node(v : view::View, combo : sf::SearchCombo, src : sfbase::S
   let previous_gen = signals::ref_new(-1)
   let previous : signals::Ref[Option[SearchFilterKey]] = signals::ref_new(None)
   let last_ready = signals::ref_new(true)
-  let commit_lines = fn(gen : Int, key : SearchFilterKey, ready : Bool, ls : Array[FindLine]) {
-    last_ready.v = ready || key.query == ""
+  let last_committed_limit = signals::ref_new(50)
+  let pending_late : signals::Ref[Option[(Int, SearchFilterKey, Bool, Array[FindLine], Int)]] = signals::ref_new(None)
+  let clear_late = fn() {
+    pending_late.v = None
+    finder.late_count.set(0)
+  }
+  let commit_lines = fn(gen : Int, key : SearchFilterKey, ready : Bool, ls : Array[FindLine], limit : Int, streaming : Bool, refresh : Bool) {
     if !place.asking() { top_asked.v = false }
     if previous_gen.v != gen {
       previous_gen.v = gen
@@ -1070,6 +1096,34 @@ pub fn finder_list_node(v : view::View, combo : sf::SearchCombo, src : sfbase::S
     let default_chosen = finder_default_chosen(ls, picks, key.query)
     let was_default = finder_default_chosen(was, finder.picks.untracked(), key.query)
     let pinned = finder.chosen_by_key && chosen != was_default
+    // Keep the rows and their counts together until the reader accepts the
+    // latest snapshot. A larger page was requested explicitly.
+    if streaming && !key_changed && key.query != "" && finder.pending_reset.is_none() &&
+    limit == last_committed_limit.v && !(ls.length() > 1 && ls[1] is FindLine::Operator(_, _, _)) &&
+    !finder.picks.untracked().is_empty() && (pinned || !at_top) {
+      let added = finder_late_new_count(was, ls)
+      if added > 0 {
+        pending_late.v = Some((gen, key, ready, ls, limit))
+        // Keep the footer height even at the bottom of the list. The station
+        // that just answered must no longer appear to be working.
+        let last = was.length() - 1
+        if last >= 0 && was[last] is FindLine::Wait(_, false) {
+          let waiting = collections::arr_iter(ls).find_first(fn(line) { line is FindLine::Wait(_, false) })
+          let footer = waiting.unwrap_or(FindLine::Said(""))
+          if footer != was[last] {
+            let shown = was.copy()
+            shown[last] = footer
+            finder.lines.set(shown)
+          }
+        }
+        finder.late_count.set(added)
+        return
+      }
+    }
+    clear_late()
+    last_ready.v = ready || key.query == ""
+    last_committed_limit.v = limit
+    finder_update_counts(key, commands.untracked().length())
     let first_pick = fn(lines : Array[FindLine], ps : Array[Int]) {
       match collections::arr_get(ps, 0) {
         Some(i) => Some(finder_key(lines[i]))
@@ -1079,7 +1133,7 @@ pub fn finder_list_node(v : view::View, combo : sf::SearchCombo, src : sfbase::S
     let top_changed = !ls.is_empty() && (was.is_empty() || default_chosen != was_default ||
       finder_key(ls[0]) != finder_key(was[0]) ||
       first_pick(ls, picks) != first_pick(was, finder.picks.untracked()))
-    if finder.pending_reset == Some(key) && ready && !ls.is_empty() {
+    if refresh || (finder.pending_reset == Some(key) && ready && !ls.is_empty()) {
       bring_top(ls)
       finder.chosen.set(default_chosen)
       finder.chosen_by_key = false
@@ -1121,9 +1175,33 @@ pub fn finder_list_node(v : view::View, combo : sf::SearchCombo, src : sfbase::S
   }
   let flush = fn(gen : Int, key : SearchFilterKey, ready : Bool, ls : Array[FindLine]) {
     cancel()
+    // An empty reading frame still shows the old page. Only a delivered
+    // window changes kept_of.2 and bypasses staging for that append.
+    let streaming = batch_flushed.v == Some((gen, key))
     batch_flushed.v = Some((gen, key))
-    finder_update_counts(key, commands.untracked().length())
-    commit_lines(gen, key, ready, ls)
+    commit_lines(gen, key, ready, ls, finder.kept_of.2, streaming, false)
+  }
+  finder.late_generation += 1
+  let late_generation = finder.late_generation
+  v.owns(fn() {
+    if finder.late_generation == late_generation {
+      clear_late()
+      finder.apply_late = fn() { false }
+    }
+  }) |> ignore
+  finder.apply_late = fn() {
+    match pending_late.v {
+      Some((gen, key, ready, ls, limit)) => {
+        let active = finder.late_count.untracked() > 0
+        clear_late()
+        if !active || finder.released.untracked() || finder.open_gen.untracked() != gen || signals::untracked(filter) != key { return false }
+        commit_lines(gen, key, ready, ls, limit, false, true)
+        finder_lock(v.tree)
+        (finder.focus_field)()
+        true
+      }
+      None => false
+    }
   }
   finder.flush_batch = fn() {
     if finder.released.untracked() { return }
@@ -1169,7 +1247,11 @@ pub fn finder_list_node(v : view::View, combo : sf::SearchCombo, src : sfbase::S
   }, fn(rendered) {
     let (gen, key, ready, cmds_done, local_done, ls) = match rendered {
       Some(value) => value
-      None => { cancel(); return }
+      None => { cancel(); clear_late(); return }
+    }
+    if previous_gen.v != gen || previous.v != Some(key) {
+      clear_late()
+      last_committed_limit.v = finder.kept_of.2
     }
     let tag = (gen, key)
     if local_done || batch_flushed.v == Some(tag) || (ls.length() > 1 && ls[1] is FindLine::Operator(_,_,_)) {
@@ -1344,8 +1426,37 @@ pub fn finder_list_node(v : view::View, combo : sf::SearchCombo, src : sfbase::S
       }
     })
     |> ignore
+    l.show(at_once=true, fn() { finder.late_count.get() > 0 }, finder_late_banner, loc="src/sfpages/switcher.pion@stillfail")
   }, loc="src/sfpages/switcher.pion@stillfail")
   |> ignore
+}
+
+fn finder_late_banner(slot : view::View) -> Unit {
+  let label = fn() { sf::t("web-main.switcher.lateResults", args=[("n", finder.late_count.get().to_string())]) }
+  sf::style_node(slot, fn() { ui::style(align=.ACenter) }, loc="src/sfpages/switcher.pion@stillfail")
+  let touch = ui::pointing() is .Finger
+  slot.over(.Is(true), edges=(Some(0.0), Some(if touch { 0.0 } else { 8.0 }), Some(0.0), None), loc="src/sfpages/switcher.pion@stillfail").points(.Is(false)) |> ignore
+  sf::action_box_node(slot, label, fn(_) { (finder.apply_late)() |> ignore }, fn(b) {
+    sf::style_node(b, fn() {
+      ui::style(min_h=if touch { .S11 } else { .Fixed(30.0) }, justify=.JCenter, align=.ACenter)
+    }, loc="src/sfpages/switcher.pion@stillfail")
+    b.points(.Is(true)) |> ignore
+    if !ui::reduced_motion() {
+      let progress = motion::presence_in(b, motion::tween(140.0, ease=.Out))
+      b.alpha(.By(progress), loc="src/sfpages/switcher.pion@stillfail").shift(.By(fn() { (0.0, (progress() - 1.0) * 4.0) }), loc="src/sfpages/switcher.pion@stillfail") |> ignore
+    }
+    b.box(fn(face) {
+      sf::style_node(face, fn() {
+        ui::style(row=true, h=if touch { .S8 } else { .Fixed(30.0) }, px=.S3, gap=.S1_5, align=.ACenter)
+      }, loc="src/sfpages/switcher.pion@stillfail")
+      face.radius(.By(fn() { ui::tree_theme().corner(.Full) }), loc="src/sfpages/switcher.pion@stillfail")
+      .ground(.By(fn() { if sf::lit_node(b) { sf::theme().p.hover } else { sf::theme().p.card } }), loc="src/sfpages/switcher.pion@stillfail")
+      .edge(.By(fn() { (sf::rule_w, sf::theme().p.line) }), loc="src/sfpages/switcher.pion@stillfail")
+      .shadow(.Is((sf::bubble_raised.sigma, sf::bubble_raised.dy, sf::bubble_raised.color)), loc="src/sfpages/switcher.pion@stillfail") |> ignore
+      sf::icon_node(face, "arrow-up", 14.0, .By(fn() { sf::theme().p.accent_text }), loc="src/sfpages/switcher.pion@stillfail") |> ignore
+      sf::words_node(face, label, fn() { ui::text_style(size=.Meta, weight=.Medium, wrap=false) }, loc="src/sfpages/switcher.pion@stillfail") |> ignore
+    }, loc="src/sfpages/switcher.pion@stillfail") |> ignore
+  }, loc="src/sfpages/switcher.pion@stillfail") |> ignore
 }
 
 ///|
@@ -2546,6 +2657,7 @@ fn finder_current_default() -> Int {
 }
 
 fn finder_reset_page() -> Unit {
+  finder.late_count.set(0)
   finder.page_limit.set(50)
   finder.auto_count = 0
 }
