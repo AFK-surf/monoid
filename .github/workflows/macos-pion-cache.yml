@@ -18,9 +18,9 @@ on:
       - '.github/actions/pion-cas/**'
       - '.github/workflows/macos-pion-cache.yml'
   schedule:
-    # Every 4 hours on main so hosted macos-26 CAS stays fresh for PRs and never faces 7-day LRU eviction
-    # (0 macOS VMs when all five keys already exist).
-    - cron: '23 */4 * * *'
+    # Probe main hourly so merge groups pick up recent station-host changes.
+    # If all five keys match, the Ubuntu check skips all macOS runners.
+    - cron: '23 * * * *'
 
 concurrency:
   group: macos-pion-cache-${{ github.ref }}

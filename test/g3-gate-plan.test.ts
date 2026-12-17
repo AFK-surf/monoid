@@ -975,7 +975,8 @@ test("macos-pion-cache.yml stays in sync with pipeline.yml hosted macOS station-
   }
   assert.ok(pionCas.includes("git_key=pion-station-git-host-v2-$HOST_GIT_LOCKS") && warmer.includes("git_key=pion-station-git-host-v2-$HOST_GIT_LOCKS"));
   assert.ok(pionCas.includes("key=pion-cas-v2-$SLOT-$tc-$sources") && warmer.includes("pion-cas-v2-pipeline-station-host-macos-$tc-$HOST_SOURCES"));
-  const lookupBlocks = warmer.split(/\n(?= {6}- id: hit-)/).slice(1);
+  assert.match(warmer, /^  schedule:\n(?:    #.*\n)*    - cron: '23 \* \* \* \*'$/m);
+  const lookupBlocks = warmer.split("\n      - ").filter((step) => step.startsWith("id: hit-"));
   assert.equal(lookupBlocks.length, 5, "expected 5 lookup-only cache probes in check job");
   const expectedLookupPaths: Record<string, string> = {
     "hit-git": "~/.cache/pion/git",
@@ -988,8 +989,18 @@ test("macos-pion-cache.yml stays in sync with pipeline.yml hosted macOS station-
     const id = blk.match(/id: (hit-[a-z]+)/)?.[1] ?? "";
     const path = blk.match(/path: ([^\n]+)/)?.[1]?.trim() ?? "";
     assert.equal(path, expectedLookupPaths[id], `lookup-only step ${id} must use verbatim save path`);
-    assert.match(blk, /lookup-only: true/);
+    assert.match(blk, /^          lookup-only: true$/m);
   }
+
+  const planner = warmer.match(/slots=\$\(node -e '([\s\S]*?)'\)/)?.[1];
+  assert.ok(planner);
+  const hits = spawnSync(process.execPath, ["-e", planner], {
+    env: { HIT_GIT: "true", HIT_TC: "true", HIT_MACOS: "true", HIT_SESSIONS: "true", HIT_BUILD: "true" },
+    encoding: "utf8",
+  });
+  assert.equal(hits.status, 0, hits.stderr);
+  assert.deepEqual(JSON.parse(hits.stdout), [], "five cache hits must leave no macOS jobs");
+  assert.match(warmer, /^    if: needs\.check\.result == 'success' && needs\.check\.outputs\.slots != '\[\]'$/m);
 
   // Keep macos-build pionc build targets in exact lockstep with pipeline.yml's station-host-macos-build.
   const buildJobStart = pipeline.indexOf("\n  station-host-macos-build:\n");
