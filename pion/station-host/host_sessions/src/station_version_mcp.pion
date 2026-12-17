@@ -124,8 +124,7 @@ fn station_version_mcp(
 ) -> Option[base_codec::Json] {
   let door = match updates { Some(d) => d; None => return Some(handle_station_version_mcp(w, data, app, args)) }
   // (left out, it lists: what agents most often meant by calling it bare)
-  let act = field(args, "action").trim()
-  let action = if act == "" { "list" } else { act }
+  let action = match station_version_action(args) { Ok(a) => a; Err(e) => return Some(text_result(e, true)) }
   let mut to : Option[String] = None
   let mut until : Option[ImmArray[String]] = None
   match action {
@@ -133,7 +132,7 @@ fn station_version_mcp(
     "update" => ()
     "back" => match validate_station_version_back(args) { Ok(t) => to = Some(t); Err(e) => return Some(text_result(e, true)) }
     "wait" => match station_version_wait_specs(args) { Ok(u) => until = u; Err(e) => return Some(text_result(e, true)) }
-    _ => return Some(text_result("action: list, update, back or wait", true))
+    _ => ()
   }
   let job = StationVersionJob::{ door: door, data: data, action: action, to: to, until: until, stop: stop, rid: base_codec::json_stringify(id), done: done }
   if waits.submit(StationVersion(job)) { None } else { Some(text_result("the station is busy; ask again shortly", true)) }
