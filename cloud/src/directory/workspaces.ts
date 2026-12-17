@@ -8,7 +8,7 @@ import { managedGuard, managedViews, readWorkspaceL4es } from "./l4es";
 import { activeProvisionKeys } from "./stations";
 import type { DirectoryDb, DirectoryHost } from "./db";
 import { capsOf, standardOf, workspaceCapsOf } from "./caps";
-import { multiWorkspaceWarning, orgAdmits, orgCapsOf, orgOfWorkspace, orgWritable } from "./orgs";
+import { orgAdmits, orgCapsOf, orgOfWorkspace, orgWritable } from "./orgs";
 import { referralSteps } from "./referrals";
 import { DirectoryError, LIST, MANAGERS, PLANS, ROLES, SHOWN_PICTURE, cleanEmoji, cleanIcon, cleanName, cleanPicture, fail, marks, offOf, viewTold, type AccountCaps, type AlikeView, type ChangedView, type Row, type WorkspaceCaps } from "./types";
 
@@ -283,7 +283,7 @@ export class DirectoryWorkspaces {
          last_seen = excluded.last_seen`,
       identity.sub, identity.email, identity.email.toLowerCase(), identity.name, identity.picture, nowSeconds(), nowSeconds(),
     );
-    this.#host.joinOrgAdded(identity.sub, identity.email);
+    this.#host.joinOrgInvited(identity.sub, identity.email);
     this.#joinAdded(identity.sub, identity.email);
     this.#takePending(identity.sub, identity.email);
     if (!old || old.email !== identity.email || old.name !== nextName || old.picture !== nextPicture) this.#host.adminChanged("users");
@@ -559,11 +559,6 @@ export class DirectoryWorkspaces {
     const role = this.#db.role(sub, id);
     const manager = MANAGERS.includes(role);
     const memberships = includeMemberships && manager ? this.#db.stationMemberships(id) : undefined;
-    const org = memberships?.length ? orgOfWorkspace(this.#db, id) : null;
-    const warnings = org && memberships ? memberships.flatMap(({ id: station }) => {
-      const warning = multiWorkspaceWarning(this.#db, station, org.id as string);
-      return warning ? [{ station, ...warning }] : [];
-    }) : [];
     const { rigs, invitations, added, l4es, provision_keys, ...alike } = kept?.now ?? this.#alike(id, manager)!;
     const rev = kept?.rev ?? (this.#db.one("SELECT rev FROM told WHERE workspace = ?", id)?.rev as number | undefined);
     return {
@@ -574,7 +569,6 @@ export class DirectoryWorkspaces {
       role,
       ...(rigs.length ? { rigs } : {}),
       ...(memberships ? { station_memberships: memberships } : {}),
-      ...(warnings.length ? { multi_workspace_warnings: warnings } : {}),
       invitations: manager ? invitations : [],
       added: manager ? added : [],
       lock_requests: this.#host.lockRequestCount(id, sub, role),
@@ -692,7 +686,7 @@ export class DirectoryWorkspaces {
     const told = [...this.#db.members(id), ...this.#db.invitees(id)];
     const stations = this.#db.stationsIn(id).map((station) => ({ station, home: this.#db.memberships(station)[0] }));
     this.#db.ctx.storage.transactionSync(() => {
-      for (const table of ["members", "activity_push", "invitations", "added", "added_mails", "added_mail_retries", "station_members", "enrollments", "org_enrollments", "lock_entries", "lock_moved_returns", "devices", "lock_requests", "provision_keys", "workspace_l4es", "l4es_grants", "managed_stations", "told"]) this.#db.run(`DELETE FROM ${table} WHERE workspace = ?`, id);
+      for (const table of ["members", "activity_push", "invitations", "added", "added_mails", "added_mail_retries", "station_members", "enrollments", "lock_entries", "lock_moved_returns", "devices", "lock_requests", "provision_keys", "workspace_l4es", "l4es_grants", "managed_stations", "told"]) this.#db.run(`DELETE FROM ${table} WHERE workspace = ?`, id);
       this.#db.run("DELETE FROM workspaces WHERE id = ?", id);
       if (old?.org) this.#host.orgWorkspaceDeletedTx(old.org as string, id, old.name as string, actor);
     });

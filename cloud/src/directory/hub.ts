@@ -12,7 +12,7 @@ import {
 } from "../hub-identity";
 import type { AdminHubConfig, AdminHubMode, HubPublicKeyEntry } from "../types";
 import type { DirectoryDb, DirectoryHost } from "./db";
-import { LIST, fail } from "./types";
+import { DirectoryError, LIST, fail } from "./types";
 
 /** Previous ML-DSA-87 public key stays published for 24 h after rotation (2× the 12 h Hub JWT TTL). */
 export const HUB_KEY_ROTATION_GRACE_SEC = 24 * 60 * 60;
@@ -49,6 +49,8 @@ export interface HubTokenMaterial {
   workspaces: string[];
   adminWorkspaces?: string[];
   readOnly?: boolean;
+  /** The soonest a workspace it names lets its member in until, by an org's rules (directory/orgs.ts `credentialLimit`). */
+  expiresAt?: number;
 }
 
 export class DirectoryHub {
@@ -405,7 +407,7 @@ export class DirectoryHub {
     const row = this.#row();
     if (!row.url || row.mode === "off") fail(404, "hub_not_configured");
     const list = this.#db.rows(
-      `SELECT w.id, m.role, w.hub_enabled FROM members m JOIN workspaces w ON w.id = m.workspace
+      `SELECT w.id, m.role, w.hub_enabled, w.org, m.source FROM members m JOIN workspaces w ON w.id = m.workspace
        WHERE m.sub = ? AND (w.org IS NULL OR (EXISTS (SELECT 1 FROM orgs WHERE id = w.org AND status = 'active')
          AND NOT EXISTS (SELECT 1 FROM org_members WHERE org = w.org AND sub = m.sub AND status = 'suspended')))
        ORDER BY w.created_at`,
@@ -413,12 +415,29 @@ export class DirectoryHub {
     );
     const matched = requestedWs ? list.filter((w) => w.id === requestedWs) : list;
     if (requestedWs && matched.length === 0) fail(403, "forbidden");
-    const enabled = row.mode === "all" ? matched : matched.filter((w) => w.hub_enabled === 1);
+    // (an org's workspace one is in by its rules: as its credential would, the role they give now, until they end; one
+    // they let in no longer left out, or refused where asked for by name)
+    let expiresAt: number | undefined;
+    const enabled = (row.mode === "all" ? matched : matched.filter((w) => w.hub_enabled === 1)).filter((w) => {
+      if (w.org === null || w.source !== "iam") return true;
+      let limit: { role: string; expiresAt?: number } | undefined;
+      try {
+        limit = this.#host.orgCredentialLimit(sub, w.id as string);
+      } catch (error) {
+        if (requestedWs !== null || !(error instanceof DirectoryError)) throw error;
+        return false;
+      }
+      if (limit) {
+        w.role = limit.role;
+        if (limit.expiresAt !== undefined) expiresAt = Math.min(expiresAt ?? Infinity, limit.expiresAt);
+      }
+      return true;
+    });
     if (enabled.length === 0) fail(403, "hub_not_enabled");
     const workspaces = enabled.map((w) => w.id as string);
     const readOnly = enabled.some((w) => w.role === "viewer");
     const adminWorkspaces = readOnly ? [] : enabled.filter((w) => w.role === "admin" || w.role === "owner").map((w) => w.id as string);
-    return { hubUrl: row.url, seed: row.signing_seed, keyId: row.key_id, workspaces, adminWorkspaces, readOnly };
+    return { hubUrl: row.url, seed: row.signing_seed, keyId: row.key_id, workspaces, adminWorkspaces, readOnly, ...(expiresAt !== undefined ? { expiresAt } : {}) };
   }
 
   /** Returns signing material for a station's Hub-enabled full workspaces (`POST /v1/stations/hub/token`). */

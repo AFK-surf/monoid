@@ -221,9 +221,13 @@ export class DirectoryStations {
    */
   async enroll(token: string, station: string, version: string | null, join = false, locks = false, rig = false, caps = ""): Promise<{ workspace: string; workspace_name: string; name: string; home: string; rig?: { owner: string; owner_email: string; owner_name: string }; org?: { id: string } }> {
     const hash = await digest(token);
+    // An org's station never joins a workspace beside where it serves: an agent station serves one, a node its pool's.
+    const held = join ? this.#db.one("SELECT mode FROM org_stations WHERE station = ?", station) : undefined;
+    if (held) fail(409, held.mode === "compute" ? "compute_station_pool_managed" : "agent_station_single_workspace");
     let row = this.#db.one("SELECT workspace, name, created_by, rig FROM enrollments WHERE token_hash = ? AND expires_at > ?", hash, nowSeconds());
     // An org workspace token stays in org_enrollments until the binding commits.
-    const redeemed = !row && !rig ? this.#host.redeemOrgEnrollment(hash, station, version) : null;
+    // (an org's station never joins a second workspace: directory/orgs.ts `redeemOrgEnrollment`)
+    const redeemed = !row && !rig ? this.#host.redeemOrgEnrollment(hash, station, version, join) : null;
     if (redeemed?.into === "inventory") {
       const capsChanged = this.#db.recordStationCaps(station, caps, this.#host);
       this.#host.sendState(station, true, capsChanged);
@@ -239,8 +243,6 @@ export class DirectoryStations {
     const byOrg = redeemed?.org ?? null;
     if (stationOrg !== null && byOrg !== stationOrg) fail(403, "org_managed_stations_only");
     if (!redeemed) orgByod(this.#db, workspace);
-    if (redeemed && join && this.#db.one(`SELECT 1 FROM station_members m JOIN workspaces w ON w.id = m.workspace
-      WHERE m.station = ? AND w.org IS NOT ?`, station, byOrg)) fail(409, "station_outside_org");
     // A token kept by a Directory from before #rigsGone took unused tokens must not bring a departed person's rig back.
     if (rig && !this.#db.one("SELECT 1 AS x FROM members WHERE workspace = ? AND sub = ?", workspace, row!.created_by)) fail(404, "enrollment_not_found");
     const was = this.#db.memberships(station);
@@ -275,10 +277,10 @@ export class DirectoryStations {
       else {
         // Enrolled again where it is (moving), it keeps its emoji and icon there.
         this.#db.run(`INSERT INTO station_members (workspace, station, name, enrolled_at, enrolled_by, rig) VALUES (?, ?, ?, ?, ?, ?)
-          ON CONFLICT (workspace, station) DO UPDATE SET name = excluded.name, enrolled_at = excluded.enrolled_at, enrolled_by = excluded.enrolled_by, rig = excluded.rig, access = NULL, caps = NULL`,
+          ON CONFLICT (workspace, station) DO UPDATE SET name = excluded.name, enrolled_at = excluded.enrolled_at, enrolled_by = excluded.enrolled_by, rig = excluded.rig, access = NULL`,
           workspace, station, row!.name, nowSeconds(), row!.created_by, rig ? 1 : null);
       }
-      if (redeemed) this.#host.orgEnrolled(redeemed.org, station, redeemed.name, redeemed.by);
+      if (redeemed) this.#host.orgEnrolled(redeemed.org, station, redeemed.name, redeemed.by, workspace);
       if (!rig && !provisioned && was.length === 0 && !known) raised = this.#host.activateReferral(row!.created_by as string, station);
     });
     if (raised.length > 0) {

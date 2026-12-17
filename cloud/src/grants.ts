@@ -17,6 +17,7 @@ import {
   encodeBase64Url,
 } from "../../shared/pq-sig.ts";
 import { nowSeconds } from "./auth";
+import { fail } from "./directory/types";
 import type { Env } from "./env";
 
 export const MEMBER_TTL_SEC = 30 * 24 * 60 * 60;
@@ -116,13 +117,19 @@ export function grantKeys(env: Env): { keys: (JWK | GrantMldsa87Jwk)[] } {
   return { keys };
 }
 
+/**
+ * A member's credential, for MEMBER_TTL_SEC; or until `maxExpiresAt` (seconds) where that is sooner: a member let into an
+ * org's workspace only by rules that end holds none past the last of them (directory/orgs.ts `credentialLimit`).
+ */
 export async function signCredential(
   env: Env,
   claims: MemberClaims,
   alg: GrantAlg = "EdDSA",
+  maxExpiresAt?: number,
 ): Promise<{ credential: string; issued_at: number; expires_at: number }> {
   const now = nowSeconds();
-  const expires = now + MEMBER_TTL_SEC;
+  const expires = maxExpiresAt !== undefined ? Math.min(now + MEMBER_TTL_SEC, maxExpiresAt) : now + MEMBER_TTL_SEC;
+  if (expires <= now) fail(403, "forbidden");
   const { sub, ...rest } = claims;
   if (alg === GRANT_MLDSA87_ALG) {
     const credential = signMldsa87Jwt(env, "stillfail-member+jwt", {
@@ -278,10 +285,12 @@ export function normalizeHubUrl(raw: unknown, _allowInsecure = false): string | 
 }
 
 /** Signs a pure post-quantum FIPS 204 ML-DSA-87 `monoid-hub+jwt` (zero Ed25519/ECC/RSA). */
-export function signHubJwtWithSeed(seedB64: string, claims: HubJwtClaims, kid?: string): { token: string; expires_at: number } {
+/** `maxExpiresAt` (seconds): sooner than its TTL where a workspace it names lets its member in only until then. */
+export function signHubJwtWithSeed(seedB64: string, claims: HubJwtClaims, kid?: string, maxExpiresAt?: number): { token: string; expires_at: number } {
   const kp = hubKeyPairFromSeed(seedB64);
   const now = nowSeconds();
-  const exp = now + HUB_JWT_TTL_SEC;
+  const exp = maxExpiresAt !== undefined ? Math.min(now + HUB_JWT_TTL_SEC, maxExpiresAt) : now + HUB_JWT_TTL_SEC;
+  if (exp <= now) fail(403, "forbidden");
   const enc = new TextEncoder();
   const head = b64urlEncode(enc.encode(JSON.stringify({ alg: "ML-DSA-87", typ: HUB_JWT_TYPE, ...(kid ? { kid } : {}) })));
   const body = b64urlEncode(

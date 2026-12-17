@@ -1,10 +1,9 @@
-import { parseCaps } from "./orgs";
 import type { DirectoryCompute } from "./l4es";
 import { nowSeconds } from "../auth";
 import type { Env } from "../env";
 import type { MeshRelay } from "../mesh-relay-registry";
 import { ownRelay, type Relays } from "../relays";
-import type { AccountEvent, OrgStationCap, AdminList, InviteCodeView, LockHead, RigView, Role, StationEvent, StationMembershipItem, StationMembershipsEntry, StationView, WorkspaceOwnerView, WorkspaceView } from "../types";
+import type { AccountEvent, AdminList, InviteCodeView, LockHead, RigView, Role, StationEvent, StationMembershipItem, StationMembershipsEntry, StationView, WorkspaceOwnerView, WorkspaceView } from "../types";
 import { ROLES, fail, type AccountCaps, type AddedMail, type ChangedView, type Delivery, type OutboxKind, type Row } from "./types";
 
 // Only the admin list spans workspaces. Keep the equality visible to SQLite so it can seek by (workspace, station).
@@ -212,36 +211,31 @@ export class DirectoryDb {
   }
 
   /** A workspace's rigs as its stations are told them (`rigs`); nothing said with none, as before there were any. */
-  rigsTold(workspace: string): { rigs?: (Pick<RigView, "id" | "name" | "owner" | "owner_email" | "owner_name" | "version"> & { managed?: "org"; caps?: OrgStationCap[] })[] } {
-    const rigs = this.rigViews(workspace).map(({ id, name, owner, owner_email, owner_name, version }) => ({ id, name, owner, owner_email, owner_name, version }));
-    for (const r of this.rows(`SELECT m.station, m.name, m.caps, s.version, o.id, o.name AS org_name FROM station_members m
-      JOIN stations s ON s.id = m.station JOIN org_stations os ON os.station = m.station
-      JOIN orgs o ON o.id = os.org AND o.status = 'active' JOIN station_caps c ON c.station = m.station AND c.caps = 'org-oneway'
-      JOIN workspaces w ON w.id = m.workspace AND w.org = o.id
-      WHERE m.workspace = ? AND m.access = 'oneway' ORDER BY m.enrolled_at, m.rowid`, workspace)) {
-      const caps = parseCaps(r.caps);
-      if (!caps.length) continue;
-      const rig = { id: r.station as string, name: r.name as string, owner: "org:" + r.id, owner_email: "", owner_name: r.org_name as string,
-        version: r.version as string | null, managed: "org" as const, caps };
-      rigs.push(rig);
-    }
+  rigsTold(workspace: string): { rigs?: Pick<RigView, "id" | "name" | "owner" | "owner_email" | "owner_name" | "version" | "managed" | "pool_id" | "pool_name" | "isolation_mode" | "vault_allow">[] } {
+    const rigs: Pick<RigView, "id" | "name" | "owner" | "owner_email" | "owner_name" | "version" | "managed" | "pool_id" | "pool_name" | "isolation_mode" | "vault_allow">[] =
+      this.rigViews(workspace).map(({ id, name, owner, owner_email, owner_name, version }) => ({ id, name, owner, owner_email, owner_name, version }));
+    for (const { enrolled_at: _, last_seen: __, ...rig } of this.orgOnewayRigViews(workspace)) rigs.push(rig);
     return rigs.length ? { rigs } : {};
   }
 
+  /**
+   * The compute nodes of the org's pools serving a workspace one way (directory/orgs.ts `#syncOneway`), each as a rig of
+   * the org's: the pool it is of, how that pool isolates its workspaces, and whether this workspace lets it take its
+   * vault's secrets (a sandboxed pool's alone). Only a node that says it runs one way (`org-oneway`), of an active org.
+   */
   orgOnewayRigViews(workspace: string): RigView[] {
-    const rigs: RigView[] = [];
-    for (const r of this.rows(`SELECT m.station, m.name, m.caps, m.enrolled_at, s.last_seen, s.version, o.id, o.name AS org_name FROM station_members m
-      JOIN stations s ON s.id = m.station JOIN org_stations os ON os.station = m.station
+    return this.rows(`SELECT m.station, m.name, m.enrolled_at, s.last_seen, s.version, o.id, o.name AS org_name, p.id AS pool_id, p.name AS pool_name, p.isolation_mode, pw.allow_vault_inject
+      FROM station_members m JOIN stations s ON s.id = m.station JOIN org_stations os ON os.station = m.station AND os.mode = 'compute'
       JOIN orgs o ON o.id = os.org AND o.status = 'active' JOIN station_caps c ON c.station = m.station AND c.caps = 'org-oneway'
       JOIN workspaces w ON w.id = m.workspace AND w.org = o.id
-      WHERE m.workspace = ? AND m.access = 'oneway' ORDER BY m.enrolled_at, m.rowid`, workspace)) {
-      const caps = parseCaps(r.caps);
-      if (!caps.length) continue;
-      const rig = { id: r.station as string, name: r.name as string, owner: "org:" + r.id, owner_email: "", owner_name: r.org_name as string,
-        enrolled_at: r.enrolled_at as number, last_seen: r.last_seen as number | null, version: r.version as string | null, managed: "org" as const, caps };
-      rigs.push(rig);
-    }
-    return rigs;
+      JOIN org_pools p ON p.org = os.org AND p.id = os.pool_id
+      JOIN org_pool_workspaces pw ON pw.org = os.org AND pw.pool_id = os.pool_id AND pw.workspace = m.workspace
+      WHERE m.workspace = ? AND m.access = 'oneway' ORDER BY m.enrolled_at, m.rowid`, workspace).map((r) => ({
+      id: r.station as string, name: r.name as string, owner: "org:" + (r.id as string), owner_email: "", owner_name: r.org_name as string,
+      enrolled_at: r.enrolled_at as number, last_seen: (r.last_seen as number | null) ?? null, version: (r.version as string | null) ?? null, managed: "org" as const,
+      pool_id: r.pool_id as string, pool_name: r.pool_name as string, isolation_mode: r.isolation_mode as RigView["isolation_mode"] & string,
+      vault_allow: r.isolation_mode === "sandboxed" && r.allow_vault_inject === 1,
+    }));
   }
 
   /** The rigs of a workspace (of every workspace, grouped by the caller, without one), each with its person (who added it). */
@@ -354,11 +348,15 @@ export interface DirectoryHost {
   /** A workspace's Hub turned on or off in the caller's transaction, told to its stations and members (hub.ts `hubChanged`). */
   hubChanged(workspace: string): void;
   /** An org's enrollment token redeemed where no workspace's has its hash (directory/orgs.ts `redeemOrgEnrollment`). */
-  redeemOrgEnrollment(hash: string, station: string, version: string | null): { into: "workspace"; by: string; org: string; workspace: string; name: string } | { into: "inventory"; org: string; name: string } | null;
+  redeemOrgEnrollment(hash: string, station: string, version: string | null, join: boolean): { into: "workspace"; by: string; org: string; workspace: string; name: string } | { into: "inventory"; org: string; name: string } | null;
   /** A station enrolled into a workspace by an org's token: the org's (directory/orgs.ts `orgEnrolled`). */
-  orgEnrolled(org: string, station: string, name: string, by: string): void;
-  /** An account signed in with an email added to orgs (directory/orgs.ts `joinOrgAdded`). */
-  joinOrgAdded(sub: string, email: string): void;
+  orgEnrolled(org: string, station: string, name: string, by: string, workspace: string): void;
+  /** An account signed in with an email invited to orgs (directory/orgs.ts `joinOrgInvited`). */
+  joinOrgInvited(sub: string, email: string): void;
+  /** An org's access rule ends at `at` (seconds): the Directory's alarm set no later (directory/orgs.ts `sweepExpiredAccess`). */
+  orgExpiry(at: number): Promise<void>;
+  /** What a member's credential for an org's workspace says (directory/orgs.ts `credentialLimit`); throws where none is given. */
+  orgCredentialLimit(sub: string, workspace: string): { role: Role; expiresAt?: number } | undefined;
   /** An account about to be deleted: refused while it is an org's last active owner (directory/orgs.ts `orgAccountGoing`). */
   orgAccountGoing(sub: string): void;
   /** An account deleted, inside its transaction: out of every org, the orgs it left (directory/orgs.ts `orgAccountGoneTx`). */
