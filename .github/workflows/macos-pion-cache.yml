@@ -1,9 +1,7 @@
 # Pre-warms and keeps alive main's hosted macos-26 Pion toolchain (`pion-station-host-toolchain-macOS-*`),
 # git checkouts (`pion-station-git-host-v2-*`), and per-slot CAS caches
 # (`pion-cas-v2-pipeline-station-host-macos{,-sessions,-build}-*`) used by PR branches in `pipeline.yml`.
-# Since main's three `station-host-macos*` jobs run on self-hosted Mini1 (`macos-ci`, which skips Actions caches
-# and builds against a different macOS/Xcode SDK), without this background warmer hosted macos-26 caches freeze
-# at stale commits/lockfiles (~52 s Phase 1 build vs ~18 s warm; `station-host-macos-sessions` ~3m51s-4m22s).
+# Ordinary main pushes skip those jobs. Keep their hosted caches warm even with Mini1 off.
 # A lightweight `ubuntu-24.04` `check` job probes all five keys with `lookup-only: true` so already-warm runs
 # spend 0 macOS VMs; only slots with a cache miss spawn `macos-26`.
 name: macos-pion-cache
@@ -35,7 +33,7 @@ jobs:
   check:
     if: >-
       github.repository_owner == 'AFK-surf' &&
-      ((github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || vars.MINI1 != 'off')) ||
+      (github.ref == 'refs/heads/main' ||
        (github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/release/')))
     runs-on: ubuntu-24.04
     timeout-minutes: 2
