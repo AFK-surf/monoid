@@ -195,7 +195,7 @@ fn last(sent : Array[String]) -> codec::Json { json(sent[sent.length() - 1]) }
 
 fn ok(a : App, data : String) -> Unit { receive(a, obj([("id", a.seq.to_string()), ("status", "200"), ("data", data)])) }
 
-let all_pages : Array[String] = ["overview", "overview_empty", "teams", "members_drawer", "teamAdmin", "workspaces", "workspace_detail", "workspace_infra", "workspace_settings", "pools_stations", "agents", "pool_detail", "pool_shared", "policies", "readOnly", "audit", "audit_drawer", "settings", "offboard", "teamMove", "accessAdd", "intervene", "grantAdd", "enroll", "newKey", "login", "loginFallback"]
+let all_pages : Array[String] = ["overview", "overview_empty", "teams", "members_drawer", "teamAdmin", "workspaces", "workspace_detail", "workspace_infra", "workspace_settings", "pools_stations", "agents", "pool_detail", "pool_shared", "policies", "readOnly", "audit", "audit_drawer", "settings", "offboard", "teamMove", "team_empty", "teamAddMembers", "invite_team", "accessAdd", "intervene", "grantAdd", "enroll", "newKey", "login", "loginFallback"]
 
 test "every page, drawer and dialog fits both screens, both themes and every language" {
   for narrow in [false, true] {
@@ -846,4 +846,161 @@ test "an admin of teams sees a workspace it does not manage without its tree or 
   u.frame(ms=250.0)
   if u.get(view::Role::Checkbox, label="值班组").disabled { panic("a managed workspace's tree is read-only") }
   u.dispose()
+}
+
+test "a department with no one in it offers to fill it, never a filter to clear" {
+  let a = sample("team_empty", false)
+  a.lang = "zh"
+  stage(a, "team_empty")
+  let t = ui::Tester::tree(fn(root) { render(root, a) }, w=1440.0, h=900.0)
+  t.frame(ms=250.0)
+  if !t.find(tr(a, "noTeamMembers")).is_some() || t.find(tr(a, "noMatch")).is_some() || t.query(view::Role::Button, label=tr(a, "clearFilters")).is_some() { panic("a dead end for an empty department") }
+  // (the state filter on a department of no one changes nothing of it)
+  a.status_filter = "suspended"
+  draw(a)
+  t.frame(ms=16.0)
+  if !t.find(tr(a, "noTeamMembers")).is_some() { panic("a state filter hid the empty department") }
+  a.status_filter = ""
+  draw(a)
+  t.frame(ms=16.0)
+  if t.all(view::Role::Button, label=tr(a, "addMembers")).length() != 1 { panic("adding offered twice in an empty department") }
+  // (the empty state's invitation, beneath the top bar's own)
+  match t.find_last(tr(a, "invite")) { Some(at) => t.tap(at.0, at.1), None => panic("no invitation in the empty state") }
+  t.frame(ms=250.0)
+  if a.dialog != "add" || a.selected.join(",") != "t_exec" { panic("invited into no department: " + a.selected.join(",")) }
+  t.dispose()
+  // A search that finds no one in a department that has people still offers to clear it.
+  let b = sample("teams", false)
+  stage(b, "teams")
+  b.search.set("nobody")
+  let u = ui::Tester::tree(fn(root) { render(root, b) }, w=1440.0, h=900.0)
+  u.frame(ms=16.0)
+  if !u.find(tr(b, "noMatch")).is_some() || u.find(tr(b, "noTeamMembers")).is_some() { panic("a search for no one read as an empty department") }
+  u.dispose()
+  // One who only reads sees the empty department and no way to change it.
+  let r = sample("readOnly", false)
+  r.page = "teams"
+  r.teams.push(json(team_row("t_exec", "", "/t_exec/", "总裁办")))
+  r.team_filter = "t_exec"
+  let v = ui::Tester::tree(fn(root) { render(root, r) }, w=1440.0, h=900.0)
+  v.frame(ms=16.0)
+  if !v.find(tr(r, "noTeamMembers")).is_some() || v.query(view::Role::Button, label=tr(r, "addMembers")).is_some() || v.query(view::Role::Button, label=tr(r, "invite")).is_some() { panic("an auditor offered a write") }
+  v.dispose()
+}
+
+test "adding members to a department: the active not of it yet, searched without losing what is checked, one write each" {
+  let sent : Array[String] = []
+  let a = owner_app(sent)
+  let s = sample("teams", false)
+  a.teams = s.teams
+  a.members = s.members
+  // (the caller too; not those of it already, not the waiting nor the suspended)
+  let pool : Array[String] = []
+  for m in team_candidates(a, "t_client") { pool.push(str(m, "sub")) }
+  if pool.join(",") != "lin,alex,maya,ivy,kai,sam" { panic(pool.join(",")) }
+  open_dialog(a, "teamAddMembers", team(a, "t_client"))
+  if allowed(a) { panic("added no one") }
+  let t = ui::Tester::tree(fn(root) { render(root, a) }, w=1440.0, h=900.0)
+  a.demo_mode = true
+  t.frame(ms=250.0)
+  t.click(view::Role::Checkbox, label="Lin Qiao · lin@example.com")
+  t.frame(ms=16.0)
+  a.fields[0].set("IVY")
+  t.frame(ms=16.0)
+  if t.query(view::Role::Checkbox, label="Lin Qiao · lin@example.com").is_some() { panic("the search kept everyone") }
+  t.click(view::Role::Checkbox, label="Ivy Zhou · ivy@example.com")
+  t.frame(ms=16.0)
+  a.fields[0].set("")
+  t.frame(ms=16.0)
+  if a.selected.join(",") != "lin,ivy" || !allowed(a) { panic("the search lost what was checked: " + a.selected.join(",")) }
+  t.dispose()
+  a.demo_mode = false
+  let before = sent.length()
+  submit(a)
+  ok(a, "{}")
+  if sent.length() != before + 2 { panic("one write each") }
+  let first = json(sent[before])
+  if str(first, "method") != "PUT" || str(first, "path") != "/v1/orgs/org_demo/teams/t_client/members/lin" || str(last(sent), "path") != "/v1/orgs/org_demo/teams/t_client/members/ivy" { panic(last(sent).stringify()) }
+  // A refusal part way leaves the page to read what stands.
+  ok(a, "{}")
+  for _ in 0..<2 { ok(a, "{}") }
+  open_dialog(a, "teamAddMembers", team(a, "t_client"))
+  a.page = "teams"
+  a.selected = ["maya", "sam"]
+  submit(a)
+  ok(a, "{}")
+  receive(a, obj([("id", a.seq.to_string()), ("status", "403"), ("data", "{}")]))
+  if a.dialog != "teamAddMembers" || a.changed != "teams" || a.error == "" { panic("a refusal part way") }
+  // Every active member already in it: said so, nothing to add.
+  let only = owner_app(sent)
+  only.members = [s.members[0]]
+  only.teams = s.teams
+  if team_candidates(only, "t_staff").length() != 0 { panic("someone already in it") }
+}
+
+test "a department's roster offers adding and inviting into it, only where the caller manages it" {
+  let a = sample("teams", false)
+  a.lang = "zh"
+  stage(a, "teams")
+  open_dialog(a, "add", a.info)
+  if a.selected.join(",") != "t_rd" { panic("not preselected") }
+  close(a)
+  a.team_filter = ""
+  open_dialog(a, "add", a.info)
+  if a.selected.length() != 0 { panic("preselected with no department") }
+  close(a)
+  let sent : Array[String] = []
+  let b = team_admin_app(sent)
+  b.page = "teams"
+  b.team_filter = "t_oncall"
+  open_dialog(b, "add", b.info)
+  if b.selected.length() != 0 { panic("preselected a department it does not manage") }
+  close(b)
+  let t = ui::Tester::tree(fn(root) { render(root, b) }, w=1440.0, h=900.0)
+  b.demo_mode = true
+  t.frame(ms=16.0)
+  if t.query(view::Role::Button, label=tr(b, "addMembers")).is_some() { panic("add offered for a department it does not manage") }
+  b.team_filter = "t_client"
+  draw(b)
+  t.frame(ms=16.0)
+  t.click(view::Role::Button, label=tr(b, "addMembers"))
+  t.frame(ms=250.0)
+  if b.dialog != "teamAddMembers" || str(b.item, "id") != "t_client" { panic("add from the toolbar") }
+  t.dispose()
+}
+
+test "a member's row joins a department and leaves the one in view, for an admin of teams too" {
+  let sent : Array[String] = []
+  let a = team_admin_app(sent)
+  a.page = "teams"
+  // (Alex, of infrastructure and on call: Chen manages engineering, client and infrastructure)
+  let alex = a.members[2]
+  let moves : Array[String] = []
+  for m in team_moves(a, alex) { moves.push(m.0) }
+  if moves.join(",") != "teamJoin" { panic(moves.join(",")) }
+  a.team_filter = "t_infra"
+  let here = team_moves(a, alex)
+  if here.length() != 2 || here[1].0 != "teamLeaveHere" || str(here[1].1, "team") != "t_infra" || str(here[1].1, "sub") != "alex" { panic("leave the department in view") }
+  // (on call is not Chen's: no leaving it here)
+  a.team_filter = "t_oncall"
+  if team_moves(a, alex).length() != 1 { panic("left a department it does not manage") }
+  // (the waiting, and one who only reads, are offered none)
+  if team_moves(a, a.members[9]).length() != 0 { panic("a pending member") }
+  let r = sample("readOnly", false)
+  r.team_filter = "t_rd"
+  if team_moves(r, r.members[1]).length() != 0 { panic("an auditor offered a write") }
+  a.team_filter = "t_infra"
+  a.demo_mode = true
+  let t = ui::Tester::tree(fn(root) { render(root, a) }, w=1440.0, h=900.0)
+  t.frame(ms=16.0)
+  t.click(view::Role::Button, label=tr(a, "actions") + " Alex Rivera")
+  t.frame(ms=250.0)
+  t.click(view::Role::MenuItem, label=tr(a, "teamLeaveHere"))
+  t.frame(ms=250.0)
+  if a.dialog != "teamLeave" || str(a.item, "team") != "t_infra" { panic("leave from the row") }
+  a.checked = true
+  a.demo_mode = false
+  submit(a)
+  if str(last(sent), "method") != "DELETE" || str(last(sent), "path") != "/v1/orgs/org_demo/teams/t_infra/members/alex" { panic(last(sent).stringify()) }
+  t.dispose()
 }

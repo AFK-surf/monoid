@@ -274,6 +274,32 @@ fn form(n : view::View, a : App) -> Unit {
       for t in managed_teams(a) { if !has(mine, str(t, "id")) { free.push(t) } }
       choice_list(n, a, team_choices(a, free, ""))
     }
+    "teamAddMembers" => {
+      let id = str(it, "id")
+      subject(n, a, str(it, "name"), lineage_of(a, id))
+      text(n, tr(a, "teamJoinHint"), c.text_secondary)
+      let pool = team_candidates(a, id)
+      if pool.length() == 0 {
+        text(n, tr(a, "noCandidates"), c.text_tertiary)
+      } else {
+        // (a search once the list is longer than a glance; what is checked stays checked while it hides)
+        if pool.length() > 6 { entry(n, a, a.fields[0], tr(a, "searchMembers")) }
+        n.pick(fn() { ascii_lower(a.fields[0].text().trim()) }, fn(box, query) {
+          box.gap(comma_tokens::space_lg)
+          let hits : Array[codec::Json] = []
+          for m in pool { if query == "" || ascii_lower(str(m, "name") + " " + str(m, "email")).contains(query) { hits.push(m) } }
+          if hits.length() == 0 { text(box, tr(a, "noMatch"), c.text_tertiary); return }
+          box.box(fn(list) {
+            list.rigid()
+            for m in hits {
+              let sub = str(m, "sub")
+              let name = str(m, "name")
+              option_row(list, a, if name == "" { str(m, "email") } else { name + " · " + str(m, "email") }, fn() { has(a.selected, sub) }, fn() { a.selected = toggle(a.selected, sub); draw(a) })
+            }
+          })
+        })
+      }
+    }
     "spaceTeam" => {
       text(n, tr(a, "teamOwnsHint"), c.text_secondary)
       choice_list(n, a, team_choices(a, managed_teams(a), none_for(a, "noTeam")))
@@ -445,6 +471,7 @@ fn action_words(a : App, key : String, risky : Bool) -> String {
     "enroll" => "generate"
     "newKey" => "create.key"
     "add" => "send"
+    "teamAddMembers" => "addMembers"
     "teamNew" | "poolNew" | "create" | "accessAdd" | "grantAdd" | "intervene" | "teamJoin" | "bind" | "adoptConfirm" | "restore" => key
     k => if risky { k } else { "save" }
   }
