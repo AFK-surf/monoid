@@ -478,6 +478,7 @@ struct MarksUnsentItemCache {
 }
 
 struct MarksStation {
+  sum_snapshot : Option[(Int64, Int64)]
   rows : Map[String, MarkedRow]
   dirty : Map[String, Bool]
   dirty_threads : Map[Int, Bool]
@@ -495,14 +496,15 @@ struct MarksStation {
   mut rev : Int
 }
 
-fn MarksStation::new() -> MarksStation {
+fn MarksStation::new(base : MarksStationBase = MarksStationBase::new(), sum_snapshot : Option[(Int64, Int64)] = None) -> MarksStation {
   MarksStation::{
+    sum_snapshot,
     rows: Map::new(),
     dirty: Map::new(),
     dirty_threads: Map::new(),
     dirty_row_ids: Map::new(),
     overlay: None,
-    base: MarksStationBase::new(),
+    base,
     login_counts: Map::new(),
     by_ask: Map::new(),
     by_failure: Map::new(),
@@ -996,7 +998,7 @@ pub fn MarksMemo::sent_in_of(self : MarksMemo, st : String, th : Int) -> Int {
 
 /// An empty key list means the station must be read anew.
 pub fn MarksMemo::changed(self : MarksMemo, station : String, keys : Array[String]) -> Unit {
-  if keys.length() == 0 {
+  if keys.length() == 0 || (match self.stations.get(station) { Some(st) => st.sum_snapshot.is_some(); None => false }) {
     self.stations.remove(station)
     self.unsent_chats_by_station.remove(station)
     self.outbox_summary_by_station.remove(station)
