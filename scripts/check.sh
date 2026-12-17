@@ -360,7 +360,6 @@ parser_gates() {
 }
 
 if part ts; then
-  parser_gates
   ts_root='^(scripts|test|spike|shared|bin)/.*\.ts$|^(tsconfig\.json|package\.json|pnpm-lock\.yaml)$'
   ts_web='^web/'
   # (the core's own files the web imports and typechecks under its stricter settings: a change there alone, #2395's
@@ -407,6 +406,8 @@ if part ts; then
   if touches '^shared/shapes/|^scripts/shapes\.ts$|^web/src/core/shapes\.ts$'; then
     step "clients' types" node scripts/shapes.ts --check
   fi
+  # (what reads code by TypeScript's parser: parser_gates, check-base's too)
+  parser_gates
   # The share card's looks' files as the core fetches them, each its size and hash (scripts/share-looks.ts).
   if touches '^web/public/share-looks/|^scripts/share-looks\.ts$|^pion/client-core/packages/present/src/fonts_files\.pion$'; then
     step "the share card's looks' files" sh -c 'node scripts/share-looks.ts --self-test && node scripts/share-looks.ts --check'
