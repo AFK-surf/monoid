@@ -251,7 +251,7 @@ fn card_decode(text : String) -> SessionAgentCard {
   let obj = text[at].to_int() == 49
   if text.length() == at + 2 { return card_empty(obj, summary, text[at + 1].to_int() == 43) }
   let (first, i) = card_take(text, at + 1)
-  let (sess, k) = card_take(text, i)
+  let (sess, k) = if summary.is_some() { (None, card_bounds(text, i).1) } else { card_take(text, i) }
   let last = if k < text.length() { parsed_opt(Some(text.slice(k, text.length()))) } else { first }
   agent_card(obj, summary, sess, first, last)
 }
@@ -388,7 +388,9 @@ fn agent_reuse(r : sql::SqlRow, i : Int, cached : Option[String]) -> Option[Agen
     let detail = if r.col_opt_text(i + 4).is_some() { "0*" } else { "0-" }
     return Some(agent_projection(sm, listed, sc, false, "", "", detail, None))
   }
-  if meta.starts_with("1") && (sc.is_none() || sm.to_bytes().length() >= 1026) { return None }
+  // Jobs-only metadata came from a short valid summary. A changed summary
+  // already passed the codec above, so its size cannot force a session read.
+  if meta.starts_with("1") && sc.is_none() { return None }
   let (connect, at) = card_field(meta, offset)
   let (ids, end) = card_field(meta, at)
   let saved = meta.slice(end, meta.length())
@@ -427,7 +429,7 @@ fn agent_reads(db : sql::Sql, st : String, keys : Array[String], cards : Bool) -
   for key in keys {
     if out.contains(key) { continue }
     let entry = open_reads_key(st, key)
-    match projection_hit(db, cache, gen, if cards { jg } else { dg }, entry) {
+    match projection_hit_pair(db, cache, gen, if cards { jg } else { dg }, entry) {
       Some(hit) => out.set(key, hit)
       None => {
         out.set(key, "")
@@ -486,8 +488,8 @@ fn agent_reads(db : sql::Sql, st : String, keys : Array[String], cards : Bool) -
     for key in missed {
       let entry = open_reads_key(st, key)
       let v = kept.get(key).unwrap_or(AgentProjection::{ card: "", base: "", meta: None })
-      projection_put(db, CACHE_SESSION_AGENT_CARD, gen, jg, entry, v.card)
-      projection_put(db, CACHE_ELSEWHERE_BASE, gen, dg, entry, v.base)
+      projection_put_pair(db, CACHE_SESSION_AGENT_CARD, gen, jg, entry, v.card)
+      projection_put_pair(db, CACHE_ELSEWHERE_BASE, gen, dg, entry, v.base)
       match v.meta {
         Some(meta) => projection_put(db, CACHE_SESSION_DETAIL_META, dg, 0L, entry, meta)
         None => ()
