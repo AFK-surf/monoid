@@ -1066,7 +1066,7 @@ pub fn mine_filter_shown(key : String) -> Bool {
 ///|
 /// The same JSON: the same reference (the core's deltas keep what they do not touch), else said the same.
 fn json_same(a : codec::Json, b : codec::Json) -> Bool {
-  physical_equal(a, b) || a == b
+  settings::json_same(a, b)
 }
 
 ///|
@@ -1091,7 +1091,7 @@ fn jsons_same(a : Array[codec::Json], b : Array[codec::Json]) -> Bool {
 /// same.
 fn json_opt_same(a : Option[codec::Json], b : Option[codec::Json]) -> Bool {
   match (a, b) {
-    (Some(x), Some(y)) => physical_equal(x, y) || x == y
+    (Some(x), Some(y)) => settings::json_same(x, y)
     (None, None) => true
     _ => false
   }

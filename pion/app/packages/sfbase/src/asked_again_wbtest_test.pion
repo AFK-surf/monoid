@@ -114,3 +114,27 @@ test "chat_head_json_held ignores messages-only updates and retains head on (Non
   if !(runs.v == 2) { panic("assert_eq failed at asked_again_wbtest.mbt:118") }
   stop()
 }
+
+///|
+test "topic_value_held suppresses equal pick replays but publishes changes beside shared options" {
+  kept_reset()
+  let _tester = ui::Tester::new(fn(_) { }, loc="src/sfbase/asked_again_wbtest_test.pion:130@stillfail")
+  let options = codec::Json::Array([.String("model")])
+  let pick = fn(items : codec::Json, effort : String) {
+    codec::Json::Object(collections::ordered_map_from_array([("options", items), ("effort", codec::Json::String(effort))]))
+  }
+  let value = signals::ref_new(Some(pick(options, "low")))
+  let version = signals::signal(1)
+  let src = held_test_source(value, signals::ref_new(None), version)
+  let held = topic_value_held(src, "pick", collections::ordered_map_new())
+  let runs = signals::ref_new(0)
+  let stop = signals::effect(fn() { held.get() |> ignore; runs.v += 1 })
+  value.v = Some(pick(.Array([.String("model")]), "low"))
+  version.set(2)
+  if runs.v != 1 { panic("equal replay notified") }
+  let next = pick(options, "high")
+  value.v = Some(next)
+  version.set(3)
+  if runs.v != 2 || !physical_equal(collections::opt_unwrap(held.get()), next) { panic("lost new topic identity") }
+  stop()
+}
