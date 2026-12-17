@@ -790,6 +790,12 @@ struct AppearancePrefsKey {
   glass : String
   glass_frost : String
   comma_look : Bool
+  comma_theme : String
+  comma_custom_hue : String
+  comma_custom_chroma : String
+  comma_custom_lightness : String
+  comma_custom_scheme : String
+  comma_preview : Option[sf::CommaStudio]
   board : Bool
   cmd_quote : Bool
   plugins : Bool
@@ -836,7 +842,7 @@ pub fn app_looks_told(root : view::View, src : sfbase::Source, words_set? : Bool
     Some(AppearancePrefsKey::{
       has_prefs: p.is_some(),
       sys: sys,
-      dark: settings::dark(p, sys),
+      dark: sfbase::comma_dark_from(p, sys, settings::dark(p, sys)),
       appearance: settings::appearance(p),
       motion: settings::text(p, "motion"),
       haptics: settings::text(p, "haptics"),
@@ -845,6 +851,12 @@ pub fn app_looks_told(root : view::View, src : sfbase::Source, words_set? : Bool
       glass: settings::pref_from(p, "glass"),
       glass_frost: settings::pref_from(p, "glassFrost"),
       comma_look: settings::feature_from(p, "commaLook"),
+      comma_theme: settings::pref_from(p, "commaTheme"),
+      comma_custom_hue: settings::pref_from(p, "commaCustomHue"),
+      comma_custom_chroma: settings::pref_from(p, "commaCustomChroma"),
+      comma_custom_lightness: settings::pref_from(p, "commaCustomLightness"),
+      comma_custom_scheme: settings::pref_from(p, "commaCustomScheme"),
+      comma_preview: sfbase::comma_theme_preview(),
       board: settings::feature_from(p, "board"),
       cmd_quote: settings::feature_from(p, "cmdQuote"),
       plugins: settings::feature_from(p, "plugins"),
@@ -1382,11 +1394,7 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
     } else if sfbase::preview_open() || sfbase::tab_full.get() is Option::Some(_) || sfpages::publish_open() {
       false
     } else {
-      // Matches `drive_viewer.mbt` (`picture = !(kind == "audio" || mime.has_prefix("audio/"))`).
-      match sfbase::app.nav.top() {
-        .DrivePlay(at) => sfbase::preview_kind(at.path).0 != Some(sfbase::PKind::KAudio)
-        _ => false
-      }
+      page_on_dark_stage(sfbase::app.nav.top())
     }
   }, dock=fn() {
     // (a workspace's own window: its workspace back in the first, sfbase's workspace_window_dock)
@@ -1840,12 +1848,34 @@ pub fn lone_window_tree(src : sfbase::Source, wid : Int) -> (view::View) -> Unit
     sfbase::toasts_node(root, fn() { toast_bottom_now(root) }) |> ignore
     sf::loupe_node(root, fn() { true }, loc="src/sfapp/app.pion@stillfail")
     // (a station's screen's or a terminal's window: its dock 收入远程标签栏, as its bar's)
-    sf::window_keys_node(root, line=fn() { .Bar }, dark=fn() { sfnoel::noel_open() }, dock=lone_dock(root, wid, src), dock_label=fn() {
+    sf::window_keys_node(root, line=fn() { .Bar }, dark=fn() {
+      if sfbase::preview_video_open() || sfnoel::noel_open() {
+        true
+      } else if sfbase::preview_open() {
+        false
+      } else {
+        match sfbase::window_here_page(wid) {
+          Some(p) => page_on_dark_stage(p)
+          Option::None => false
+        }
+      }
+    }, dock=lone_dock(root, wid, src), dock_label=fn() {
       match sfbase::window_here_page(wid) {
         Some(sfbase::Page::Screen(_)) | Some(sfbase::Page::Terminal(_)) if sfbase::remote_workspace_on(src) => sf::t("web-pages.remote.arc.toTab")
         _ => sf::t("web-pages.window.backToMain")
       }
     }, loc="src/sfapp/app.pion@stillfail")
+  }
+}
+
+///|
+/// Whether page `p` draws a black stage under the window's own keys: a drive file played, not a song (`drive_viewer.mbt`'s
+/// `picture = !(kind == "audio" || mime.has_prefix("audio/"))`). A film's tab is none: its player stands framed on the
+/// page's own ground under the page's bar.
+fn page_on_dark_stage(p : sfbase::Page) -> Bool {
+  match p {
+    .DrivePlay(at) => sfbase::preview_kind(at.path).0 != Some(sfbase::PKind::KAudio)
+    _ => false
   }
 }
 
@@ -1984,7 +2014,7 @@ pub fn go_place_by(at : Double, place : String, sets : Array[Array[String]], cur
 /// What a device waiting to be confirmed in the workspace's safe mode sees in Home's place, in `q` (all of the page's
 /// room): sfpages' page over the navigation bar, Home's top bar over it (settings and the workspace's switcher: with no
 /// bottom bar either, a phone had no way out of the workspace, Security.kt SecurityWaitingScreen, 2026-10-23).
-fn lock_gate_node(q : view::View, src : sfbase::Source, core : settings::Core) -> Unit {
+fn workspace_gate_node(q : view::View, src : sfbase::Source, core : settings::Core, gate : sfbase::PaneGate) -> Unit {
   let workspace = fn() { sfbase::workspace_in_view(src).0 }
   q.box(fn(page) {
     page.over(.Is(true), loc="src/sfapp/app.pion@stillfail") |> ignore
@@ -1994,10 +2024,13 @@ fn lock_gate_node(q : view::View, src : sfbase::Source, core : settings::Core) -
         let w = collections::opt_unwrap(signals::untracked(workspace))
         p.grow(.Is(1.0), loc="src/sfapp/app.pion@stillfail").shrink(.Is(1.0), loc="src/sfapp/app.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfapp/app.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfapp/app.pion@stillfail") |> ignore
         // (the top bar lies over the page's top: its column stays out from under it, home_top_bar_node's height)
-        sfpages::lock_wait_node(p, core, settings::here_of(core, w.id, w.name), clear=fn() {
-          status_top_now(p.window_w()) + bar_h
-        })
-        |> ignore
+        let clear = fn() { status_top_now(p.window_w()) + bar_h }
+        let here = fn() { settings::here_of(core, w.id, w.name) }
+        if gate == .NoStation {
+          sfpages::first_station_gate_node(p, core, here, clear=clear, foot=nav_foot) |> ignore
+        } else {
+          sfpages::lock_wait_node(p, core, here(), clear=clear) |> ignore
+        }
       }, loc="src/sfapp/app.pion@stillfail")
     }, loc="src/sfapp/app.pion@stillfail")
     |> ignore

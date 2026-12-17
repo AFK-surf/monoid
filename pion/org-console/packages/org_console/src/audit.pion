@@ -1,0 +1,137 @@
+// The audit log: time presets (a custom range only when asked), the action and actor filters, the log, and an event's
+// drawer with its changes laid out as properties above the raw record.
+import "comma_tokens"
+import "comma_ui"
+import "comma_icons"
+import "signals"
+import "codec"
+import "view"
+
+fn audit_page(p : view::View,a : App,layer : comma_ui::Layer) -> Unit {
+  let c=page_colors()
+  let (w,px,py)=page_width(a)
+  frame(p,a,w,(px,py),fn(col){
+    col.gap(12.0)
+    audit_filters(col,a,layer)
+    let data=shown(a)
+    if data.length()==0 {
+      if a.busy {loading_line(col,a)}
+      else if filtered(a) {empty_state(col,a,comma_icons::outlined_magnifying_glass,tr(a,"noMatch"),"",fn(r){command(r,a,tr(a,"clearFilters"),fn(){apply_filters(a,true)})})}
+      else {empty_state(col,a,comma_icons::outlined_history,tr(a,"noActivity"),tr(a,"noActivityHint"),fn(_){()})}
+    } else {
+      table(col,a,layer,data)
+      if a.cursor!="" {
+        compact(col,fn(links){command(links,a,tr(a,"more"),fn(){audit(a,true,"")},enabled=!a.busy)})
+      }
+    }
+    let _ = c
+  })
+}
+
+fn audit_filters(n : view::View,a : App,layer : comma_ui::Layer) -> Unit {
+  let keys=["","24h","7d","30d","custom"]
+  let labels : Array[String]=[]
+  for k in keys {labels.push(tr(a,if k=="" {"all"} else {"range."+k}))}
+  n.box(fn(f){
+    f.rigid().gap(8.0)
+    f.box(fn(r){
+      r.rigid().gap(8.0)
+      if !a.narrow {r.row(true).lines_up(view::Along::Middle).wrap_on(line_gap=8.0)}
+      r.box(fn(t){t.rigid();segments(t,a,tr(a,"time"),keys,labels,fn(){a.range},fn(k){
+        if a.busy {return}
+        a.range=k
+        if k=="custom" {draw(a)} else {apply_filters(a,false)}
+      },stretch=a.narrow)})
+      if !a.narrow {gap(r)}
+      compact(r,fn(q){
+        q.gap(8.0)
+        let open=signals::signal(false)
+        let action=comma_ui::button_node(q,fn(){
+          let _=a.redraw.get()
+          tr(a,if a.audit_action=="" {"allActions"}else{"action."+a.audit_action})
+        },fn(){open.set(true)},trailing=comma_icons::outlined_chevron_down_small,
+        hierarchy=comma_ui::Hierarchy::SecondaryGray,size=comma_ui::Size::Xs,height=if a.narrow {44.0}else{32.0})
+        comma_ui::menu_node(layer,action,open,fn(){
+          let items=[comma_ui::menu_item(tr(a,"allActions"),fn(){ if a.busy {return};a.audit_action="";apply_filters(a,false)},checked=a.audit_action=="")]
+          for code in audit_actions {
+            items.push(comma_ui::menu_item(tr(a,"action."+code),fn(){ if a.busy {return};a.audit_action=code;apply_filters(a,false)},checked=a.audit_action==code))
+          }
+          items
+        },width=308.0,rows_most=360.0,along=view::Along::End)
+        q.box(fn(b){if a.narrow {b.fill()} else {b.width(180.0)};toolbar_field(comma_ui::input_node(b,a.filter[0],placeholder=tr(a,"actor"),label=tr(a,"actor"),size=comma_ui::ControlSize::ControlSm,edited=fn(_){draw(a)}),a.narrow)})
+        compact(q,fn(b){
+          comma_ui::button_node(b,fn(){tr(a,"filter")},fn(){apply_filters(a,false)},
+            hierarchy=comma_ui::Hierarchy::SecondaryGray,size=comma_ui::Size::Xs,height=if a.narrow {44.0}else{32.0},
+            disabled=fn(){let _=a.redraw.get();a.busy}) |> ignore
+          comma_ui::button_node(b,fn(){tr(a,"clear")},fn(){apply_filters(a,true)},
+            hierarchy=comma_ui::Hierarchy::TertiaryGray,size=comma_ui::Size::Xs,height=if a.narrow {44.0}else{32.0},
+            disabled=fn(){
+              let _=a.redraw.get()
+              a.busy || (a.audit_action=="" && a.range=="" && !filtered(a) && a.filter[0].text().trim()=="" && a.filter[1].text().trim()=="" && a.filter[2].text().trim()=="")
+          }).pad_xy(8.0,0.0).margin((0.0,0.0,-8.0,0.0)) |> ignore
+        })
+      })
+    })
+    if a.range=="custom" {
+      compact(f,fn(r){
+        r.gap(8.0)
+        for i in 1..<3 {
+          r.box(fn(b){if a.narrow {b.fill()} else {b.width(180.0)};toolbar_field(comma_ui::input_node(b,a.filter[i],placeholder=tr(a,if i==1 {"from"} else {"to"})+" YYYY-MM-DD",label=tr(a,if i==1 {"from"} else {"to"}),size=comma_ui::ControlSize::ControlSm,edited=fn(_){draw(a)}),a.narrow)})
+        }
+      })
+    }
+  })
+}
+
+// (the change details as properties: an object's members, or one serialized as a string)
+fn detail_object(x : codec::Json) -> codec::Json {
+  match get(x,"detail") {
+    codec::Json::String(s) => json(s)
+    other => other
+  }
+}
+
+fn event_drawer(content : view::View,a : App,x : codec::Json) -> Unit {
+  comma_ui::scroll_area_node(content,fn(p){
+    p.pad(20.0).gap(20.0)
+    event_body(p,a,x)
+  })
+}
+
+// An event: what was done, when, by whom to what, its code, and its changes as properties above the raw record.
+fn event_body(p : view::View,a : App,x : codec::Json) -> Unit {
+  let c=page_colors()
+  p.box(fn(h){
+    h.rigid().gap(4.0)
+    text(h,title_of(a,"events",x),c.text_primary,role=heading_type,weight=500)
+    text(h,timestamp(x,"created_at"),c.text_tertiary,role=small_type)
+  })
+  p.box(fn(props){
+    props.rigid().gap(10.0)
+    prop(props,tr(a,"actor"),str(x,"actor_email"))
+    prop(props,tr(a,"target"),str(x,"target_label"))
+    props.box(fn(row){
+      row.row(true).lines_up(view::Along::Start).gap(comma_tokens::space_sm).rigid()
+      row.box(fn(b){b.width(104.0).rigid().margin((0.0,2.0,0.0,0.0));text(b,tr(a,"eventCode"),c.text_tertiary,role=small_type)})
+      row.box(fn(v){v.fill().margin((0.0,2.0,0.0,0.0));mono(v,a,str(x,"action"))})
+    })
+  })
+  let detail=raw_detail(x)
+  if detail!="" {
+    p.box(fn(sec){
+      sec.rigid().gap(10.0)
+      text(sec,tr(a,"changes"),c.text_primary,weight=500)
+      let fields=pairs(detail_object(x))
+      if fields.length()>0 {
+        sec.box(fn(list){
+          list.rigid().gap(10.0)
+          for f in fields {prop(list,f.0,said(a,f.1))}
+        })
+      }
+      sec.box(fn(raw){
+        raw.rigid().pad_xy(14.0,12.0).radius(comma_tokens::radius_md).ground(if a.dark {c.bg_primary} else {c.bg_secondary}).edge((0.5,c.border_primary))
+        mono(raw,a,detail)
+      })
+    })
+  }
+}

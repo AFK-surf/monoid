@@ -682,7 +682,7 @@ fn rail_place_node(item : view::View, src : sfbase::Source, tips : sf::TipLayer,
     match place {
       "stations" =>
       match ws() {
-        Some(w) => "Station：" + rail_stations_label(src, w.id)
+        Some(w) => sf::t("android-chat.home.stations", args=[("said", rail_stations_label(src, w.id))])
         Option::None => "Station"
       }
       _ => rail_label(src, place)

@@ -186,12 +186,7 @@ fn handle_connect_route_db(
     Some(Str(s)) => s
     _ => return Err("no such thread")
   }
-  let station_opt = match base_codec::json_get(request, "station") {
-    Some(Str(s)) => Some(s)
-    _ => None
-  }
-  route_connect_thread_db(db, here, local, channel, thread_ts, station_opt)?
-  Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
+  handle_connect_route_cas_or_read_db(db, here, local, channel, thread_ts, request)
 }
 
 fn connect_upload_basename(raw : String) -> String {
@@ -322,6 +317,7 @@ fn execute_connect_call(
   }
   let home_str = home_ws.unwrap_or("")
   let args = values(prop(request, "args"))
+  check_connect_call_thread_owner(data, here, local, entry, peer, op, args)?
   let uploads_root = data + "/" + REMOTE_CONNECT_UPLOADS_DIR
   let owner = connect_upload_owner(workspace, local, peer)
   match op {

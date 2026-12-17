@@ -104,3 +104,60 @@ test "in Comma's look the viewer's bar stands its way back and its tools' pill a
   }
   if fails.length() > 0 { panic("comma viewer bar margins: " + fails.join("\n")) }
 }
+
+///|
+/// A desktop window 1280 wide with a viewer's bar whose tools are whole buttons (viewer_frame_act_node's wide bar:
+/// 全选 and 复制图片 before the doing), in Comma's look where `comma`. The Tester, drawn.
+fn bare_tools_tester(comma : Bool) -> ui::Tester {
+  presenters_reset()
+  set_viewer_host(viewer_host_default())
+  let t = ui::Tester::new(fn(_c) { }, w=1280.0, h=800.0, platform=0, corners_held=false, loc="src/controls/viewer_bar_comma_margins_wbtest.pion:bare@ui")
+  set_comma_look(comma)
+  ui::set_view_app(fn(root) {
+    set_comma_look(comma)
+    root.ground(.By(fn() { theme().p.bg }), loc="src/controls/viewer_bar_comma_margins_wbtest.pion:bare@ui") |> ignore
+    let tips = TipLayer::new(fn() { Some(root) })
+    viewer_frame_act_node(root, fn() { "Close" }, fn() { "分享图片" }, fn() { "" }, fn() { page_viewer_ink() }, fn() { "保存" }, fn() { 1280.0 }, tips, copy?=Some(fn() { "复制图片" }), on_close=fn() { }, on_act=fn() { }, wide_tools?=Some(fn(row) {
+      button_node(row, fn() { "全选" }, fn() { }, loc="src/controls/viewer_bar_comma_margins_wbtest.pion:bare@ui") |> ignore
+    }), loc="src/controls/viewer_bar_comma_margins_wbtest.pion:bare@ui")
+  }, theme=ui_theme_now)
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  t
+}
+
+///|
+/// The drawn nodes that hold both `a`'s and `b`'s words and draw something of their own (a ground, a line, a shadow or
+/// glass), narrower than the window.
+fn frames_round(t : ui::Tester, a : String, b : String) -> Array[view::Drawn] {
+  let (ax, ay, aw, ah) = collections::opt_unwrap(t.rect_of(a))
+  let (bx, by, bw, bh) = collections::opt_unwrap(t.rect_of(b))
+  collections::arr_filter(collections::opt_unwrap(ui::view_tree()).drawn(), fn(d) {
+    let holds = fn(x : Double, y : Double, w : Double, h : Double) { d.x <= x && d.y <= y && d.x + d.w >= x + w && d.y + d.h >= y + h }
+    d.w < 1000.0 && holds(ax, ay, aw, ah) && holds(bx, by, bw, bh) && (d.ground != 0L || d.edge.0 > 0.0 || d.shadow.2 != 0L || d.glass is Some(_))
+  })
+}
+
+///|
+test "viewer's wide bar in Comma's look: whole buttons as its tools stand bare in a row 8 apart, no frame round them; still.fail's own keeps its capsule" {
+  let t = bare_tools_tester(true)
+  let buttons = collections::arr_filter(collections::opt_unwrap(ui::view_tree()).drawn(), fn(d) {
+    d.edge.0 > 0.0 && (collections::opt_unwrap(t.rect_of("全选")).0 >= d.x && collections::opt_unwrap(t.rect_of("全选")).0 <= d.x + d.w && d.w < 200.0 || collections::opt_unwrap(t.rect_of("复制图片")).0 >= d.x && collections::opt_unwrap(t.rect_of("复制图片")).0 <= d.x + d.w && d.w < 200.0)
+  })
+  let (ax, ay, _, _) = collections::opt_unwrap(t.rect_of("全选"))
+  let (cx, cy, _, _) = collections::opt_unwrap(t.rect_of("复制图片"))
+  let of = fn(x : Double, y : Double) { collections::arr_filter(buttons, fn(d) { d.x <= x && x <= d.x + d.w && d.y <= y && y <= d.y + d.h }) }
+  let all = of(ax, ay)
+  let copy = of(cx, cy)
+  if all.length() != 1 || copy.length() != 1 { panic("buttons not found: \{all.length()} \{copy.length()}") }
+  if all[0].h != 32.0 || copy[0].h != 32.0 { panic("buttons not 32 high: \{all[0].h} \{copy[0].h}") }
+  let apart = copy[0].x - (all[0].x + all[0].w)
+  if (apart - 8.0).abs() > 0.01 { panic("buttons \{apart} apart") }
+  if frames_round(t, "全选", "复制图片").length() != 0 { panic("a frame round the buttons in Comma's look") }
+  if !(t.audit() == []) { panic("audit: \{t.audit().length()}") }
+  t.dispose()
+  let own = bare_tools_tester(false)
+  if frames_round(own, "全选", "复制图片").length() == 0 { panic("still.fail's own capsule gone") }
+  own.dispose()
+  set_comma_look(false)
+}

@@ -962,12 +962,9 @@ pub fn quota_compact_node(parent : view::View, q : () -> Option[codec::Json], gr
 /// Localize compact window short marks (`W` -> `周`, `M` -> `月` in Chinese; keep `W`/`M` in English,
 /// and keep `5h`, `7d`, model names, etc. unchanged).
 fn quota_compact_mark_text(mark : String) -> String {
-  match (sf::language(), mark) {
-    ("zh", "W") => "周"
-    ("zh-TW", "W") | ("ja", "W") => "週"
-    ("ko", "W") => "주"
-    ("zh", "M") | ("zh-TW", "M") | ("ja", "M") => "月"
-    ("ko", "M") => "월"
+  match mark {
+    "W" => sf::t("web-main.quota.markWeek")
+    "M" => sf::t("web-main.quota.markMonth")
     _ => mark
   }
 }

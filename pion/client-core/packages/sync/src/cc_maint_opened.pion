@@ -55,7 +55,7 @@ fn opened_split_step(db : sql::Sql, budget : Option[sql::Budget], n : Int) -> st
 
 /// Also used immediately after an imported chat was inserted, never on an ignored conflict.
 pub fn rewrite_split_chat(b : sql::Burst, st : String, id : String, arch : Int, doc : base_codec::Json) -> sql::SqlResult[Int] {
-  put_chat_edit(b, st, id, arch, doc, "UPDATE chat SET json=?1, made=CASE made WHEN 7 THEN -7 WHEN -7 THEN 7 ELSE made END WHERE station=?2 AND archived=?3 AND id=?4", [
+  put_chat_edit(b, st, id, arch, doc, "UPDATE chat SET json=?1, made=CASE made WHEN 8 THEN -8 WHEN -8 THEN 8 ELSE made END WHERE station=?2 AND archived=?3 AND id=?4", [
     sql::SqlParam::Text(st), sql::SqlParam::Int(arch), sql::SqlParam::Text(id),
   ])
 }

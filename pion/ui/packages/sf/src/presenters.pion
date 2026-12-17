@@ -1709,7 +1709,7 @@ fn scrim_owner(sheet : Bool) -> Int {
       // sheet presented as a bare one closes, or closing as one comes back, fades its own in or out whole)
       // (a stage's night its own; a bare sheet's parts float over the page as it is: neither holds the scrim, so the
       // sheet presented as a bare one closes, or closing as one comes back, fades its own in or out whole)
-      Shows::Panel(x) if x.stage || x.nodes.bare => false
+      Shows::Panel(x) if (x.stage && !comma_look_now()) || x.nodes.bare => false
       _ => presented_how_of(p, sheet) != AsPopover
     }
   }

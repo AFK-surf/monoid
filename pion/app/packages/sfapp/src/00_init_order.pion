@@ -623,9 +623,6 @@ let home_sheet_at_start : signals::Ref[Bool] = signals::ref_new(false)
 
 let find_at_start : signals::Ref[Option[(String, String)]] = signals::ref_new(Option::None)
 
-// origin: home.mbt:33:1:29:29
-let home_ws_mark : Double = 20.0
-
 // origin: home_node.mbt:539:1:33:33
 let home_bell_dot_at : Double = 5.0
 
@@ -668,9 +665,6 @@ let review_bar_key_words : ui::TextStyle = ui::text_style(size=.Meta, weight=.Me
 fn home_bell_dot() -> ui::Style {
   css_kept("w=S2 h=S2 radius=Full")
 }
-
-// origin: home_node.mbt:543:1:30:30
-let home_ws_dot_x : Double = 6.0
 
 // origin: home_node.mbt:547:5:41:41
 pub let first_reveal_fade_ms : Double = 220.0

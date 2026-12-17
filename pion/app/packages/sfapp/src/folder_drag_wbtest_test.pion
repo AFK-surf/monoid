@@ -396,3 +396,231 @@ test "folders: a pin placed after the selected folder needs its real tail on scr
     t.dispose()
   }
 }
+
+///|
+/// A desk whose writes of folders and pins are noted (`asked`) as they go to the made-up core.
+fn noted_desk(mode : String, h~ : Double = 800.0) -> (ui::Tester, sfbase::Source, signals::Ref[Array[String]]) {
+  new_run()
+  let base = fixture_app(mode)
+  let asked : signals::Ref[Array[String]] = signals::ref_new([])
+  let src = sfbase::Source::{ ..base, call: fn(name, params, done) {
+    if name == "project.reorder" || name == "chat.classify" || name == "chat.pin" { asked.v.push(name) }
+    (base.call)(name, params, done)
+  } }
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=h, platform=0, loc="src/sfapp/folder_drag_wbtest_test.pion:410@stillfail")
+  t.run_for(first_page_ms + ui::move_most_ms)
+  (t, src, asked)
+}
+
+///|
+/// Where the words `title` with their middle at (x, y) start (-1 none there).
+fn words_left(t : ui::Tester, title : String, x : Double, y : Double) -> Double {
+  match collections::arr_iter(t.words()).find_first(fn(w) { w.0 == title && (w.1 + w.3 / 2.0 - x).abs() < 2.0 && (w.2 + w.4 / 2.0 - y).abs() < 2.0 }) {
+    Some(w) => w.1
+    None => -1.0
+  }
+}
+
+///|
+/// How opaque the words starting at `left` with their middle at height `y` are drawn (cut short by a hover's buttons or
+/// not; -1 none there).
+fn alpha_at(t : ui::Tester, left : Double, y : Double) -> Double {
+  match collections::arr_iter(t.words()).find_first(fn(w) { (w.1 - left).abs() < 1.0 && (w.2 + w.4 / 2.0 - y).abs() < 2.0 }) {
+    Some(w) => w.5
+    None => -1.0
+  }
+}
+
+///|
+/// Whether a drop's target is painted: the 2pt line between rows, or a folder's lit box.
+fn drop_target_drawn(t : ui::Tester) -> Bool {
+  t.draw()
+  let accent = sf::theme().p.accent
+  collections::arr_iter(t.drawn_rects()).any(fn(r) { (r.4 == accent && r.2 > 100.0 && r.3 == 2.0) || r.4 == sf::alpha(accent, 0.08) })
+}
+
+///|
+/// The words of `held`'s row as this frame draws them, within its link's box (never the open chat's title over its page):
+/// their middle and how opaque (None where no row of it is shown). A heading has no link: its words found anywhere.
+fn row_words(t : ui::Tester, held : String) -> Option[(Double, Double, Double)] {
+  let found = match t.query(.Link, label=held) {
+    Some(link) => {
+      let (lx, ly, lw, lh) = link.rect
+      collections::arr_iter(t.words()).find_first(fn(w) { w.0 == held && w.1 >= lx && w.1 < lx + lw && w.2 + w.4 / 2.0 >= ly && w.2 + w.4 / 2.0 < ly + lh })
+    }
+    None =>
+    match t.find(held) {
+      Some((x, y)) => collections::arr_iter(t.words()).find_first(fn(w) { w.0 == held && (w.1 + w.3 / 2.0 - x).abs() < 2.0 && (w.2 + w.4 / 2.0 - y).abs() < 2.0 })
+      None => None
+    }
+  }
+  collections::opt_map(found, fn(w) { (w.1 + w.3 / 2.0, w.2 + w.4 / 2.0, w.5) })
+}
+
+///|
+/// `held` taken by its words and carried to (x, y): nowhere to go there, nothing drawn of a target, its line faded to
+/// 0.4 of what it was where it stands (read where its row is this frame: an edge may scroll it); let go (or cancelled):
+/// nothing asked, nothing moved, the line as it was.
+fn drop_in_place(t : ui::Tester, src : sfbase::Source, asked : signals::Ref[Array[String]], held : String, x : Double, y : Double, cancel~ : Bool = false) -> Unit {
+  asked.v.clear()
+  let (sx, sy, rest) = collections::opt_unwrap(row_words(t, held))
+  let keys = folder_keys(src)
+  let board = folder_titles(src, "board")
+  t.hold_drag(sx, sy, x, y, steps=12)
+  if !sfpages::fdrag_active() { panic("\{held}: drag did not start") }
+  if sfpages::fdrag_seam_now() is Some(_) || sfpages::fdrag_over_group() != "" { panic("\{held}: a target where it stands at \{x},\{y}") }
+  if drop_target_drawn(t) { panic("\{held}: a target drawn where it stands at \{x},\{y}") }
+  let lifted = row_words(t, held)
+  match lifted {
+    Some((_, _, a)) if rest > 0.0 && (a - rest * 0.4).abs() <= 0.02 => ()
+    _ => {
+      let rect = match t.query(.Link, label=held) {
+        Some(l) => "\{l.rect.0},\{l.rect.1},\{l.rect.2},\{l.rect.3}"
+        None => "none"
+      }
+      let ws = collections::arr_map(collections::arr_filter(t.words(), fn(w) { w.0 == held }), fn(w) { "\{w.1},\{w.2},\{w.5}" }).join(" ")
+      panic("\{held}: held line not at 0.4 of \{rest} (taken at \{sx},\{sy}; its link now \{rect}; its words \{ws})")
+    }
+  }
+  if cancel { t.touch(3, x, y) } else { t.release(x, y) }
+  t.run_for(ui::move_most_ms)
+  if sfpages::fdrag_active() { panic("\{held}: still held") }
+  if !asked.v.is_empty() { panic("\{held}: in place asked \{asked.v.join(",")}") }
+  if folder_keys(src) != keys || folder_titles(src, "board") != board { panic("\{held}: in place moved the list") }
+  match row_words(t, held) {
+    Some((_, _, a)) if (a - rest).abs() <= 0.01 => ()
+    _ => panic("\{held}: line not restored after the drop")
+  }
+}
+
+///|
+test "folders: a drop where it stands, among a folder's chats or the top's, draws no target and asks nothing" {
+  let a = "首页的列表改成按天分组"
+  let b = "Slack 里问的报销流程"
+  let pin = "周报的模板"
+  let (t, src, asked) = noted_desk("projects-arc")
+  let row = fn(title : String, at : Double) {
+    let (rx, ry, _, rh) = t.get(.Link, label=title).rect
+    (rx + 40.0, ry + rh * at)
+  }
+  // (among board's: over the next one's upper half, the one before's lower half, its own line; cancelled too)
+  let (x, y) = row(b, 0.25)
+  drop_in_place(t, src, asked, a, x, y)
+  let (x, y) = row(a, 0.75)
+  drop_in_place(t, src, asked, b, x, y)
+  let (sx, sy) = collections::opt_unwrap(t.find(a))
+  drop_in_place(t, src, asked, a, sx + 30.0, sy)
+  let (x, y) = row(b, 0.25)
+  drop_in_place(t, src, asked, a, x, y, cancel=true)
+  // (among the top's: a pinned chat over the next folder's heading's top, a folder over the pinned chat after it, a
+  // folder after the one before it)
+  let (dx, dy) = collections::opt_unwrap(t.find("design-review"))
+  drop_in_place(t, src, asked, pin, dx, dy - 11.0)
+  let (x, y) = row(pin, 0.25)
+  drop_in_place(t, src, asked, "board", x, y)
+  // (a real move still shows and asks: then where it stands anew is read from the list as it is now)
+  let (x, y) = row(b, 0.75)
+  let (ax, ay) = collections::opt_unwrap(t.find(a))
+  asked.v.clear()
+  t.hold_drag(ax, ay, x, y, steps=12)
+  if sfpages::fdrag_seam_now() is None || !drop_target_drawn(t) { panic("a real move drew no line") }
+  if !(row_words(t, a) is Some((_, _, f)) && (f - 0.4).abs() <= 0.02) { panic("the held row not faded over a real move") }
+  t.release(x, y)
+  t.run_for(ui::move_most_ms * 2.0)
+  if asked.v != ["project.reorder"] || folder_titles(src, "board") != [b, a] { panic("real move: \{asked.v.join(",")} \{folder_titles(src, "board").join(",")}") }
+  let (x, y) = row(a, 0.25)
+  drop_in_place(t, src, asked, b, x, y)
+  // (the open chat's row, lit as chosen, faded the same)
+  t.click(.Link, label=b)
+  t.run_for(ui::move_most_ms)
+  let (x, y) = row(a, 0.25)
+  drop_in_place(t, src, asked, b, x, y)
+  t.dispose()
+}
+
+///|
+test "folders: two pinned chats side by side at the top: over the one above's lower half stays, over its upper half moves" {
+  let ci = "盯着 CI，绿了告诉我"
+  let pin = "周报的模板"
+  let (t, src, asked) = noted_desk("projects-arc")
+  let row = fn(title : String, at : Double) {
+    let (rx, ry, _, rh) = t.get(.Link, label=title).rect
+    (rx + 40.0, ry + rh * at)
+  }
+  // (周报 put right under 盯着 CI first: the two pins side by side)
+  let (px, py) = row(pin, 0.5)
+  let (x, y) = row(ci, 0.75)
+  t.hold_drag(px, py, x, y, steps=12)
+  if !drop_target_drawn(t) { panic("putting the pin under the other drew no line") }
+  t.release(x, y)
+  t.run_for(ui::move_most_ms * 2.0)
+  if arc_place_of(src, pin) != arc_place_of(src, ci) + 1 { panic("the pins not side by side: \{arc_place_of(src, ci)} \{arc_place_of(src, pin)}") }
+  // (the list back at its top, so the pointer over the top row is no edge it scrolls by)
+  t.wheel(x, 300.0, -400.0)
+  t.run_for(ui::move_most_ms * 2.0)
+  // (over the one above's lower half: where it stands)
+  let (x, y) = row(ci, 0.75)
+  drop_in_place(t, src, asked, pin, x, y)
+  // (over its upper half: before it)
+  asked.v.clear()
+  let (px, py) = row(pin, 0.5)
+  let (x, y) = row(ci, 0.25)
+  t.hold_drag(px, py, x, y, steps=12)
+  if !drop_target_drawn(t) { panic("a pin over the upper half of the one above drew no line") }
+  t.release(x, y)
+  t.run_for(ui::move_most_ms * 2.0)
+  if asked.v != ["project.reorder"] || arc_place_of(src, pin) + 1 != arc_place_of(src, ci) { panic("pin over the upper half: \{asked.v.join(",")} \{arc_place_of(src, ci)} \{arc_place_of(src, pin)}") }
+  t.dispose()
+}
+
+///|
+test "folders: a drop beside its neighbour at a long folder's tail stays, past it moves" {
+  let (t, src, asked) = noted_desk("projects-arc-order", h=1400.0)
+  let titles = folder_titles(src, "board")
+  let n = titles.length()
+  let last = titles[n - 1]
+  let prev = titles[n - 2]
+  let (rx, ry, _, rh) = t.get(.Link, label=prev).rect
+  drop_in_place(t, src, asked, last, rx + 40.0, ry + rh * 0.75)
+  let (lx, ly) = collections::opt_unwrap(t.find(last))
+  t.hold_drag(lx, ly, rx + 40.0, ry + rh * 0.25, steps=12)
+  if sfpages::fdrag_seam_now() is None { panic("a real move at the tail drew no line") }
+  t.release(rx + 40.0, ry + rh * 0.25)
+  t.run_for(ui::move_most_ms * 2.0)
+  let now = folder_titles(src, "board")
+  if now[n - 2] != last || now[n - 1] != prev { panic("tail move missed: \{now.join(",")}") }
+  t.dispose()
+}
+
+///|
+test "folders: the held row stays faded by its key as the list scrolls its line away and back" {
+  let held = "盯着 CI，绿了告诉我"
+  let (t, _, asked) = noted_desk("projects-arc-order", h=300.0)
+  let (x, y) = collections::opt_unwrap(t.find(held))
+  let left = words_left(t, held, x, y)
+  let rest = alpha_at(t, left, y)
+  t.hold_drag(x, y, x, 276.0, steps=10)
+  t.run_for(2200.0)
+  if !sfpages::fdrag_active() { panic("lost the drag scrolling") }
+  if collections::arr_iter(t.words()).any(fn(w) { w.0 == held && (w.1 - left).abs() < 1.0 }) { panic("the held row never scrolled away") }
+  // (its line taken for others': none of them faded)
+  for w in t.words() {
+    if w.0 != held && (w.1 - left).abs() < 60.0 && (w.5 - 0.4).abs() < 0.03 { panic("\{w.0} faded as the held line's taken for it") }
+  }
+  t.wheel(x + 30.0, 150.0, -4000.0)
+  t.run_for(ui::move_most_ms)
+  t.hold_move(x + 30.0, 150.0)
+  t.draw()
+  if !sfpages::fdrag_active() { panic("scrolling back let go of the drag") }
+  let backs = collections::arr_filter(t.words(), fn(w) { w.0 == held && (w.1 - left).abs() < 1.0 })
+  if backs.is_empty() { panic("held row not back: \{collections::arr_map(collections::arr_filter(t.words(), fn(w) { w.0 == held }), fn(w) { "\{w.1},\{w.2},\{w.5}" }).join(" ")}") }
+  for back in backs {
+    if (back.5 - rest * 0.4).abs() > 0.02 { panic("held row back at \{backs.length()}: \{back.1},\{back.2} \{back.5} of \{rest}") }
+  }
+  t.touch(3, x + 30.0, 150.0)
+  t.draw()
+  if !asked.v.is_empty() { panic("a cancelled drag asked \{asked.v.join(",")}") }
+  guard collections::arr_iter(t.words()).find_first(fn(w) { w.0 == held && (w.1 - left).abs() < 1.0 }) is Some(after) else { panic("held row gone") }
+  if (after.5 - rest).abs() > 0.01 { panic("held row left faded at \{after.5}") }
+  t.dispose()
+}

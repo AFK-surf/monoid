@@ -1,0 +1,132 @@
+// Members: the roster by state, and a member's drawer (their organization role, the workspaces they are in, and
+// offboarding) beside it.
+import "comma_ui"
+import "comma_icons"
+import "codec"
+import "view"
+
+fn status_count(a : App,state : String) -> Int {
+  let mut n=0
+  for m in a.members { if state=="" || member_status(m)==state {n+=1} }
+  n
+}
+
+fn members_page(p : view::View,a : App,layer : comma_ui::Layer) -> Unit {
+  let (w,px,py)=page_width(a)
+  frame(p,a,w,(px,py),fn(col){
+    col.gap(12.0)
+    if a.tight {compact(col,fn(r){search_box(r,a,layer);if a.narrow {role_menu(r,a,layer)}})}
+    let keys=["","active","pending","suspended"]
+    let labels : Array[String]=[]
+    for k in keys {labels.push(tr(a,if k=="" {"all"} else {k})+" "+status_count(a,k).to_string())}
+    col.box(fn(t){t.rigid();segments(t,a,tr(a,"status"),keys,labels,fn(){a.status_filter},fn(k){a.status_filter=k;a.detail="";a.scroll.put(0.0);draw(a)})})
+    let data=shown(a)
+    if data.length()==0 {
+      if a.busy {loading_line(col,a)}
+      else if a.members.length()>0 {
+        empty_state(col,a,comma_icons::outlined_magnifying_glass,tr(a,"noMatch"),"",fn(r){command(r,a,tr(a,"clearFilters"),fn(){a.search.set("");a.role_filter="";a.status_filter="";draw(a)})})
+      } else {
+        empty_state(col,a,comma_icons::outlined_people_group_2,tr(a,"noMembers"),tr(a,"noMembersHint"),fn(r){
+          if str(a.info,"role")!="auditor" {command(r,a,tr(a,"add"),fn(){ if !a.busy {open_dialog(a,"add",a.info)} },primary=true)}
+        })
+      }
+    } else {table(col,a,layer,data)}
+  })
+}
+
+// (whether the viewer may change this member: not an auditor, not an owner by an admin, not one yet to sign in)
+fn manages(a : App,x : codec::Json) -> Bool {
+  str(a.info,"role")!="auditor" && !(str(x,"role")=="owner" && str(a.info,"role")!="owner")
+}
+
+fn member_drawer(content : view::View,a : App,x : codec::Json) -> Unit {
+  let c=page_colors()
+  let state=member_status(x)
+  let name=str(x,"name")
+  let can=manages(a,x)
+  comma_ui::scroll_area_node(content,fn(p){
+    p.pad(20.0).gap(24.0)
+    compact(p,fn(h){
+      h.gap(12.0).lines_up(view::Along::Start)
+      comma_ui::avatar_node(h,fn(){ if name=="" {str(x,"email")} else {name} },size=comma_ui::AvatarSize::AvatarSm) |> ignore
+      h.box(fn(t){
+        t.fill().min_width(0.0).gap(4.0)
+        single(t,if name=="" {str(x,"email")} else {name},c.text_primary,strong=true)
+        if name!="" {single(t,str(x,"email"),c.text_tertiary,small=true)}
+        compact(t,fn(r){
+          r.margin((0.0,4.0,0.0,0.0)).gap(12.0)
+          comma_ui::badge_node(r,fn(){tr(a,str(x,"role"))},kind=comma_ui::BadgeKind::BadgeModern,size=comma_ui::BadgeSize::BadgeSm) |> ignore
+          compact(r,fn(s){s.gap(6.0);dot(s,status_ink(a,state));text(s,tr(a,state),c.text_secondary,role=small_type)})
+        })
+      })
+    })
+    // Organization role, changed where it is shown.
+    p.box(fn(s){
+      s.rigid().gap(8.0)
+      text(s,tr(a,"orgRole"),c.text_tertiary,role=small_type)
+      if can && str(x,"sub")!="" {
+        let keys : Array[String]=[]
+        let labels : Array[String]=[]
+        for role in roles {
+          if role!="owner" || str(a.info,"role")=="owner" {keys.push(role);labels.push(tr(a,role))}
+        }
+        s.box(fn(t){t.rigid();segments(t,a,tr(a,"orgRole"),keys,labels,fn(){a.role_draft},fn(r){a.role_draft=r;draw(a)})})
+        s.box(fn(r){
+          r.rigid().row(true).lies_along(view::Lies::End)
+          comma_ui::button_node(r,fn(){tr(a,"saveRole")},fn(){
+            if !a.busy && a.role_draft!=str(x,"role") {write(a,"PATCH","/members/"+str(x,"sub"),obj([("role",q(a.role_draft))]))}
+          },hierarchy=comma_ui::Hierarchy::SecondaryGray,size=comma_ui::Size::Xs,height=if a.narrow {44.0} else {32.0},
+          disabled=fn(){let _=a.redraw.get();a.busy || a.role_draft==str(x,"role")}) |> ignore
+        })
+      } else {text(s,tr(a,str(x,"role")),c.text_primary)}
+    })
+    // The organization workspaces they are in.
+    p.box(fn(s){
+      s.rigid().gap(4.0)
+      compact(s,fn(h){
+        h.min_height(32.0)
+        h.box(fn(l){l.fill();text(l,tr(a,"membership"),c.text_tertiary,role=small_type)})
+        if can && state=="active" && free_spaces(a,x).length()>0 {
+          command(h,a,tr(a,"assignSpace"),fn(){ if !a.busy {open_dialog(a,"assign",x)} },quiet=true,trailing=true,leading=comma_icons::outlined_plus_small)
+        }
+      })
+      let spaces=rows(x,"workspaces")
+      if spaces.length()==0 {text(s,tr(a,"noMembership"),c.text_tertiary)}
+      for i in 0..<spaces.length() {
+        let w=spaces[i]
+        if i>0 {comma_ui::divider_node(s)}
+        compact(s,fn(r){
+          r.min_height(if a.narrow {52.0} else {40.0}).gap(8.0)
+          r.box(fn(l){l.fill().min_width(0.0);single(l,str(w,"name"),c.text_primary)})
+          comma_ui::badge_node(r,fn(){tr(a,str(w,"role"))},kind=comma_ui::BadgeKind::BadgeModern,size=comma_ui::BadgeSize::BadgeXs) |> ignore
+          if can && str(x,"sub")!="" {
+            let item=json(obj([("id",q(str(w,"id"))),("name",q(str(w,"name"))),("email",q(str(x,"email"))),("sub",q(str(x,"sub")))]))
+            command(r,a,tr(a,"remove"),fn(){ if !a.busy {open_dialog(a,"remove",item)} },quiet=true,trailing=true)
+          }
+        })
+      }
+    })
+  })
+  if !can {return}
+  comma_ui::divider_node(content)
+  content.box(fn(foot){
+    foot.rigid().row(true).lines_up(view::Along::Middle).gap(8.0).pad_xy(20.0,12.0)
+    match state {
+      "pending" => command(foot,a,tr(a,"withdraw"),fn(){ if !a.busy {open_dialog(a,"withdraw",x)} },risk=true)
+      "suspended" => {
+        command(foot,a,tr(a,"restore"),fn(){ if !a.busy {open_dialog(a,"restore",x)} })
+        command(foot,a,tr(a,"purge"),fn(){ if !a.busy {open_dialog(a,"offboard",x);a.mode="remove";draw(a)} },risk=true)
+      }
+      _ => command(foot,a,tr(a,"offboard"),fn(){ if !a.busy {open_dialog(a,"offboard",x)} },risk=true)
+    }
+  })
+}
+
+// The organization workspaces a member is not yet in.
+fn free_spaces(a : App,x : codec::Json) -> Array[codec::Json] {
+  let mine : Array[String]=[]
+  for w in rows(x,"workspaces") {mine.push(str(w,"id"))}
+  let out : Array[codec::Json]=[]
+  for w in a.spaces { if !has(mine,str(w,"id")) {out.push(w)} }
+  out
+}

@@ -701,12 +701,17 @@ pub fn ClientCore::maint_turn(self : ClientCore, now : Int64, quiet : Option[sto
   }
   let b = store::maint_budget_of(web, force, spec.whole)
   self.maint.last_stepped_name = t.name
-  // (the room's keeping halves its own part as it runs out, its size always its least: stuck only at one item a step)
-  let keep_least = match t.job {
+  // (the room's keeping halves its own part as it runs out, its size always its least: stuck only at one item a step;
+  // `chat.find` likewise cuts the part a row too big for its budget is written in, stuck only where it could not)
+  let keep_least_before = match t.job {
     MaintJob::Keep => match self.maint.keep { Some(r) => r.chunk <= 1; None => false }
     _ => true
   }
   let stepped = self.maint_step(t, b, size.n)
+  let keep_least = match t.job {
+    MaintJob::ChatFind => self.chat_find_at_least()
+    _ => keep_least_before
+  }
   self.maint.last = self.rt.now()
   let was = self.maint.spent.get(t.name).unwrap_or((0, 0, 0L))
   let outs = match stepped { store::MaintStepped::Out => 1; _ => 0 }

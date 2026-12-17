@@ -150,7 +150,7 @@ export class Directory extends DurableObject<Env> {
       managedEnrolled: (enrollment, station) => this.#compute.enrolled(enrollment, station),
       managedWakeTarget: (workspace, station) => this.#compute.wakeTarget(workspace, station),
       stationHubFor: (rows) => this.#hub.stationHubFor(rows),
-      setWorkspaceHub: (workspace, enabled) => void this.#hub.setWorkspaceHub(workspace, enabled),
+      hubChanged: (workspace) => this.#hub.hubChanged(workspace),
       redeemOrgEnrollment: (hash, station, version) => this.#orgs.redeemOrgEnrollment(hash, station, version),
       orgEnrolled: (org, station, name, by) => this.#orgs.orgEnrolled(org, station, name, by),
       joinOrgAdded: (sub, email) => this.#orgs.joinOrgAdded(sub, email),
@@ -921,8 +921,8 @@ export class Directory extends DurableObject<Env> {
     return this.#orgs.adminGetOrg(id);
   }
 
-  adminUpdateOrg(by: string, id: string, input: Record<string, unknown>) {
-    return this.#orgs.adminUpdateOrg(by, id, input);
+  adminUpdateOrg(id: string, input: Record<string, unknown>) {
+    return this.#orgs.adminUpdateOrg(id, input);
   }
 
   orgsOf(sub: string) {

@@ -395,6 +395,7 @@ fn ClientCore::call_station_read(
   call_name : String,
   req : OpRequest,
   st : String,
+  signin_id~ : Option[String] = None,
 ) -> Option[protocol::CoreEvent] {
   let is_write = req.method != "GET"
   if is_write {
@@ -528,6 +529,7 @@ fn ClientCore::call_station_read(
       }
       _ => ()
     }
+    if signin_id is Some(ask) && ev is protocol::CoreEvent::Ok(_, _, _) { self.ask_answered(st, "signin:" + ask) }
     if req.method != "GET" && req.effect.changes_archive() && ev is protocol::CoreEvent::Ok(_, _, _) {
       self.archive_changed(canon)
     }

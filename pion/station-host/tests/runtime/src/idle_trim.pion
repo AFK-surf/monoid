@@ -73,13 +73,14 @@ fn idle_trim_primitive_contract(w : World) -> Unit {
   debug_assert(closed_at_once.load() == 1, "a close ends the timed wait at once")
 }
 
-// WorkerPool's resident worker, idle after a job, wakes by its own deadline once the process trimmed and hands back
-// what the job left in its caches, with no work given it; it then stays resident and takes work as it comes, and
-// its pool closes at once.
+// WorkerPool's resident worker hands back what a job left in its caches as the job ends (and again as its first idle
+// wait ends), with no further work given it; it then stays resident and takes work as it comes, and its pool closes
+// at once.
 fn idle_trim_pool_contract(w : World) -> Unit {
   os::trim_memory(w)
   let filled : Channel[Int] = Channel::new(1)
   let barrier : Channel[Int] = Channel::new(1)
+  let go : Channel[Int] = Channel::new(1)
   let mut filled_med = 0L
   let mut idle_med = filled_med
   let mut idle_threads = 0L
@@ -90,7 +91,7 @@ fn idle_trim_pool_contract(w : World) -> Unit {
       fn(scope_ : Scope, _i : Int, worker : host_runtime::WorkerPool[Int]) -> Unit {
         spawn(scope_, fn() -> Unit {
           worker.run_worker(fn(job : Int, _stop : host_runtime::CancelToken) -> Unit {
-            if job == 1 { let _ = filled.send(idle_trim_fill_medium()) } else { let _ = barrier.send(job) }
+            if job == 1 { let _ = filled.send(idle_trim_fill_medium()); let _ = go.recv() } else { let _ = barrier.send(job) }
           })
         })
       },
@@ -100,6 +101,7 @@ fn idle_trim_pool_contract(w : World) -> Unit {
     debug_assert(pool.submit(1) is Accepted, "fill job")
     debug_assert(filled.recv().unwrap_or(0) > 0, "worker made medium blocks")
     filled_med = os::allocator_stats(w).med_cached_bytes
+    let _ = go.send(1)
     os::trim_memory(w)
     // (no work is given: only the worker's own deadline can wake it; it never says so but in the allocator)
     let pace : Channel[Int] = Channel::new(1)

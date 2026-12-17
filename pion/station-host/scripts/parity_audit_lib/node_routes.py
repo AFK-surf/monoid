@@ -37,6 +37,7 @@ NOT_ROUTED: dict[str, str] = {
     "station/src/adb/servers.ts": "adb's own server sockets",
     "station/src/agents/model-servers.ts": "local model servers' ports, probed not routed",
     "station/src/browser/chrome.ts": "Chrome's DevTools port forward",
+    "station/src/browser/pool-egress-proxy.ts": "the pool sign-in's AF_UNIX IP-pinning HTTP/CONNECT forward proxy",
     "station/src/mesh/front.ts": "the mesh front's control socket (JSON lines)",
     "station/src/mesh/peer-forward.ts": "a forwarded TCP port",
     "station/src/secret-run/proxy.ts": "the vault's HTTP/CONNECT injecting proxy",

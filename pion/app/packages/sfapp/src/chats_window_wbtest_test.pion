@@ -406,8 +406,8 @@ struct WindowBar {
 }
 
 ///|
-fn window_bar(total : Int, sparse~ : Bool = false, grouped~ : Bool = false, earlier~ : Bool = false, late~ : Bool = false, scale~ : Double = 1.0) -> WindowBar {
-  let base = fixture_app(if grouped { "projects-grouped" } else { "home" })
+fn window_bar(total : Int, arc~ : Bool = false, sparse~ : Bool = false, grouped~ : Bool = false, earlier~ : Bool = false, late~ : Bool = false, scale~ : Double = 1.0) -> WindowBar {
+  let base = fixture_app(if arc { "projects-arc" } else if grouped { "projects-grouped" } else { "home" })
   let asks : Array[Int] = []
   let loaded = signals::signal(30)
   let news = signals::signal(false)
@@ -426,7 +426,13 @@ fn window_bar(total : Int, sparse~ : Bool = false, grouped~ : Bool = false, earl
     let n = loaded.get()
     let added = if news.get() { 1 } else { 0 }
     let more = codec::Json::Number((total - n).to_double(), None)
-    let value = if grouped {
+    let value = if arc {
+      let groups = [project("project:Open", total - 1, rows(1, collections::int_min(n, total - 1)))]
+      if n == total {
+        groups.push(obj([("kind", .String("unclassified")), ("key", .String("unclassified")), ("label", .String("未归类")), ("items", rows(n, n)), ("chatCount", .Number(1.0, None))]))
+      }
+      obj([("groups", .Array(groups)), ("projects", .True), ("more", more)])
+    } else if grouped {
       let groups = if earlier {
         [
           project("OpenA", total - 25, rows(1, n - 25)),
@@ -452,7 +458,7 @@ fn window_bar(total : Int, sparse~ : Bool = false, grouped~ : Bool = false, earl
   }, loc="src/sfapp/chats_window_wbtest_test.pion@stillfail")
   let ours = fn(p : codec::Json) {
     settings::text(Some(p), "scope") == "ws1" && settings::field(Some(p), "mine") == Some(codec::Json::False) &&
-    (settings::text(Some(p), "groupBy") == "project") == grouped
+    (if arc { settings::text(Some(p), "groupBy") == "arc" } else { (settings::text(Some(p), "groupBy") == "project") == grouped })
   }
   let src = sfbase::Source::{ ..base, topic_read: fn(name, params) {
     if name == "chats" && ours(codec::Json::Object(params)) {

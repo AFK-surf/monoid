@@ -47,12 +47,17 @@ fn message_video_node(parent : view::View, src : sfbase::Source, tips : sf::TipL
       open_file(place.here(), a(), at=at())
     }
   }
+  // (on its way from the composer as it was sent: its flight in, not the preview's flight back)
+  let sending = signals::signal(flies_from is Some(_))
   sf::action_box_node(parent, fn() { sf::t("web-main.file.play", args=[("name", a().name)]) }, fn(_) { pressed() }, fn(f) {
+    // (the preview flying back into it: a flight divides only the flying node's own corners and edge by its scale, so
+    // the frame cuts it then, the poster's own corners and edge none)
+    let back = fn() { f.flying_now() && !sending.get() }
     sf::style_node(f, fn() {
       // The poster node covers the frame, including the matte and the retry background.
       // In Comma it draws its own rounded edge. A second clip fades the edge twice.
       video_frame()
-      .then(ui::style(w=.Fixed(w()), h=.Fixed(h()), clip=!sf::comma_look()))
+      .then(ui::style(w=.Fixed(w()), h=.Fixed(h()), clip=!sf::comma_look() || back()))
       .then(frame_corner_node(corner, f.opener_active() && held_menu.get() is None))
     }, loc="src/sfpages/message_video_node.pion@stillfail")
     // (sent from here a moment ago: from where its tile stood in the composer, its still in its frame all the way, as a
@@ -62,7 +67,12 @@ fn message_video_node(parent : view::View, src : sfbase::Source, tips : sf::TipL
       Some(from) => {
         fly.flies_in(f.radius(view::Live::Is(sf::look_corner(corner)), loc="src/sfpages/message_video_node.pion@stillfail"), part, fn(_) { Some(from) }, particle=true)
         marks.put(0.0, loc="src/sfpages/message_video_node.pion@stillfail")
-        f.reacts(fn() { f.flying_now() }, fn(on) { if !on { marks.go(1.0, motion::tween(sf::dur_ms, ease=ui::Ease::Out), at=f.cause_at(), loc="src/sfpages/message_video_node.pion@stillfail") } }, at_start=false)
+        f.reacts(fn() { f.flying_now() }, fn(on) {
+          if !on {
+            sending.set(false)
+            marks.go(1.0, motion::tween(sf::dur_ms, ease=ui::Ease::Out), at=f.cause_at(), loc="src/sfpages/message_video_node.pion@stillfail")
+          }
+        }, at_start=false)
       }
       Option::None =>
       match flying_by {
@@ -204,7 +214,7 @@ fn message_video_node(parent : view::View, src : sfbase::Source, tips : sf::TipL
     f.box(fn(s) {
       sf::breathe_node(s, waits=waits, low=image_breath_low, loc="src/sfpages/message_video_node.pion@stillfail")
       if sf::comma_look_now() {
-        s.radius(.Is(sf::look_corner(corner))).edge(.By(fn() { sf::surface_outline() })) |> ignore
+        s.radius(.By(fn() { if back() { 0.0 } else { sf::look_corner(corner) } })).edge(.By(fn() { if back() { (0.0, 0L) } else { sf::surface_outline() } })) |> ignore
       }
       s
       .width(.By(fn() { Some(w()) }), loc="src/sfpages/message_video_node.pion@stillfail")

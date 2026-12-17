@@ -48,6 +48,10 @@ fn refuse_stopping(req : Request, data : String = "") -> Unit {
     MachineProfileFinish(_,_,done) => { let _ = done.send(reply(503,"station stopping")) }
     RelayClaim(req) => { let _ = req.reply.send(Err("station stopping")) }
     HandoffOpen(_,back) => { let _ = back.send(base_codec::json_stringify(base_codec::json_obj([("error",base_codec::json_str("station is stopping")),("status",base_codec::json_int(503))]))) }
+    HandoffLocalRouteCas(_,_,_,_,_,ch) => { let _ = ch.send(Err("station stopping")) }
+    CrossStationHandoffDone(outcome) => match outcome.pending_reply { Some(done) => { let _ = done.send(reply(503,"{\"error\":\"station stopping\"}")) }; None => () }
+    NativeChatHandoffPrepared(outcome) => match outcome.pending_reply { Some(done) => { let _ = done.send(reply(503,"{\"error\":\"station stopping\"}")) }; None => () }
+    HandoffChatActivateDone(_,_,_,_,_,_,_,_,Some(done)) => { let _ = done.send(reply(503,"{\"error\":\"station stopping\"}")) }
     TarLockAcquired(_, Ok(fh)) => { let _ = fh.unlock() }
     StateWriteDone(_,_,_,_,_,_,_,_,Some((done, rep))) => { let _ = done.send(rep) }
     GoingOn(_, BroughtHere(_, _, _, _, _, Some(staged))) => { let _ = agy_import_discard(staged) }

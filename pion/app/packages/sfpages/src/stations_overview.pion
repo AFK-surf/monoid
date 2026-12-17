@@ -1806,7 +1806,7 @@ fn so_card_box_node(parent : view::View, body : (view::View) -> Unit, pad : Doub
     card
     .padding(.Is((pad, pad, pad, pad)), loc="src/sfpages/stations_overview.pion@stillfail")
     .radius(.By(so_card_corner), loc="src/sfpages/stations_overview.pion@stillfail")
-    .ground(.By(fn() { if comma_made && sf::comma_look() { sf::theme().p.raised } else { ui::tree_theme().color(.Card) } }), loc="src/sfpages/stations_overview.pion@stillfail")
+    .ground(.By(sf::card_fill_by(comma_made)), loc="src/sfpages/stations_overview.pion@stillfail")
     |> ignore
     if comma_made {
       card
@@ -2077,7 +2077,7 @@ fn so_piece_skin_node(card : view::View, top : () -> Bool, foot : () -> Bool, co
         (Some(out), Some(if top() { out } else { -past }), Some(out), Some(if foot() { out } else { -past }))
       }), loc="src/sfpages/stations_overview.pion@stillfail")
       .radius(.By(so_card_corner), loc="src/sfpages/stations_overview.pion@stillfail")
-      .ground(.By(fn() { if comma_made && sf::comma_look() { sf::theme().p.raised } else { ui::tree_theme().color(.Card) } }), loc="src/sfpages/stations_overview.pion@stillfail")
+      .ground(.By(sf::card_fill_by(comma_made)), loc="src/sfpages/stations_overview.pion@stillfail")
       |> ignore
       if comma_made {
         // (as group_node's card in Comma's look: a surface's half-point line, no shadow)

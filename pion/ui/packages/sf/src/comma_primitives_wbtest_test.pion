@@ -46,29 +46,73 @@ test "primitive skins: the switch follows the page size, handles the keyboard an
 }
 
 ///|
-test "primitive skins: stops expose an adjustable slider or labelled radios with optimistic selection" {
+test "primitive skins: stops expose an adjustable slider with optimistic selection, Comma's naming the level it is at" {
   for comma in [false, true] {
     let state = Stops::new()
     let picks : Array[Int] = []
     let t = primitive_scene(comma, Look::Narrow, fn(root) {
-      stops_node(root, fn() { ["Low", "Medium", "High"] }, fn() { -1 }, state, said="Effort", on_pick=fn(i) { picks.push(i) }) |> ignore
+      stops_node(root, fn() { ["Low", "Medium", "High"] }, fn() { 0 }, state, said="Effort", on_pick=fn(i) { picks.push(i) }) |> ignore
     })
+    let slider = t.get(.Slider, label="Effort")
     if comma {
-      t.get(.RadioGroup, label="Effort") |> ignore
-      if t.all(.Radio).length() != 3 { panic("missing effort levels") }
-      let (x,y,w,h) = t.get(.Radio, label="Medium").rect
-      t.tap(x+w/2.0,y+h/2.0)
-      t.frame()
-      if !(t.get(.Radio, label="Medium").check is Some(.On)) { panic("selection did not move") }
-      if t.focused() is None { t.key(ui::key_tab); t.frame() }
-      t.key(ui::key_code_right)
-      t.frame()
-      if picks != [1,2] { panic("unexpected radio picks: count=\{picks.length()} last=\{collections::arr_get(picks,picks.length()-1).unwrap_or(-1)}") }
-      stops_told(t, fn() { state.reset() })
-      t.frame()
-      if !(t.get(.Radio, label="High").check is Some(.Off)) || !t.drawn_glass().is_empty() { panic("reset did not clear selection or drew glass") }
-    } else { t.get(.Slider, label="Effort") |> ignore }
+      if t.rect_of("Low") is None { panic("the level it is at not named") }
+      let (x, y, w, h) = slider.rect
+      t.tap(x + w - 2.0, y + h / 2.0)
+      t.run_for(ui::move_most_ms)
+      if picks.length() == 0 || picks[picks.length() - 1] != 2 { panic("a press at its end did not pick the last level: \{picks.length()}") }
+      if t.rect_of("High") is None { panic("the level picked not named") }
+      if !t.drawn_glass().is_empty() { panic("Comma's stops drew glass") }
+    }
+    t.dispose()
   }
+  set_comma_look(false)
+}
+
+///|
+test "primitive skins: Comma's stops hold seven long levels in a narrow row, a dot each, none over another nor past it, and follow their number" {
+  let n = signals::signal(7)
+  let all = ["Low", "Medium", "High", "Extra high", "Max", "Ultra", "Persistent"]
+  let labels = fn() { if n.get() == 7 { all } else { ["Low", "Medium", "High"] } }
+  let state = Stops::new()
+  let at = signals::signal(6)
+  let t = primitive_scene(true, Look::Narrow, fn(root) {
+    root.box(fn(row) {
+      row.width(.Is(Some(270.0))).row(.Is(true)).clips(.Is(true)) |> ignore
+      stops_node(row, labels, fn() { at.get() }, state, said="Effort", on_pick=fn(i) { at.set(i) }) |> ignore
+    }) |> ignore
+  })
+  let row_end = 24.0 + 270.0
+  let check = fn(name : String, most : Double) {
+    let slider = t.get(.Slider, label="Effort")
+    match slider.range {
+      Some((_, _, hi)) => if hi != most { panic("\{name}: slider's last level \{hi}, want \{most}") }
+      None => panic("\{name}: slider says no range")
+    }
+    let (sx, sy, sw, sh) = slider.rect
+    let dots = collections::arr_filter(t.drawn(), fn(d) { d.w == comma_ui::slider_stop_dot && d.h == comma_ui::slider_stop_dot && d.y >= sy && d.y + d.h <= sy + sh })
+    if dots.length().to_double() != most + 1.0 { panic("\{name}: \{dots.length()} level dots, want \{most + 1.0}") }
+    match t.rect_of(name) {
+      Some((x, _, w, _)) => {
+        if x < sx + sw { panic("\{name}: named over the slider (\{x} < \{sx + sw})") }
+        if x + w > row_end + 0.01 { panic("\{name}: past the row's end (\{x + w} > \{row_end})") }
+      }
+      None => panic("\{name}: the level it is at not named")
+    }
+  }
+  check("Persistent", 6.0)
+  let slider_w = t.get(.Slider, label="Effort").rect.2
+  at.set(3)
+  t.run_for(ui::move_most_ms)
+  check("Extra high", 6.0)
+  if t.get(.Slider, label="Effort").rect.2 != slider_w { panic("the slider moved as the level's name changed") }
+  n.set(3)
+  at.set(1)
+  t.run_for(ui::move_most_ms)
+  check("Medium", 2.0)
+  n.set(7)
+  t.run_for(ui::move_most_ms)
+  check("Medium", 6.0)
+  t.dispose()
   set_comma_look(false)
 }
 

@@ -54,6 +54,8 @@ struct Conn {
   // Bound payload since the last successful explicit checkpoint. SQLite can reuse WAL space.
   mut wal_written_bytes : Int64
   wal_path : String
+  // (its WAL file's bytes as it opened, sampled then alone: `sql`'s `open_wal_bytes`)
+  open_wal_bytes : Int64
   mut last_db_bytes : Int64
   mut last_commit_ended : Int64
   mut last_commit_us : Int64
@@ -105,9 +107,12 @@ fn keep_conn(db : sqlite_ffi::Db, path : Option[String]) -> Int {
   st.next += 1
   let wal_path = match path { Some(p) => p + "-wal"; None => "" }
   let last_db_bytes = match path { Some(p) => file_size(p); None => -1L }
+  // (a missing file is -1: none)
+  let open_wal_bytes = if wal_path.length() > 0 { file_size(wal_path) } else { 0L }
   st.conns.set(id, Conn::{
     db, path, kept: Kept::new(), prints: Map::new(), step: 0, out: base_codec::json_null(), depth: 0,
-    wal_written_bytes: 0L, wal_path, last_db_bytes,
+    wal_written_bytes: 0L, wal_path, open_wal_bytes: if open_wal_bytes > 0L { open_wal_bytes } else { 0L },
+    last_db_bytes,
     last_commit_ended: 0L, last_commit_us: 0L, last_commit_written: 0L, last_commit_wal_bytes: -1L, last_commit_has_db_growth: false, last_commit_db_growth: 0L,
     peak_commit_ended: 0L, peak_commit_us: 0L, peak_commit_written: 0L, peak_commit_wal_bytes: -1L, peak_commit_has_db_growth: false, peak_commit_db_growth: 0L,
   })
@@ -886,6 +891,15 @@ pub fn driver() -> sql::SqlDriver {
     total: total,
     cache_misses: cache_misses,
     turn_top: turn_top,
+    open_wal_bytes: open_wal_bytes,
+  }
+}
+
+/// `sql`'s `open_wal_bytes`: connection `id`'s WAL file as it opened (0: none, or no such connection).
+fn open_wal_bytes(id : Int) -> Int64 {
+  match state().conns.get(id) {
+    Some(c) => c.open_wal_bytes
+    None => 0L
   }
 }
 

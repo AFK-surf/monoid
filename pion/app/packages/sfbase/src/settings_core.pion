@@ -182,3 +182,26 @@ pub fn reporting_state(src : Source) -> (Option[Bool], Bool) {
 /// it is set otherwise).
 // kept across runs: put back with the host (pages_reset)
 // moved to 00_init_order.pion: reporting_said
+
+///|
+#derive(Eq)
+pub enum PaneGate {
+  None
+  Lock
+  NoStation
+}
+
+///|
+/// The workspace's own pages share one gate. Settings and the global inbox remain reachable.
+pub fn workspace_gate(src : Source, w : Workspace) -> PaneGate {
+  let core = settings_core(src, w)
+  if settings::lock_waiting(core, w.id) {
+    .Lock
+  } else if workspace_station_count(src, w.id) != Some(0) {
+    .None
+  } else if settings::workspace_needs_station(core, settings::here_of(core, w.id, w.name), hub_enabled=(hub_enabled.v)()) {
+    .NoStation
+  } else {
+    .None
+  }
+}

@@ -31,7 +31,7 @@ pub fn sql_chat_set_unread() -> String {
 }
 
 pub fn sql_chat_set_unread_legacy_json() -> String {
-  "UPDATE chat SET unread = 0, tone = CASE WHEN tone = 'done' THEN NULL ELSE tone END, made = CASE made WHEN 7 THEN -7 WHEN -7 THEN 7 ELSE made END, json = json_remove(json, '$.unread') WHERE station = ?2 AND archived = 0 AND thread = ?3 AND unread = 1 AND json_type(json, '$.unread') IS NOT NULL AND (json_extract(json, '$.last.seq') IS NULL OR json_extract(json, '$.last.seq') <= ?1)"
+  "UPDATE chat SET unread = 0, tone = CASE WHEN tone = 'done' THEN NULL ELSE tone END, made = CASE made WHEN 8 THEN -8 WHEN -8 THEN 8 ELSE made END, json = json_remove(json, '$.unread') WHERE station = ?2 AND archived = 0 AND thread = ?3 AND unread = 1 AND json_type(json, '$.unread') IS NOT NULL AND (json_extract(json, '$.last.seq') IS NULL OR json_extract(json, '$.last.seq') <= ?1)"
 }
 
 /// The live rows of a thread a read up to `?1` covers that are unread now, with their tone: what a read asked here
@@ -421,14 +421,6 @@ pub fn list_workspace_prefs(db : sql::Sql, workspace : String) -> sql::SqlResult
     sql::SqlResult::Ok(_) => ()
   }
   rows_typed(db, sql_pref_all(), [sql::SqlParam::Text(workspace)], fn(r : sql::SqlRow) -> PrefRow {
-    PrefRow::{ workspace, key: r.col_text(0), json: r.col_text(1) }
-  })
-}
-
-// Unlike a general prefix read this cannot include pending heard positions.
-// Do not flush them on a cold open.
-pub fn list_chat_places(db : sql::Sql, workspace : String) -> sql::SqlResult[Array[PrefRow]] {
-  rows_typed(db, sql_pref_prefix() + " LIMIT 513", [sql::SqlParam::Text(workspace), sql::SqlParam::Text("place:"), sql::SqlParam::Text("place;")], fn(r : sql::SqlRow) -> PrefRow {
     PrefRow::{ workspace, key: r.col_text(0), json: r.col_text(1) }
   })
 }

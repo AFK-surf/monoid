@@ -468,12 +468,12 @@ test "wide: the Station place with none in the workspace is the first to add, no
   // (an owner's: the first station's steps, as the settings' page has them, never that one who may must add it)
   if !(t.find("添加第一台 station") is Some(_)) { panic("the first station's scene") }
   if !(t.find("添加这台 Mac") is Some(_)) { panic("this machine added in one press, first") }
-  if !(t.find("添加别的电脑或服务器") is Some(_)) { panic("another machine's command under it") }
+  if !(t.find("添加其他电脑或服务器") is Some(_)) { panic("another machine's command under it") }
   if t.find(sf::t("web-pages.settings.stations.noneYet")) is Some(_) { panic("no dead end: an owner may add it") }
   // (nothing beside it says the same again: no 添加 station in the side, the page adds the first)
   if t.find("添加 station") is Some(_) { panic("no 添加 station beside the page that adds the first") }
   // and it adds it: another machine's command made from here
-  t.tap_text("添加别的电脑或服务器")
+  t.tap_text("添加其他电脑或服务器")
   t.run_for(ui::move_most_ms)
   let (x, y) = collections::opt_unwrap(t.find_last("生成命令"))
   t.tap(x, y)
@@ -981,4 +981,188 @@ test "profiles list account name and plan tag share the same typographic baselin
       t.set_font_scale(1.0)
     }
   }
+}
+
+///|
+test "first station gate across workspace places and settings" {
+  let t = wide_tester([], mode="settings-first-station", before=fn(_) { settings::fixture_page("settings-first-station") |> ignore })
+  t.draw()
+  for page in [sfbase::Page::Home, .Place("profiles"), .Place("connects"), .Files] {
+    sfbase::app.nav.replace(page)
+    t.run_for(ui::move_most_ms)
+    if t.find("添加第一台 station") is None || t.find("添加这台 Mac") is None || t.find("添加其他电脑或服务器") is None { panic("missing workspace onboarding \{collections::arr_map(t.words(), fn(w) { w.0 }).join("|")}") }
+    let (x, _) = collections::opt_unwrap(t.find("添加第一台 station"))
+    if (x - 640.0).abs() > 2.0 { panic("onboarding off center: \{x}") }
+    if t.placed_faults() != [] || t.corner_faults() != [] { panic("onboarding layout") }
+  }
+  sfbase::open_page(.Setting(.Workspace))
+  t.run_for(ui::move_most_ms)
+  if t.find("添加第一台 station") is Some(_) { panic("settings behind gate") }
+}
+
+///|
+test "first station gate shows the workspace switcher, settings and two secondary desktop buttons" {
+  let t = wide_tester([], mode="settings-first-station", before=fn(_) { settings::fixture_page("settings-first-station") |> ignore })
+  t.draw()
+  let (gx, gy, _, _) = collections::opt_unwrap(t.query(.Button, label="设置")).rect
+  if gx < 640.0 || gy < 12.0 || gy > 52.0 { panic("settings outside the top bar") }
+  t.tap(28.0, 772.0)
+  t.run_for(ui::move_most_ms)
+  if sf::presenting() || t.find("添加第一台 station") is None { panic("hidden rail accepted a press") }
+  let (wx, wy) = collections::opt_unwrap(t.find("星火工作室"))
+  if wx < 640.0 || wy > 80.0 { panic("workspace outside the top bar") }
+  let (_, primary) = collections::opt_unwrap(t.find("添加这台 Mac"))
+  let (left, other) = collections::opt_unwrap(t.find("添加其他电脑或服务器"))
+  let (right, reuse) = collections::opt_unwrap(t.find("从其他 workspace 添加"))
+  if !(primary < other && left < right && (other - reuse).abs() <= 1.0) { panic("desktop action order") }
+  t.tap_text("星火工作室")
+  t.run_for(ui::move_most_ms)
+  if !sf::presenting() || t.find("个人") is None { panic("workspace switcher did not open") }
+  sf::close_presented()
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label="设置")
+  t.run_for(ui::move_most_ms)
+  if t.find("添加第一台 station") is Some(_) { panic("settings still covered") }
+}
+
+///|
+test "first station gate waits for stations, yields to safe mode, and lets rigs and Hub through" {
+  for state in ["loading", "empty", "lock", "station", "rig", "hub"] {
+    fresh_app()
+    let base = sffixture::fixture("settings-first-station")
+    settings::fixture_page("settings-first-station") |> ignore
+    let rigs = settings::obj([("rigs", codec::Json::Array([settings::obj([("id", settings::str("rig"))])]))])
+    let src = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+      let t = (base.topic_read)(name, params)
+      let value = match name {
+        "stations" if state == "loading" => Option::None
+        "stations" if state == "station" => Some(codec::Json::Array([settings::obj([("id", settings::str("st1"))])]))
+        "stations" => Some(codec::Json::Array([]))
+        "workspace" | "rigs" if state == "rig" => Some(rigs)
+        "hub" if state == "hub" => Some(settings::obj([]))
+        "lock" if state == "lock" => Some(settings::obj([("me", settings::obj([("waiting", codec::Json::True)]))]))
+        _ => t.value
+      }
+      sfbase::Topic::{ ..t, value: value }
+    } }
+    let w = collections::opt_unwrap(sfbase::workspace_in_view(src).0)
+    let wanted = match state {
+      "empty" => sfbase::PaneGate::NoStation
+      "lock" => sfbase::PaneGate::Lock
+      _ => sfbase::PaneGate::None
+    }
+    if sfbase::workspace_gate(src, w) != wanted { panic("wrong gate for \{state}") }
+    if state == "hub" {
+      let core = sfbase::settings_core(src, w)
+      if !settings::workspace_needs_station(core, settings::here_of(core, w.id, w.name)) { panic("disabled Hub bypassed onboarding") }
+    }
+  }
+}
+
+///|
+test "first station gate on phone keeps settings accessible and hides the bar" {
+  let src : signals::Ref[Option[sfbase::Source]] = signals::ref_new(Option::None)
+  let t = wide_tester([], mode="settings-first-station", w=390.0, h=844.0, platform=2, before=fn(s) { src.v = Some(s); settings::fixture_page("settings-first-station") |> ignore })
+  t.draw()
+  let s = collections::opt_unwrap(src.v)
+  for page in [sfbase::Page::Home, .Place("profiles"), .Place("connects"), .Place("stations")] {
+    sfbase::app.nav.replace(page)
+    t.run_for(ui::move_most_ms)
+    if t.find("添加第一台 station") is None { panic("no phone onboarding \{collections::arr_map(t.words(), fn(w) { w.0 }).join("|")}") }
+    let (_, reuse) = collections::opt_unwrap(t.find("从其他 workspace 添加"))
+    let (_, command) = collections::opt_unwrap(t.find("用终端命令添加"))
+    let (_, copy) = collections::opt_unwrap(t.find("复制地址"))
+    if !(reuse < command && command < copy) { panic("phone action order") }
+    if narrow_bar_shown(s, collections::opt_unwrap(sfbase::workspace_in_view(s).0)) { panic("bar covers onboarding") }
+  }
+  sfbase::open_page(.Setting(.Workspace))
+  t.run_for(ui::move_most_ms)
+  if t.find("添加第一台 station") is Some(_) { panic("workspace settings covered") }
+}
+
+///|
+test "first station gate bypassed by Hub leaves a way to Stations from profiles and connects" {
+  for width in [1280.0, 390.0] {
+    for place in ["profiles", "connects"] {
+      let t = wide_tester([], mode="settings-first-station-hub", w=width, h=844.0, platform=if width == 390.0 { 2 } else { 0 }, before=fn(_) { settings::fixture_page("settings-first-station-hub") |> ignore })
+      t.draw()
+      sfbase::app.nav.replace(.Place(place))
+      t.run_for(ui::move_most_ms)
+      if place == "profiles" && t.find(sf::t("web-pages.settings.profiles.addFirst")) is None { panic("missing Profile introduction") }
+      let action = if width == 390.0 { "添加 station" } else { "添加其他机器" }
+      if t.find(sf::t("web-pages.connects.stationFirst")) is None || t.query(.Button, label=action) is None { panic("missing action on \{place} at \{width} \{collections::arr_map(t.words(), fn(w) { w.0 }).join("|")}") }
+      if width == 390.0 && place == "profiles" {
+        let words = t.words()
+        let notes = collections::arr_filter(words, fn(w) { w.0 == sf::t("web-pages.connects.stationFirst") })
+        let buttons = collections::arr_filter(words, fn(w) { w.0 == "添加 station" })
+        if notes.length() != 1 || buttons.length() != 1 { panic("expected one station hint and one button") }
+        let note_y = notes[0].2 + notes[0].4 / 2.0
+        let button_y = buttons[0].2 + buttons[0].4 / 2.0
+        if note_y >= button_y { panic("station hint at \{note_y} must precede button at \{button_y}") }
+      }
+      t.click(.Button, label=action)
+      t.run_for(ui::move_most_ms)
+      if sfbase::app.nav.top() != .Place("stations") { panic("did not open stations from \{place} at \{width} \{collections::arr_map(t.words(), fn(w) { w.0 }).join("|")}") }
+    }
+  }
+}
+
+///|
+test "first station gate and Hub profile fallback fit Comma on desktop and phone" {
+  for width in [1280.0, 390.0] {
+    for hub in [false, true] {
+      let mode = if hub { "settings-first-station-hub" } else { "settings-first-station" }
+      let phone = width == 390.0
+      let t = wide_tester([], mode=mode, w=width, h=if phone { 844.0 } else { 800.0 }, platform=if phone { 2 } else { 0 }, env=[("STILLFAIL_LOOK", "comma")], before=fn(_) {
+        sf::set_comma_look(true)
+        settings::fixture_page(mode) |> ignore
+      })
+      t.draw()
+      sfbase::app.nav.replace(.Place("profiles"))
+      t.run_for(ui::move_most_ms)
+      let title = if hub { sf::t("web-pages.settings.profiles.addFirst") } else { "添加第一台 station" }
+      if t.find(title) is None { panic("missing \{title} at \{width}") }
+      if t.placed_faults() != [] || t.corner_faults() != [] { panic("Comma layout for \{mode} at \{width}") }
+    }
+  }
+  sf::set_comma_look(false)
+}
+
+///|
+test "first station gate opens the local station installer" {
+  let t = wide_tester([], mode="settings-first-station", before=fn(_) { settings::fixture_page("settings-first-station") |> ignore })
+  t.set_app_said("local_station", "")
+  t.draw()
+  t.click(.Button, label="添加这台 Mac")
+  t.run_for(ui::move_most_ms)
+  if t.find("本机 Station") is None || t.find("添加第一台 station") is Some(_) { panic("local station page behind gate") }
+}
+
+///|
+test "first station gate follows the roster without reading details for a populated workspace" {
+  fresh_app()
+  let base = sffixture::fixture("settings-first-station")
+  let n = signals::signal(-1)
+  let details : Array[String] = []
+  let src = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    if name == "workspaces" {
+      let count = n.get()
+      let ws = settings::obj([("id", settings::str("ws1")), ("stations", codec::Json::Number(count.to_double(), Option::None))])
+      let account = settings::obj([("loaded", codec::Json::True), ("workspaces", codec::Json::Array([ws]))])
+      return sfbase::Topic::{ value: if count < 0 { Option::None } else { Some(codec::Json::Array([account])) }, error: Option::None, version: count + 2 }
+    }
+    if name == "stations" || name == "workspace" || name == "rigs" || name == "hub" {
+      details.push(name)
+    }
+    (base.topic_read)(name, params)
+  } }
+  let w = sfbase::Workspace::{ id: "ws1", name: "Test", emoji: "", icon: "", email: "" }
+  let gate = signals::computed(fn(_) { sfbase::workspace_gate(src, w) }, loc="src/sfapp/desk_profile_wbtest_test.pion@stillfail")
+  if gate.get() != .None { panic("still loading") }
+  n.set(1)
+  if gate.get() != .None || !details.is_empty() { panic("unexpected detail reads: \{details.join(",")}") }
+  n.set(0)
+  if gate.get() != .NoStation || !details.contains("stations") { panic("last station removed") }
+  n.set(1)
+  if gate.get() != .None { panic("first station added") }
 }

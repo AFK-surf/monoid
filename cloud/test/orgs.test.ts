@@ -146,6 +146,13 @@ test("an org's workspaces: renamed, limited, Hub as the org says, deleted; a per
     assert.deepEqual(await rows(h, "SELECT org, hub_enabled FROM workspaces WHERE id = ?", ws), [{ org, hub_enabled: 1 }]);
     const updated = await json(olga("PATCH", `/v1/orgs/${org}/workspaces/${ws}`, { name: "Operations", max_members: 3, hub_enabled: false }));
     assert.deepEqual([updated.name, updated.max_members, updated.hub_enabled], ["Operations", 3, false]);
+    // (Hub's switch written with the rest of the change and its audit event, in one transaction)
+    assert.deepEqual(await rows(h, "SELECT hub_enabled FROM workspaces WHERE id = ?", ws), [{ hub_enabled: null }]);
+    assert.equal((await json(olga("PATCH", `/v1/orgs/${org}/workspaces/${ws}`, { hub_enabled: true }))).hub_enabled, true);
+    assert.deepEqual(await rows(h, "SELECT hub_enabled FROM workspaces WHERE id = ?", ws), [{ hub_enabled: 1 }]);
+    await h.settled();
+    const hubbed = (await json(olga("GET", `/v1/orgs/${org}/audit?action=org.workspace.update`))).events.map((e: any) => JSON.parse(e.detail).hub_enabled);
+    assert.deepEqual(hubbed, [true, false]);
     assert.deepEqual(await refused(olga("PATCH", `/v1/orgs/${org}/workspaces/${ws}`, { max_members: 0 })), [400, "invalid_limits"]);
 
     // Adoption: by one who manages the org and owns the workspace.

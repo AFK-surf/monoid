@@ -931,6 +931,7 @@ fn pace_in_order(xs : Array[base_codec::Json], cmp : (base_codec::Json, base_cod
 /// `pace_merge_array_window` of compact tuples (their first element the hour or quarter): what is held in `[lo, hi)`
 /// and the tail after it, compared as joined (as the canonical merge compares), then put in the codec's order.
 fn pace_merge_tuples_window(
+  ordered : Bool,
   prev : Option[base_codec::Json],
   tail : Array[base_codec::Json],
   lo : Int,
@@ -944,6 +945,26 @@ fn pace_merge_tuples_window(
   let prev_arr = match prev_node {
     base_codec::Json::Arr(a) => a
     _ => []
+  }
+  // A proven ordered window can only lose a suffix. Compare that suffix first,
+  // so an unchanged answer keeps the array and its exact number spellings.
+  if ordered && hi >= lo && (prev_arr.length() == 0 || pace_tuple_key(prev_arr[0]) >= lo) &&
+  pace_tail_after(tail, hi) && pace_sorted_by(tail, cmp) {
+    let mut n = prev_arr.length()
+    while n > 0 && pace_tuple_key(prev_arr[n - 1]) >= hi { n -= 1 }
+    if n == 0 || tail.length() == 0 || cmp(prev_arr[n - 1], tail[0]) <= 0 {
+      let mut same = n + tail.length() == prev_arr.length()
+      if same {
+        for i in 0..<tail.length() {
+          if !protocol::json_equal(prev_arr[n + i], tail[i]) { same = false; break }
+        }
+      }
+      if same { return (prev_node, true) }
+      let joined : Array[base_codec::Json] = Array::with_capacity(n + tail.length())
+      for i in 0..<n { joined.push(prev_arr[i]) }
+      for row in tail { joined.push(row) }
+      return (base_codec::json_arr(joined), false)
+    }
   }
   let mut trim = false
   for r in prev_arr {
@@ -1057,7 +1078,7 @@ fn pace_push_now_at(out : Array[(String, base_codec::Json)], said : base_codec::
 
 /// `merge_pace_tail` of the `compact=1` body held (`prev`): a `PaceMerge::Kept` of the next `compact=1` body, `prev`
 /// itself where nothing changed.
-fn merge_pace_tail_compact(prev : base_codec::Json, said : base_codec::Json, req_tail : Option[PaceTailReq], prefix_kept : Array[Bool] = [false]) -> PaceMerge {
+fn merge_pace_tail_compact(prev : base_codec::Json, said : base_codec::Json, req_tail : Option[PaceTailReq], prefix_kept : Array[Bool] = [false], ordered : Bool = false) -> PaceMerge {
   let req = match req_tail { Some(r) => r; None => return PaceMerge::Refetch }
   let old_profiles = match pace_fields(prev, "profiles") { Some(f) => f; None => return PaceMerge::Refetch }
   let tail_fields = match pace_fields(said, "profiles") { Some(f) => f; None => return PaceMerge::Refetch }
@@ -1078,6 +1099,8 @@ fn merge_pace_tail_compact(prev : base_codec::Json, said : base_codec::Json, req
   let tail_map : Map[String, base_codec::Json] = Map::new()
   for f in tail_fields { tail_map.set(f.0, f.1) }
   if tail_map.length() != tail_fields.length() { safe = false }
+  let ordered_window = ordered && safe && req.since_hour >= req.from_hour &&
+  req.since_quarter >= (req.from_hour + 184) * 4 && (pace_inspect_cold(said) is PaceInspect::Canonical)
   let old_seen : Map[String, Bool] = Map::new()
   let out_profiles : Array[(String, base_codec::Json)] = []
   let mut profiles_same = true
@@ -1090,8 +1113,8 @@ fn merge_pace_tail_compact(prev : base_codec::Json, said : base_codec::Json, req
         if pace_compact_profile_in_range(prev_p, req.from_hour, req.since_hour) {
           out_profiles.push((id, prev_p))
         } else {
-          let (nq, _) = pace_merge_tuples_window(pace_side(prev_p, 0), [], req.from_hour, req.since_hour, pace_cmp_hour)
-          let (ns, _) = pace_merge_tuples_window(pace_side(prev_p, 1), [], req.from_hour, req.since_hour, pace_cmp_key_str)
+          let (nq, _) = pace_merge_tuples_window(ordered_window, pace_side(prev_p, 0), [], req.from_hour, req.since_hour, pace_cmp_hour)
+          let (ns, _) = pace_merge_tuples_window(ordered_window, pace_side(prev_p, 1), [], req.from_hour, req.since_hour, pace_cmp_key_str)
           profiles_same = false
           if pace_arr_len(nq) > 0 || pace_arr_len(ns) > 0 {
             out_profiles.push((id, base_codec::json_arr([nq, ns])))
@@ -1101,8 +1124,8 @@ fn merge_pace_tail_compact(prev : base_codec::Json, said : base_codec::Json, req
       Some(raw_tail) => {
         let (dec_q, dec_s) = match pace_canon_profile(raw_tail) { Some(d) => d; None => return PaceMerge::Refetch }
         safe = safe && pace_tail_after(dec_q, req.since_hour) && pace_tail_after(dec_s, req.since_hour)
-        let (nq, q_same) = pace_merge_tuples_window(pace_side(prev_p, 0), dec_q, req.from_hour, req.since_hour, pace_cmp_hour)
-        let (ns, s_same) = pace_merge_tuples_window(pace_side(prev_p, 1), dec_s, req.from_hour, req.since_hour, pace_cmp_key_str)
+        let (nq, q_same) = pace_merge_tuples_window(ordered_window, pace_side(prev_p, 0), dec_q, req.from_hour, req.since_hour, pace_cmp_hour)
+        let (ns, s_same) = pace_merge_tuples_window(ordered_window, pace_side(prev_p, 1), dec_s, req.from_hour, req.since_hour, pace_cmp_key_str)
         if q_same && s_same {
           out_profiles.push((id, prev_p))
         } else {
@@ -1127,10 +1150,10 @@ fn merge_pace_tail_compact(prev : base_codec::Json, said : base_codec::Json, req
     profiles_same = false
   }
   let from_quarter = (req.from_hour + 184) * 4
-  let (sh, sh_same) = pace_merge_tuples_window(base_codec::json_get(prev, "speedHours"), t_sh, req.from_hour, req.since_hour, pace_cmp_key_str)
-  let (sq, sq_same) = pace_merge_tuples_window(base_codec::json_get(prev, "speedQuarters"), t_sq, from_quarter, req.since_quarter, pace_cmp_key_str)
-  let (ch, ch_same) = pace_merge_tuples_window(base_codec::json_get(prev, "cacheHours"), t_ch, req.from_hour, req.since_hour, pace_cmp_cache)
-  let (cq, cq_same) = pace_merge_tuples_window(base_codec::json_get(prev, "cacheQuarters"), t_cq, from_quarter, req.since_quarter, pace_cmp_cache)
+  let (sh, sh_same) = pace_merge_tuples_window(ordered_window, base_codec::json_get(prev, "speedHours"), t_sh, req.from_hour, req.since_hour, pace_cmp_key_str)
+  let (sq, sq_same) = pace_merge_tuples_window(ordered_window, base_codec::json_get(prev, "speedQuarters"), t_sq, from_quarter, req.since_quarter, pace_cmp_key_str)
+  let (ch, ch_same) = pace_merge_tuples_window(ordered_window, base_codec::json_get(prev, "cacheHours"), t_ch, req.from_hour, req.since_hour, pace_cmp_cache)
+  let (cq, cq_same) = pace_merge_tuples_window(ordered_window, base_codec::json_get(prev, "cacheQuarters"), t_cq, from_quarter, req.since_quarter, pace_cmp_cache)
   prefix_kept[0] = safe && !added && out_profiles.length() == old_profiles.length() && old_seen.length() == old_profiles.length()
   let rev = j_str(said, "rev")
   if profiles_same && pace_opt_int(base_codec::json_get(prev, "fromHour")) == Some(req.from_hour) && sh_same && sq_same && ch_same && cq_same {

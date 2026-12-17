@@ -378,7 +378,7 @@ pub fn personal_join_node(j : view::View, core : Core, p : () -> Option[codec::J
             if names.is_empty() {
               tr("android-misc.personal.code")
             } else {
-              fill("android-misc.personal.codeOn", [("device", names.join("、"))])
+              fill("android-misc.personal.codeOn", [("device", names.join(tr("web-main.list.separator")))])
             }
           }
         })

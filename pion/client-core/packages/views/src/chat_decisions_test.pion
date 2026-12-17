@@ -196,31 +196,69 @@ test "vault settlement: an edited card overrides the stale row" {
   cd_must(j_bool(cd_decision(messages[0]), "resolved") && !j_bool(cd_decision(messages[0]), "dismissed"), "edited vault still waiting")
 }
 
-test "vault settlement: project_chat hides the stale decision after a persisted edit" {
-  let fake = ViewsFakeDb::new()
-  let db = match sql::Sql::open(fake.shell, "acct") {
-    sql::SqlResult::Ok(d) => d
-    sql::SqlResult::Err(e) => panic(e.message)
+test "system settlement: project_chat hides the stale decision after a persisted edit" {
+  for item in [
+    ("vault", "{\"request\":\"r1\",\"name\":\"GH\",\"reason\":\"deploy\",\"mode\":\"env\",\"hosts\":[]}", "granted"),
+    ("adb", "{\"request\":\"r1\"}", "granted"),
+    ("rig", "{\"request\":\"r1\",\"rig\":\"r\"}", "granted"),
+    ("password", "{\"request\":\"r1\",\"mode\":\"env\"}", "granted"),
+    ("signin", "{\"id\":\"r1\",\"screen\":\"a\",\"site\":\"s\"}", "done"),
+    ("plugin", "{\"request\":\"r1\",\"pluginId\":\"p.q\"}", "approved"),
+  ] {
+    let (field, ask, status) = item
+    let fake = ViewsFakeDb::new()
+    let db = match sql::Sql::open(fake.shell, "acct") {
+      sql::SqlResult::Ok(d) => d
+      sql::SqlResult::Err(e) => panic(e.message)
+    }
+    let station = "ws/st-1"
+    let now = 1700000000000L
+    fake.threads.set(station + ":7", FakeThreadRow::{
+      id: 7, last: Some(3), read: Some(2), unread: Some(0), sort_at: now, created_at: now, surface: Some("chat"), first_member: None,
+      json: "{\"title\":\"Vault\",\"createdAt\":1000,\"creator\":{\"email\":\"lin@example.com\"},\"sessions\":[{\"thread\":7,\"session\":\"k\"}]}",
+    })
+    let e1 = (1, "{\"kind\":\"message\",\"authorKind\":\"person\",\"author\":\"lin@example.com\",\"text\":\"go\",\"at\":1000}")
+    let card = cd_json("{\"type\":\"options\",\"options\":[{\"label\":\"Yes\"}]}")
+    let pending = base_codec::json_stringify(cl_with(card, field, cd_json(ask)))
+    let outcome = base_codec::json_obj([("status", base_codec::json_str(status))])
+    let decided = base_codec::json_stringify(cl_with(card, field, cl_with(cd_json(ask), "outcome", outcome)))
+    let e2 = (2, "{\"kind\":\"message\",\"authorKind\":\"agent\",\"author\":\"k\",\"text\":\"review\",\"at\":2000,\"card\":" + pending + "}")
+    let e3 = (3, "{\"kind\":\"edit\",\"target\":2,\"text\":\"done\",\"card\":" + decided + "}")
+    fake.entries.set(station + ":7", [e1, e2, e3])
+    let row = cd_json("{\"creator\":{\"email\":\"lin@example.com\"},\"agents\":[{\"key\":\"k\"}],\"card\":{\"seq\":2,\"card\":" + pending + ",\"message\":{\"seq\":2},\"before\":[]}}")
+    let view = match project_chat(db, store::MdStore::new(db, station), station, 7, "lin@example.com", now, rows=30, chat_meta=Some(row)) {
+      sql::SqlResult::Ok(v) => v
+      sql::SqlResult::Err(e) => panic(e.message)
+    }
+    let message = j_arr(view, "messages")[1]
+    cd_must(j_bool(cd_decision(message), "resolved") && !j_bool(message, "asked") && j_arr(view, "asks").length() == 0 &&
+      base_codec::json_get(view, "decision").is_none(), base_codec::json_stringify(view))
   }
-  let station = "ws/st-1"
-  let now = 1700000000000L
-  fake.threads.set(station + ":7", FakeThreadRow::{
-    id: 7, last: Some(3), read: Some(2), unread: Some(0), sort_at: now, created_at: now, surface: Some("chat"), first_member: None,
-    json: "{\"title\":\"Vault\",\"createdAt\":1000,\"creator\":{\"email\":\"lin@example.com\"},\"sessions\":[{\"thread\":7,\"session\":\"k\"}]}",
-  })
-  let e1 = (1, "{\"kind\":\"message\",\"authorKind\":\"person\",\"author\":\"lin@example.com\",\"text\":\"go\",\"at\":1000}")
-  let card = "{\"type\":\"options\",\"options\":[{\"label\":\"Yes\"}],\"vault\":{\"request\":\"r1\",\"name\":\"GH\",\"reason\":\"deploy\",\"mode\":\"env\",\"hosts\":[]"
-  let pending = card + "}}"
-  let decided = card + ",\"outcome\":{\"status\":\"granted\"}}}"
-  let e2 = (2, "{\"kind\":\"message\",\"authorKind\":\"agent\",\"author\":\"k\",\"text\":\"review\",\"at\":2000,\"card\":" + pending + "}")
-  let e3 = (3, "{\"kind\":\"edit\",\"target\":2,\"text\":\"done\",\"card\":" + decided + "}")
-  fake.entries.set(station + ":7", [e1, e2, e3])
-  let row = cd_json("{\"creator\":{\"email\":\"lin@example.com\"},\"agents\":[{\"key\":\"k\"}],\"card\":{\"seq\":2,\"card\":" + pending + ",\"message\":{\"seq\":2},\"before\":[]}}")
-  let view = match project_chat(db, store::MdStore::new(db, station), station, 7, "lin@example.com", now, rows=30, chat_meta=Some(row)) {
-    sql::SqlResult::Ok(v) => v
-    sql::SqlResult::Err(e) => panic(e.message)
+}
+
+test "system ask identity and pending sign-in steps" {
+  cd_must(card_ask_key(cd_json("{\"vault\":\" r1 \"}")) == Some("vault:r1"), "shown vault")
+  for spec in SYSTEM_ASKS {
+    let ask = base_codec::json_obj([(spec.2, base_codec::json_str(" r1 "))])
+    for name in [spec.0, spec.1] {
+      cd_must(card_ask_key(base_codec::json_obj([(name, ask)])) == Some(spec.3 + "r1"), name)
+    }
+    for status in ["", "pending"] {
+      cd_must(!shown_card_settled(base_codec::json_obj([(spec.1, cl_with(ask, "status", base_codec::json_str(status)))])), spec.1)
+    }
   }
-  let message = j_arr(view, "messages")[1]
-  cd_must(j_bool(cd_decision(message), "resolved") && !j_bool(message, "asked") && j_arr(view, "asks").length() == 0 &&
-    base_codec::json_get(view, "decision").is_none(), base_codec::json_stringify(view))
+  for item in [
+    ("", "", "", false), ("pending", "", "", false), ("filling", "", "", false), ("code", "", "", false),
+    ("person", "", "", false), ("left", "", "", false), ("done", "save", "", false), ("done", "", "", true),
+    ("done", "save", "granted", true), ("denied", "", "", true), ("withdrawn", "", "", true),
+    ("expired", "", "", true), ("ended", "", "", true),
+  ] {
+    let (status, save, kept, over) = item
+    let ask = base_codec::json_obj([("status", base_codec::json_str(status)), ("save", base_codec::json_str(save)), ("kept", base_codec::json_str(kept))])
+    let card = base_codec::json_obj([("signinAsk", ask)])
+    cd_must(shown_card_settled(card) == over, status)
+    let messages = [cl_with(cd_card(7), "card", card)]
+    cards_in_messages(messages, Some(Some((7, true))), [], "en")
+    cd_must(j_bool(cd_decision(messages[0]), "resolved") == over, status)
+  }
 }

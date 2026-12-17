@@ -666,7 +666,7 @@ pub fn tip_ground() -> Int64 {
   let t = theme()
   if comma_look() {
     // Keep the same charcoal in both themes. colors() retints the tooltip ground.
-    if t.dark { comma_tokens::dark.tooltip_bg } else { comma_tokens::light.tooltip_bg }
+    if comma_theme_set.get() is Some(_) { comma_ui::dark_colors().tooltip_bg } else { comma_tokens::light.tooltip_bg }
   } else if t.dark {
     mix(t.p.text, tip_lift, t.p.raised)
   } else {

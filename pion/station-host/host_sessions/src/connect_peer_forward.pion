@@ -231,20 +231,15 @@ fn connect_kept_bot_id(entry : host_connects::LiveConnectConfig) -> String {
 
 /// Builds a Node `Described`-compatible `connect.event` payload (Node `connects/remote.ts:107-134`)
 /// so a Node `RemoteConnects.surface` consumes it directly with exact Slack/Feishu/Group capabilities.
-fn build_forward_connect_event(
-  here : String,
-  ws : String,
+fn build_connect_described(
   entry : host_connects::LiveConnectConfig,
+  ws : String,
   bot_user_id : String,
-  ev : host_connects::ConnectInboundEvent,
-  quoted : String = "",
-  quoted_text : String = "",
-  quoted_files_json : String = "",
+  surface_team : String,
 ) -> base_codec::Json {
-  let (known_id, known_origin) = connect_known_of(entry.id, here)
   // (a connect not live here yet says the bot's id its entry keeps)
   let bot_user_id = if bot_user_id == "" { connect_kept_bot_id(entry) } else { bot_user_id }
-  let parts = described_parts_of(entry, bot_user_id, surface_team_of(ev.surface))
+  let parts = described_parts_of(entry, bot_user_id, surface_team)
   let described_fields : Array[(String, base_codec::Json)] = [
     ("kind", base_codec::json_str(entry.kind)),
     ("workspace", base_codec::json_str(ws)),
@@ -266,7 +261,21 @@ fn build_forward_connect_event(
   described_fields.push(("has", parts.has))
   // (a Telegram surface has no `begin`)
   if parts.begin_post { described_fields.push(("beginPost", base_codec::json_bool(true))) }
-  let described = base_codec::json_obj(described_fields)
+  base_codec::json_obj(described_fields)
+}
+
+fn build_forward_connect_event(
+  here : String,
+  ws : String,
+  entry : host_connects::LiveConnectConfig,
+  bot_user_id : String,
+  ev : host_connects::ConnectInboundEvent,
+  quoted : String = "",
+  quoted_text : String = "",
+  quoted_files_json : String = "",
+) -> base_codec::Json {
+  let (known_id, known_origin) = connect_known_of(entry.id, here)
+  let described = build_connect_described(entry, ws, bot_user_id, surface_team_of(ev.surface))
   let event_json = chat_event_of(ev, quoted=quoted, quoted_text=quoted_text, quoted_files_json=quoted_files_json)
   base_codec::json_obj([
     ("method", base_codec::json_str("connect.event")),

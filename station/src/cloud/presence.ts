@@ -59,6 +59,7 @@ export function presenceWriter(data: string, handedOver: () => boolean = () => f
       .then(async () => {
         if (handedOver()) return;
         await mkdir(join(data, "run"), { recursive: true });
+        if (handedOver()) return;
         await writeFile(own, text);
         if (handedOver()) return void (await rm(own, { force: true }));
         await rename(own, path);
@@ -129,13 +130,51 @@ export class Replaced {
 }
 
 /// Keeps the socket for good (until interrupted): open while the station is up and presence has not been retired.
-export const presence = ({ cloud, key, up, retired, spec, said, every = wall.every, after = wall.after, fatal = endProcess, handedOver }: PresenceParts) => Effect.gen(function* () {
+export const presence = (parts: PresenceParts) => Effect.suspend(() => {
+  const s = parts.cloud.state;
+  let stopped = false;
+  const write = presenceWriter(s.data, () => stopped || (parts.handedOver?.() ?? false));
+  let pendingPresence = Promise.resolve();
+  const writePresence: typeof write = (...args) => (pendingPresence = write(...args));
+
+  // Frame writes can overlap each other and the next socket. Keep only those still in flight.
+  const pending = new Set<Promise<unknown>>();
+  const track: Track = (work) => {
+    pending.add(work);
+    const done = () => pending.delete(work);
+    void work.then(done, (error) => {
+      done();
+      log.warn("presence", "background presence work failed", { error: error instanceof Error ? error.message : String(error) });
+    });
+  };
+
+  const graceTimers = new Set<() => void>();
+  const disconnected = () => {
+    lapse(s, (ms, expire) => {
+      const cancel = wall.after(ms, () => {
+        graceTimers.delete(cancel);
+        expire();
+      });
+      graceTimers.add(cancel);
+    });
+  };
+
+  return presenceLoop(parts, writePresence, track, disconnected).pipe(Effect.ensuring(Effect.suspend(() => {
+    stopped = true;
+    for (const cancel of graceTimers) cancel();
+    graceTimers.clear();
+    return Effect.promise(() => Promise.allSettled([pendingPresence, ...pending]).then(() => {}));
+  })));
+});
+
+type Track = (work: Promise<unknown>) => void;
+
+const presenceLoop = ({ cloud, key, up, retired, spec, said, every = wall.every, after = wall.after, fatal = endProcess }: PresenceParts, writePresence: ReturnType<typeof presenceWriter>, track: Track, disconnected: () => void) => Effect.gen(function* () {
   const isRetired = () => (retired ? SubscriptionRef.get(retired) : Effect.succeed(false));
   const until = (wanted: boolean) => SubscriptionRef.changes(up).pipe(Stream.filter((now) => now === wanted), Stream.runHead);
   const untilRetired = () => (retired ? SubscriptionRef.changes(retired).pipe(Stream.filter((now) => now), Stream.runHead) : Effect.never);
   const untilDown = () => (retired ? Effect.raceFirst(until(false), untilRetired()) : until(false));
   let backoff = 1000;
-  const writePresence = presenceWriter(cloud.state.data, handedOver);
   const replaced = new Replaced((conflict) => writePresence(!conflict, conflict ? CONFLICT_ERROR : null, conflict));
   for (;;) {
     if (yield* isRetired()) return yield* Effect.never;
@@ -159,8 +198,8 @@ export const presence = ({ cloud, key, up, retired, spec, said, every = wall.eve
     const plane = spec();
     // The socket, until it ends or the station stops answering / presence is retired (then it is closed: offline at the cloud).
     const notAnswering = { why: `station not answering; went offline at ${plane.name}`, code: null, held: false, reconnectNow: false };
-    const ended = yield* Effect.result(Effect.raceFirst(connect(s, key, plane, said, every, after, replaced, writePresence, fatal), Effect.as(untilDown(), notAnswering)));
-    lapse(s);
+    const ended = yield* Effect.result(Effect.raceFirst(connect(s, key, plane, said, every, after, replaced, writePresence, fatal, track), Effect.as(untilDown(), notAnswering)));
+    disconnected();
     if (ended._tag === "Success") replaced.ended(ended.success.code, ended.success.held);
     const why = ended._tag === "Success" ? ended.success.why : failureText(ended.failure);
     writePresence(false, replaced.conflict ? `${CONFLICT_ERROR} (${why})` : why, replaced.conflict);
@@ -237,7 +276,7 @@ function cloudSaid(event: unknown, said?: (event: CloudSaid) => void): boolean {
 
 /// One socket, signed at connect like enrollment: succeeds with why it ended when the cloud closes it (its code, and
 /// whether it held a heartbeat first), fails when it can't be had or breaks; closed when interrupted.
-const connect = (s: CloudState, key: StationKey, plane: ProviderSpec, said: ((event: CloudSaid) => void) | undefined, every: (ms: number, f: () => void) => () => void, after: (ms: number, f: () => void) => () => void, replaced: Replaced, writePresence: ReturnType<typeof presenceWriter>, fatal: (error: Error) => void) =>
+const connect = (s: CloudState, key: StationKey, plane: ProviderSpec, said: ((event: CloudSaid) => void) | undefined, every: (ms: number, f: () => void) => () => void, after: (ms: number, f: () => void) => () => void, replaced: Replaced, writePresence: ReturnType<typeof presenceWriter>, fatal: (error: Error) => void, track: Track) =>
   Effect.callback<{ why: string; code: number | null; held: boolean; reconnectNow?: boolean }, Error>((resume) => {
     let created: WebSocket | undefined;
     let ping: (() => void) | undefined;
@@ -279,7 +318,7 @@ const connect = (s: CloudState, key: StationKey, plane: ProviderSpec, said: ((ev
           return;
         }
         try {
-          replaySkippedRigFrame(s, (frame) => open() && send(frame));
+          replaySkippedRigFrame(s, (frame) => open() && send(frame), track);
         } catch (error) {
           return notKept(error);
         }
@@ -411,7 +450,7 @@ const connect = (s: CloudState, key: StationKey, plane: ProviderSpec, said: ((ev
         if (body?.type === "tool") tool(s, plane, socket, body);
         else {
           try {
-            applyFrame(s, body, (frame) => socket.readyState === WebSocket.OPEN && socket.send(JSON.stringify(frame)), personOpts);
+            applyFrame(s, body, (frame) => socket.readyState === WebSocket.OPEN && socket.send(JSON.stringify(frame)), personOpts, track);
           } catch (error) {
             notKept(error);
           }
@@ -438,7 +477,9 @@ const connect = (s: CloudState, key: StationKey, plane: ProviderSpec, said: ((ev
         unlistenWays();
         unlistenPerson();
         personRetries.clear();
-        if (regional) socket.terminate();
+        socket.removeAllListeners();
+        socket.on("error", () => {});
+        if (regional || socket.readyState !== WebSocket.OPEN) socket.terminate();
         else socket.close();
       });
     } catch (error) {
@@ -578,7 +619,7 @@ const skippedRigState = new WeakMap<CloudState, { skipped: Set<string>; frame: a
 
 /// Replay the last `state` frame if `cloud.json` now has local `RigSelf` for any workspace that was skipped because
 /// it was listed as rig-mode before its local `RigSelf` was written.
-export function replaySkippedRigFrame(s: CloudState, send: (frame: unknown) => unknown = () => {}): boolean {
+export function replaySkippedRigFrame(s: CloudState, send: (frame: unknown) => unknown = () => {}, track?: Track): boolean {
   const saved = skippedRigState.get(s);
   if (!saved || saved.skipped.size === 0) return false;
   let ready = false;
@@ -590,7 +631,7 @@ export function replaySkippedRigFrame(s: CloudState, send: (frame: unknown) => u
   }
   if (!ready) return false;
   skippedRigState.delete(s);
-  applyFrame(s, saved.frame, send);
+  applyFrame(s, saved.frame, send, undefined, track);
   return true;
 }
 
@@ -608,7 +649,7 @@ export function applyState(s: CloudState, text: string, send: (frame: unknown) =
   applyFrame(s, body, send);
 }
 
-function applyFrame(s: CloudState, body: any, send: (frame: unknown) => unknown, personOpts?: PersonSyncOptions) {
+function applyFrame(s: CloudState, body: any, send: (frame: unknown) => unknown, personOpts?: PersonSyncOptions, track: Track = () => {}) {
   if (body?.type === "state") {
     const meshRelays = globalRelaysOf(body.mesh_relays);
     // A workspace it joined taking over from a home it was taken out of: its lock goes along (cloud/state.ts `succeed`).
@@ -803,7 +844,7 @@ function applyFrame(s: CloudState, body: any, send: (frame: unknown) => unknown,
     else skippedRigState.delete(s);
     // When no rig workspaces remain at all, remove grants.json; otherwise Rig's cloud listener clears each workspace's grants individually.
     if (clearedRigWorkspaces.length > 0 && s.rigMemberships().length === 0) {
-      void rm(rigGrantsPath(s.data), { force: true }).catch((error) => log.warn("presence", "the grants of this station as a rig were not removed", { error: (error as Error).message }));
+      track(rm(rigGrantsPath(s.data), { force: true }).catch((error) => log.warn("presence", "the grants of this station as a rig were not removed", { error: (error as Error).message })));
     }
     if (!wrongHome) syncLock(s, body.lock, send);
     // Each joined workspace's lock too, level with the plane's.
@@ -822,9 +863,9 @@ function applyFrame(s: CloudState, body: any, send: (frame: unknown) => unknown,
       of.revocations.push({ kind: body.kind, id: body.id, at: body.at });
     });
   } else if (body?.type === "lock" && Array.isArray(body.entries)) {
-    takeFromPlane(s, body.entries, send, typeof body.workspace === "string" && body.workspace !== s.state?.workspace ? body.workspace : null, body.movedReturn);
+    takeFromPlane(s, body.entries, send, typeof body.workspace === "string" && body.workspace !== s.state?.workspace ? body.workspace : null, body.movedReturn, track);
   } else if (body?.type === "person_lock" && s.provider() === "stillfail") {
-    void applyPersonLockFrame(s, body, send, personOpts);
+    track(applyPersonLockFrame(s, body, send, personOpts));
   } else if (body?.type === "person_lock_retry" && s.provider() === "stillfail") {
     applyPersonLockRetryFrame(s, body, send, personOpts?.retries);
   } else if (body?.type === "relay_token") {
@@ -923,7 +964,7 @@ function syncLock(s: CloudState, head: any, send: (frame: unknown) => unknown, w
 
 /// Entries the control plane brought, of `ws`'s lock (the home workspace's when null): more of the pinned lock, or the
 /// lock `enroll --lock` (or joining) named (pinned only when its chain holds that entry).
-function takeFromPlane(s: CloudState, raw: unknown[], send: (frame: unknown) => unknown, ws: string | null = null, movedReturn?: unknown) {
+function takeFromPlane(s: CloudState, raw: unknown[], send: (frame: unknown) => unknown, ws: string | null = null, movedReturn?: unknown, track: Track = () => {}) {
   const entries = raw.map(asEntry);
   if (entries.some((e) => e === null)) return log.warn("lock", "the control plane sent a malformed lock entry");
   try {
@@ -954,7 +995,7 @@ function takeFromPlane(s: CloudState, raw: unknown[], send: (frame: unknown) => 
       // Off the thread: pinned now, what joining named to pin is read no more (only while nothing is pinned: syncLock,
       // takeFromPlane, Cloud.leftOut), so its going a moment later changes nothing.
       if (ws !== null) s.pendingTaken(ws);
-      void rm(ws === null ? pendingLockPath(s.data) : joinedPendingPath(s.data, ws), { force: true }).catch(() => {});
+      track(rm(ws === null ? pendingLockPath(s.data) : joinedPendingPath(s.data, ws), { force: true }).catch(() => {}));
     } else {
       const first = entries[0];
       if (!first) return;

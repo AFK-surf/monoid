@@ -18,6 +18,8 @@ struct FlipState {
   from_at : collections::OrderedMap[String, Double]
   want : collections::OrderedMap[String, String]
   lines : collections::OrderedMap[String, (view::View, () -> Bool)]
+  // (each line's way to be drawn at an opacity of its own (fdrag_lift), by the key it has now)
+  lifts : collections::OrderedMap[String, (Double) -> Unit]
   landed : signals::Signal[Int]
   pulse : signals::Signal[Array[String]]
   serial : signals::Ref[Int]
@@ -39,6 +41,7 @@ fn flip_state_new() -> FlipState {
     from_at: collections::ordered_map_new(),
     want: collections::ordered_map_new(),
     lines: collections::ordered_map_new(),
+    lifts: collections::ordered_map_new(),
     landed: signals::signal(0),
     pulse: signals::signal([]),
     serial: signals::ref_new(0),
@@ -342,23 +345,47 @@ pub fn flip_line_node(line : view::View, key : () -> String, ground : () -> Int6
   let docked = docked.unwrap_or(fn() { false })
   let way = motion::NodeWay::new(0.0)
   let now_key : signals::Ref[String] = signals::ref_new("")
+  // (its opacity at rest: 1, or its row's or folder's held by a mouse drag (fdrag_lift_of), set only where that is not
+  // 1, by the key it has now, so a line taken for another row's is drawn as that one is; times a drop's fade revealing it)
   let mut fading = false
+  let mut lit = 1.0
+  let draw = fn() {
+    if fading {
+      line.alpha(.By(fn() { fl().fade.shown(line) * lit }), loc="src/sfpages/folder_flip.pion@stillfail") |> ignore
+    } else {
+      line.alpha(.Is(lit), loc="src/sfpages/folder_flip.pion@stillfail") |> ignore
+    }
+  }
+  let lift = fn(to : Double) {
+    if to != lit {
+      lit = to
+      draw()
+    }
+  }
   let restore = fn() {
     if fading {
       fading = false
-      line.alpha(.Is(1.0), loc="src/sfpages/folder_flip.pion@stillfail") |> ignore
+      draw()
     }
   }
+  let d = fd()
   let put = fn(k : String) {
     if now_key.v != "" && now_key.v != k {
       match collections::ordered_map_get_mapkey(fl().lines, now_key.v) {
-        Some((l, _)) if physical_equal(l, line) => fl().lines.remove(now_key.v)
+        Some((l, _)) if physical_equal(l, line) => {
+          fl().lines.remove(now_key.v)
+          fl().lifts.remove(now_key.v)
+        }
         _ => ()
       }
     }
-    if now_key.v != k { restore() }
+    if now_key.v != k {
+      restore()
+      lift(fdrag_lift_of(d, k))
+    }
     now_key.v = k
     fl().lines.set(k, (line, docked))
+    fl().lifts.set(k, lift)
   }
   put(signals::untracked(key))
   line.reacts(fn() { key() }, fn(k) {
@@ -367,7 +394,10 @@ pub fn flip_line_node(line : view::View, key : () -> String, ground : () -> Int6
   }, at_start=false)
   line.owns(fn() {
     match collections::ordered_map_get_mapkey(fl().lines, now_key.v) {
-      Some((l, _)) if physical_equal(l, line) => fl().lines.remove(now_key.v)
+      Some((l, _)) if physical_equal(l, line) => {
+        fl().lines.remove(now_key.v)
+        fl().lifts.remove(now_key.v)
+      }
       _ => ()
     }
   })
@@ -387,7 +417,7 @@ pub fn flip_line_node(line : view::View, key : () -> String, ground : () -> Int6
       let (_, to, _, _) = line.laid_window_now()
       if collections::ordered_map_get_mapkey(fl().from_at, k) is Some(from) && (from - to).abs() < 0.5 { return }
       fading = true
-      line.alpha(.By(fn() { fl().fade.shown(line) }), loc="src/sfpages/folder_flip.pion@stillfail") |> ignore
+      draw()
       return
     }
     match collections::ordered_map_get_mapkey(fl().from_at, k) {
@@ -447,6 +477,7 @@ pub fn flip_reset() -> Unit {
   flip_disarm()
   fl().going.set(false)
   fl().lines.clear()
+  fl().lifts.clear()
   fl().pulse.set([])
 }
 

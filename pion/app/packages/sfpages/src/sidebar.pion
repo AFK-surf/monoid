@@ -1,5 +1,7 @@
 import "codec"
 import "collections"
+import "comma_tokens"
+import "comma_ui"
 import "motion"
 import "paint"
 import "sf"
@@ -386,29 +388,34 @@ fn radio_chip_grid_node(parent : view::View, said : () -> String, pairs : Array[
             .min_height(view::Live::By(fn() { Some(sf::theme().items.least) }), loc="src/sfpages/sidebar.pion@stillfail")
             .padding(view::Live::Is((10.0, 6.0, 10.0, 6.0)), loc="src/sfpages/sidebar.pion@stillfail")
             .lines_up(view::Live::Is(Some(.Middle)), loc="src/sfpages/sidebar.pion@stillfail")
-            .ground(view::Live::By(fn() {
-              let t = sf::theme()
-              let on_bg = if sf::comma_look() { t.p.selected } else { sf::alpha(t.p.accent, if t.dark { 0.18 } else { 0.11 }) }
-              let off_bg = if sf::comma_look() { t.p.raised } else { ui::tree_theme().color(.Tint) }
-              let p = chosen_w.shown(chip)
-              if p <= 0.0 {
-                off_bg
-              } else if p >= 1.0 {
-                on_bg
-              } else {
-                sf::mix_seen(on_bg, p, off_bg)
-              }
-            }), loc="src/sfpages/sidebar.pion@stillfail")
-            .edge(view::Live::By(fn() {
-              if sf::comma_look() {
-                let p = sf::theme().p
-                (1.0, if item.chosen() { p.line_strong } else { p.line })
-              } else {
-                (0.0, 0L)
-              }
-            }), loc="src/sfpages/sidebar.pion@stillfail")
             .focus_ring_theme(loc="src/sfpages/sidebar.pion@stillfail")
             |> ignore
+            if sf::comma_look_now() {
+              // (Comma's filter chip: chosen on the selected ground, the rest raised, in a hairline that is strong while
+              // chosen)
+              let line = fn() {
+                let p = sf::theme().p
+                if item.chosen() { p.line_strong } else { p.line }
+              }
+              comma_ui::filter_chip_decorate(chip, fn() { chosen_w.shown(chip) }, ground=fn() { sf::theme().p.raised }, selected_ground=fn() { sf::theme().p.selected }, edge_color=line, selected_edge=line) |> ignore
+            } else {
+              // (the accent's tint while chosen)
+              chip
+              .ground(view::Live::By(fn() {
+                let t = sf::theme()
+                let on_bg = sf::alpha(t.p.accent, if t.dark { 0.18 } else { 0.11 })
+                let off_bg = ui::tree_theme().color(.Tint)
+                let p = chosen_w.shown(chip)
+                if p <= 0.0 {
+                  off_bg
+                } else if p >= 1.0 {
+                  on_bg
+                } else {
+                  sf::mix_seen(on_bg, p, off_bg)
+                }
+              }), loc="src/sfpages/sidebar.pion@stillfail")
+              |> ignore
+            }
             round(chip)
             motion::press_feel(chip, hovers=false, loc="src/sfpages/sidebar.pion@stillfail") |> ignore
             sf::hover_ground_node(chip, on=fn() { !item.chosen() }, lit=Some(fn() { item.hovered() || item.pressed() || item.focus_shown() }))

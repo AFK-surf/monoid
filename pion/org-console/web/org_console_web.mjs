@@ -1,6 +1,6 @@
 import { createPionRuntime } from "./pion_wasm_rt_web.mjs";
 import { attachHostBridge } from "./pion_host_bridge.mjs";
-import { bridge } from "./org_bridge.mjs";
+import { autoSignIn, bridge } from "./org_bridge.mjs";
 import { fonts } from "./fonts.mjs";
 
 export async function boot(page=globalThis, bytes) {
@@ -33,9 +33,19 @@ export function showBootError(page,error) {
   doc.body.textContent=text;
   doc.body.setAttribute("role","alert");
 }
+// A signed-out visitor goes to sign in before anything of the console is fetched (org_bridge.mjs autoSignIn). A page
+// the browser kept as it left for that sign-in, shown again by Back, starts then.
+let booted=false;
+async function launch() {
+  if(booted) return;
+  if(await autoSignIn()) return;
+  booted=true;
+  if(!globalThis.__mbhost) throw Error("WebGL host unavailable");
+  await boot();
+}
 if(typeof document!=="undefined") {
-  try {
-    if(!globalThis.__mbhost) throw Error("WebGL host unavailable");
-    await boot();
-  } catch(error) { showBootError(globalThis,error); }
+  globalThis.addEventListener?.("pageshow",event=>{
+    if(event?.persisted && !booted) launch().catch(error=>showBootError(globalThis,error));
+  });
+  await launch().catch(error=>showBootError(globalThis,error));
 }

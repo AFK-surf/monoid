@@ -211,8 +211,8 @@ test "wide: with the foot's band under the sidebar's lists, their last row scrol
 
       t.wheel(170.0, 260.0, 5000.0)
       t.run_for(ui::move_most_ms * 2.0)
-      // (the band's top: the trouble's row 32 high round its words' middle, the band's 8 over it)
-      let band_top = mc - 16.0 - 8.0
+      // (the band's top: the trouble's row 32 high round its words' middle, the band's 16 over it)
+      let band_top = mc - 16.0 - 16.0
       // (each row whole over it: its ground, where it is pressed)
 
       let under = collections::arr_map(collections::arr_filter(t
@@ -439,7 +439,7 @@ test "wide, 收件箱 off, no bell: with the others' alone 运行中 1 opens str
 }
 
 ///|
-test "wide: 运行中 chip keeps symmetric 12pt right/bottom margins beside trouble and 8pt bottom margin alone" {
+test "wide: trouble and 运行中 chip share exact 32pt height and symmetric 8pt margins in both looks" {
   for comma in [false, true] {
     let t = foot_jobs_tester(foot_long(true), true, true, comma=comma)
     if sf::comma_look_now() != comma {
@@ -453,6 +453,13 @@ test "wide: 运行中 chip keeps symmetric 12pt right/bottom margins beside trou
         panic("abort: no sidebar's panel (comma=\{comma})")
       }
     }
+    let trouble = match t.query(.Button, label="Maple 离线") {
+      Some(s) => s.rect
+      _ => {
+        sf::set_comma_look(false)
+        panic("abort: no trouble button on foot (comma=\{comma})")
+      }
+    }
     let chip = match t.query(.Button, label="长时间运行的服务和任务") {
       Some(s) => s.rect
       _ => {
@@ -460,17 +467,53 @@ test "wide: 运行中 chip keeps symmetric 12pt right/bottom margins beside trou
         panic("abort: no 运行中 chip beside trouble (comma=\{comma})")
       }
     }
+    if !((trouble.3 - 32.0).abs() <= 0.5 && (chip.3 - 32.0).abs() <= 0.5 && (trouble.1 - chip.1).abs() <= 0.5) {
+      sf::set_comma_look(false)
+      panic("comma=\{comma}: trouble y=\{dmath::format_double_shortest(trouble.1)} h=\{dmath::format_double_shortest(trouble.3)}, chip y=\{dmath::format_double_shortest(chip.1)} h=\{dmath::format_double_shortest(chip.3)}, want identical 32pt")
+    }
     let right_m = side.x + side.w - (chip.0 + chip.2)
     let bottom_m = side.y + side.h - (chip.1 + chip.3)
-    if !((right_m - 12.0).abs() <= 0.5 && (bottom_m - 12.0).abs() <= 0.5) {
+    if !((right_m - 8.0).abs() <= 0.5 && (bottom_m - 8.0).abs() <= 0.5) {
       sf::set_comma_look(false)
-      panic("comma=\{comma}: chip margins beside trouble right=\{dmath::format_double_shortest(right_m)} bottom=\{dmath::format_double_shortest(bottom_m)}, want 12x12")
+      panic("comma=\{comma}: foot margins right=\{dmath::format_double_shortest(right_m)} bottom=\{dmath::format_double_shortest(bottom_m)}, want 8x8")
+    }
+    match collections::arr_iter(t.semantics()).find_first(fn(s) { s.role == view::Role::Link && !s.hidden && s.rect.0 >= 40.0 && s.rect.0 < side.x + side.w }) {
+      Some(row) => {
+        if !((trouble.0 - row.rect.0).abs() <= 0.5 && ((chip.0 + chip.2) - (row.rect.0 + row.rect.2)).abs() <= 0.5) {
+          sf::set_comma_look(false)
+          panic("comma=\{comma}: foot edges (\{dmath::format_double_shortest(trouble.0)}..\{dmath::format_double_shortest(chip.0 + chip.2)}) misaligned with sidebar row (\{dmath::format_double_shortest(row.rect.0)}..\{dmath::format_double_shortest(row.rect.0 + row.rect.2)})")
+        }
+      }
+      Option::None => ()
     }
     if !(t.corner_faults() == []) {
       sf::set_comma_look(false)
       panic("comma=\{comma}: corner faults beside trouble")
     }
-    // Without trouble the chip leads the foot band on the left, keeping 8pt bottom margin.
+    if !(t.squeeze_faults() == []) {
+      sf::set_comma_look(false)
+      panic("comma=\{comma}: squeeze faults beside trouble")
+    }
+    // The foot scrim's smoothstep top fade must finish strictly above the 32pt pills (at least 4pt of solid sidebar
+    // ground above the chip top) so scrolled chat rows never bleed through the semi-transparent 运行中 pill.
+    let assert_fade_clear = fn(tester : ui::Tester, target : (Double, Double, Double, Double), tag : String) {
+      let scrims = collections::arr_filter(tester.drawn_instances(), fn(a) {
+        a[5] == 0.0 && a[53] < 0.0 && a[0] < 100.0 && a[1] > 200.0 && a[2] > 150.0
+      })
+      if scrims.length() != 1 {
+        sf::set_comma_look(false)
+        panic("comma=\{comma} \{tag}: expected 1 foot fade scrim, got \{scrims.length()}")
+      }
+      let scrim_top = scrims[0][1]
+      let fade_h = -scrims[0][53]
+      let solid_above_chip = target.1 - (scrim_top + fade_h)
+      if solid_above_chip < 3.9 {
+        sf::set_comma_look(false)
+        panic("comma=\{comma} \{tag}: foot fade (\{dmath::format_double_shortest(scrim_top)} + \{dmath::format_double_shortest(fade_h)}) leaves only \{dmath::format_double_shortest(solid_above_chip)}pt solid ground above chip top \{dmath::format_double_shortest(target.1)}, want >= 4pt")
+      }
+    }
+    assert_fade_clear(t, chip, "with-trouble")
+    // Without trouble the chip leads the foot band on the left, keeping 32pt height and 8pt bottom margin.
     let t_alone = foot_jobs_tester(foot_long(true), true, false, comma=comma)
     let side_alone = match side_panel(t_alone) {
       Some(p) => p
@@ -487,10 +530,11 @@ test "wide: 运行中 chip keeps symmetric 12pt right/bottom margins beside trou
       }
     }
     let bottom_alone = side_alone.y + side_alone.h - (chip_alone.1 + chip_alone.3)
-    if !((bottom_alone - 8.0).abs() <= 0.5) {
+    if !((chip_alone.3 - 32.0).abs() <= 0.5 && (bottom_alone - 8.0).abs() <= 0.5) {
       sf::set_comma_look(false)
-      panic("comma=\{comma}: chip bottom without trouble=\{dmath::format_double_shortest(bottom_alone)}, want 8")
+      panic("comma=\{comma}: chip alone h=\{dmath::format_double_shortest(chip_alone.3)} bottom=\{dmath::format_double_shortest(bottom_alone)}, want h=32 bottom=8")
     }
+    assert_fade_clear(t_alone, chip_alone, "chip-alone")
     sf::set_comma_look(false)
   }
 }

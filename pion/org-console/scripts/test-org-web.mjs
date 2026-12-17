@@ -14,7 +14,7 @@ for(const file of readdirSync(assets)){
   assert.ok(file.includes("-"+hash+"."),file);
   names.set(file.replace("-"+hash,""),file);
 }
-for(const key of ["host.js","org_console_web.mjs"])assert.ok(html.includes("/assets/"+names.get(key)));
+for(const key of ["host.js","org_console_web.mjs","theme.js"])assert.ok(html.includes("/assets/"+names.get(key)));
 assert.ok(readFileSync(join(assets,names.get("host.js")),"utf8").includes(names.get("host_webgpu.js")));
 assert.ok(readFileSync(join(assets,names.get("org_console_web.mjs")),"utf8").includes("/assets/"+names.get("org_console_web.wasm")));
 const wasmBytes=readFileSync(join(assets,names.get("org_console_web.wasm")));
@@ -187,8 +187,8 @@ assert.ok(host.presents>0);
 assert.ok(paths.includes("/v1/orgs/org_demo/audit?limit=8"),JSON.stringify(paths));
 assert.ok(host.faces.some(f=>f.face===3));
 assert.ok(host.faces.some(f=>f.face===1));
-host.pointer(0,78,198,0);
-host.pointer(2,78,198,0);
+host.pointer(0,78,110,0);
+host.pointer(2,78,110,0);
 await frames(5);
 assert.equal(sockets.length,1);
 const [socket]=sockets;
@@ -218,6 +218,11 @@ const browser={
     return {click(){assert.match(this.href,/^blob:/); download=this.download}};
   }},
   async fetch(url,opts){
+    if(url==="/v1/auth/methods"){
+      assert.equal(opts.headers,undefined);
+      assert.equal(opts.cache,"no-store");
+      return Response.json({afk:true,afk_name:" Example AFK ",google:false,apple:true,email:false,password:false});
+    }
     const auth=opts.headers.authorization;
     if(url==="/v1/auth/refresh"){
       refreshes++;
@@ -251,16 +256,59 @@ for(const format of ["csv","jsonl"]){
   await dispatch({op:"api",path:"/v1/orgs/org_demo/audit",format});
   assert.equal(download,"audit."+format);
 }
-await dispatch({op:"logout"});
-assert.equal((await dispatch(me)).status,401);
-await dispatch({op:"oauth"});
-const redirect=new URL(redirected,browser.location.origin);
+const ways={afk:true,afk_name:"Example AFK",other:true,password:false};
+assert.deepEqual(await dispatch({op:"logout"}),{status:200,data:{auth:ways}});
+assert.deepEqual(await dispatch(me),{status:401,data:{auth:ways}});
+// The sign-in after a sign-out asks which account, once.
+await dispatch({op:"oauth",provider:"afk"});
+let redirect=new URL(redirected,browser.location.origin);
+assert.equal(redirect.pathname,"/v1/auth/afk/start");
 assert.equal(redirect.searchParams.get("code_challenge_method"),"S256");
+assert.equal(redirect.searchParams.get("prompt"),"select_account");
+assert.equal(storage.getItem("org.select_account"),undefined);
+const {status:started,data:signedOut}=await dispatch({op:"start"});
+assert.equal(started,200);
+assert.deepEqual(signedOut.auth,ways);
+// (a page that left for the sign-in and came back is a page of its own)
+await bridge(browser)({op:"oauth",provider:"choose"});
+redirect=new URL(redirected,browser.location.origin);
+assert.equal(redirect.pathname,"/v1/auth/google/start");
+assert.equal(redirect.searchParams.get("prompt"),null);
 browser.location.pathname="/auth/callback";
 browser.location.search="?state=mismatch&code=fixture";
-assert.equal((await dispatch({op:"start"})).status,401);
+const mismatch=await dispatch({op:"start"});
+assert.equal(mismatch.status,401);
+assert.equal(mismatch.data.error,"invalid_callback");
+assert.deepEqual(mismatch.data.auth,ways);
 assert.equal(storage.getItem("org.pending"),undefined);
+// Only this tab's own sign-in says why it came back unfinished, and only in the words a sign-in has.
+const callback=async error=>{
+  const own=bridge(browser);
+  browser.location.pathname="/";
+  browser.location.search="";
+  await own({op:"oauth",provider:"afk"});
+  const state=new URL(redirected,browser.location.origin).searchParams.get("state");
+  browser.location.pathname="/auth/callback";
+  browser.location.search="?"+new URLSearchParams({state,error});
+  return own({op:"start"});
+};
+const failed=await callback("afk_login_failed");
+assert.equal(failed.status,401);
+assert.equal(failed.data.error,"afk_login_failed");
+assert.equal(failed.data.lang,"en");
+assert.deepEqual(failed.data.auth,ways);
+assert.equal((await callback("org_station_boundary")).data.error,"invalid_callback");
+for(const search of ["?state=x&error=afk_login_failed","?error=afk_login_failed"]){
+  browser.location.pathname="/auth/callback";
+  browser.location.search=search;
+  assert.equal((await bridge(browser)({op:"start"})).data.error,"invalid_callback");
+}
+// A cloud without the methods call still offers its sign-in page and the password.
+const old=bridge({...browser,location:{origin:"https://org.example.com",pathname:"/",search:""},fetch:async()=>new Response("Not found",{status:404})});
+assert.deepEqual((await old({op:"start"})).data.auth,{afk:false,afk_name:"AFK",other:true,password:true});
+storage.setItem("org.select_account","1");
 assert.equal((await dispatch({op:"password",body:{email:"lin@example.com",password:"fixture"}})).status,200);
+assert.equal(storage.getItem("org.select_account"),undefined);
 assert.equal((await dispatch(me)).status,200);
 console.log("PKCE state, password, refresh, errors, exports and logout passed");
 for (const [hostname,brand] of [["org.monoid.build","monoid"],["monoid.zone","monoid"],["notmonoid.build","still.fail"]]) {
@@ -295,12 +343,18 @@ showBootError({document:{body},navigator:{language:"zh-CN"}},Error("WebGL2"));
 assert.equal(body.role,"alert");
 assert.match(body.textContent,/WebGL/);
 let attempts=0;
-const retryOAuth=bridge({...browser,location:{origin:"https://org.example.com",search:"",assign(){
+const asked=[];
+storage.setItem("org.select_account","1");
+const retryOAuth=bridge({...browser,location:{origin:"https://org.example.com",search:"",assign(url){
+  asked.push(new URL(url,"https://org.example.com").searchParams.get("prompt"));
   if(++attempts===1)throw Error("navigation failed");
 }}});
 await assert.rejects(retryOAuth({op:"oauth"}),/navigation failed/);
+assert.equal(storage.getItem("org.select_account"),"1");
 await retryOAuth({op:"oauth"});
 assert.equal(attempts,2);
+assert.deepEqual(asked,["select_account","select_account"]);
+assert.equal(storage.getItem("org.select_account"),undefined);
 console.log("boot failure and OAuth retry passed");
 
 for (const end of ["logout","401","deselect"]) {
@@ -334,3 +388,59 @@ for (const end of ["logout","401","deselect"]) {
   assert.equal(notices.length,2);
 }
 console.log("orgEvent delivery, reconnect, logout and 401 passed");
+
+// Opening the console signed out goes straight to sign in, once.
+{
+  const {autoSignIn}=await import(pathToFileURL(join(assets,names.get("org_bridge.mjs"))));
+  const methods=(m)=>async url=>{assert.equal(url,"/v1/auth/methods");return Response.json(m)};
+  const visit=({saved=[],pathname="/",search="",m={afk:true,google:true},assign}={})=>{
+    const kept=new Map(saved), went=[], fetched=[];
+    const tab={getItem:k=>kept.get(k),setItem:(k,v)=>kept.set(k,v),removeItem:k=>kept.delete(k)};
+    const fetchMethods=methods(m);
+    const page={sessionStorage:tab,location:{origin:"https://org.example.com",pathname,search,assign:assign||(url=>went.push(url))},
+      fetch:async(url,opts)=>{fetched.push(url);return fetchMethods(url,opts)}};
+    return {page,kept,went,fetched};
+  };
+  let v=visit({search:"?org=o"});
+  assert.equal(await autoSignIn(v.page),true);
+  assert.equal(new URL(v.went[0],"https://org.example.com").pathname,"/v1/auth/afk/start");
+  assert.equal(new URL(v.went[0],"https://org.example.com").searchParams.get("prompt"),null);
+  assert.equal(JSON.parse(v.kept.get("org.pending")).search,"?org=o");
+  assert.equal(v.kept.get("org.auto_tried"),"1");
+  assert.deepEqual(v.fetched,["/v1/auth/methods"]);
+  // Back from the sign-in page, or a reload: the console starts, and the next opening goes again.
+  assert.equal(await autoSignIn(v.page),false);
+  assert.equal(v.went.length,1);
+  assert.equal(v.kept.get("org.auto_tried"),undefined);
+  v=visit({search:"?prompt=select_account",m:{afk:false,google:true}});
+  assert.equal(await autoSignIn(v.page),true);
+  const choose=new URL(v.went[0],"https://org.example.com");
+  assert.equal(choose.pathname,"/v1/auth/google/start");
+  assert.equal(choose.searchParams.get("prompt"),"select_account");
+  for(const stay of [{saved:[["org.select_account","1"]]},{saved:[["org.account",JSON.stringify({access_token:"a",refresh_token:"r"})]]},
+    {pathname:"/auth/callback",search:"?state=s&code=c"},{m:{afk:false,google:false,apple:false,email:false,password:true}}]) {
+    v=visit(stay);
+    assert.equal(await autoSignIn(v.page),false,JSON.stringify(stay));
+    assert.equal(v.went.length,0);
+    assert.equal(v.kept.get("org.auto_tried"),undefined);
+    assert.equal(v.kept.get("org.pending"),undefined);
+  }
+  v=visit({assign(){throw Error("navigation failed")}});
+  assert.equal(await autoSignIn(v.page),false);
+  assert.equal(v.kept.get("org.pending"),undefined);
+  assert.equal(v.kept.get("org.auto_tried"),undefined);
+  // A sign-in begun by hand, a callback and a session saved each let the mark go.
+  v=visit({saved:[["org.auto_tried","1"]]});
+  await bridge({...v.page,localStorage:v.page.sessionStorage,history:{replaceState(){}}})({op:"oauth",provider:"afk"});
+  assert.equal(v.kept.get("org.auto_tried"),undefined);
+  assert.equal(v.went.length,1);
+  v=visit({saved:[["org.auto_tried","1"]],pathname:"/auth/callback",search:"?state=s&error=login_cancelled"});
+  const back=await bridge({...v.page,localStorage:v.page.sessionStorage,navigator:{language:"en"},history:{replaceState(){}}})({op:"start"});
+  assert.equal(back.data.error,"invalid_callback");
+  assert.equal(v.kept.get("org.auto_tried"),undefined);
+  v=visit({saved:[["org.auto_tried","1"]]});
+  v.page.fetch=async()=>Response.json({access_token:"a",refresh_token:"r"});
+  assert.equal((await bridge({...v.page,localStorage:v.page.sessionStorage,history:{replaceState(){}}})({op:"password",body:{}})).status,200);
+  assert.equal(v.kept.get("org.auto_tried"),undefined);
+  console.log("signed-out visitors go to sign in once, never after signing out, on a callback or with the password alone");
+}

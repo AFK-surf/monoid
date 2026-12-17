@@ -139,12 +139,13 @@ fn side_bar_node(n : view::View, src : sfbase::Source, r : sfbase::ChatRef, show
   let tabs = fn() { shown().0 }
   let front = fn() { shown().1 }
   let alone = fn() { on_tape && tabs().length() == 1 }
+  let comma = sf::comma_look_now()
   n.box(fn(bar) {
     sf::style_node(bar, fn() { side_bar_look_node(on_tape) }, loc="src/sfdesk/panel_bar_node.pion@stillfail")
     // (the desktop app has no title bar: the panel's bar drags the window as the page's does, where nothing in it
     // takes the press)
     bar.shrink(.Is(0.0), loc="src/sfdesk/panel_bar_node.pion@stillfail").moves_window(.By(ui::window_inset_now)) |> ignore
-    if sf::comma_look_now() {
+    if comma {
       bar.box(fn(rule) {
         rule
         .over(.Is(true), edges=(Some(0.0), Option::None, Some(0.0), Some(0.0)), loc="src/sfdesk/panel_bar_node.pion@stillfail")
@@ -228,7 +229,7 @@ fn side_bar_node(n : view::View, src : sfbase::Source, r : sfbase::ChatRef, show
     bar.show(at_once=true, fn() { !column_short.get() }, fn(e) {
       e.row(.Is(true), loc="src/sfdesk/panel_bar_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfdesk/panel_bar_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfdesk/panel_bar_node.pion@stillfail") |> ignore
       // (in Comma's look its two keys gap-xs apart, as RightSidebar's actions: their grounds never meet)
-      if sf::comma_look_now() {
+      if comma {
         e.gap(.Is(sf::keys_apart()), loc="src/sfdesk/panel_bar_node.pion@stillfail") |> ignore
       }
       let plus_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)

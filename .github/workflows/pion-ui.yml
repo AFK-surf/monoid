@@ -316,6 +316,14 @@ jobs:
           else
             echo "use_seed=false" >> "$GITHUB_OUTPUT"
           fi
+          # (the CAS key rolls with the Pion sources compiled here: one on the lockfiles alone stays hit on main, never saved again)
+          trees="$(git rev-parse \
+            HEAD:pion/ui HEAD:pion/app HEAD:pion/client-core HEAD:pion/base HEAD:pion/rules \
+            HEAD:pion/plugin_registry/packages/plugin_registry \
+            HEAD:pion/plugin_sdk/packages/plugin_proto HEAD:pion/org-console)" || exit 1
+          src_hash="$(printf '%s\n' "$trees" | sha256sum | cut -c1-16)"
+          test "${#src_hash}" -eq 16
+          echo "src_hash=$src_hash" >> "$GITHUB_OUTPUT"
 
       - name: Restore pinned Pion toolchain
         id: toolchain-cache
@@ -595,9 +603,14 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion/cas
-          key: pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+          key: pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-${{ steps.pin.outputs.src_hash }}
           restore-keys: |
+            pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-
             pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-
+
+      # (saves only when obj/, sig/ or ccver/ got a row after this: a warm run rewrites index.tsv, pins and *.osha alone)
+      - name: Mark the restored Pion CAS
+        run: ': > "$RUNNER_TEMP/pion-ui-cas-start"'
 
       - name: Pion workspace check (all 30 pkgs), pion/ui + core app tests & wasm32 builds
         run: |
@@ -735,6 +748,12 @@ jobs:
         id: save-budget
         if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.cas-cache.outcome == 'success' && steps.cas-cache.outputs.cache-hit != 'true'
         run: |
+          if [ -z "$(find "$HOME/.cache/pion/cas/obj" "$HOME/.cache/pion/cas/sig" "$HOME/.cache/pion/cas/ccver" -type f \
+            -newer "$RUNNER_TEMP/pion-ui-cas-start" ! -name '*.osha' -print -quit 2>/dev/null)" ]; then
+            echo "Skipping the CAS save: no row compiled since the restore"
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           left=$(( JOB_END - $(date +%s) ))
           if [ "$left" -ge 25 ]; then
             # Keep only the obj/ + sig/ + ccver/ rows this run used (and ssa/'s .syms sidecars): `pionc cache pack-ci`
@@ -763,7 +782,7 @@ jobs:
         continue-on-error: true
         with:
           path: ~/.cache/pion/cas
-          key: pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+          key: pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-${{ steps.pin.outputs.src_hash }}
 
       - name: Warn if job exceeded 60s budget
         if: always()
@@ -815,6 +834,14 @@ jobs:
           else
             echo "use_seed=false" >> "$GITHUB_OUTPUT"
           fi
+          # (the CAS key rolls with the Pion sources compiled here: one on the lockfiles alone stays hit on main, never saved again)
+          trees="$(git rev-parse \
+            HEAD:pion/ui HEAD:pion/app HEAD:pion/client-core HEAD:pion/base HEAD:pion/rules \
+            HEAD:pion/plugin_registry/packages/plugin_registry \
+            HEAD:pion/plugin_sdk/packages/plugin_proto)" || exit 1
+          src_hash="$(printf '%s\n' "$trees" | sha256sum | cut -c1-16)"
+          test "${#src_hash}" -eq 16
+          echo "src_hash=$src_hash" >> "$GITHUB_OUTPUT"
 
       - name: Restore pinned Pion toolchain
         id: toolchain-cache
@@ -875,11 +902,16 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion/cas
-          key: pion-ui-cas-sfpages-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+          key: pion-ui-cas-sfpages-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-${{ steps.pin.outputs.src_hash }}
           restore-keys: |
+            pion-ui-cas-sfpages-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-
             pion-ui-cas-sfpages-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
-            pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+            pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-
             pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-
+
+      # (saves only when obj/, sig/ or ccver/ got a row after this: a warm run rewrites index.tsv, pins and *.osha alone)
+      - name: Mark the restored Pion CAS
+        run: ': > "$RUNNER_TEMP/pion-ui-cas-start"'
 
       - name: Run sfpages (1/1) + graduated motion judge gates (60/120fps)
         run: |
@@ -910,6 +942,12 @@ jobs:
         id: save-budget
         if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.cas-cache.outputs.cache-hit != 'true'
         run: |
+          if [ -z "$(find "$HOME/.cache/pion/cas/obj" "$HOME/.cache/pion/cas/sig" "$HOME/.cache/pion/cas/ccver" -type f \
+            -newer "$RUNNER_TEMP/pion-ui-cas-start" ! -name '*.osha' -print -quit 2>/dev/null)" ]; then
+            echo "Skipping the CAS save: no row compiled since the restore"
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           left=$(( JOB_END - $(date +%s) ))
           if [ "$left" -ge 25 ]; then
             # (pion-ui-check's `pionc cache pack-ci`: this run's obj/ + sig/ + ccver/ rows alone, failing closed)
@@ -933,7 +971,7 @@ jobs:
         continue-on-error: true
         with:
           path: ~/.cache/pion/cas
-          key: pion-ui-cas-sfpages-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+          key: pion-ui-cas-sfpages-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-${{ steps.pin.outputs.src_hash }}
 
       - name: Warn if job exceeded 60s budget
         if: always()
@@ -992,6 +1030,14 @@ jobs:
           else
             echo "use_seed=false" >> "$GITHUB_OUTPUT"
           fi
+          # (the CAS key rolls with the Pion sources compiled here: one on the lockfiles alone stays hit on main, never saved again)
+          trees="$(git rev-parse \
+            HEAD:pion/ui HEAD:pion/app HEAD:pion/client-core HEAD:pion/base HEAD:pion/rules \
+            HEAD:pion/plugin_registry/packages/plugin_registry \
+            HEAD:pion/plugin_sdk/packages/plugin_proto HEAD:pion/org-console)" || exit 1
+          src_hash="$(printf '%s\n' "$trees" | sha256sum | cut -c1-16)"
+          test "${#src_hash}" -eq 16
+          echo "src_hash=$src_hash" >> "$GITHUB_OUTPUT"
 
       - name: Restore pinned Pion toolchain
         id: toolchain-cache
@@ -1085,9 +1131,15 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion/cas
-          key: pion-ui-cas-web-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock', 'pion/client-core/pion.lock') }}
+          key: pion-ui-cas-web-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock', 'pion/client-core/pion.lock') }}-${{ steps.pin.outputs.src_hash }}
           restore-keys: |
+            pion-ui-cas-web-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock', 'pion/client-core/pion.lock') }}-
             pion-ui-cas-web-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-
+
+      # (saves only when ssa/, bin/, obj/, sig/ or ccver/ got a row after this: a wasm32 build's rows are ssa/ and bin/;
+      # a warm run rewrites index.tsv, pins and *.osha alone)
+      - name: Mark the restored Pion CAS
+        run: ': > "$RUNNER_TEMP/pion-ui-cas-start"'
 
       - name: Build and exercise the organization console in Wasm
         run: |
@@ -1217,6 +1269,12 @@ jobs:
         id: save-budget
         if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.cas-cache.outputs.cache-hit != 'true'
         run: |
+          if [ -z "$(find "$HOME/.cache/pion/cas/ssa" "$HOME/.cache/pion/cas/bin" "$HOME/.cache/pion/cas/obj" "$HOME/.cache/pion/cas/sig" "$HOME/.cache/pion/cas/ccver" -type f \
+            -newer "$RUNNER_TEMP/pion-ui-cas-start" ! -name '*.osha' -print -quit 2>/dev/null)" ]; then
+            echo "Skipping the CAS save: no row compiled since the restore"
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           left=$(( JOB_END - $(date +%s) ))
           if [ "$left" -ge 25 ]; then
             # (`pionc cache pack-ci`: this run's rows alone, failing closed. A wasm32 build makes no obj/: its packages'
@@ -1242,7 +1300,7 @@ jobs:
         continue-on-error: true
         with:
           path: ~/.cache/pion/cas
-          key: pion-ui-cas-web-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock', 'pion/client-core/pion.lock') }}
+          key: pion-ui-cas-web-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock', 'pion/client-core/pion.lock') }}-${{ steps.pin.outputs.src_hash }}
 
       - name: Warn if job exceeded 60s budget
         if: always()
@@ -1294,6 +1352,14 @@ jobs:
           else
             echo "use_seed=false" >> "$GITHUB_OUTPUT"
           fi
+          # (the CAS key rolls with the Pion sources compiled here: one on the lockfiles alone stays hit on main, never saved again)
+          trees="$(git rev-parse \
+            HEAD:pion/ui HEAD:pion/app HEAD:pion/client-core HEAD:pion/base HEAD:pion/rules \
+            HEAD:pion/plugin_registry/packages/plugin_registry \
+            HEAD:pion/plugin_sdk/packages/plugin_proto)" || exit 1
+          src_hash="$(printf '%s\n' "$trees" | sha256sum | cut -c1-16)"
+          test "${#src_hash}" -eq 16
+          echo "src_hash=$src_hash" >> "$GITHUB_OUTPUT"
 
       - name: Restore pinned Pion toolchain
         id: toolchain-cache
@@ -1354,11 +1420,16 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion/cas
-          key: pion-ui-cas-pages-test-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+          key: pion-ui-cas-pages-test-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-${{ steps.pin.outputs.src_hash }}
           restore-keys: |
+            pion-ui-cas-pages-test-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-
             pion-ui-cas-pages-test-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
             pion-ui-cas-sfpages-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
             pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-
+
+      # (saves only when obj/, sig/ or ccver/ got a row after this: a warm run rewrites index.tsv, pins and *.osha alone)
+      - name: Mark the restored Pion CAS
+        run: ': > "$RUNNER_TEMP/pion-ui-cas-start"'
 
       - name: Run sfapp_pages_test (weighted LPT, 1/1)
         run: |
@@ -1377,6 +1448,12 @@ jobs:
         id: save-budget
         if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.cas-cache.outputs.cache-hit != 'true'
         run: |
+          if [ -z "$(find "$HOME/.cache/pion/cas/obj" "$HOME/.cache/pion/cas/sig" "$HOME/.cache/pion/cas/ccver" -type f \
+            -newer "$RUNNER_TEMP/pion-ui-cas-start" ! -name '*.osha' -print -quit 2>/dev/null)" ]; then
+            echo "Skipping the CAS save: no row compiled since the restore"
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           left=$(( JOB_END - $(date +%s) ))
           if [ "$left" -ge 25 ]; then
             # (pion-ui-check's `pionc cache pack-ci`: this run's obj/ + sig/ + ccver/ rows alone, failing closed)
@@ -1400,7 +1477,7 @@ jobs:
         continue-on-error: true
         with:
           path: ~/.cache/pion/cas
-          key: pion-ui-cas-pages-test-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+          key: pion-ui-cas-pages-test-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-${{ steps.pin.outputs.src_hash }}
 
       - name: Warn if job exceeded 60s budget
         if: always()
@@ -1452,6 +1529,14 @@ jobs:
           else
             echo "use_seed=false" >> "$GITHUB_OUTPUT"
           fi
+          # (the CAS key rolls with the Pion sources compiled here: one on the lockfiles alone stays hit on main, never saved again)
+          trees="$(git rev-parse \
+            HEAD:pion/ui HEAD:pion/app HEAD:pion/client-core HEAD:pion/base HEAD:pion/rules \
+            HEAD:pion/plugin_registry/packages/plugin_registry \
+            HEAD:pion/plugin_sdk/packages/plugin_proto)" || exit 1
+          src_hash="$(printf '%s\n' "$trees" | sha256sum | cut -c1-16)"
+          test "${#src_hash}" -eq 16
+          echo "src_hash=$src_hash" >> "$GITHUB_OUTPUT"
 
       - name: Restore pinned Pion toolchain
         id: toolchain-cache
@@ -1512,11 +1597,16 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion/cas
-          key: pion-ui-cas-sfapp-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+          key: pion-ui-cas-sfapp-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-${{ steps.pin.outputs.src_hash }}
           restore-keys: |
+            pion-ui-cas-sfapp-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-
             pion-ui-cas-sfapp-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
-            pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+            pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-
             pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-
+
+      # (saves only when obj/, sig/ or ccver/ got a row after this: a warm run rewrites index.tsv, pins and *.osha alone)
+      - name: Mark the restored Pion CAS
+        run: ': > "$RUNNER_TEMP/pion-ui-cas-start"'
 
       # (sfapp's smoke + craftsmanship suites link and run directly in one invocation without a save/reuse-testbin
       # copy + double SHA-256 barrier; stillfail and sfstorybook run at nice -n 5 in parallel to fill idle cores
@@ -1597,6 +1687,12 @@ jobs:
         id: save-budget
         if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.cas-cache.outcome == 'success' && steps.cas-cache.outputs.cache-hit != 'true'
         run: |
+          if [ -z "$(find "$HOME/.cache/pion/cas/obj" "$HOME/.cache/pion/cas/sig" "$HOME/.cache/pion/cas/ccver" -type f \
+            -newer "$RUNNER_TEMP/pion-ui-cas-start" ! -name '*.osha' -print -quit 2>/dev/null)" ]; then
+            echo "Skipping the CAS save: no row compiled since the restore"
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           left=$(( JOB_END - $(date +%s) ))
           if [ "$left" -ge 15 ]; then
             # (pion-ui-check's `pionc cache pack-ci`: this run's obj/ + sig/ + ccver/ rows alone, failing closed)
@@ -1620,7 +1716,7 @@ jobs:
         continue-on-error: true
         with:
           path: ~/.cache/pion/cas
-          key: pion-ui-cas-sfapp-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+          key: pion-ui-cas-sfapp-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-${{ steps.pin.outputs.src_hash }}
 
       - name: Warn if job exceeded 60s budget
         if: always()
@@ -1952,6 +2048,14 @@ jobs:
           else
             echo "use_seed=false" >> "$GITHUB_OUTPUT"
           fi
+          # (the CAS key rolls with the Pion sources compiled here: one on the lockfiles alone stays hit on main, never saved again)
+          trees="$(git rev-parse \
+            HEAD:pion/ui HEAD:pion/app HEAD:pion/client-core HEAD:pion/base HEAD:pion/rules \
+            HEAD:pion/plugin_registry/packages/plugin_registry \
+            HEAD:pion/plugin_sdk/packages/plugin_proto)" || exit 1
+          src_hash="$(printf '%s\n' "$trees" | sha256sum | cut -c1-16)"
+          test "${#src_hash}" -eq 16
+          echo "src_hash=$src_hash" >> "$GITHUB_OUTPUT"
 
       - name: Restore pinned Pion toolchain
         id: toolchain-cache
@@ -2011,10 +2115,11 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion/cas
-          key: pion-ui-cas-sfapp-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+          key: pion-ui-cas-sfapp-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-${{ steps.pin.outputs.src_hash }}
           restore-keys: |
+            pion-ui-cas-sfapp-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-
             pion-ui-cas-sfapp-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
-            pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+            pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-
             pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-
 
       - name: Run sfapp motion judge gates (60/120fps, shard ${{ matrix.shard }})
@@ -2097,6 +2202,14 @@ jobs:
           else
             echo "use_seed=false" >> "$GITHUB_OUTPUT"
           fi
+          # (the CAS key rolls with the Pion sources compiled here: one on the lockfiles alone stays hit on main, never saved again)
+          trees="$(git rev-parse \
+            HEAD:pion/ui HEAD:pion/app HEAD:pion/client-core HEAD:pion/base HEAD:pion/rules \
+            HEAD:pion/plugin_registry/packages/plugin_registry \
+            HEAD:pion/plugin_sdk/packages/plugin_proto)" || exit 1
+          src_hash="$(printf '%s\n' "$trees" | sha256sum | cut -c1-16)"
+          test "${#src_hash}" -eq 16
+          echo "src_hash=$src_hash" >> "$GITHUB_OUTPUT"
 
       - name: Restore pinned Pion toolchain
         id: toolchain-cache
@@ -2158,8 +2271,9 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion/cas
-          key: pion-ui-cas-pages-test-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+          key: pion-ui-cas-pages-test-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-${{ steps.pin.outputs.src_hash }}
           restore-keys: |
+            pion-ui-cas-pages-test-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-
             pion-ui-cas-pages-test-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
             pion-ui-cas-sfpages-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
             pion-ui-cas-replay-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
@@ -2244,6 +2358,14 @@ jobs:
           else
             echo "use_seed=false" >> "$GITHUB_OUTPUT"
           fi
+          # (the CAS key rolls with the Pion sources compiled here: one on the lockfiles alone stays hit on main, never saved again)
+          trees="$(git rev-parse \
+            HEAD:pion/ui HEAD:pion/app HEAD:pion/client-core HEAD:pion/base HEAD:pion/rules \
+            HEAD:pion/plugin_registry/packages/plugin_registry \
+            HEAD:pion/plugin_sdk/packages/plugin_proto)" || exit 1
+          src_hash="$(printf '%s\n' "$trees" | sha256sum | cut -c1-16)"
+          test "${#src_hash}" -eq 16
+          echo "src_hash=$src_hash" >> "$GITHUB_OUTPUT"
 
       - name: Restore pinned Pion toolchain
         id: toolchain-cache
@@ -2304,13 +2426,18 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion/cas
-          key: pion-ui-cas-realsize-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+          key: pion-ui-cas-realsize-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-${{ steps.pin.outputs.src_hash }}
           restore-keys: |
+            pion-ui-cas-realsize-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-
             pion-ui-cas-realsize-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-
             pion-ui-cas-realsize-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
             pion-ui-cas-w4c-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
-            pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+            pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-
             pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-
+
+      # (saves only when obj/, sig/ or ccver/ got a row after this: a warm run rewrites index.tsv, pins and *.osha alone)
+      - name: Mark the restored Pion CAS
+        run: ': > "$RUNNER_TEMP/pion-ui-cas-start"'
 
       - name: Run sfapp_realsize layout & budget gates (1/1) + graduated motion judge (60/120fps)
         run: |
@@ -2335,6 +2462,12 @@ jobs:
         id: save-budget
         if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.cas-cache.outputs.cache-hit != 'true'
         run: |
+          if [ -z "$(find "$HOME/.cache/pion/cas/obj" "$HOME/.cache/pion/cas/sig" "$HOME/.cache/pion/cas/ccver" -type f \
+            -newer "$RUNNER_TEMP/pion-ui-cas-start" ! -name '*.osha' -print -quit 2>/dev/null)" ]; then
+            echo "Skipping the CAS save: no row compiled since the restore"
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           rem=$(( ${JOB_END:-0} - $(date +%s) ))
           # Reserve 30 s for the replay shard and 25 s for the save and cleanup. Scheduled runs skip replay.
           min_rem=55
@@ -2364,7 +2497,7 @@ jobs:
         continue-on-error: true
         with:
           path: ~/.cache/pion/cas
-          key: pion-ui-cas-realsize-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+          key: pion-ui-cas-realsize-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-${{ steps.pin.outputs.src_hash }}
 
       # (after the save: its tests' objects stay out of the realsize slot; pack-ci drops SSA, test binaries and links,
       # keeping the native objects this job used within PION_CACHE_MAX_MB, so the app packages sfapp_realsize built are reused here)
@@ -2430,6 +2563,16 @@ jobs:
           else
             echo "use_seed=false" >> "$GITHUB_OUTPUT"
           fi
+          # (the CAS key rolls with the Pion sources compiled here: one on the lockfiles alone stays hit on main, never saved again)
+          trees="$(git rev-parse \
+            HEAD:pion/ui HEAD:pion/app HEAD:pion/client-core HEAD:pion/base HEAD:pion/rules \
+            HEAD:pion/station/packages HEAD:pion/plugin_registry/packages/plugin_registry \
+            HEAD:pion/plugin_sdk/packages/plugin_proto HEAD:pion/fullstack \
+            HEAD:pion/station-main/packages/station_store HEAD:pion/station-main/packages/station_ops \
+            HEAD:pion/station-main/packages/station_common HEAD:pion/station-main/packages/station_sys)" || exit 1
+          src_hash="$(printf '%s\n' "$trees" | sha256sum | cut -c1-16)"
+          test "${#src_hash}" -eq 16
+          echo "src_hash=$src_hash" >> "$GITHUB_OUTPUT"
 
       - name: Restore pinned Pion toolchain
         id: toolchain-cache
@@ -2490,11 +2633,16 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion/cas
-          key: pion-ui-cas-fullstack-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock', 'pion/fullstack/pion.lock') }}
+          key: pion-ui-cas-fullstack-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock', 'pion/fullstack/pion.lock') }}-${{ steps.pin.outputs.src_hash }}
           restore-keys: |
+            pion-ui-cas-fullstack-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock', 'pion/fullstack/pion.lock') }}-
             pion-ui-cas-fullstack-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
             pion-ui-cas-realsize-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-
             pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-
+
+      # (saves only when obj/, sig/ or ccver/ got a row after this: a warm run rewrites index.tsv, pins and *.osha alone)
+      - name: Mark the restored Pion CAS
+        run: ': > "$RUNNER_TEMP/pion-ui-cas-start"'
 
       - uses: ./.github/actions/ensure-sqlite-dev
 
@@ -2516,6 +2664,12 @@ jobs:
         id: save-budget
         if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.cas-cache.outputs.cache-hit != 'true'
         run: |
+          if [ -z "$(find "$HOME/.cache/pion/cas/obj" "$HOME/.cache/pion/cas/sig" "$HOME/.cache/pion/cas/ccver" -type f \
+            -newer "$RUNNER_TEMP/pion-ui-cas-start" ! -name '*.osha' -print -quit 2>/dev/null)" ]; then
+            echo "Skipping the CAS save: no row compiled since the restore"
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           rem=$(( ${JOB_END:-0} - $(date +%s) ))
           echo "Remaining budget before CAS save: ${rem}s"
           if [ "$rem" -ge 25 ]; then
@@ -2540,7 +2694,7 @@ jobs:
         continue-on-error: true
         with:
           path: ~/.cache/pion/cas
-          key: pion-ui-cas-fullstack-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock', 'pion/fullstack/pion.lock') }}
+          key: pion-ui-cas-fullstack-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock', 'pion/fullstack/pion.lock') }}-${{ steps.pin.outputs.src_hash }}
 
       - name: Warn if job exceeded 60s budget
         if: always()
@@ -2592,6 +2746,14 @@ jobs:
           else
             echo "use_seed=false" >> "$GITHUB_OUTPUT"
           fi
+          # (the CAS key rolls with the Pion sources compiled here: one on the lockfiles alone stays hit on main, never saved again)
+          trees="$(git rev-parse \
+            HEAD:pion/ui HEAD:pion/app HEAD:pion/client-core HEAD:pion/base HEAD:pion/rules \
+            HEAD:pion/plugin_registry/packages/plugin_registry \
+            HEAD:pion/plugin_sdk/packages/plugin_proto)" || exit 1
+          src_hash="$(printf '%s\n' "$trees" | sha256sum | cut -c1-16)"
+          test "${#src_hash}" -eq 16
+          echo "src_hash=$src_hash" >> "$GITHUB_OUTPUT"
 
       - name: Restore pinned Pion toolchain
         id: toolchain-cache
@@ -2652,12 +2814,17 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion/cas
-          key: pion-ui-cas-replay-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+          key: pion-ui-cas-replay-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-${{ steps.pin.outputs.src_hash }}
           restore-keys: |
+            pion-ui-cas-replay-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-
             pion-ui-cas-replay-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
             pion-ui-cas-w4c-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
-            pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+            pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-
             pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-
+
+      # (saves only when obj/, sig/ or ccver/ got a row after this: a warm run rewrites index.tsv, pins and *.osha alone)
+      - name: Mark the restored Pion CAS
+        run: ': > "$RUNNER_TEMP/pion-ui-cas-start"'
 
       - name: Run full sfreplay_flows suite (1/1) + graduated motion judge (60 & 120 fps, 1/2)
         run: |
@@ -2681,6 +2848,12 @@ jobs:
         id: save-budget
         if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.cas-cache.outputs.cache-hit != 'true'
         run: |
+          if [ -z "$(find "$HOME/.cache/pion/cas/obj" "$HOME/.cache/pion/cas/sig" "$HOME/.cache/pion/cas/ccver" -type f \
+            -newer "$RUNNER_TEMP/pion-ui-cas-start" ! -name '*.osha' -print -quit 2>/dev/null)" ]; then
+            echo "Skipping the CAS save: no row compiled since the restore"
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           rem=$(( ${JOB_END:-0} - $(date +%s) ))
           echo "Remaining budget before CAS save: ${rem}s"
           if [ "$rem" -ge 35 ]; then
@@ -2705,7 +2878,7 @@ jobs:
         continue-on-error: true
         with:
           path: ~/.cache/pion/cas
-          key: pion-ui-cas-replay-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+          key: pion-ui-cas-replay-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-${{ steps.pin.outputs.src_hash }}
 
       - name: Warn if job exceeded 60s budget
         if: always()
@@ -2770,6 +2943,14 @@ jobs:
           else
             echo "use_seed=false" >> "$GITHUB_OUTPUT"
           fi
+          # (the CAS key rolls with the Pion sources compiled here: one on the lockfiles alone stays hit on main, never saved again)
+          trees="$(git rev-parse \
+            HEAD:pion/ui HEAD:pion/app HEAD:pion/client-core HEAD:pion/base HEAD:pion/rules \
+            HEAD:pion/plugin_registry/packages/plugin_registry \
+            HEAD:pion/plugin_sdk/packages/plugin_proto)" || exit 1
+          src_hash="$(printf '%s\n' "$trees" | sha256sum | cut -c1-16)"
+          test "${#src_hash}" -eq 16
+          echo "src_hash=$src_hash" >> "$GITHUB_OUTPUT"
 
       - name: Restore pinned Pion toolchain
         id: toolchain-cache
@@ -2791,12 +2972,17 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion/cas
-          key: pion-ui-cas-host-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+          key: pion-ui-cas-host-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-${{ steps.pin.outputs.src_hash }}
           restore-keys: |
+            pion-ui-cas-host-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-
             pion-ui-cas-host-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-
             pion-ui-cas-host-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
-            pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+            pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-
             pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-
+
+      # (saves only when obj/, sig/ or ccver/ got a row after this: a warm run rewrites index.tsv, pins and *.osha alone)
+      - name: Mark the restored Pion CAS
+        run: ': > "$RUNNER_TEMP/pion-ui-cas-start"'
 
       - name: Restore Android Java apk.lock deps cache
         id: android-java-cache
@@ -3030,6 +3216,10 @@ jobs:
             echo "ok=true" >> "$GITHUB_OUTPUT"
             if [ "$CAS_HIT" = true ]; then
               echo "cas_ok=false" >> "$GITHUB_OUTPUT"
+            elif [ -z "$(find "$HOME/.cache/pion/cas/obj" "$HOME/.cache/pion/cas/sig" "$HOME/.cache/pion/cas/ccver" -type f \
+              -newer "$RUNNER_TEMP/pion-ui-cas-start" ! -name '*.osha' -print -quit 2>/dev/null)" ]; then
+              echo "Skipping the CAS save: no row compiled since the restore"
+              echo "cas_ok=false" >> "$GITHUB_OUTPUT"
             else
               # (staging dirs first, only for a CAS that is packed: pack-ci keeps a cut run's fresh ones; no build runs now)
               rm -rf "$HOME/.cache/pion/cas/ssa_tmp" "$HOME/.cache/pion/cas/ws_stage" 2>/dev/null || true
@@ -3053,7 +3243,7 @@ jobs:
         continue-on-error: true
         with:
           path: ~/.cache/pion/cas
-          key: pion-ui-cas-host-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+          key: pion-ui-cas-host-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-${{ steps.pin.outputs.src_hash }}
 
       - name: Save Android Java apk.lock deps cache (main / workflow_dispatch)
         if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.android-java-cache.outputs.cache-hit != 'true' && steps.save-budget.outputs.ok == 'true'

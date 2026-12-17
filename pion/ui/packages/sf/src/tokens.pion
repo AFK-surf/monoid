@@ -1410,12 +1410,12 @@ fn plain_grounds(p : Palette) -> Palette {
 ///|
 /// `p`'s hovered (`hover`) and chosen (`selected`) grounds held to the floors every dark theme shares (hover_floor,
 /// chosen_floor): each lifted just far enough that, laid on the lightest grounds they stand on (list, raised, card,
-/// card2, canvas), it stands off them by the floor's WCAG ratio, however the accent's grounds, Comma's look or the
-/// plain grey tint came to be: the hover's opacity up, the chosen ground toward white (its hue, or its grey, kept). A light
+/// card2, canvas; in Comma's look, `comma`, the page's and the sidebar's too, where its sidebar rows lie), it stands
+/// off them by the floor's WCAG ratio, however the accent's grounds, Comma's look or the plain grey tint came to be: the hover's opacity up, the chosen ground toward white (its hue, or its grey, kept). A light
 /// theme is as it is: its washes darken what is already bright and clear.
-fn lit_grounds(p : Palette, dark : Bool) -> Palette {
+fn lit_grounds(p : Palette, dark : Bool, comma~ : Bool = false) -> Palette {
   guard dark else { return p }
-  let grounds = [p.list, p.raised, p.card, p.card2, p.canvas]
+  let grounds = if comma { [p.bg, p.sidebar, p.list, p.raised, p.card, p.card2, p.canvas] } else { [p.list, p.raised, p.card, p.card2, p.canvas] }
   let seen = fn(c : Int64, floor : Double, lay : (Int64, Int64) -> Int64) -> Bool {
     let mut clear = true
     for g in grounds {
@@ -1482,14 +1482,16 @@ fn theme_of(dark : Bool, more : Bool) -> Theme {
   let plain = grounds_plain.untracked()
   let comma = comma_look_set.untracked()
   // (one of each: the same whenever it is asked, what is made of it kept as long as it is)
-  match themes_made.get(ThemeCacheKey::{ dark, touch, accent, more, plain, comma }) {
+  let sample = if comma { comma_theme_set.untracked() } else { None }
+  let key = ThemeCacheKey::{ dark, touch, accent, more, plain, comma, sample }
+  match themes_made.get(key) {
     Some(t) => return t
     Option::None => ()
   }
   let t : Theme = Theme::{
     dark: dark,
     touch: touch,
-    p: lit_grounds(contrasted(if comma { comma_palette(dark) } else { accented(if dark { dark_palette } else { light_palette }, dark, accent, plain=plain) }, more), dark),
+    p: lit_grounds(contrasted(if comma { comma_palette_for(dark, sample) } else { accented(if dark { dark_palette } else { light_palette }, dark, accent, plain=plain) }, more), dark, comma~),
     t: if touch { narrow_type } else if comma { comma_wide_type } else { wide_type },
     rows: if touch { narrow_rows } else { wide_rows },
     control_h: if touch { narrow_control_h } else { wide_control_h },
@@ -1498,7 +1500,9 @@ fn theme_of(dark : Bool, more : Bool) -> Theme {
     items: if touch { narrow_items } else { wide_items },
     chat_list: if touch && comma { comma_touch_chat_list } else if touch { touch_chat_list } else if comma { comma_mouse_chat_list } else { mouse_chat_list },
   }
-  themes_made.set(ThemeCacheKey::{ dark, touch, accent, more, plain, comma }, t)
+  // A drag may produce a new sample every frame. Bound the retained palettes.
+  if themes_made.length() >= 64 { themes_made.clear() }
+  themes_made.set(key, t)
   t
 }
 
@@ -1513,6 +1517,7 @@ fn theme_of(dark : Bool, more : Bool) -> Theme {
 
 #derive(Eq)
 struct ThemeCacheKey {
+  sample : Option[comma_tokens::Theme]
   dark : Bool
   touch : Bool
   accent : String
@@ -1528,6 +1533,11 @@ impl collections::Hash for ThemeCacheKey {
     self.more.hash_combine(hasher)
     self.plain.hash_combine(hasher)
     self.comma.hash_combine(hasher)
+    if self.sample is Some(t) {
+      (t.h * 100.0).to_int().hash_combine(hasher)
+      (t.c * 10000.0).to_int().hash_combine(hasher)
+      (t.l * 10000.0).to_int().hash_combine(hasher)
+    }
   }
 }
 
@@ -1583,7 +1593,7 @@ pub fn theme() -> Theme {
   // (and the grounds tinted or not: followed as it is set)
   grounds_plain.get() |> ignore
   // (and Comma's look or still.fail's own)
-  comma_look_set.get() |> ignore
+  if comma_look_set.get() { comma_theme_set.get() |> ignore }
   // (and the system asking for more contrast: @ui.more_contrast, followed as it changes)
   let more = ui::more_contrast()
   theme_of(dark, more)
@@ -1640,7 +1650,7 @@ fn comma_palette(dark : Bool) -> Palette {
 /// The palette, light or dark (what a page drawn apart from the frame's own is told: a visualization's, viz_file.mbt).
 pub fn palette_of(dark : Bool) -> Palette {
   if comma_look_set.get() {
-    return lit_grounds(comma_palette(dark), dark)
+    return lit_grounds(comma_palette_for(dark, comma_theme_set.get()), dark, comma=true)
   }
   let a = accent_set.get()
   let key = if a == rainbow_accent_key {
@@ -3308,7 +3318,9 @@ pub fn control_corner_live(fallback : () -> Double) -> Double {
 }
 
 ///|
-fn card_fill_by(comma_made : Bool) -> () -> Int64 {
+/// A card's ground as made in Comma's look (`comma_made`): Comma's raised ground while that look lasts, else the
+/// theme's card.
+pub fn card_fill_by(comma_made : Bool) -> () -> Int64 {
   fn() { if comma_made && comma_look() { theme().p.raised } else { ui::tree_theme().color(ui::Color::Card) } }
 }
 

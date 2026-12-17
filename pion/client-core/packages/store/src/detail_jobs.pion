@@ -4,6 +4,7 @@ import "sql"
 let JOBS_JOIN : String = " LEFT JOIN session_detail_jobs sdj ON sdj.station=s.station AND sdj.key=s.key"
 let JOBS_INSERT : String = "INSERT OR REPLACE INTO session_detail_jobs (station, key, jobs) VALUES (?, ?, ?)"
 let JOBS_LOOKUP : String = "SELECT jobs FROM session_detail_jobs WHERE station=?1 AND key=?2"
+let JOBS_MANY_LOOKUP : String = "SELECT k.value, sdj.jobs FROM json_each(?1) AS k CROSS JOIN main.session_detail_jobs AS sdj ON sdj.station=?2 AND sdj.key=k.value"
 let DETAIL_LOOKUP : String = "SELECT COALESCE(sd.detail, s.detail) FROM session s LEFT JOIN session_detail sd ON sd.station=s.station AND sd.key=s.key WHERE s.station=?1 AND s.key=?2"
 
 // The subquery yields one row even on a miss. OFFSET prevents flattening,

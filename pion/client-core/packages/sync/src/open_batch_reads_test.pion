@@ -21,7 +21,7 @@ test "open batch: indexed jobs follow the same active key and first thread, incl
   batch_plan(db, store::sql_jobs_thread(), [st, base_codec::json_int(1)], "chat_thread")
   batch_plan(db, store::sql_jobs_active(true), [st, a], "chat_agent_row")
   batch_plan(db, store::sql_jobs_active(false), [st, a], "chat_session")
-  batch_plan(db, store::sql_pref_prefix() + " LIMIT 513", [st, a, st], "workspace_pref")
+  batch_plan(db, store::sql_pref_get(), [st, a], "workspace_pref")
   batch_plan(db, store::sql_outbox_probe(), [st], "outbox")
   mt_run(db, "INSERT INTO chat(station,archived,id,ord,session,thread,json) VALUES ('s',0,'a',1,'a',1,'{}'),('s',0,'b',2,'same',2,'{}'),('s',0,'c',3,'same',3,'{}'),('s',0,'d',4,'d',1,'{}'),('s',0,'n',5,'n',NULL,'{}'),('s',0,'x',6,'n',9,'{}'),('s',1,'old',1,'old',8,'{}'),('t',0,'a',1,'a',4,'{}')")
   mt_run(db, "INSERT INTO chat_agent VALUES ('s','only',0,'a')")
@@ -102,50 +102,60 @@ test "open batch: complete and capped outboxes agree with cold point reads" {
   s.dispose()
 }
 
-test "open batch: workspace places survive own writes and follow raw writes, rollback and cap" {
+test "open batch: a chat reads one place and keeps it across inbox and place writes" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
   let core = cf_core(rt, s, "batch-places")
   let db = core.db
-  let place = fn(i : Int) -> Option[Int] { core.chat_place_for("ws/a", Some(i)).0 }
-  ts_must(place(1).is_none(), "empty")
+  mt_run(db, "WITH RECURSIVE ids(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM ids WHERE i<500) INSERT INTO workspace_pref SELECT 'ws','place:ws/a/'||i,json_object('at',i) FROM ids")
+  let place = fn(i : Int) -> (Option[Int], Option[Double]) { core.chat_place_for("ws/a", Some(i)) }
   let at = s.ran.length()
-  ts_must(place(2).is_none() && s.ran.length() == at, "empty hit")
+  ts_must(place(1) == (Some(1), None), "first place")
+  ts_must(s.ran.length() == at + 1 && co_ran(s, at, store::sql_pref_get()) == 1, "one point read")
+  ts_must(place(1) == (Some(1), None) && s.ran.length() == at + 1, "repeat")
+  ts_must(place(500).0 == Some(500) && place(501).0.is_none(), "last and absent")
+  let _ = batch_ok(store::put_workspace_pref(db, "ws", "inboxState", "{}"))
+  let kept = s.ran.length()
+  ts_must(place(1).0 == Some(1) && place(500).0 == Some(500) && place(501).0.is_none() && s.ran.length() == kept, "inbox write")
   core.set_chat_place_mem("ws/a", 1, Some(7), Some(1.5))
   let saved = s.ran.length()
-  ts_must(core.chat_place_for("ws/a", Some(1)) == (Some(7), Some(1.5)) && place(3).is_none() && s.ran.length() == saved, "write through")
+  ts_must(place(1) == (Some(7), Some(1.5)) && place(500).0 == Some(500) && s.ran.length() == saved, "write through")
   core.set_chat_place_mem("ws/a", 1, None, None)
   let gone = s.ran.length()
-  ts_must(place(1).is_none() && s.ran.length() == gone, "delete through")
+  ts_must(place(1) == (None, None) && s.ran.length() == gone, "delete through")
+  ts_must(co_ran(s, at, store::sql_pref_prefix()) == 0 && co_ran(s, at, store::sql_pref_get()) == 3, "only cold keys")
   let _ = batch_ok(db.flush_soon())
-  let insert = "INSERT INTO workspace_pref VALUES ('ws','place:ws/a/1','{\"at\":5}'),('ws','place;','{}'),('ws','place0','{}'),('other','place:other/a/1','{\"at\":8}')"
-  mt_run(db, insert)
-  ts_must(place(1) == Some(5) && core.chat_place_for("other/a", Some(1)).0 == Some(8), "workspace")
-  ts_must(batch_ok(store::list_chat_places(db, "ws")).length() == 1, "prefix")
-  mt_run(db, "UPDATE workspace_pref SET json='{}' WHERE key='place;'")
-  ts_must(place(1) == Some(5), "unrelated write")
+  s.dispose()
+}
+
+test "open batch: chat places match cold reads after raw writes, rollbacks and close" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = cf_core(rt, s, "batch-raw")
+  let db = core.db
+  mt_run(db, "INSERT INTO workspace_pref VALUES ('ws','place:ws/a/1','{\"at\":5,\"offset\":1.25}'),('other','place:other/a/1','{\"at\":8}')")
+  ts_must(core.chat_place_for("other/a", Some(1)).0 == Some(8), "workspace")
+  let check = fn(expected : Option[Int], off : Option[Double]) -> Unit {
+    let got = core.chat_place_for("ws/a", Some(1))
+    let raw = batch_ok(db.all(store::sql_pref_get(), params=[base_codec::json_str("ws"), base_codec::json_str("place:ws/a/1")]))
+    let cold = if raw.length() == 0 { None } else { Some(sql::col_text(raw[0], 0)) }
+    ts_must(batch_ok(store::get_workspace_pref(db, "ws", "place:ws/a/1")) == cold && got == (expected, off), "cold place")
+  }
+  check(Some(5), Some(1.25))
   mt_run(db, "BEGIN")
   mt_run(db, "UPDATE workspace_pref SET json='{\"at\":6}' WHERE workspace='ws'")
-  ts_must(place(1) == Some(6), "raw")
+  check(Some(6), None)
   mt_run(db, "SAVEPOINT edit")
   mt_run(db, "DELETE FROM workspace_pref")
-  ts_must(place(1).is_none(), "deleted")
+  check(None, None)
   mt_run(db, "ROLLBACK TO SAVEPOINT edit")
-  ts_must(place(1) == Some(6), "savepoint")
+  check(Some(6), None)
   mt_run(db, "ROLLBACK")
-  ts_must(place(1) == Some(5), "rollback")
-  let many = "WITH RECURSIVE ids(i) AS (VALUES(2) UNION ALL SELECT i+1 FROM ids WHERE i<513) INSERT INTO workspace_pref SELECT 'ws','place:ws/a/'||i,json_object('at',i) FROM ids"
-  mt_run(db, many)
-  let before = s.ran.length()
-  ts_must(place(513) == Some(513) && place(2) == Some(2), "large workspace")
-  ts_must(co_ran(s, before, store::sql_pref_prefix()) == 1 && co_ran(s, before, store::sql_pref_get()) == 2, "point fallback")
-  let cold = cf_core(rt, s, "batch-places-cold")
-  mt_run(cold.db, insert)
-  mt_run(cold.db, many)
-  cold.db.set_read_only(true)
-  for i in [1, 2, 512, 513, 514] {
-    ts_must(core.chat_place_for("ws/a", Some(i)) == cold.chat_place_for("ws/a", Some(i)), "cold places")
-  }
+  check(Some(5), Some(1.25))
+  db.set_read_only(true)
+  check(Some(5), Some(1.25))
+  db.close()
+  ts_must(core.chat_place_for("ws/a", Some(1)) == (None, None) && store::get_workspace_pref(db, "ws", "place:ws/a/1") is sql::SqlResult::Err(_), "closed")
   s.dispose()
 }
 

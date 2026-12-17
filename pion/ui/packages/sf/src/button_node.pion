@@ -64,7 +64,8 @@ pub fn button_opens_node(parent : view::View, label : () -> String, open : (view
 /// button_node's button, `press` given the button itself as it is pressed.
 
 fn button_by(parent : view::View, label : () -> String, press : (view::View) -> Unit, tone : Tone, busy : () -> Bool, disabled : () -> Bool, across : Bool, icon : String, card_words : Bool, default_on~ : Option[() -> Bool], on_night? : Bool, done? : () -> Bool, pad_x? : Double, min_width? : Double, wrap? : Bool, loc~ : String = "") -> view::View {
-  let on_night = match on_night { Some(x) => x, None => false }
+  // (a stage in Comma's look is Comma's dialog, not the night: stage_comma_node)
+  let on_night = match on_night { Some(x) => x && !comma_look_now(), None => false }
   let done = match done { Some(x) => x, None => fn() { false } }
   let wrap = match wrap { Some(x) => x, None => false }
 

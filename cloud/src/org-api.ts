@@ -107,7 +107,7 @@ export async function orgApi(request: Request, env: Env, url: URL, claims: Claim
       if (!action && method === "PATCH") return directory(() => dir.updateOrgStation(sub, org, target, input));
       if (!action && method === "DELETE") return directory(() => dir.removeOrgStation(sub, org, target));
       if (action === "claim" && !more && method === "POST") return directory(() => dir.claimStation(sub, org, target));
-      if (action === "bindings" && !more && (method === "PUT" || method === "POST")) return directory(() => dir.setStationBindings(sub, org, target, input));
+      if (action === "bindings" && !more && method === "PUT") return directory(() => dir.setStationBindings(sub, org, target, input));
       if (action === "bindings" && more && WS_ID.test(more) && method === "DELETE") return directory(() => dir.removeStationBinding(sub, org, target, more));
     }
   }
@@ -133,12 +133,14 @@ export async function orgApi(request: Request, env: Env, url: URL, claims: Claim
       const format = url.searchParams.get("format") === "csv" ? "csv" : "jsonl";
       return directory(async () => {
         await readDirectory(env, (d) => d.orgRead(sub, org));
-        const text = await env.ORG_AUDIT.getByName(org).exportEvents(auditQuery(url), format);
+        const { body: text, truncated } = await env.ORG_AUDIT.getByName(org).exportEvents(auditQuery(url), format);
         return new Response(text, {
           headers: {
             "content-type": format === "csv" ? "text/csv; charset=utf-8" : "application/x-ndjson; charset=utf-8",
             "content-disposition": `attachment; filename="${org}-audit.${format}"`,
             "cache-control": "no-store",
+            // (the newest AUDIT_EXPORT_MOST events of more: a narrower range or filter has the rest)
+            ...(truncated ? { "x-truncated": "true" } : {}),
           },
         });
       });
@@ -158,9 +160,10 @@ export async function orgAdminApi(env: Env, path: string, method: string, input:
   if (!item) return null;
   const org = item[1]!;
   if (method === "GET") return directory(() => dir.adminGetOrg(org));
+  // (`POST` is what operator consoles from before saved an org with: web/src/admin/api.ts `saveOrg` says `PATCH` now)
   if (method === "PATCH" || method === "POST") {
     const detail = ["name", "status", "max_seats", "max_workspaces", "max_stations", "max_rigs"].filter((k) => input[k] !== undefined).map((k) => `${k}=${String(input[k])}`).join(" ");
-    return audited(env, by, "org.update", `org:${org}`, detail, () => directory(() => dir.adminUpdateOrg(actor, org, input)));
+    return audited(env, by, "org.update", `org:${org}`, detail, () => directory(() => dir.adminUpdateOrg(org, input)));
   }
   return null;
 }

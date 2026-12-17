@@ -221,3 +221,31 @@ test "prefs.set: rateOverlay is retired and stripped from legacy stored prefs" {
   let legacy = ps_parse("{\"rateOverlay\":\"compact,tr\"}")
   ps_must(ps_field(ps_ok(legacy, "{\"haptics\":\"off\"}"), "rateOverlay") == "absent", "rateOverlay stripped")
 }
+
+test "prefs.set: Comma theme and Studio are independent of the original appearance" {
+  let old = ps_ok(base_codec::json_obj([]), "{\"appearance\":\"dark\",\"accent\":\"purple\",\"groundTint\":\"off\"}")
+  for entry in [
+    ("commaTheme", ["default", "light", "signal-light", "dark", "signal-dark", "custom"], "system"),
+    ("commaCustomScheme", ["system", "light", "dark"], "default"),
+    ("commaCustomHue", ["0", "145.125", "360"], "360.00000000000000001"),
+    ("commaCustomChroma", ["0", "0.025416203507169444", "0.16"], "0.16000000000000001"),
+    ("commaCustomLightness", ["0.36", "0.5", "0.64"], "0.35999999999999999"),
+  ] {
+    let (key, choices, bad) = entry
+    let prefix = "{\"" + key + "\":"
+    for choice in choices {
+      let quoted = "\"" + choice + "\""
+      let p = ps_ok(old, prefix + quoted + "}")
+      ps_must(ps_field(p, key) == quoted, key)
+      let cleared = ps_ok(p, prefix + "null}")
+      ps_must(ps_field(cleared, key) == "absent", key)
+      for k in ["appearance", "accent", "groundTint"] {
+        ps_must(ps_field(p, k) == ps_field(old, k) && ps_field(cleared, k) == ps_field(old, k), k)
+      }
+    }
+    for invalid in [bad, "", "NaN", "Infinity", "-1", "0..1", "0.5 ", "０", "0.5000000000000000000000000000000"] {
+      ps_must(ps_err(old, prefix + "\"" + invalid + "\"}") == "invalid:" + key, invalid)
+    }
+    ps_must(ps_err(old, prefix + "1}") == "invalid:" + key, key)
+  }
+}

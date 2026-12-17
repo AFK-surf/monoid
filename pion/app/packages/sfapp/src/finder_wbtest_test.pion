@@ -1,3 +1,4 @@
+import "codec"
 import "collections"
 import "dmath"
 import "paint"
@@ -6,6 +7,8 @@ import "sf"
 import "sfbase"
 import "sfdesk"
 import "sfpages"
+import "sffixture"
+import "signals"
 import "ui"
 import "utf16"
 import "view"
@@ -1322,4 +1325,545 @@ test "finder search phone timestamps share a trailing edge with or without a sub
   let u = finder_tester(390.0, 2, false, "签名")
   let job = collections::opt_unwrap(board_words_at(u, "签名检查页"))
   if !collections::arr_iter(u.words()).any(fn(b) { b.0 == "Willow" && b.1 == job.0 && b.2 > job.1 && b.2 < job.1 + 35.0 }) { panic("Station without time must stay left") }
+}
+
+// The topic and commands can arrive in either order, even between two layouts.
+fn finder_stream(h? : Double, chat_count? : Int, delay_files? : Bool, start? : String, remote? : Bool) -> (ui::Tester, signals::Signal[Int], () -> Unit) {
+  new_run()
+  let base = sffixture::fixture("home")
+  let wave = signals::signal(0)
+  let calls : Array[Made] = []
+  let src = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    if name != "search" { return (base.topic_read)(name, params) }
+    let n = wave.get()
+    let args = Some(codec::Json::Object(params))
+    let query = settings::text(args, "query")
+    if query == "" && remote.unwrap_or(false) {
+      let recent = settings::obj([("station", codec::Json::String("ws1/st1")), ("id", codec::Json::String("old")), ("session", codec::Json::String("old")), ("title", codec::Json::String("Recent chat"))])
+      return sfbase::Topic::{ value: Some(settings::obj([("items", codec::Json::Array([recent]))])), version: 1, error: None }
+    }
+    if query == "" || n == 0 || (query == "qzxy" && n < 3) {
+      return sfbase::Topic::{ value: None, error: None, version: 0 }
+    }
+    let chats : Array[codec::Json] = []
+    let messages : Array[codec::Json] = []
+    let groups : Array[codec::Json] = []
+    if settings::text(args, "kind") == "file" {
+      if delay_files.unwrap_or(false) && n == 2 { return sfbase::Topic::{ value: None, error: None, version: 0 } }
+      let files : Array[codec::Json] = []
+      let add = fn(title : String) {
+        files.push(settings::obj([("kind", codec::Json::String("file")), ("key", codec::Json::String(title)), ("title", codec::Json::String(title))]))
+      }
+      if n > 1 { for i in 1..<5 { add("File_New\{i}") } }
+      for i in 1..<7 { add("File_Old\{i}") }
+      groups.push(settings::obj([("kind", codec::Json::String("file")), ("items", codec::Json::Array(files))]))
+    } else {
+      for i in 1..<6 {
+        let chat = settings::obj([("station", codec::Json::String("ws1/st1")), ("id", codec::Json::String("c\{i}")), ("session", codec::Json::String("s\{i}")), ("title", codec::Json::String(if n == 3 { "Updated\{i}" } else { "Chat\{i}" }))])
+        if n > 1 && i <= chat_count.unwrap_or(5) { chats.push(chat) }
+        messages.push(settings::obj([("chat", settings::obj([("session", codec::Json::String("s\{i}")), ("title", codec::Json::String("Thread\{i}"))])), ("station", codec::Json::String("ws1/st1")), ("seq", codec::Json::Number(i.to_double(), None)), ("text", codec::Json::String("Msg\{i}"))]))
+      }
+    }
+    let value = settings::obj([("items", codec::Json::Array(chats)), ("messages", codec::Json::Array(messages)), ("groups", codec::Json::Array(groups)), ("localReading", if n == 1 { codec::Json::True } else { codec::Json::False }), ("wait", settings::obj([("reading", if n == 1 || remote.unwrap_or(false) { codec::Json::True } else { codec::Json::False })]))])
+    sfbase::Topic::{ value: Some(value), version: n, error: None }
+  }, call: fn(name, params, done) {
+    if name == "commands.find" {
+      calls.push(Made::{ name: name, params: params, bytes: None, done: done })
+    } else { (base.call)(name, params, done) }
+  } }
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=h.unwrap_or(405.0), platform=0, loc="src/sfapp/finder_wbtest_test.pion:1370@stillfail")
+  t.draw()
+  t.key(ui::key_of_char('k'), mods=ui::mod_cmd)
+  t.run_for(ui::move_most_ms)
+  // Avoid synchronous matches on the IDs of local commands.
+  t.type_text(start.unwrap_or("qzx"))
+  t.draw()
+  (t, wave, fn() {
+    let items = collections::arr_map(["chat.new", "settings", "shortcuts"], fn(id) {
+      settings::obj([("id", codec::Json::String(id)), ("label", codec::Json::String("qzx Cmd " + id))])
+    })
+    let group = settings::obj([("group", codec::Json::String("actions")), ("title", codec::Json::String("Actions")), ("commands", codec::Json::Array(items))])
+    (calls[calls.length() - 1].done)(Ok(settings::obj([("groups", codec::Json::Array([group]))])))
+  })
+}
+
+fn finder_stream_offset(t : ui::Tester) -> Double {
+  let list = switcher_lists(t, switcher_panel_rect(t))[0]
+  scrolled_lists(t, fn(b) { b.index == list.index })[0].0
+}
+
+fn finder_stream_selected(t : ui::Tester, label : String, top? : Bool) -> Unit {
+  let list = switcher_lists(t, switcher_panel_rect(t))[0]
+  if top.unwrap_or(true) {
+    let offset = finder_stream_offset(t)
+    if offset.abs() >= 0.5 { panic("Expected \{label} at top, offset \{offset}") }
+  }
+  let (_, y, _, h) = collections::opt_unwrap(board_words_at(t, label))
+  let mid = y + h / 2.0
+  let lit = collections::arr_filter(t.drawn_instances(), fn(a) {
+    a[5] == 0.0 && a[3] > 2.0 && (a[0] - list.x).abs() < 0.5 && (a[2] - list.w).abs() < 0.5
+  })
+  if lit.length() != 1 || mid < lit[0][1] || mid > lit[0][1] + lit[0][3] || mid < list.y || mid > list.y + list.h {
+    panic("Expected visible selection on \{label}")
+  }
+}
+
+test "finder search streaming commands before messages, then chats" {
+  let (t, wave, commands) = finder_stream()
+  wave.set(1)
+  t.run_for(sfpages::finder_local_batch_ms)
+  finder_stream_selected(t, "Msg1")
+  let list = switcher_lists(t, switcher_panel_rect(t))[0]
+  if !collections::arr_iter(t.words()).any(fn(r) { r.0 == sf::t("web-main.switcher.messages") && r.2 >= list.y && r.2 < list.y + sf::theme().chat_list.found.head_h }) {
+    panic("Missing messages heading at top")
+  }
+  commands()
+  t.draw()
+  finder_stream_selected(t, "qzx Cmd chat.new")
+  wave.set(2)
+  t.draw()
+  finder_stream_selected(t, "qzx Cmd chat.new")
+}
+
+test "finder search streaming chats before messages across layouts" {
+  let (t, wave, _) = finder_stream()
+  wave.set(1)
+  t.run_for(sfpages::finder_local_batch_ms)
+  finder_stream_selected(t, "Msg1")
+  wave.set(2)
+  t.draw()
+  finder_stream_selected(t, "Chat1")
+}
+
+test "finder search streaming files without headings" {
+  let (t, wave, _) = finder_stream()
+  t.tap_text("文件")
+  t.run_for(ui::move_most_ms)
+  wave.set(1)
+  t.draw()
+  finder_stream_selected(t, "File_Old1")
+  wave.set(2)
+  t.draw()
+  finder_stream_selected(t, "File_New1")
+}
+
+test "finder search streaming chats before the first message layout" {
+  let (t, wave, _) = finder_stream()
+  wave.set(1)
+  wave.set(2)
+  t.run_for(sfpages::finder_local_batch_ms)
+  finder_stream_selected(t, "Chat1")
+}
+
+test "finder search streaming keeps the reading position when chats arrive" {
+  let (t, wave, _) = finder_stream()
+  wave.set(1)
+  t.run_for(sfpages::finder_local_batch_ms)
+  let list = switcher_lists(t, switcher_panel_rect(t))[0]
+  t.wheel(list.x + list.w / 2.0, list.y + list.h / 2.0, 135.0)
+  t.run_for(ui::move_most_ms)
+  // Leave room below the viewport even after the waiting row disappears.
+  let (offset, limit) = scrolled_lists(t, fn(b) { b.index == list.index })[0]
+  if offset <= 100.0 || limit - offset < sf::theme().chat_list.found.quiet_h { panic("Expected a scroll away from both ends") }
+  let y = collections::opt_unwrap(board_words_at(t, "Msg4")).1
+  wave.set(2)
+  t.draw()
+  if finder_stream_offset(t) <= 100.0 || (collections::opt_unwrap(board_words_at(t, "Msg4")).1 - y).abs() > 0.5 { panic("Lost the message being read") }
+}
+
+test "finder search streaming resets before the new query has a value" {
+  let (t, wave, _) = finder_stream()
+  wave.set(2)
+  t.run_for(sfpages::finder_local_batch_ms)
+  let list = switcher_lists(t, switcher_panel_rect(t))[0]
+  t.wheel(list.x + list.w / 2.0, list.y + list.h / 2.0, 135.0)
+  t.run_for(ui::move_most_ms)
+  if finder_stream_offset(t) <= 100.0 { panic("Expected a scrolled list") }
+  t.type_text("y")
+  t.run_for(sfpages::finder_local_batch_ms)
+  finder_stream_selected(t, "Chat1")
+  wave.set(3)
+  t.draw()
+  finder_stream_selected(t, "Updated1")
+}
+
+test "finder search streaming keeps the message chosen with the keyboard" {
+  let (t, wave, _) = finder_stream(h=900.0, chat_count=1)
+  wave.set(1)
+  t.run_for(sfpages::finder_local_batch_ms)
+  t.key(ui::key_code_down)
+  t.key(ui::key_code_down)
+  t.run_for(ui::move_most_ms)
+  finder_stream_selected(t, "Msg3", top=false)
+  wave.set(2)
+  t.draw()
+  finder_stream_selected(t, "Msg3", top=false)
+}
+
+test "finder search streaming hover does not hide new chats above messages" {
+  let (t, wave, _) = finder_stream(h=520.0)
+  wave.set(1)
+  t.run_for(ui::move_most_ms)
+  let list = switcher_lists(t, switcher_panel_rect(t))[0]
+  let (_, y, _, h) = collections::opt_unwrap(board_words_at(t, "Msg3"))
+  t.move_to(list.x + list.w / 2.0, y + h / 2.0)
+  t.run_for(ui::move_most_ms)
+  finder_stream_selected(t, "Msg3")
+  wave.set(2)
+  t.draw()
+  finder_stream_selected(t, "Chat1")
+  t.run_for(ui::move_most_ms)
+  finder_stream_selected(t, "Chat1")
+}
+
+test "finder search streaming switching tabs resets before files arrive" {
+  let (t, wave, _) = finder_stream(delay_files=true)
+  wave.set(2)
+  t.run_for(sfpages::finder_local_batch_ms)
+  let list = switcher_lists(t, switcher_panel_rect(t))[0]
+  t.wheel(list.x + list.w / 2.0, list.y + list.h / 2.0, 135.0)
+  t.run_for(ui::move_most_ms)
+  if finder_stream_offset(t) <= 100.0 { panic("Expected a scrolled list") }
+  t.tap_text("文件")
+  t.draw()
+  if sfpages::finder_kind() != "file" || finder_stream_offset(t).abs() >= 0.5 { panic("Tab did not reset before files arrived") }
+  wave.set(1)
+  t.draw()
+  finder_stream_selected(t, "File_Old1")
+}
+
+test "finder search streaming preserves the hovered message below the top" {
+  let (t, wave, _) = finder_stream()
+  wave.set(1)
+  t.run_for(sfpages::finder_local_batch_ms)
+  let list = switcher_lists(t, switcher_panel_rect(t))[0]
+  t.wheel(list.x + list.w / 2.0, list.y + list.h / 2.0, 135.0)
+  t.run_for(ui::move_most_ms)
+  let (offset, limit) = scrolled_lists(t, fn(b) { b.index == list.index })[0]
+  if offset <= 100.0 || limit - offset < sf::theme().chat_list.found.quiet_h { panic("Expected a scroll away from both ends") }
+  let (_, y, _, h) = collections::opt_unwrap(board_words_at(t, "Msg4"))
+  t.move_to(list.x + list.w / 2.0, y + h / 2.0)
+  t.run_for(ui::move_most_ms)
+  finder_stream_selected(t, "Msg4", top=false)
+  wave.set(2)
+  t.draw()
+  if (collections::opt_unwrap(board_words_at(t, "Msg4")).1 - y).abs() >= 0.5 { panic("The hovered message moved") }
+  finder_stream_selected(t, "Msg4", top=false)
+}
+
+fn finder_batch_held(t : ui::Tester) -> Unit {
+  if t.find("Recent chat").is_none() || t.find("Msg1").is_some() || t.find("qzx Cmd chat.new").is_some() {
+    panic("Partial results replaced the recent chat")
+  }
+}
+
+test "finder local batch commits all local sources before the station replies" {
+  let (t, wave, commands) = finder_stream(h=1100.0, chat_count=1, remote=true)
+  t.run_for(10.0)
+  wave.set(1)
+  t.draw()
+  finder_batch_held(t)
+  t.run_for(20.0)
+  commands()
+  t.draw()
+  finder_batch_held(t)
+  t.run_for(20.0)
+  wave.set(2)
+  t.draw()
+  finder_stream_selected(t, "qzx Cmd chat.new")
+  if t.find("Chat1").is_none() || t.find("Msg1").is_none() { panic("Missing local results") }
+  t.assert_idle()
+}
+
+test "finder local batch deadline stays fixed and later replies stream" {
+  let (t, wave, _) = finder_stream(remote=true)
+  t.run_for(10.0)
+  wave.set(1)
+  t.draw()
+  t.run_for(60.0)
+  finder_batch_held(t)
+  t.run_for(10.0)
+  finder_stream_selected(t, "Msg1")
+  t.run_for(70.0)
+  wave.set(2)
+  t.draw()
+  finder_stream_selected(t, "Chat1")
+}
+
+test "finder local batch restarts only when typing another query" {
+  let (t, wave, _) = finder_stream(start="q", remote=true)
+  wave.set(1)
+  t.draw()
+  for letter in ["z", "x"] {
+    t.run_for(40.0)
+    finder_batch_held(t)
+    t.type_text(letter)
+    t.draw()
+  }
+  t.run_for(79.0)
+  finder_batch_held(t)
+  t.run_for(1.0)
+  finder_stream_selected(t, "Msg1")
+}
+
+test "finder local batch Enter waits for a current target then opens it immediately" {
+  let (t, wave, _) = finder_stream(remote=true)
+  t.run_for(5.0)
+  t.enter()
+  t.draw()
+  if !sfdesk::switcher_open() { panic("Enter opened the previous query") }
+  wave.set(2)
+  t.draw()
+  t.run_for(15.0)
+  t.enter()
+  t.run_for(ui::move_most_ms)
+  match sfbase::app.nav.top() {
+    .Chat(r) if r.title == "Chat1" => ()
+    _ => panic("Enter missed the current chat")
+  }
+  let (late, _, _) = finder_stream(remote=true)
+  late.run_for(sfpages::finder_local_batch_ms + 5.0)
+  late.enter()
+  late.draw()
+  if !sfdesk::switcher_open() { panic("Enter opened a stale chat after the deadline") }
+}
+
+test "finder local batch cancels on clear and close" {
+  let (t, wave, _) = finder_stream(remote=true)
+  wave.set(1)
+  t.draw()
+  t.run_for(10.0)
+  t.clear()
+  t.draw()
+  finder_batch_held(t)
+  t.run_for(90.0)
+  finder_batch_held(t)
+  t.type_text("qzx")
+  t.draw()
+  t.run_for(10.0)
+  t.key(ui::key_of_char('k'), mods=ui::mod_cmd)
+  t.run_for(75.0)
+  finder_batch_held(t)
+  t.run_for(ui::move_most_ms)
+  if sfdesk::switcher_open() { panic("Search stayed open") }
+  t.assert_idle()
+}
+
+test "finder local batch Down then Enter opens the second current chat" {
+  let (t, wave, _) = finder_stream(remote=true)
+  t.run_for(15.0)
+  wave.set(2)
+  t.draw()
+  t.run_for(5.0)
+  t.key(ui::key_code_down)
+  t.enter()
+  t.run_for(ui::move_most_ms)
+  match sfbase::app.nav.top() {
+    .Chat(r) if r.title == "Chat2" => ()
+    _ => panic("Down then Enter missed the second current chat")
+  }
+}
+
+fn finder_ranked(query : String) -> ui::Tester {
+  new_run()
+  let base = sffixture::fixture("home")
+  let value = match codec::parse_json(
+    #|{"items":[{"station":"ws1/st1","session":"one","id":"one","title":"修复设置页"}],"messages":[{"chat":{"session":"two","title":"登录修复记录"},"station":"ws1/st1","seq":1,"text":"测试通过"}],"groups":[{"kind":"file","title":"文件","items":[{"kind":"file","key":"report","title":"📄修复说明.md"}]}]}
+  ) { Ok(v) => v, Err(_) => panic("search fixture") }
+  let extra = match codec::parse_json(
+    #|{"items":[{"station":"ws1/st1","session":"three","id":"three","title":"整理发布清单"},{"station":"ws1/st1","session":"four","id":"four","title":"修复登录页的闪退问题"}],"groups":[{"kind":"file","title":"文件","items":[{"kind":"file","key":"source","title":"switcher.pion"}]}]}
+  ) { Ok(v) => v, Err(_) => panic("search fixture") }
+  let src = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    if name != "search" { return (base.topic_read)(name, params) }
+    let q = settings::text(Some(codec::Json::Object(params)), "query")
+    sfbase::Topic::{ value: Some(if q == "fbqd" || q == "登录闪退" || q == "swp" { extra } else if q == "修复" || q == "设置" || q == "sz" || q == "" { value } else { settings::obj([]) }), version: 1, error: None }
+  }, call: fn(name, params, done) {
+    if name != "commands.find" { return (base.call)(name, params, done) }
+    let q = settings::text(Some(params), "query")
+    let answer = match q {
+      "sz" | "设置" => "{\"groups\":[{\"group\":\"global\",\"title\":\"全局\",\"commands\":[{\"id\":\"settings\",\"label\":\"设置\"}]},{\"group\":\"settings\",\"title\":\"设置\",\"commands\":[{\"id\":\"settings.about\",\"label\":\"关于\"}]}]}"
+      "check update" => "{\"groups\":[{\"group\":\"update\",\"title\":\"更新\",\"commands\":[{\"id\":\"update.check\",\"label\":\"检查更新\"}]}]}"
+      _ => return
+    }
+    match codec::parse_json(answer) { Ok(v) => done(Ok(v)), Err(_) => panic("commands fixture") }
+  } }
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=900.0, platform=0, loc="src/sfapp/finder_wbtest_test.pion:1688@stillfail")
+  t.draw()
+  if query == "check update" {
+    sfbase::set_update_source(Some(sfbase::UpdateSource::{ check: fn(_, _, _) { }, url: fn(file) { file } }))
+  }
+  t.key(ui::key_of_char('k'), mods=ui::mod_cmd)
+  t.run_for(ui::move_most_ms)
+  if query != "" { t.type_text(query); t.run_for(ui::move_most_ms) }
+  t
+}
+
+fn finder_marked(label : String, hit : String) -> Unit {
+  for d in collections::opt_unwrap(ui::view_tree()).drawn() {
+    if d.runs.is_empty() && d.words == label && hit == "" { return }
+    let mut full = ""
+    let mut marked = ""
+    for r in d.runs {
+      full = full + r.text
+      if r.weight >= 600 && r.color == sf::theme().p.accent_text { marked = marked + r.text }
+    }
+    if full == label && marked == hit { return }
+  }
+  panic("Expected “\{hit}” highlighted in “\{label}”")
+}
+
+fn finder_ranked_selected(t : ui::Tester, label : String) -> Unit {
+  let (px, py, pw, ph) = switcher_panel_rect(t)
+  for r in t.words() {
+    if r.0 != label || r.1 < px || r.1 > px + pw || r.2 < py + sfpages::finder_filters_height() || r.2 >= py + ph { continue }
+    let mid = r.2 + r.4 / 2.0
+    for a in t.drawn_instances() {
+      if a[5] == 0.0 && a[0] >= px && a[2] > pw * 0.8 && a[2] <= pw && a[3] > 2.0 && a[3] < 80.0 && mid >= a[1] && mid <= a[1] + a[3] { return }
+    }
+  }
+  panic("Expected selection on " + label + " among " + collections::arr_map(t.words(), fn(r) { r.0 }).join("|"))
+}
+
+test "finder ranked titles, files and message subtitles highlight only the query" {
+  let t = finder_ranked("修复")
+  for label in ["修复设置页", "📄修复说明.md", "登录修复记录"] {
+    finder_marked(label, "修复")
+  }
+  finder_marked("关于 › 更新日志", "")
+  t.key(ui::key_escape)
+  t.run_for(ui::move_most_ms)
+  finder_marked("修复设置页", "")
+}
+
+test "finder ranked weak synonyms follow content and stay in actions" {
+  let t = finder_ranked("修复")
+  finder_ranked_selected(t, "修复设置页")
+  let y = fn(label : String) { collections::opt_unwrap(board_words_at(t, label)).1 }
+  if y("📄修复说明.md") >= y("关于 › 更新日志") { panic("command above file") }
+  let (x, top, w, h) = collections::opt_unwrap(board_words_at(t, "操作"))
+  t.tap(x + w / 2.0, top + h / 2.0)
+  t.run_for(ui::move_most_ms)
+  if sfpages::finder_kind() != "command" { panic("Actions tab not selected") }
+  finder_ranked_selected(t, "关于 › 更新日志")
+}
+
+test "finder ranked exact action stays first with more for weak matches" {
+  let t = finder_ranked("设置")
+  finder_ranked_selected(t, "设置")
+  if t.find("关于").is_some() || t.find(sf::t("web-main.switcher.more")).is_none() { panic("weak action took a top slot") }
+  finder_marked("设置", "设置")
+  finder_marked("修复设置页", "设置")
+}
+
+test "finder ranked weak action alone runs on Enter" {
+  let t = finder_ranked("check update")
+  finder_ranked_selected(t, "检查更新")
+  t.enter()
+  t.run_for(ui::move_most_ms)
+  if !sfbase::update_dialog_open() { panic("Enter missed update check") }
+}
+
+test "finder ranked local commands match across words before the reply" {
+  let t = finder_ranked("外观 深色")
+  finder_ranked_selected(t, "外观")
+  finder_marked("外观", "外观")
+  let other = finder_ranked("更新 日志")
+  finder_ranked_selected(other, "关于 › 更新日志")
+  finder_marked("关于 › 更新日志", "更新日志")
+}
+
+// The command reply is synchronous. Search can still be pending, show an
+// excerpt, or replace that excerpt with a title for the same chat.
+fn finder_reply_order(initial : Int) -> (ui::Tester, signals::Signal[Int]) {
+  new_run()
+  let wave = signals::signal(initial)
+  let base = sffixture::fixture("home")
+  let parse = fn(s : String) {
+    match codec::parse_json(s) { Ok(v) => v, Err(_) => panic("finder reply fixture") }
+  }
+  let src = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    if name != "search" { return (base.topic_read)(name, params) }
+    let n = wave.get()
+    if n == 0 || settings::text(Some(codec::Json::Object(params)), "query") == "" {
+      return sfbase::Topic::{ value: None, version: 0, error: None }
+    }
+    let result = if n == 1 {
+      #|{"items":[{"station":"ws1/st1","session":"one","id":"one","title":"修复设置页","foundText":"正在修复","foundMarks":[{"from":2,"to":4}]}]}
+    } else {
+      #|{"items":[{"station":"ws1/st1","session":"one","id":"one","title":"修复设置页"}]}
+    }
+    sfbase::Topic::{ value: Some(parse(result)), version: n, error: None }
+  }, call: fn(name, params, done) {
+    if name != "commands.find" { return (base.call)(name, params, done) }
+    let answer = if settings::text(Some(params), "query") == "修复" {
+      #|{"groups":[{"group":"settings","title":"设置","commands":[{"id":"settings.find/about/changelog","label":"关于 › 更新日志"}]}]}
+    } else {
+      #|{"groups":[]}
+    }
+    done(Ok(parse(answer)))
+  } }
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=900.0, platform=0, loc="src/sfapp/finder_wbtest_test.pion:1795@stillfail")
+  t.draw()
+  t.key(ui::key_of_char('k'), mods=ui::mod_cmd)
+  t.run_for(ui::move_most_ms)
+  t.type_text("修复")
+  t.draw()
+  (t, wave)
+}
+
+test "finder reply order: a weak command cannot take Enter while search is pending" {
+  let (t, wave) = finder_reply_order(0)
+  t.enter()
+  t.draw()
+  if !sfdesk::switcher_open() { panic("Early Enter ran the synonym") }
+  t.run_for(sfpages::finder_local_batch_ms + 5.0)
+  finder_ranked_selected(t, "关于 › 更新日志")
+  t.enter()
+  t.draw()
+  if !sfdesk::switcher_open() { panic("Enter after the deadline ran the synonym") }
+  wave.set(2)
+  t.run_for(ui::move_most_ms)
+  finder_ranked_selected(t, "修复设置页")
+  t.enter()
+  t.run_for(ui::move_most_ms)
+  match sfbase::app.nav.top() {
+    .Chat(r) if r.title == "修复设置页" => ()
+    _ => panic("Enter missed the chat")
+  }
+}
+
+test "finder reply order: a recycled excerpt highlights its title without a stroke" {
+  let (t, wave) = finder_reply_order(1)
+  let stroked = fn() {
+    for d in collections::opt_unwrap(ui::view_tree()).drawn() {
+      for line in d.lines {
+        if line.color == sf::theme().p.accent && line.width == sf::line_stroke.width { return true }
+      }
+    }
+    false
+  }
+  t.run_for(sf::strokes_ms(1))
+  if t.find("正在修复").is_none() || !stroked() { panic("Expected an underlined excerpt") }
+  wave.set(2)
+  t.draw()
+  t.run_for(sf::strokes_ms(1))
+  if t.find("正在修复").is_some() { panic("Excerpt stayed on screen") }
+  finder_marked("修复设置页", "修复")
+  if stroked() { panic("Recycled title retained the excerpt stroke") }
+}
+
+test "finder ranked initials select settings and highlight chat" {
+  let t = finder_ranked("sz")
+  finder_ranked_selected(t, "设置")
+  finder_marked("设置", "设置")
+  finder_marked("修复设置页", "设置")
+}
+
+test "finder ranked pinyin, split terms and file initials" {
+  let _ = finder_ranked("fbqd")
+  finder_marked("整理发布清单", "发布清单")
+  let _ = finder_ranked("登录闪退")
+  finder_marked("修复登录页的闪退问题", "登录闪退")
+  let _ = finder_ranked("swp")
+  finder_marked("switcher.pion", "swp")
 }

@@ -501,7 +501,9 @@ fn StationEvents::apply_sse_batch_parsed(self : StationEvents, events : Array[Pa
               (Some(th_u64), Some(base_codec::Json::Arr(xs))) => {
                 let seqs : Array[Int] = []
                 for xi in 0..<xs.length() {
-                  if j_str(xs[xi], "kind") == "message" && !j_has(xs[xi], "letter") {
+                  if j_str(xs[xi], "kind") == "edit" {
+                    collect_ask_settlement(memory_events, xs[xi])
+                  } else if j_str(xs[xi], "kind") == "message" && !j_has(xs[xi], "letter") {
                     match j_opt_u64(xs[xi], "n") {
                       Some(seq_u64) => seqs.push(seq_u64.to_int())
                       None => ()
@@ -1061,6 +1063,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
         self.woke.hub_watched_last = hub_watched[0]
         self.woke.missed_in_stream = false
         emit_open_span(1, false, None)
+        self.woke.hub_sleeping = false
         self.attempts = 0
         self.stream_numbered(handover=self.handing_over)
         self.live_rates.clear()
@@ -1378,6 +1381,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
         k(effect::Exit::Interrupted)
       }
       effect::Exit::Succeeded(should_reconnect) => {
+        self.woke.hub_sleeping = !opened_box[0] && station_sleeping(ended_err[0])
         if self.woke.sql_failed_in_stream {
           self.woke.sql_failed_in_stream = false
           self.clear_handover()
@@ -1475,6 +1479,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
         }
       }
       effect::Exit::Failed(_) => {
+        self.woke.hub_sleeping = !opened_box[0] && station_sleeping(ended_err[0])
         self.handoff.previous = Some((if opened_box[0] { "failed" } else { "open_failed" }, if opened_at[0] >= 0L { rt.now() - opened_at[0] } else { 0L }))
         if !opened_box[0] {
           self.attempts += 1

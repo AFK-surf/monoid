@@ -938,7 +938,7 @@ fn state_lead_line_base() -> ui::Style {
 
 // origin: chat_mark.mbt:98:1:30:30
 fn state_slot() -> ui::Style {
-  css_kept("w=S2_5 h=S3_5")
+  if sf::comma_look() { css_kept("w=S3_5 h=S3_5") } else { css_kept("w=S2_5 h=S3_5") }
 }
 
 // origin: chat_mark.mbt:102:1:29:29
@@ -1209,7 +1209,7 @@ pub let row_last : ui::Style = ui::css("w=Full")
 
 // origin: chat_row.mbt:198:1:29:29
 fn mark_slot() -> ui::Style {
-  css_kept("w=S2_5 align=ACenter")
+  if sf::comma_look() { css_kept("w=S3_5 align=ACenter") } else { css_kept("w=S2_5 align=ACenter") }
 }
 
 // origin: chat_row.mbt:206:1:33:33
@@ -9901,11 +9901,17 @@ fn looks_ring() -> ui::Style {
 
 // origin: share_looks.mbt:676:1:33:33
 fn looks_ring_on() -> ui::Style {
-  style_kept("looks_ring_on", fn() { looks_ring().then(ui::style(border_color=.Data(sf::share_ink))) })
+  // (on the night its white; in Comma's dialog the theme's ink: sf::stage_comma_node)
+  style_kept("looks_ring_on", fn() { looks_ring().then(ui::style(border_color=if sf::comma_look_now() { .Fg } else { .Data(sf::share_ink) })) })
 }
 
 // origin: share_looks.mbt:681:1:34:34
 let looks_name : ui::TextStyle = ui::text_style(size=.Xs, color=.Data(sf::share_dim), wrap=false)
+
+// (in Comma's dialog: the theme's inks over its well, sf::stage_comma_node)
+let looks_name_comma : ui::TextStyle = ui::text_style(size=.Xs, color=.Muted, wrap=false)
+
+let looks_name_comma_on : ui::TextStyle = looks_name_comma.then(ui::text_style(color=.Fg))
 
 // origin: share_looks.mbt:685:1:37:37
 let looks_name_on : ui::TextStyle = looks_name.then(ui::text_style(color=.Data(sf::share_ink)))
@@ -18163,15 +18169,19 @@ let subchats_foot_words : ui::TextStyle = ui::text_style(size=.Ui, color=.Muted,
 // origin: subchats_node.mbt:1013:1:41:41
 let subchats_foot_hot : ui::TextStyle = ui::text_style(size=.Ui, color=.Fg, wrap=false)
 
+pub let finder_local_batch_ms : Double = 80.0
+
 // origin: switcher.mbt:105:1:23:23
 let finder : Finder = Finder::{
   kind: signals::signal("", same=fn(a, b) { a == b }),
   chosen: signals::signal(0, same=fn(a, b) { a == b }),
+  chosen_by_key: false,
   chosen_shown: false,
   field: ui::Field::new(),
   query: "",
   kept: signals::signal(Option::None, same=fn(_, _) { false }),
   kept_of: (-1, finder_default_key()),
+  failed_of: finder_default_key(),
   failed: signals::signal(false, same=fn(a, b) { a == b }),
   asked: signals::signal("", same=fn(a, b) { a == b }),
   listed: sf::LiveArray::new(),
@@ -18185,6 +18195,8 @@ let finder : Finder = Finder::{
   station: signals::signal(""),
   project: signals::signal(Option::None),
   released: signals::signal(false),
+  flush_batch: fn() { },
+  enter_ready: fn() { true },
   open_gen: signals::signal(0),
   pending_reset: Option::None,
   pointer_lock: false,
@@ -19207,6 +19219,9 @@ let fdrag_edge_speed : Double = 0.6
 
 // origin: folder_drag.pion
 let fdrag_lit_in : Double = 4.0
+
+// origin: folder_drag.pion
+let fdrag_lifted_alpha : Double = 0.4
 
 // origin: folder_drag.pion
 let fdrag_card_words : ui::TextStyle = ui::text_style(size=.Ui, weight=.Medium, color=.Fg, wrap=false, w=.Cut)

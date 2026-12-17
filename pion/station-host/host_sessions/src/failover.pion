@@ -1017,7 +1017,17 @@ fn handle_turn_ended_failover_with(
           schedule_overloaded_wait(engine, owner, key, run.turn, now_ms, now_mono_ms, secs.to_int64(), "overloaded:credit_grace")
         }
         Switched(_from, _to, _next_rt, next_prof) => resume_rate_limit_switch(w_opt, group_opt, engine, db, owner, key, run, next_prof, leaving_id, committed, now_ms, on_start)
-        Exhausted => false
+        Exhausted => {
+          // Turn-end rate_limit exhaustion trigger: submit non-blocking cross-station handoff on `connect_pool`.
+          // If submitted, suppress premature `rateLimit` notice until `CrossStationHandoffDone` settles.
+          match try_submit_cross_station_handoff(w_opt, db, owner, key, "rate_limit", "", now_ms, run.turn, error_msg, fail_kind, None) {
+            Ok(_) => {
+              owner.borrow.release_slot(key)
+              true
+            }
+            Err(_) => false
+          }
+        }
       }
     }
     station_drivers::FailureReason::Auth => handle_auth_failure_ended(w_opt, group_opt, engine, db, owner, key, run, error_msg, now_ms, on_start, fail_kind)

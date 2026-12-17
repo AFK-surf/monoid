@@ -720,3 +720,44 @@ test "comma look: panel_said_row_node keeps leading avatar inside the row instea
     presenters_reset()
   }
 }
+
+test "comma look: the send button follows the look switched at run time, made in either look" {
+  ui::set_glass_solid(Some(true))
+  let grounds = fn(t : ui::Tester) { collections::arr_map(t.drawn_rect_corners(), fn(rc) { rc.4 }) }
+  let make = fn(on : Bool) {
+    ui::Tester::new(fn(_c) { }, w=200.0, h=120.0, dark=false, platform=0, tree=fn(root) {
+      set_comma_look(on)
+      root.padding(.Is((16.0, 16.0, 16.0, 16.0)), loc="src/comma_look_test.pion@ui") |> ignore
+      send_button_node(root, fn() { "发送" }, fn() { true }, fn() { false }, fn() { }, loc="src/comma_look_test.pion@ui") |> ignore
+    }, loc="src/comma_look_test.pion@ui")
+  }
+  // (made in the default look: the words' ink as its ground; Comma's primary once the look is switched on)
+  let own = make(false)
+  own.draw()
+  let apple_ground = theme().p.text
+  comma_look_must(grounds(own).contains(apple_ground), "default-made send on the words' ink")
+  set_comma_look(true)
+  own.draw()
+  own.run_for(ui::move_most_ms)
+  comma_look_must(grounds(own).contains(theme().p.primary), "default-made send on Comma's primary once switched on")
+  set_comma_look(false)
+  own.draw()
+  own.run_for(ui::move_most_ms)
+  comma_look_must(grounds(own).contains(theme().p.text), "default-made send back on the words' ink")
+  own.dispose()
+  // (made in Comma's look: back on the default look's ground as it is switched off, and Comma's again)
+  let comma = make(true)
+  comma.draw()
+  comma_look_must(grounds(comma).contains(theme().p.primary), "Comma-made send on Comma's primary")
+  set_comma_look(false)
+  comma.draw()
+  comma.run_for(ui::move_most_ms)
+  comma_look_must(grounds(comma).contains(theme().p.text), "Comma-made send on the words' ink once switched off")
+  set_comma_look(true)
+  comma.draw()
+  comma.run_for(ui::move_most_ms)
+  comma_look_must(grounds(comma).contains(theme().p.primary), "Comma-made send on Comma's primary again")
+  comma.dispose()
+  set_comma_look(false)
+  ui::set_glass_solid(Option::None)
+}

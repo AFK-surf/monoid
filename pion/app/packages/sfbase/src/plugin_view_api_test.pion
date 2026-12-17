@@ -277,3 +277,14 @@ test "widget contract: a chain of fallbacks deeper than viz_fallback_most draws 
   }
   pvt_must(pva_drawn(ok) == "{\"type\":\"text\",\"text\":\"end\"}", "within it: the end")
 }
+
+test "a button's label and a details' title: said in the app's words only where the node gives none, an empty one kept" {
+  sf::set_words(fill)
+  let none = fn(r : String, word : String) { !r.contains(word) }
+  pvt_must(pva_render(pva_typed("button", "\"label\":\"go\",")).contains("go"), "a given label")
+  pvt_must(pva_render(pva_typed("button", "")).contains("操作"), "no label: the app's word")
+  pvt_must(none(pva_render(pva_typed("button", "\"icon\":\"plus\",\"label\":\"\",")), "操作"), "an empty label stays empty")
+  pvt_must(none(pva_render(pva_typed("button", "\"icon\":\"plus\",\"text\":\"\",")), "操作"), "an empty text stays empty")
+  pvt_must(pva_render(pva_typed("details", "\"children\":[\"a\"],")).contains("详情"), "no title: the app's word")
+  pvt_must(none(pva_render(pva_typed("details", "\"title\":\"\",\"children\":[\"a\"],")), "详情"), "an empty title stays empty")
+}

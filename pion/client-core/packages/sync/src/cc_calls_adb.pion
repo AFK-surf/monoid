@@ -458,8 +458,11 @@ fn ClientCore::adb_decide_k(self : ClientCore, st : String, request : String, sc
       match r {
         Ok(answer) => {
           match base_codec::json_get(answer, "request") {
-            Some(d) => self.adb_heard(st, d, Some(cap))
-            None => ()
+            Some(d) if adb_str(d, "id").is_some() => self.adb_heard(st, d, Some(cap))
+            _ => if self.adb_cap_valid(st, cap) {
+              let session = match self.adb_grant_of(st, request) { Some(g) => adb_str(g, "session").unwrap_or(""); None => "" }
+              self.ask_answered(st, "phone:" + request, session=session)
+            }
           }
           k(Ok(()))
         }

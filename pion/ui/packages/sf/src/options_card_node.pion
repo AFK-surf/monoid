@@ -40,6 +40,8 @@ pub fn options_card_node(
   let is_multi = multiple.unwrap_or(false) || multi_interactive
 
   let free = fn() { enabled() && (multi_interactive || busy() is Option::None) && !history }
+  // (made in Comma's look, not a history: Comma's question card, comma_ui's choice card round its choice rows)
+  let comma = !history && comma_look_set.untracked()
   if multi_interactive {
     return parent.box(made_for=loc, fn(card) {
       card
@@ -47,7 +49,7 @@ pub fn options_card_node(
       .padding(.Is((corner_inset, corner_inset, corner_inset, corner_inset)), loc="src/controls/options_card_node.pion@ui")
       |> ignore
       card.each(fn() { collections::arr_mapi(options(), fn(i, o) { (i, o) }) }, fn(p) { p.0 }, fn(r, item) {
-        option_row_node(loc=loc, r, fn() { item.get().0 }, fn() { item.get().1 }, enabled, busy, chosen, free, history, true, true, picked, on_pick, on_toggle)
+        option_row_node(loc=loc, r, fn() { item.get().0 }, fn() { item.get().1 }, enabled, busy, chosen, free, history, true, true, picked, on_pick, on_toggle, comma)
       }, loc="src/controls/options_card_node.pion@ui")
     }, loc="src/controls/options_card_node.pion@ui")
   }
@@ -55,7 +57,7 @@ pub fn options_card_node(
     // (in the wide frame as wide as what it says and 460 at least)
     style_node(v, fn() { if wide { options_room_start() } else { options_room_across() } }, loc="src/controls/options_card_node.pion@ui")
     v.box(fn(card) {
-      let pad = if history { options_history_pad } else if comma_look_set.untracked() { corner_inset } else { options_card_pad }
+      let pad = if history { options_history_pad } else if comma { corner_inset } else { options_card_pad }
       style_node(card, fn() {
         let ot = option_type()
         ui::style(max_w=.Fixed(options_most(options(), ot, wide)), p=room(pad))
@@ -64,15 +66,18 @@ pub fn options_card_node(
       card.width_share(.Is(1.0), loc="src/controls/options_card_node.pion@ui") |> ignore
       if history {
         card.radius(.Is(look_corner(options_card_radius)), loc="src/controls/options_card_node.pion@ui").ground(.Is(0L), loc="src/controls/options_card_node.pion@ui") |> ignore
-      } else {
+      } else if comma {
         // (Comma's look: its QuestionCard's 16pt, its rows' 8pt corners 8pt in from it)
-        let corner = if comma_look_set.untracked() { comma_card_corner } else { look_corner(options_card_radius) }
+        comma_ui::choice_card_decorate(card, radius=comma_card_corner) |> ignore
+        corner_card_node(card, fn() { comma_card_corner }, inset=fn() { pad })
+      } else {
+        let corner = look_corner(options_card_radius)
         ask_glass_surface_decorate(card, radius=corner) |> ignore
         corner_card_node(card, fn() { corner }, inset=fn() { pad })
       }
       card.each(fn() { collections::arr_mapi(options(), fn(i, o) { (i, o) }) }, fn(p) { p.0 }, fn(r, item) {
         // (its place and what it says read through its item, never kept: View::each's rows are their keys' readings)
-        option_row_node(loc=loc, r, fn() { item.get().0 }, fn() { item.get().1 }, enabled, busy, chosen, free, history, is_multi, false, picked, on_pick, on_toggle)
+        option_row_node(loc=loc, r, fn() { item.get().0 }, fn() { item.get().1 }, enabled, busy, chosen, free, history, is_multi, false, picked, on_pick, on_toggle, comma)
       }, loc="src/controls/options_card_node.pion@ui")
     }, loc="src/controls/options_card_node.pion@ui")
     |> ignore
@@ -99,6 +104,7 @@ fn option_row_node(
   picked : Option[() -> Array[Int]],
   on_pick : Option[(Int) -> Unit],
   on_toggle : Option[(Int) -> Unit],
+  comma : Bool,
   loc~ : String = "",
 ) -> Unit {
   let is_picked = fn() {
@@ -116,7 +122,14 @@ fn option_row_node(
     }, loc="src/controls/options_card_node.pion@ui")
     // (under a mouse's pointer its row's ground, in any layout)
     let hot = fn() { ui::pointing() is .Mouse && free() && lit_node(row) }
-    row.radius(.Is(look_corner(option_row_corner)), loc="src/controls/options_card_node.pion@ui").ground(.By(fn() { if hot() { theme().p.hover } else { 0L } }), loc="src/controls/options_card_node.pion@ui") |> ignore
+    if comma {
+      // (Comma's choice row in its card: no outline nor ground at rest, its ground eased under the hand and once
+      // picked (the theme's hover and selected grounds, apart from the card's in the dark: lit_grounds), its focus
+      // ring; the not-allowed cursor while none may be pressed)
+      comma_ui::choice_row_decorate(row, hot, picked_here, disabled=fn() { !free() }, radius=paint::concentric(comma_card_corner, corner_inset), bordered=false, hover_ground=fn() { theme().p.hover }, picked_ground=fn() { theme().p.selected }) |> ignore
+    } else {
+      row.radius(.Is(look_corner(option_row_corner)), loc="src/controls/options_card_node.pion@ui").ground(.By(fn() { if hot() { theme().p.hover } else { 0L } }), loc="src/controls/options_card_node.pion@ui") |> ignore
+    }
     // (the one picked, answered: a check in its disc where its number was, on the accent; the rest half there, the
     // one being sent turning at its end: each over dur_ms from the moment it changed, as a control answers)
     let there_of = fn() { if history || enabled() || is_picked() { 1.0 } else { 0.5 } }
@@ -156,7 +169,7 @@ fn option_row_node(
           |> ignore
         } else {
           disc
-          .radius(.By(fn() { if !history && comma_look_set.untracked() { comma_menu_row_corner } else { option_type().disc / 2.0 } }), loc="src/controls/options_card_node.pion@ui")
+          .radius(.By(fn() { if comma { comma_menu_row_corner } else { option_type().disc / 2.0 } }), loc="src/controls/options_card_node.pion@ui")
           .ground(.By(fn() {
             let t = theme()
             if o().2 {

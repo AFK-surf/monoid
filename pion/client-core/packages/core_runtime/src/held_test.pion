@@ -296,6 +296,7 @@ fn held_driver(us : Array[Int64], misses : Array[Int64]) -> sql::SqlDriver {
     total: fn() -> (Int64, Int64) { (0L, us[0]) },
     cache_misses: fn() -> Int64 { misses[0] },
     turn_top: fn(_ms : Int64) -> base_codec::Json { base_codec::json_obj([("top", base_codec::json_arr([]))]) },
+    open_wal_bytes: fn(_id : Int) -> Int64 { 0L },
   }
 }
 

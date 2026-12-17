@@ -1,9 +1,74 @@
 // Keep account credentials in this tab. Only API results enter the view tree.
 const account = "org.account", pending = "org.pending";
+// After a sign-out in this tab the next sign-in asks the identity provider which account (`prompt=select_account`),
+// so the account it remembers, perhaps one without this organization, is not signed in again without asking
+// (web/src/login/select-account.ts). Taken by the sign-in it is for.
+const selectAccount = "org.select_account";
+// What a sign-in that came back unfinished may say (cloud/src/login.ts), and only for this tab's own sign-in.
+const callbackErrors = new Set(["afk_login_failed","google_login_failed","apple_login_failed","login_cancelled"]);
 const random = () => crypto.getRandomValues(new Uint8Array(32));
 const b64 = bytes => btoa(String.fromCharCode(...bytes)).replaceAll("+","-").replaceAll("/","_").replaceAll("=","");
 const requestId = () => "0"+Array.from(random().slice(0,25), x=>"0123456789ABCDEFGHJKMNPQRSTVWXYZ"[x&31]).join("");
 const name = "Organization console";
+// A sign-in this tab began by itself on opening (`autoSignIn`). Coming back to the console with it still set (the
+// browser's Back from the sign-in page, a reload) shows the sign-in page instead of leaving again.
+const autoTried = "org.auto_tried";
+
+// The ways this cloud signs in (`GET /v1/auth/methods`). A cloud from before it, or one not reached, offers the
+// sign-in page's choice and the password, so the page never loses its way in.
+async function loadMethods(page) {
+  try {
+    const r = await page.fetch("/v1/auth/methods",{credentials:"include",redirect:"error",cache:"no-store"});
+    if (r.status !== 200) throw Error("methods");
+    const m = await r.json();
+    if (!m || typeof m !== "object") throw Error("methods");
+    return {afk:Boolean(m.afk),afk_name:typeof m.afk_name === "string" && m.afk_name.trim() ? m.afk_name.trim() : "AFK",
+      other:Boolean(m.google || m.apple || m.email),password:Boolean(m.password)};
+  } catch {
+    return {afk:false,afk_name:"AFK",other:true,password:true};
+  }
+}
+
+// Sends the browser to sign in (AFK's, or the cloud's sign-in page), keeping the PKCE verifier and state for its
+// callback in this tab.
+async function startOAuth(page, provider, pick) {
+  const {sessionStorage: tab, location} = page;
+  const verifier=b64(random()), state=b64(random());
+  const code_challenge=b64(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(verifier))));
+  tab.setItem(pending,JSON.stringify({verifier,state,search:location.search}));
+  const start=new URLSearchParams({name,state,code_challenge,code_challenge_method:"S256",redirect_uri:location.origin+"/auth/callback"});
+  if (pick) start.set("prompt","select_account");
+  location.assign("/v1/auth/"+(provider==="afk" ? "afk" : "google")+"/start?"+start);
+}
+
+/**
+ * Before the console loads: a signed-out visitor goes straight to sign in, as the app does, with nothing to press and
+ * no console downloaded. Not after signing out here (they chose to), not on the way back from a sign-in this tab began
+ * by itself (no loop), not where the cloud offers only the password. Whether it left.
+ */
+export async function autoSignIn(page = globalThis) {
+  const {sessionStorage: tab, location} = page;
+  try {
+    let signed = null;
+    try { signed = JSON.parse(tab.getItem(account) || "null"); } catch {}
+    if (signed || location.pathname === "/auth/callback" || tab.getItem?.(selectAccount) === "1") return false;
+    if (tab.getItem?.(autoTried) === "1") { tab.removeItem?.(autoTried); return false; }
+    const auth = await loadMethods(page);
+    if (!auth.afk && !auth.other) return false;
+    tab.setItem?.(autoTried,"1");
+    try {
+      await startOAuth(page,auth.afk ? "afk" : "choose",new URLSearchParams(location.search).get("prompt") === "select_account");
+      return true;
+    } catch {
+      tab.removeItem?.(pending);
+      tab.removeItem?.(autoTried);
+      return false;
+    }
+  } catch {
+    return false;
+  }
+}
+
 export function bridge(page = globalThis) {
   const {sessionStorage: tab, localStorage: prefs, location, history} = page;
   const brand = /(^|\.)monoid\.(build|zone)$/i.test(location.hostname) ? "monoid" : "still.fail";
@@ -59,7 +124,7 @@ export function bridge(page = globalThis) {
   function save(tokens) {
     if (tokens && (!tokens.access_token || !tokens.refresh_token)) throw Error("invalid_session");
     current = tokens;
-    if (tokens) tab.setItem(account,JSON.stringify(tokens));
+    if (tokens) { tab.removeItem?.(selectAccount); tab.removeItem?.(autoTried); tab.setItem(account,JSON.stringify(tokens)); }
     else { stopEvents(); tab.removeItem(account); }
   }
   const send = (path,method,body,token) => page.fetch(path,{
@@ -84,24 +149,31 @@ export function bridge(page = globalThis) {
     const tokens = await r.json();
     if (current === old) save(tokens);
   }
+  const prefsOf = () => ({lang:prefs.getItem("org.lang")||page.navigator.language,dark:prefs.getItem("org.dark")==="true",
+    reduce:page.matchMedia?.("(prefers-reduced-motion: reduce)").matches||false});
   async function start() {
     if (location.pathname === "/auth/callback") {
       const params = new URLSearchParams(location.search);
       const p = read(pending);
       tab.removeItem(pending);
+      tab.removeItem?.(autoTried);
       history.replaceState(null,"","/"+(p?.search||""));
-      if (!p || p.state !== params.get("state") || !params.get("code")) return {status:401,data:{error:"invalid_callback"}};
+      const stateOk = Boolean(p && p.state === params.get("state"));
+      const authError = stateOk ? params.get("error") : null;
+      if (authError || !stateOk || !params.get("code"))
+        return {status:401,data:{brand,...prefsOf(),auth:await loadMethods(page),error:callbackErrors.has(authError) ? authError : "invalid_callback"}};
       const result = await login("token",{code:params.get("code"),code_verifier:p.verifier,redirect_uri:location.origin+"/auth/callback"});
+      if (result.status === 401) return {status:401,data:{...result.data,brand,...prefsOf(),auth:await loadMethods(page)}};
       if (result.status !== 200) return result;
     }
     const q = new URLSearchParams(location.search);
-    return {status:200,data:{brand,org:q.get("org"),tab:q.get("tab"),lang:prefs.getItem("org.lang")||page.navigator.language,
-      dark:prefs.getItem("org.dark")==="true",reduce:page.matchMedia?.("(prefers-reduced-motion: reduce)").matches||false,signed:!!current}};
+    return {status:200,data:{brand,org:q.get("org"),tab:q.get("tab"),...prefsOf(),signed:!!current,
+      ...(current ? {} : {auth:await loadMethods(page)})}};
   }
   let navigating=false;
   page.addEventListener?.("pageshow",()=>{ navigating=false; });
   return dispatch;
-  async function dispatch({op,path,method="GET",body,format,query}) {
+  async function dispatch({op,path,method="GET",body,format,query,provider}) {
     if (op==="start") {
       const result=await start();
       if (page.document) page.document.title = brand + " | " + name;
@@ -112,14 +184,16 @@ export function bridge(page = globalThis) {
     if (op==="oauth") {
       if (navigating) return;
       navigating=true;
+      let pick=false;
       try {
-        const verifier=b64(random()), state=b64(random());
-        const code_challenge=b64(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(verifier))));
-        tab.setItem(pending,JSON.stringify({verifier,state,search:location.search}));
-        location.assign("/v1/auth/google/start?"+new URLSearchParams({name,state,code_challenge,code_challenge_method:"S256",redirect_uri:location.origin+"/auth/callback"}));
+        pick = tab.getItem?.(selectAccount) === "1" || new URLSearchParams(location.search).get("prompt") === "select_account";
+        tab.removeItem?.(selectAccount);
+        tab.removeItem?.(autoTried);
+        await startOAuth(page,provider,pick);
       } catch(error) {
         navigating=false;
         tab.removeItem(pending);
+        if (pick) tab.setItem?.(selectAccount,"1");
         throw error;
       }
       return;
@@ -137,8 +211,9 @@ export function bridge(page = globalThis) {
       generation++;
       tab.removeItem(pending);
       save(null);
+      tab.setItem?.(selectAccount,"1");
       if(old) await send("/v1/auth/logout","POST",{all:false},old.refresh_token).catch(()=>{});
-      return {status:200,data:{}};
+      return {status:200,data:{auth:await loadMethods(page)}};
     }
     if (op==="route") {
       if (body.org) { selected=body.org; subscribe(); }
@@ -146,6 +221,7 @@ export function bridge(page = globalThis) {
       if (body.org) history.replaceState(null,"","/?"+new URLSearchParams({org:body.org,tab:body.tab}));
       prefs.setItem("org.lang",body.lang);
       prefs.setItem("org.dark",String(body.dark));
+      page.document?.documentElement?.classList?.toggle("dark",Boolean(body.dark));
       return;
     }
     if (op==="copy") {
@@ -155,14 +231,16 @@ export function bridge(page = globalThis) {
     if (op!=="api" || !/^\/v1\/(me$|orgs(\/|$))/.test(path) || /[\\?#]|\.\./.test(path)) throw Error("invalid_path");
     const url=path+(query?"?"+new URLSearchParams(Object.entries(query).filter(([,v])=>v!=="")):"");
     const old=current, epoch=generation;
-    if (!old) return {status:401,data:{}};
+    // A session that ended brings the ways to sign in again with it, as a start does.
+    const ended = async result => result?.status===401 && !current ? {...result,data:{...result.data,auth:await loadMethods(page)}} : result;
+    if (!old) return ended({status:401,data:{}});
     let sent=old.access_token;
     let r=await send(url,method,body,sent);
     if(r.status===401 && epoch===generation) {
       if(current===old) {
         refreshing ??= refresh(old).finally(()=>{refreshing=undefined});
         const failure = await refreshing;
-        if (failure) return epoch===generation ? failure : undefined;
+        if (failure) return epoch===generation ? ended(failure) : undefined;
       }
       if(current && epoch===generation) {
         sent=current.access_token;
@@ -187,6 +265,6 @@ export function bridge(page = globalThis) {
       try { data = JSON.parse(raw); }
       catch { data = {error:"invalid_response"}; if (r.ok) return {status:502,data}; }
     }
-    return {status:r.status,data};
+    return ended({status:r.status,data});
   };
 }

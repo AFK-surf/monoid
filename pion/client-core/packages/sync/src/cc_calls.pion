@@ -486,7 +486,8 @@ fn ClientCore::call_station_op(self : ClientCore, id : Int64, call_name : String
             let arc_was = if call_name == "chat.pin" { self.arc_pinned(st_target, with_lang) } else { None }
             return Some(self.call_overlay_op(id, call_name, req, st_target, chat_id, arc_was~))
           }
-          return Some(self.call_station_read(id, call_name, req, st_target))
+          let signin_id = if call_name == "signin.deny" { proto_str(params, "id") } else { None }
+          return Some(self.call_station_read(id, call_name, req, st_target, signin_id~))
         }
       }
     }

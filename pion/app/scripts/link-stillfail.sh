@@ -530,8 +530,8 @@ case "$PLATFORM" in
   linux)
     # Safe ICF folds identical code sections when lld is available and PION_NO_ICF != 1 (else keep CC's default linker).
     LINUX_ICF_FLAGS=""
-    if [ "${PION_NO_ICF:-0}" != 1 ] && command -v ld.lld > /dev/null 2>&1; then
-      icf_probe=$(mktemp "${TMPDIR:-/tmp}/link-stillfail-icf.XXXXXX")
+    if [ "${PION_NO_ICF:-0}" != 1 ] && command -v ld.lld > /dev/null 2>&1 &&
+      icf_probe=$(mktemp "${TMPDIR:-/tmp}/link-stillfail-icf.XXXXXX" 2> /dev/null); then
       # shellcheck disable=SC2086 # CC_CMD is a command and its flags
       if printf 'int main(void){return 0;}\n' | $CC_CMD -fuse-ld=lld -Wl,--icf=safe -x c - -o "$icf_probe" > /dev/null 2>&1; then
         LINUX_ICF_FLAGS="-fuse-ld=lld -Wl,--icf=safe"

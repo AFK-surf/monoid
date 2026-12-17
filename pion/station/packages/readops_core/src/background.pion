@@ -9,6 +9,14 @@ let SESSIONS_AT_WORK_SQL : String = "SELECT s.key, s.workspace FROM (SELECT rowi
 
 let SESSIONS_AT_WORK_BEFORE_UPGRADE_SQL : String = "SELECT s.key, s.workspace FROM (SELECT rowid AS rid, key, workspace, running, last_active_at\n  FROM sessions INDEXED BY sessions_live WHERE archived_at IS NULL ORDER BY last_active_at DESC, rowid DESC LIMIT ?2) s\n  WHERE s.running = 1 OR s.key IN (SELECT value FROM json_each(?1)) OR EXISTS (SELECT 1 FROM jobs INDEXED BY jobs_by_session WHERE session_key = s.key AND state = 'running')\n    OR (SELECT declared FROM turns INDEXED BY turns_by_session WHERE session_key = s.key ORDER BY started_at DESC, rowid DESC LIMIT 1) = 'waiting'\n  ORDER BY s.last_active_at DESC, s.rid DESC"
 
+/// Whether `SESSIONS_AT_WORK_CANDIDATES_SQL` answers as `SESSIONS_AT_WORK_SQL` does, and cheaply (workspace-size.ts
+/// `SESSIONS_AT_WORK_FAST_READY`): both waits' lookups filled, few running jobs, running sessions and open turns.
+let SESSIONS_AT_WORK_FAST_READY_SQL : String = "SELECT\n  (SELECT complete FROM session_recover_wait_meta WHERE id = 1) = 1 AS rw_ready,\n  (SELECT complete FROM session_awake_wait_meta WHERE id = 1) = 1 AS aw_ready,\n  NOT EXISTS (SELECT 1 FROM active_watch_jobs INDEXED BY active_watch_jobs_session LIMIT 1 OFFSET 32) AS watch_small,\n  NOT EXISTS (SELECT 1 FROM active_other_jobs LIMIT 1 OFFSET 32) AS other_small,\n  NOT EXISTS (SELECT 1 FROM sessions INDEXED BY sessions_running WHERE running = 1 LIMIT 1 OFFSET 64) AS run_small,\n  NOT EXISTS (SELECT 1 FROM turns INDEXED BY turns_ended WHERE ended_at IS NULL LIMIT 1 OFFSET 64) AS open_small"
+
+/// `SESSIONS_AT_WORK_SQL` read from the sessions that may be at work (workspace-size.ts `SESSIONS_AT_WORK_CANDIDATES`,
+/// `?2` the most less one).
+let SESSIONS_AT_WORK_CANDIDATES_SQL : String = "WITH cand(key) AS (\n  SELECT key FROM sessions INDEXED BY sessions_running WHERE running = 1\n  UNION SELECT value FROM json_each(?1)\n  UNION SELECT session FROM active_watch_jobs INDEXED BY active_watch_jobs_session\n  UNION SELECT session FROM active_other_jobs\n  UNION SELECT session FROM session_awake_deadlines\n  UNION SELECT t.session_key FROM turns t INDEXED BY turns_ended\n    WHERE t.ended_at IS NULL AND t.declared = 'waiting'\n      AND t.rowid = (SELECT t2.rowid FROM turns t2 INDEXED BY turns_by_session\n        WHERE t2.session_key = t.session_key ORDER BY t2.started_at DESC, t2.rowid DESC LIMIT 1)\n), hit AS MATERIALIZED (\n  SELECT s.rowid AS rid, s.key, s.workspace, s.last_active_at AS at FROM cand c CROSS JOIN sessions s ON s.key = c.key\n  WHERE s.archived_at IS NULL AND (s.running = 1 OR s.key IN (SELECT value FROM json_each(?1))\n    OR EXISTS (SELECT 1 FROM active_watch_jobs INDEXED BY active_watch_jobs_session WHERE session = s.key)\n    OR EXISTS (SELECT 1 FROM active_other_jobs WHERE session = s.key)\n    OR (SELECT declared FROM turns INDEXED BY turns_by_session WHERE session_key = s.key ORDER BY started_at DESC, rowid DESC LIMIT 1) = 'waiting')\n), edge AS MATERIALIZED (SELECT at, rid FROM hit ORDER BY at, rid LIMIT 1\n), bound AS MATERIALIZED (\n  SELECT last_active_at AS at, rowid AS rid FROM sessions INDEXED BY sessions_live\n  WHERE archived_at IS NULL AND (last_active_at, rowid) >= (SELECT at, rid FROM edge)\n  ORDER BY last_active_at DESC, rowid DESC LIMIT 1 OFFSET ?2\n)\nSELECT h.key, h.workspace FROM hit h WHERE NOT EXISTS (SELECT 1 FROM bound b WHERE (h.at, h.rid) < (b.at, b.rid))\nORDER BY h.at DESC, h.rid DESC"
+
 pub let RECENT_CONNECT_THREADS_SQL : String = "WITH recent AS MATERIALIZED (\n  SELECT t.id, t.surface, t.created_at, COALESCE(e.at, 0) AS said_at\n  FROM threads t LEFT JOIN thread_state s ON s.thread = t.id\n  LEFT JOIN entries e ON e.thread = t.id AND e.n = s.said_n AND e.kind = 'message'\n  ORDER BY said_at DESC, t.created_at DESC, t.id DESC LIMIT ?1\n) SELECT r.id, r.surface FROM recent r\n  WHERE EXISTS (SELECT 1 FROM thread_sessions m WHERE m.thread = r.id AND m.connect = ?2)\n  ORDER BY r.said_at DESC, r.created_at DESC, r.id DESC"
 
 let MEASURED_MOST : Int = 1000
@@ -21,23 +29,27 @@ pub fn sessions_at_work(
     Some(p) => p
     None => base_codec::json_arr([])
   }
-  let params = [
-    base_codec::json_str(sql_db::stringify_json(processes)),
-    base_codec::json_num(MEASURED_MOST.to_double()),
-  ]
-  let rows = match db.all(SESSIONS_AT_WORK_SQL, params) {
-    Ok(rs) => rs
-    Err(e) => {
-      if e.message.contains("no such table: active_watch_jobs") ||
-      e.message.contains("no such table: active_other_jobs") {
-        match db.all(SESSIONS_AT_WORK_BEFORE_UPGRADE_SQL, params) {
-          Ok(rs2) => rs2
-          Err(e2) => return Err(ReadError::Sql(e2))
+  let asked = base_codec::json_str(sql_db::stringify_json(processes))
+  let rows = match sessions_at_work_fast(db, asked) {
+    Ok(Some(rs)) => rs
+    Ok(None) => {
+      let params = [asked, base_codec::json_num(MEASURED_MOST.to_double())]
+      match db.all(SESSIONS_AT_WORK_SQL, params) {
+        Ok(rs) => rs
+        Err(e) => {
+          if e.message.contains("no such table: active_watch_jobs") ||
+          e.message.contains("no such table: active_other_jobs") {
+            match db.all(SESSIONS_AT_WORK_BEFORE_UPGRADE_SQL, params) {
+              Ok(rs2) => rs2
+              Err(e2) => return Err(ReadError::Sql(e2))
+            }
+          } else {
+            return Err(ReadError::Sql(e))
+          }
         }
-      } else {
-        return Err(ReadError::Sql(e))
       }
     }
+    Err(e) => return Err(ReadError::Sql(e))
   }
   let out : Array[base_codec::Json] = []
   for i in 0..<rows.length() {
@@ -50,6 +62,36 @@ pub fn sessions_at_work(
     )
   }
   Ok(base_codec::json_arr(out))
+}
+
+/// The sessions at work by `SESSIONS_AT_WORK_CANDIDATES_SQL` where `SESSIONS_AT_WORK_FAST_READY_SQL` says all its
+/// marks, else `None` (as on a store missing what either reads: read as before).
+fn sessions_at_work_fast(
+  db : sql_db::Db,
+  asked : base_codec::Json,
+) -> Result[Option[Array[Map[String, base_codec::Json]]], sql_db::SqlError] {
+  let ready = match db.first(SESSIONS_AT_WORK_FAST_READY_SQL, []) {
+    Ok(Some(r)) => r
+    Ok(None) => return Ok(None)
+    Err(e) => return if is_missing_schema(e) { Ok(None) } else { Err(e) }
+  }
+  for mark in ["rw_ready", "aw_ready", "watch_small", "other_small", "run_small", "open_small"] {
+    let set = match ready.get(mark) {
+      Some(base_codec::Json::Num(n, _)) => n == 1.0
+      _ => false
+    }
+    if !set {
+      return Ok(None)
+    }
+  }
+  match db.all(SESSIONS_AT_WORK_CANDIDATES_SQL, [asked, base_codec::json_num((MEASURED_MOST - 1).to_double())]) {
+    Ok(rs) => Ok(Some(rs))
+    Err(e) => if is_missing_schema(e) { Ok(None) } else { Err(e) }
+  }
+}
+
+fn is_missing_schema(e : sql_db::SqlError) -> Bool {
+  e.message.contains("no such table: ") || e.message.contains("no such index: ")
 }
 
 /// Whether the station-wide chat order (builders_recent `global`) holds every chat as it stands: made, filled and

@@ -15,15 +15,15 @@ test "close detaches a stream while its last reader holds the file lock" (w : Wo
   let resume : Channel[Bool] = Channel::new(1)
   scope(w, fn(s : Scope) -> Unit {
     spawn(s, fn() -> Unit {
-      let io = match borrow_file(ro.handle, false) { Some(v) => v.io; None => panic("borrow") }
-      io.with_lock(fn(file) {
+      let io = match borrow_file(ro.handle, false) { Some(v) => v; None => panic("borrow") }
+      io.with_lock(fn(stream) {
         ready.send(true)
         let _ = resume.recv()
-        let data = match read_at_all(w, file, 0L, 3L) { Ok(b) => b; Err(_) => panic("read") }
+        let data = match read_at_all(stream.world, stream.file, 0L, 3L) { Ok(b) => b; Err(_) => panic("read") }
         expect(data.to_string()=="abc", "reader owns the open file")
       })
       expect(release_file(ro.handle, false, false), "last borrower closes")
-      expect(io.with_lock(fn(file) { fs::is_closed(file) }), "closed")
+      expect(io.with_lock(fn(stream) { fs::is_closed(stream.file) }), "closed")
     })
     let _ = ready.recv()
     expect(ro.close(), "detach")

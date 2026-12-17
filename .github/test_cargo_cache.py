@@ -1,5 +1,7 @@
 import json
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -88,6 +90,16 @@ class CargoCacheTest(unittest.TestCase):
         self.assertTrue(outside.exists())
         with self.assertRaises(ValueError):
             trim(self.base, "../external")
+
+    def test_cli_skips_missing_target_or_invalid_part(self):
+        self.log.write_text(report(*self.messages))
+        script = Path(__file__).with_name("cargo_cache.py")
+        for env, part in [({}, self.part), ({"CARGO_TARGET_DIR": str(self.base)}, "../external")]:
+            with self.subTest(part=part):
+                result = subprocess.run([sys.executable, script, part], env=env, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("skipped", result.stderr)
+                self.assertTrue(all(p.exists() for p in [*self.old, *self.current, self.product, self.log]))
 
     def test_both_writers_trim_before_cleanup_only_on_success(self):
         workflows = Path(__file__).parent / "workflows"

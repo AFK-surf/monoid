@@ -190,10 +190,13 @@ pub fn connects_node(v : view::View, src : sfbase::Source, core : settings::Core
             if some {
               cn_add_node(p, src, core, here, targets, hub_create, fn() { sf::t("web-pages.connects.add") }, true)
             } else {
-              sf::words_node(p, fn() {
-                sf::t(if stations().length() > 0 { "web-pages.connects.noOnline" } else { "web-pages.connects.stationFirst" })
-              }, fn() { cn_note }, loc="src/sfpages/connects.pion@stillfail")
-              |> ignore
+              p.pick(fn() { stations().is_empty() }, fn(b, empty) {
+                if empty {
+                  station_needed_node(b, core, here)
+                } else {
+                  sf::words_node(b, fn() { sf::t("web-pages.connects.noOnline") }, fn() { cn_note }, loc="src/sfpages/connects.pion@stillfail") |> ignore
+                }
+              }, loc="src/sfpages/connects.pion@stillfail")
             }
           }, loc="src/sfpages/connects.pion@stillfail")
         }, loc="src/sfpages/connects.pion@stillfail")

@@ -235,6 +235,7 @@ const NEVER_SERVED = [[/\/messages\/.*\/edit/, "edit-route"], [/\/cards\/.*\/ans
 const TITLES_SRC = "packages/views/src/titles_view.pion";
 // Rule 19: the events the stream makes itself and hands `station_memory_told` past `is_memory_event`, each with where.
 const MEMORY_MADE = {
+  "ask-settled": "station_events_stream.pion: a live thread edit with a final system card outcome",
   "moves-current": "station_events_stream.pion: a burst that made a move current",
   "overview-pace": "overview_replay.pion: an overview whose pace moved",
   "chat-moved": "station_events_stream.pion: a move kept (`keep_moved_event`) as it commits",

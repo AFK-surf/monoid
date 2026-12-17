@@ -89,6 +89,25 @@ struct FailoverState {
   mut afresh_use_point_lookup : Bool
   // Optional deterministic override for the target runtime session ID during subagent carry tests.
   mut afresh_next_id : Option[String]
+  // Cross-station session handoff state (cross_station_handoff.pion):
+  // Fence 1 single-flight in-flight sessions, Fence 4 strictly silent `prepared` sessions,
+  // skip-once pre-turn marker on fallback, and non-blocking pool/plane handles.
+  handoff_in_flight : Map[String, Int64]
+  handoff_active_jobs : Map[String, Bool]
+  handoff_prepared : Map[String, Bool]
+  handoff_verify_in_flight : Map[String, Bool]
+  handoff_skip_preturn : Map[String, String]
+  handoff_failed_at : Map[String, Int64]
+  mut handoff_next_token : Int64
+  mut handoff_pool : Option[WaitPool]
+  mut handoff_plane : Option[host_mesh::PlaneInbox]
+  mut handoff_plugins : Option[host_plugins::PluginTools]
+  mut handoff_here : String
+  mut handoff_recover_running : Bool
+  mut handoff_recover_next_mono : Int64
+  mut handoff_recover_backoff_ms : Int64
+  mut handoff_sweep_next_mono : Int64
+  mut handoff_sweep_backoff_ms : Int64
   // session_key -> turn launch waiting for Windows startup runner discovery (`RunnerPending`).
   deferred_runner_launches : Map[String, DeferredRunnerLaunch]
   // session_key -> turn start waiting for its local Claude login to be read, its run held opening (claude_handed.pion).
@@ -144,6 +163,22 @@ fn FailoverState::new() -> FailoverState {
     kimi_asked: Map::new(),
     opened_on: Map::new(),
     stalls: Map::new(),
+    handoff_in_flight: Map::new(),
+    handoff_active_jobs: Map::new(),
+    handoff_prepared: Map::new(),
+    handoff_verify_in_flight: Map::new(),
+    handoff_skip_preturn: Map::new(),
+    handoff_failed_at: Map::new(),
+    handoff_next_token: 0L,
+    handoff_pool: None,
+    handoff_plane: None,
+    handoff_plugins: None,
+    handoff_here: "",
+    handoff_recover_running: false,
+    handoff_recover_next_mono: 0L,
+    handoff_recover_backoff_ms: 0L,
+    handoff_sweep_next_mono: 0L,
+    handoff_sweep_backoff_ms: 0L,
   }
 }
 

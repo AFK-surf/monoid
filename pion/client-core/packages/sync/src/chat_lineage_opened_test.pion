@@ -1,5 +1,5 @@
 // A chat list's openers and a chat's lineage read their columns of `chat_opened_named` once it keeps them, reading no
-// candidate of `chat`; a led chain still reads each parent's record whole, and what the links kept never takes the
+// candidate of `chat`; a led chain reads only the cycle keys and opener, and what the links kept never takes the
 // opened list's record away.
 
 import "base_codec"
@@ -47,7 +47,7 @@ test "chat lineage: openers and an unled lineage read chat_opened_named once kep
   co_must(co_ran(s, warm_at, store::sql_chat_named_many()) == 0 && co_ran(s, warm_at, store::sql_chat_records_many()) == 0, "warm: no candidate or record of chat")
   co_must(warm == cold, "openers byte for byte: " + warm + " / " + cold)
   co_must(unled_warm == unled && !unled.contains("openers"), "the unled lineage byte for byte: " + unled_warm)
-  // (a led chain: each parent's record read whole, its opener followed, kept links or not)
+  // (a led chain: each parent read once, its opener followed, kept links or not)
   let led = core.with_chat_lineage(base_codec::json_obj([]), CO_ST, clo_row("{\"id\":\"kid\",\"session\":\"kid\",\"opener\":{\"session\":\"sub-3\",\"led\":true}}"), "en", None)
   let chain = present::cj_arr(led, "openers")
   co_must(chain.length() == 2, "two parents up: " + base_codec::json_stringify(led))
@@ -68,5 +68,50 @@ test "chat lineage: openers and an unled lineage read chat_opened_named once kep
     sql::SqlResult::Err(e) => panic(e.message)
   }
   co_must(again.hits == 1 && again.misses == 0, "kept whole read: " + again.hits.to_string())
+  s.dispose()
+}
+
+test "led lineage follows the same winners and cycles as full records with one statement per hop" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = co_open(rt, s, "lineage-one", 0)
+  let db = core.db
+  let add = fn(id : String, session : String, archived : Int, ord : Int, next : String) -> Unit {
+    let row = "{\"id\":\"" + id + "\",\"session\":\"" + session + "\"" +
+    (if next == "" { "" } else { ",\"opener\":{\"session\":\"" + next + "\",\"led\":true}" }) + "}"
+    let _ = dns_ok(db.run_typed(
+      "INSERT INTO chat(station,id,session,archived,ord,title,thread,archived_mark,mine,json) VALUES('ws/a',?1,?2,?3,?4,?1,100,1,1,?5)",
+      params=[sql::SqlParam::Text(id), sql::SqlParam::Text(session), sql::SqlParam::Int(archived), sql::SqlParam::Int(ord), sql::SqlParam::Text(row)],
+    ))
+  }
+  add("one", "alias", 0, 9, "two")
+  add("earlier", "one", 0, 0, "")
+  add("two", "two", 1, 0, "")
+  add("last", "two", 0, 4, "")
+  add("z", "two", 0, 2, "")
+  add("a", "two", 0, 2, "three")
+  add("three", "three", 1, 0, "alias")
+  add("root", "root", 0, 0, "")
+  add("bad", "bad", 0, 0, "")
+  // Keep the derived columns current so write triggers do not parse the damaged document.
+  om_run(db, "UPDATE chat SET made=8 WHERE id='bad'")
+  om_run(db, "UPDATE chat SET made=-8, json='{' WHERE id='bad'")
+  for test_case in [("one", 3), ("three", 3), ("root", 1), ("bad", 1), ("missing", 1)] {
+    let row = clo_row("{\"id\":\"kid\",\"opener\":{\"led\":true,\"session\":\"" + test_case.0 + "\"}}")
+    let old = DrawReads::new()
+    for req in ["one", "alias", "two", "three", "root", "bad", "missing"] {
+      let key = CO_ST + "\u{1}" + req
+      let found = dns_ok(store::chat_named_many(db, [(CO_ST, req)], true)).get(key)
+      old.lineage.set(core.drawn_named_seq, key, found)
+    }
+    let show = fn(memo : DrawReads) -> String { base_codec::json_stringify(core.with_chat_lineage(base_codec::json_obj([]), CO_ST, row, "en", Some(memo))) }
+    let expected = show(old)
+    let fresh = DrawReads::new()
+    let at = s.ran.length()
+    co_must(show(fresh) == expected, "full record parity " + expected)
+    co_must(s.ran.length() - at == test_case.1 && co_ran(s, at, "json_each") == 0, "one statement per hop " + test_case.0)
+    let warm = s.ran.length()
+    co_must(show(fresh) == expected && s.ran.length() == warm, "lineage facts")
+  }
   s.dispose()
 }

@@ -18,6 +18,8 @@ import "view"
 /// Whether the app is drawn in Comma's look (set_comma_look): a signal, as dark_set, so what is made once of the
 /// theme follows it.
 let comma_look_set : signals::Signal[Bool] = signals::signal(false, same=fn(a, b) { a == b })
+// monoid-process-global: all windows share the device palette and comma_ui theme.
+let comma_theme_set : signals::Signal[Option[comma_tokens::Theme]] = signals::signal(None, same=fn(a, b) { a == b })
 
 /// The Comma look's corner of a menu row/search (radius-sm: 6 pt), a control (a button, a field: Comma's radius-md: 8 pt),
 /// of what floats (a menu, a dialog: radius-xl: 12 pt), of a card (radius-2xl: 16 pt), and of an expanded composer box (radius-3xl: 20 pt).
@@ -1319,7 +1321,7 @@ let filter_pill_words_quiet : ui::TextStyle = ui::text_style(size=.Meta, leading
 
 // origin: filter_pill_node.mbt:410:1:36:36
 fn count_chip_small() -> ui::Style {
-  style_kept(90, fn() { ui::css("row min_h=S6 px=S2 py=S0_5 gap=S1_5 align=ACenter bg=Hover").then(ui::style(radius=rounded(capsule_control_corner()))) })
+  style_kept(90, fn() { ui::css("row min_h=S8 px=S2_5 py=S0_5 gap=S1_5 align=ACenter bg=Hover").then(ui::style(radius=.Exact(capsule_control_corner()))) })
 }
 
 // origin: filter_pill_node.mbt:419:1:40:40
@@ -3668,6 +3670,7 @@ let first_title : ui::TextStyle = ui::text_style(size=ui::TextSize::Title, weigh
 
 // origin: parts.mbt:482:1:34:34
 let first_lead : ui::TextStyle = ui::text_style(size=.Meta, leading=.L6, color=.Muted, center=true)
+let first_lead_balanced : ui::TextStyle = ui::text_style(size=.Meta, leading=.L6, color=.Muted, center=true, balance=true)
 
 // origin: parts.mbt:490:1:33:33
 fn first_actions() -> ui::Style {
@@ -8476,6 +8479,7 @@ let init_icons : Unit = {
     accent_set.set("")
     grounds_plain.set(false)
     set_comma_look(false)
+    set_comma_theme(None)
     rainbow_hue.set(default_rainbow_hue)
     custom_hue_kept.v = 210
     { let r = current; r.v = (Theme::{

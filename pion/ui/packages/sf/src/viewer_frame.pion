@@ -137,7 +137,7 @@ pub fn viewer_frame_act_node(parent : view::View, back : () -> String, name : ()
             Option::None => ()
           }
           button_node(row, label, on_act, tone=Tone::Primary, busy=act_busy, disabled=act_off, loc="src/controls/viewer_frame.pion@ui") |> ignore
-        }, on_close, tips, loc="src/controls/viewer_frame.pion@ui")
+        }, on_close, tips, bare_tools=true, loc="src/controls/viewer_frame.pion@ui")
         |> ignore
       }
     }, loc="src/controls/viewer_frame.pion@ui")

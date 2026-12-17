@@ -879,3 +879,52 @@ test "the web's wasm32 slot and pdf-worker.wasm prune as their keys move on" {
   let big = select_prune_targets([Cache::{ ..pdf_old, size: 1000000L }, pdf_new], main, heads, t, never_missing)
   cache_prune_must(ids_opt(big) == "Some([p1])", ids_opt(big))
 }
+
+test "pion-ui.yml's Linux CAS slots roll by src_hash and supersede their lockfile-only keys" {
+  let h = 3600.0
+  let mb = 1000000L
+  let main = "refs/heads/main"
+  let heads = heads_of([main])
+  let t = iso_s("2026-12-17T06:00:00Z")
+  let sha = "db735fefd1d29712b6df8f047fa7c6a152cc1042"
+  let lock = "0edf13257d8a3389ed05320fd427cfa1b11ed01ca9e5345a2a54c9cdcd17797f"
+  let src1 = "3fc7e98fa4fe1e9b"
+  let src2 = "ef888aef42879f80"
+  let c = Cache::{ id: "0", key: "", ref_: main, size: 300L * mb, created: t, accessed: t }
+  for slot in [
+    "linux-x64-v10", "sfpages-linux-x64-v1", "web-linux-x64-v2", "pages-test-linux-x64-v1", "sfapp-linux-x64-v1",
+    "realsize-linux-x64-v2", "fullstack-linux-x64-v1", "replay-linux-x64-v1", "host-linux-x64-v2",
+  ] {
+    let base = "pion-ui-cas-" + slot + "-" + sha + "-" + lock
+    let old = base
+    let new1 = base + "-" + src1
+    let new2 = base + "-" + src2
+    let want = "Some(pion-ui-cas-" + slot + "-" + sha + ")"
+    cache_prune_must(kind_str(kind_of(old)) == want, old + ": " + kind_str(kind_of(old)))
+    cache_prune_must(kind_str(kind_of(new1)) == want, new1 + ": " + kind_str(kind_of(new1)))
+    // the first rolling save supersedes the lockfile-only key it restored from
+    let first = select_prune_targets(
+      [
+        Cache::{ ..c, id: "old", key: old, created: t - 2.0 * h, accessed: t - 60.0 },
+        Cache::{ ..c, id: "new1", key: new1, created: t - 30.0, accessed: t - 30.0 },
+      ],
+      main,
+      heads,
+      t,
+      never_missing,
+    )
+    cache_prune_must(ids_opt(first) == "Some([old])", slot + ": " + ids_opt(first))
+    // and each later source change supersedes the one before, leaving one per slot
+    let next = select_prune_targets(
+      [
+        Cache::{ ..c, id: "new1", key: new1, created: t - 600.0, accessed: t - 60.0 },
+        Cache::{ ..c, id: "new2", key: new2, created: t - 30.0, accessed: t - 30.0 },
+      ],
+      main,
+      heads,
+      t,
+      never_missing,
+    )
+    cache_prune_must(ids_opt(next) == "Some([new1])", slot + ": " + ids_opt(next))
+  }
+}

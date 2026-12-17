@@ -15,7 +15,7 @@ fn kind_string(kind : fs::FileKind) -> String {
 }
 
 fn regular(w : World, f : fs::File) -> Result[fs::Metadata, Int] {
-  let m = checked(fs::file_metadata(w, f))?
+  let m = match fs::file_metadata(w, f) { Ok(v) => v; Err(e) => return Err(fs_code(e)) }
   if fs::is_name_surrogate(m) { return Err(-5) }
   match m.kind {
     fs::FileKind::File => Ok(m)

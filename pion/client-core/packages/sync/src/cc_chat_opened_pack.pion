@@ -9,7 +9,7 @@ let OPENED_PACK_MIN : Int = 32
 
 struct OpenedPackFill {
   db : sql::Sql
-  chat_gen : Int64
+  mut chat_gen : Int64
   moved_gen : Int64
   ws_gen : Int64
   losses : Int64
@@ -123,13 +123,37 @@ fn ClientCore::queue_opened_pack(self : ClientCore, entry : OpenedKeptEntry, id 
   })
 }
 
+// A queued pack may outlive its entry in opened_kept. Check its own dependencies before carrying it.
+fn OpenedPackPending::advance_over_chat_writes(
+  self : OpenedPackPending,
+  db : sql::Sql,
+  station : String,
+  touched_keys : Map[String, Bool],
+  gen_before : Int64,
+  gen_after : Int64,
+  drop_station_all : Bool = false,
+) -> Unit {
+  if self.pending.length() == 0 || gen_before < 0L || gen_after <= gen_before || db.table_generation("chat") != gen_after { return }
+  let prefix = station + "\u{1}"
+  for k in self.pending.keys() {
+    let p = match self.pending.get(k) { Some(v) => v; None => continue }
+    if !physical_equal(p.db, db) || p.chat_gen != gen_before { continue }
+    if station.length() > 0 && p.entry.dep_stations.contains(station) {
+      let targets = p.entry.dep_targets
+      if drop_station_all || targets.named_by(prefix, touched_keys).length() > 0 || targets.loose_of(prefix, Map::new()) { continue }
+    }
+    p.chat_gen = gen_after
+  }
+}
+
+// read_opened_pack checks the parent's live prefix. Writes to other chat_opened rows do not affect it.
 fn OpenedPackPending::flush(self : OpenedPackPending, db : sql::Sql) -> Unit {
   for k in self.pending.keys() {
     let p = match self.pending.get(k) { Some(v) => v; None => continue }
     self.pending.remove(k)
     let entry = p.entry
     if !physical_equal(p.db, db) || db.is_read_only() || db.is_closed() || entry.dirty || entry.dirty_targets.length() > 0 ||
-    db.table_generation("chat_opened") != entry.opened_gen || db.table_generation("chat") != p.chat_gen || db.table_generation("moved") != p.moved_gen ||
+    db.table_generation("chat") != p.chat_gen || db.table_generation("moved") != p.moved_gen ||
     db.table_generation("workspace") != p.ws_gen || db.soon_rollback_count() != p.losses { continue }
     let prefix : Array[base_codec::Json] = []
     for sig in entry.raw_prefix {

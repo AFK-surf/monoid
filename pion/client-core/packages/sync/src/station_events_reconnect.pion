@@ -16,7 +16,7 @@ pub let BRIEF_MAX_MS : Int = 8000
 /// Consecutive failed opens after which the reconnect cadence slows to `OFFLINE_RETRY_MS` (`link.ts` `LONG_MISSES`).
 pub let LONG_MISSES : Int = 12
 
-/// Slow offline reconnect interval (10 minutes) once `LONG_MISSES` or cloud offline holds (`link.ts` `OFFLINE_RETRY_MS`).
+/// Slow offline reconnect interval (10 minutes) for repeated misses, cloud offline or Hub sleep (`link.ts` `OFFLINE_RETRY_MS`).
 pub let OFFLINE_RETRY_MS : Int = 600000
 
 /// 1-based exponential backoff `min(2000 * 2^max(n - 1, 0), 60000)` (`link.ts` `backoff(n)`).
@@ -60,15 +60,26 @@ pub fn is_lock_ended_error(e : effect::EffectError) -> Bool {
   text == "lock_unconfirmed" || text.starts_with("lock_unconfirmed:")
 }
 
+fn is_station_sleeping_error(e : effect::EffectError) -> Bool {
+  client_error_type_of(e) == Some("station_sleeping")
+}
+
+fn station_sleeping(err : Option[effect::EffectError]) -> Bool {
+  match err {
+    Some(e) => is_station_sleeping_error(e)
+    None => false
+  }
+}
+
 /// Whether the reconnect after a failed open or closed stream tried at `tried_at` waits `OFFLINE_RETRY_MS`: nothing
-/// answered since, and `LONG_MISSES` missed or the cloud saying it offline (unless the link was just reached).
+/// answered since, and repeated misses, Hub sleep (even if just reached), or cloud offline outside the grace period.
 fn StationEvents::waits_offline(self : StationEvents, tried_at : Int64) -> Bool {
   let answered = match self.woke.answered_at {
     Some(at) => at >= tried_at
     None => false
   }
   let coming_back = self.link.reached && self.attempts < LINK_MISSES
-  !answered && (self.attempts >= LONG_MISSES || (!coming_back && self.woke.cloud_offline))
+  !answered && (self.attempts >= LONG_MISSES || self.woke.hub_sleeping || (!coming_back && self.woke.cloud_offline))
 }
 
 /// Compute the reconnect wait in ms after a failed open or closed stream (`link.ts:1245-1250`).
@@ -108,6 +119,7 @@ fn woke_wake_back_wait(w : StreamWoke) -> Unit {
 }
 
 fn woke_note_answered(w : StreamWoke, now_ms : Int64) -> Unit {
+  w.hub_sleeping = false
   w.answered_at = Some(now_ms)
   woke_wake_back_wait(w)
 }
@@ -140,10 +152,10 @@ pub fn StationEvents::is_cloud_offline(self : StationEvents) -> Bool {
 /// word of the station's own that it is down, so its tries are a grace of their own, as a link never found down has
 /// (`LINK_MISSES`), at the short backoff from its first (`attempts` from none, not `OFFLINE_RETRY_MS` the misses while
 /// off it came to) and at once (its wait woken). None where its stream is let go of or held for admission, refused for
-/// a lock, answered no, up, has said nothing, is said offline by the cloud or is costly to open again: `false`, and
+/// a lock, answered no, up, has said nothing, is sleeping or said offline by the cloud or is costly to open again: `false`, and
 /// nothing changed.
 pub fn StationEvents::note_network_back(self : StationEvents) -> Bool {
-  if self.stopped || self.paused_for_admission || self.link.lock || self.link.state == "error" || self.link.state == "online" || !self.link.said || self.woke.cloud_offline || self.woke.costly_streak > 1 {
+  if self.stopped || self.paused_for_admission || self.link.lock || self.link.state == "error" || self.link.state == "online" || !self.link.said || self.woke.cloud_offline || self.woke.hub_sleeping || self.woke.costly_streak > 1 {
     return false
   }
   self.link.network_back()
@@ -161,6 +173,7 @@ pub fn StationEvents::note_cloud_reconnected(self : StationEvents) -> Unit {
 /// `HubWrappedStation::sync_on_demand`'s edge, `hub-wire.ts` `onServesAgain` to `link.ts` `cameOnline`): a stream
 /// waiting to be tried again tries now, unless `costly > 1`.
 pub fn StationEvents::note_hub_serves_again(self : StationEvents) -> Unit {
+  self.woke.hub_sleeping = false
   self.wake_back_wait()
 }
 
@@ -275,7 +288,9 @@ fn StationEvents::reconnect_wait_reason(self : StationEvents, tried_at : Int64) 
     if b < BRIEF_MAX_MS { b } else { BRIEF_MAX_MS }
   }
   if offline {
-    if self.attempts >= LONG_MISSES {
+    if self.woke.hub_sleeping {
+      "tried seldom: the station is sleeping"
+    } else if self.attempts >= LONG_MISSES {
       "tried seldom: LONG_MISSES"
     } else {
       "tried seldom: the cloud says offline"

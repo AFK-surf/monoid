@@ -959,27 +959,12 @@ fn ClientCore::with_vault_cards(self : ClientCore, view : base_codec::Json, stat
     }
     let updated = vault_merge(card, [("vaultAsk", shown)])
     if local {
-      if vj_has_num(m, "seq") { settled.push(vj_num(m, "seq")) }
-      let decision = base_codec::json_get(m, "decision").unwrap_or(base_codec::json_null())
-      let resolved = vault_merge(decision, [("resolved", base_codec::json_bool(true))])
-      let message = base_codec::json_obj(vh_without(vj_fields(Some(m)), "asked"))
-      out.push(vault_merge(message, [("card", updated), ("decision", resolved)]))
+      out.push(resolved_ask_message(m, updated, settled))
     } else {
       out.push(vault_merge(m, [("card", updated)]))
     }
   }
-  let result = vault_merge(view, [("messages", base_codec::json_arr(out))])
-  if settled.length() == 0 { return result }
-  let fields = vj_fields(Some(result)).copy()
-  let asks : Array[base_codec::Json] = []
-  for ask in vj_arr(base_codec::json_get(view, "asks")) {
-    if !settled.contains(vj_num(ask, "seq")) { asks.push(ask) }
-  }
-  base_codec::json_obj_set(fields, "asks", base_codec::json_arr(asks))
-  if let Some(d) = base_codec::json_get(view, "decision") {
-    if settled.contains(vj_num(d, "seq")) { return base_codec::json_obj(vh_without(fields, "decision")) }
-  }
-  base_codec::json_obj(fields)
+  without_settled_asks(view, out, settled)
 }
 
 /// The latest ask of `vid` by `cert`'s device and box that holds (`vaultAsked`), the greater canonical text of two of

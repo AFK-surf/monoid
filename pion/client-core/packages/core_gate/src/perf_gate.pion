@@ -511,6 +511,7 @@ fn t_store_plans(g : PerfGate, world : World) -> Result[Unit, String] {
   gs.exec("CREATE TABLE IF NOT EXISTS pc_log_count (tbl TEXT NOT NULL PRIMARY KEY, station TEXT NOT NULL, k NOT NULL, n INTEGER NOT NULL) WITHOUT ROWID")?
   // (made lazily on first profile_pace write so cold-start open runs zero extra DDL: `profile_pace.pion` `sql_ensure_profile_pace`)
   gs.exec("CREATE TABLE IF NOT EXISTS profile_pace (address TEXT PRIMARY KEY, etag TEXT NOT NULL, rev TEXT NOT NULL, from_hour INTEGER NOT NULL, max_hour INTEGER NOT NULL, max_quarter INTEGER NOT NULL, body TEXT NOT NULL, updated_at INTEGER NOT NULL)")?
+  gs.exec("CREATE TABLE IF NOT EXISTS profile_pace_part (address TEXT NOT NULL, kind TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY (address, kind))")?
   // Only present during the bounded copy. Check both ordered range plans against the real shadow.
   gs.exec("SAVEPOINT md_copy_plan")?
   gs.exec(made_lines(g.made, ["mdStart"]))?
@@ -889,7 +890,7 @@ fn t_targeted_update(g : PerfGate, _world : World) -> Result[Unit, String] {
   let gs = w.gs
   let station = w.stations[0].address
   let core = op_account_core(gs, WS, station, "alice@example.com", "s-tg")?
-  // Seed initial row so `made = 7` and all derived columns + chat_counts are initialized (its agent's key there: one
+  // Seed initial row so `made = 8` and all derived columns + chat_counts are initialized (its agent's key there: one
   // newly named moves `agents_json`, which the row put whole writes).
   op_snapshot(core, [targeted_chat(NOW + 1000L, "idle", false, "v0")])?
   let seen = [0, 0]
@@ -911,7 +912,7 @@ fn t_targeted_update(g : PerfGate, _world : World) -> Result[Unit, String] {
   ensure_eq_int(seen[1], 4, "4 targeted UPDATE chat statements")?
   ensure_eq_str(
     all_json(gs, "SELECT last_active, state, running, unread, made FROM chat WHERE station = ? AND archived = 0 AND id = 'targeted-gate-1'", [js(station)])?,
-    "[[" + (NOW + 2000L).to_string() + ",\"run\",1,1,7]]",
+    "[[" + (NOW + 2000L).to_string() + ",\"run\",1,1,8]]",
     "the chat's columns",
   )?
   let counts = gs.all("SELECT sum(n), sum(run) FROM chat_counts WHERE station = ? AND project = 'Alpha' AND unread = 1 AND mine = 0", [js(station)])?

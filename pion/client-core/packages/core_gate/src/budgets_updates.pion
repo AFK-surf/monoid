@@ -124,11 +124,11 @@ fn budget_row_markers(g : Budgets, world : World) -> Result[Unit, String] {
     let key = ba_get(r,"id")
     let first = ba_marker(d,r,a,[jobj([("key", key), ("process", js("running")), ("watch", jobj([("names", jarr([js("CI")]))]))])])?
     let id = first[0]
-    ba_eq(jarr(first),jarr([id,ji(7),js("run"),ji(1),ji(0)]),"watch")?
-    ba_eq(jarr(ba_marker(d,r,a,[])?),jarr([id,ji(-7),base_codec::Json::Null,ji(0),ji(0)]),"idle")?
+    ba_eq(jarr(first),jarr([id,ji(8),js("run"),ji(1),ji(0)]),"watch")?
+    ba_eq(jarr(ba_marker(d,r,a,[])?),jarr([id,ji(-8),base_codec::Json::Null,ji(0),ji(0)]),"idle")?
     let waiting = jobj([("key", key), ("process", js("cold")), ("lastTurn", jobj([("endedAt", ji64(BA_NOW)), ("outcome", js("ok")), ("ending", js("waiting")), ("waitFor", js("CI"))]))])
-    ba_eq(jarr(ba_marker(d,r,a,[waiting])?),jarr([id,ji(7),js("run"),ji(0),ji(1)]),"waiting")?
-    ba_eq(jarr(ba_marker(d,r,a,[jobj([("key", key), ("process", js("running"))])])?),jarr([id,ji(-7),js("run"),ji(0),ji(0)]),"running")?
+    ba_eq(jarr(ba_marker(d,r,a,[waiting])?),jarr([id,ji(8),js("run"),ji(0),ji(1)]),"waiting")?
+    ba_eq(jarr(ba_marker(d,r,a,[jobj([("key", key), ("process", js("running"))])])?),jarr([id,ji(-8),js("run"),ji(0),ji(0)]),"running")?
   }
   Ok(())
 }

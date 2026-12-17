@@ -116,7 +116,7 @@ fn trend_line(s : TrendSample) -> String {
     ("trimEpoch", i(s.alloc.trim_epoch)), ("slabAdvisedBytes", i(s.alloc.slab_advised_bytes)),
     ("slabLiveBytes", i(s.alloc.slab_live_bytes)), ("slabLiveObjects", i(s.alloc.slab_live_objects)),
     ("medLiveBytes", i(s.alloc.med_live_bytes)), ("largeLiveBytes", i(s.alloc.large_live_bytes)),
-    ("largeCachedBytes", i(s.alloc.large_cached_bytes)),
+    ("largeCachedBytes", i(s.alloc.large_cached_bytes)), ("trimPendingThreads", i(s.alloc.trim_pending_threads)),
     ("pressure", base_codec::json_str(s.pressure)),
     ("sqliteBytes", i(s.sqlite_used)), ("sqliteHighwaterBytes", i(s.sqlite_highwater)), ("sqliteConns", i(s.sqlite_conns)),
     ("cHeapArenaBytes", i(s.c_heap.arena)), ("cHeapUsedBytes", i(s.c_heap.used)), ("cHeapFreeBytes", i(s.c_heap.free)),

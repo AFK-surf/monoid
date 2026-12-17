@@ -144,8 +144,8 @@ test "pinned thresholds keep a 512 KiB block mmap'd after a 2 MiB one is freed, 
 extern "C" fn test_pion_rt_allocator_stats(out : Ptr, count : Int) -> Unit = "pion_rt_allocator_stats"
 
 fn test_read_allocator_stats() -> os::AllocatorStats {
-  let buf = ptr_alloc(104L)
-  test_pion_rt_allocator_stats(buf, 13)
+  let buf = ptr_alloc(112L)
+  test_pion_rt_allocator_stats(buf, 14)
   let st = os::AllocatorStats::{
     slab_mapped_pages: ptr_read_i64(buf, 0L),
     slab_chunk_bytes: ptr_read_i64(buf, 8L),
@@ -160,6 +160,7 @@ fn test_read_allocator_stats() -> os::AllocatorStats {
     med_live_bytes: ptr_read_i64(buf, 80L),
     large_live_bytes: ptr_read_i64(buf, 88L),
     large_cached_bytes: ptr_read_i64(buf, 96L),
+    trim_pending_threads: ptr_read_i64(buf, 104L),
   }
   ptr_free(buf)
   st
@@ -264,7 +265,7 @@ test "after a trim the slab classes line up 32..2048 and sum to the allocator's 
   }
 }
 
-test "heap_request_at writes all 13 allocator fields and the slab classes in pion-heap.json" (w : World) {
+test "heap_request_at writes all 14 allocator fields and the slab classes in pion-heap.json" (w : World) {
   station_sys::set_world(w)
   let dir = "/tmp/stillfail-mem-alloc-" + host_shim::pid().to_string()
   let _ = station_sys::mkdir_p(dir)
@@ -296,6 +297,7 @@ test "heap_request_at writes all 13 allocator fields and the slab classes in pio
     med_live_bytes: 196608L,
     large_live_bytes: 2113536L,
     large_cached_bytes: 1064960L,
+    trim_pending_threads: 4L,
   }
   let ok = heap_request_at(
     dir,
@@ -345,6 +347,7 @@ test "heap_request_at writes all 13 allocator fields and the slab classes in pio
   debug_assert(station_common::json_int64_field(alloc_obj, "medLiveBytes") == Some(196608L), "medLiveBytes")
   debug_assert(station_common::json_int64_field(alloc_obj, "largeLiveBytes") == Some(2113536L), "largeLiveBytes")
   debug_assert(station_common::json_int64_field(alloc_obj, "largeCachedBytes") == Some(1064960L), "largeCachedBytes")
+  debug_assert(station_common::json_int64_field(alloc_obj, "trimPendingThreads") == Some(4L), "trimPendingThreads")
   let classes = match base_codec::json_get(body, "slabClasses") {
     Some(Arr(xs)) => xs
     _ => panic("missing slabClasses array")

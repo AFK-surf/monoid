@@ -516,6 +516,7 @@ pub let fonts_at : signals::Signal[Int] = signals::signal(0, same=fn(a, b) { a =
 pub let fonts_script_at : signals::Signal[Int] = signals::signal(0, same=fn(a, b) { a == b })
 
 // origin: glyphs.mbt:8:1:52:52
+// non-ui: the icon picker's search words (matched on input, never shown)
 let glyph_list : Array[(String, String, String)] = [("desktop", "🖥️", "desktop 台式机 显示器"), ("laptop", "💻", "laptop 笔记本"), ("window", "🪟", "window 窗口"), ("mini", "🗄️", "mini 小主机"), ("phone", "📱", "phone 手机"), ("macos", "🍏", "macos 苹果 系统"), ("windows", "🪟", "windows 微软 系统"), ("linux", "🐧", "linux 企鹅 系统"), ("terminal", "⌨️", "terminal 终端 命令行"), ("code", "🧑‍💻", "code 代码"), ("branch", "🌿", "branch 分支"), ("merge", "🔀", "merge 合并"), ("bug", "🐛", "bug 虫子 测试"), ("hammer", "🔨", "hammer 锤子 构建"), ("package", "📦", "package 包裹 发版"), ("database", "💾", "database 数据库"), ("layers", "🧊", "layers 层 虚拟机 容器"), ("chip", "🧠", "chip 芯片 算力"), ("network", "🌐", "network 网络"), ("shield", "🛡️", "shield 盾 安全"), ("lock", "🔒", "lock 锁"), ("robot", "🤖", "robot 机器人"), ("keyboard", "⌨️", "keyboard 键盘"), ("mouse", "🖱️", "mouse 鼠标"), ("gamepad", "🎮", "gamepad 手柄"), ("headphones", "🎧", "headphones 耳机"), ("camera", "📷", "camera 相机"), ("printer", "🖨️", "printer 打印机"), ("tv", "📺", "tv 电视"), ("watch", "⌚", "watch 手表"), ("tablet", "📲", "tablet 平板"), ("wifi", "📶", "wifi 无线"), ("battery", "🔋", "battery 电池"), ("plug", "🔌", "plug 插头"), ("floppy", "💽", "floppy 软盘"), ("folder", "📁", "folder 文件夹"), ("document", "📄", "document 文档"), ("inbox", "📥", "inbox 收件箱"), ("mail", "✉️", "mail 信"), ("calendar", "📅", "calendar 日历"), ("clock", "🕒", "clock 钟"), ("bookmark", "🔖", "bookmark 书签"), ("tag", "🏷️", "tag 标签"), ("flag", "🚩", "flag 旗"), ("pin", "📌", "pin 图钉"), ("link", "🔗", "link 链接"), ("magnifier", "🔍", "magnifier 放大镜"), ("bulb", "💡", "bulb 灯泡"), ("wrench", "🔧", "wrench 扳手"), ("screwdriver", "🪛", "screwdriver 螺丝刀"), ("ruler", "📏", "ruler 尺子"), ("pencil", "✏️", "pencil 铅笔"), ("brush", "🖌️", "brush 画笔"), ("palette", "🎨", "palette 调色板"), ("scissors", "✂️", "scissors 剪刀"), ("paperclip", "📎", "paperclip 回形针"), ("compass", "🧭", "compass 指南针"), ("map", "🗺️", "map 地图"), ("globe", "🌍", "globe 地球"), ("target", "🎯", "target 靶子"), ("trophy", "🏆", "trophy 奖杯"), ("medal", "🏅", "medal 奖牌"), ("crown", "🤴", "crown 皇冠"), ("gift", "🎁", "gift 礼物"), ("puzzle", "🧩", "puzzle 拼图"), ("calculator", "🧮", "calculator 计算器"), ("chart", "📊", "chart 图表"), ("cube", "🧱", "cube 方块"), ("atom", "⚛️", "atom 原子"), ("dna", "🧬", "dna 基因"), ("microscope", "🔬", "microscope 显微镜"), ("telescope", "🔭", "telescope 望远镜"), ("satellite", "🛰️", "satellite 卫星"), ("antenna", "📡", "antenna 天线"), ("home", "🏠", "home 家 房子"), ("tower", "🏢", "tower 大楼"), ("lighthouse", "🗼", "lighthouse 灯塔"), ("camp", "⛺", "camp 帐篷 营地"), ("rocket", "🚀", "rocket 火箭"), ("cloud", "☁️", "cloud 云"), ("lightning", "⚡", "lightning 闪电"), ("fire", "🔥", "fire 火"), ("moon", "🌙", "moon 月亮"), ("sun", "☀️", "sun 太阳"), ("rain", "🌧️", "rain 雨"), ("snow", "❄️", "snow 雪花"), ("wind", "💨", "wind 风"), ("pine", "🌲", "pine 松树"), ("wave", "🌊", "wave 海浪"), ("mountain", "🏔️", "mountain 山"), ("volcano", "🌋", "volcano 火山"), ("planet", "🪐", "planet 行星 土星"), ("star", "⭐", "star 星星"), ("flask", "🧪", "flask 烧瓶 实验"), ("tools", "🛠️", "tools 工具"), ("penguin", "🐧", "penguin 企鹅"), ("whale", "🐳", "whale 鲸鱼"), ("crab", "🦀", "crab 螃蟹"), ("octopus", "🐙", "octopus 章鱼"), ("cat", "🐱", "cat 猫"), ("fox", "🦊", "fox 狐狸"), ("rabbit", "🐰", "rabbit 兔子"), ("snail", "🐌", "snail 蜗牛"), ("apple", "🍎", "apple 苹果"), ("orange", "🍊", "orange 橙子"), ("lemon", "🍋", "lemon 柠檬"), ("grapes", "🍇", "grapes 葡萄"), ("cherries", "🍒", "cherries 樱桃"), ("pear", "🍐", "pear 梨"), ("mushroom", "🍄", "mushroom 蘑菇"), ("cactus", "🌵", "cactus 仙人掌"), ("coffee", "☕", "coffee 咖啡"), ("teapot", "🫖", "teapot 茶壶"), ("key", "🔑", "key 钥匙"), ("magnet", "🧲", "magnet 磁铁"), ("diamond", "💎", "diamond 钻石"), ("ghost", "👻", "ghost 幽灵"), ("fish", "🐟", "fish 鱼"), ("turtle", "🐢", "turtle 乌龟"), ("dog", "🐶", "dog 狗"), ("panda", "🐼", "panda 熊猫"), ("frog", "🐸", "frog 青蛙"), ("owl", "🦉", "owl 猫头鹰"), ("bee", "🐝", "bee 蜜蜂"), ("butterfly", "🦋", "butterfly 蝴蝶"), ("bear", "🐻", "bear 熊"), ("duck", "🦆", "duck 鸭子"), ("dragon", "🐉", "dragon 龙"), ("dinosaur", "🦖", "dinosaur 恐龙"), ("bird", "🐦", "bird 鸟"), ("elephant", "🐘", "elephant 大象"), ("snake", "🐍", "snake 蛇"), ("spider", "🕷️", "spider 蜘蛛"), ("sheep", "🐑", "sheep 羊"), ("pig", "🐷", "pig 猪"), ("cow", "🐮", "cow 牛"), ("horse", "🐎", "horse 马"), ("monkey", "🐵", "monkey 猴子"), ("lion", "🦁", "lion 狮子"), ("wolf", "🐺", "wolf 狼"), ("deer", "🦌", "deer 鹿"), ("hedgehog", "🦔", "hedgehog 刺猬"), ("bat", "🦇", "bat 蝙蝠"), ("shark", "🦈", "shark 鲨鱼"), ("dolphin", "🐬", "dolphin 海豚"), ("jellyfish", "🪼", "jellyfish 水母"), ("shell", "🐚", "shell 贝壳"), ("ladybug", "🐞", "ladybug 瓢虫"), ("ant", "🐜", "ant 蚂蚁"), ("mouse-animal", "🐭", "mouse animal 老鼠"), ("chick", "🐥", "chick 小鸡"), ("leaf", "🍃", "leaf 叶子"), ("flower", "🌸", "flower 花"), ("tulip", "🌷", "tulip 郁金香"), ("clover", "🍀", "clover 四叶草"), ("palm", "🌴", "palm 棕榈"), ("tree", "🌳", "tree 树"), ("seedling", "🌱", "seedling 幼苗"), ("rainbow", "🌈", "rainbow 彩虹"), ("storm", "⛈️", "storm 雷雨"), ("tornado", "🌪️", "tornado 龙卷风"), ("comet", "☄️", "comet 彗星"), ("drop", "💧", "drop 水滴"), ("feather", "🪶", "feather 羽毛"), ("paw", "🐾", "paw 爪印"), ("bone", "🦴", "bone 骨头"), ("egg", "🥚", "egg 蛋"), ("pizza", "🍕", "pizza 披萨"), ("burger", "🍔", "burger 汉堡"), ("donut", "🍩", "donut 甜甜圈"), ("cake", "🍰", "cake 蛋糕"), ("cupcake", "🧁", "cupcake 纸杯蛋糕"), ("cookie", "🍪", "cookie 饼干"), ("bread", "🍞", "bread 面包"), ("croissant", "🥐", "croissant 可颂"), ("cheese", "🧀", "cheese 奶酪"), ("carrot", "🥕", "carrot 胡萝卜"), ("corn", "🌽", "corn 玉米"), ("chili", "🌶️", "chili 辣椒"), ("avocado", "🥑", "avocado 牛油果"), ("watermelon", "🍉", "watermelon 西瓜"), ("strawberry", "🍓", "strawberry 草莓"), ("banana", "🍌", "banana 香蕉"), ("peach", "🍑", "peach 桃子"), ("pineapple", "🍍", "pineapple 菠萝"), ("ice-cream", "🍦", "ice cream 冰淇淋"), ("candy", "🍬", "candy 糖果"), ("lollipop", "🍭", "lollipop 棒棒糖"), ("popcorn", "🍿", "popcorn 爆米花"), ("noodles", "🍜", "noodles 面条"), ("sushi", "🍣", "sushi 寿司"), ("rice", "🍚", "rice 米饭"), ("taco", "🌮", "taco 塔可"), ("hotdog", "🌭", "hotdog 热狗"), ("beer", "🍺", "beer 啤酒"), ("wine", "🍷", "wine 红酒"), ("cocktail", "🍸", "cocktail 鸡尾酒"), ("milk", "🥛", "milk 牛奶"), ("soda", "🥤", "soda 汽水"), ("chair", "🪑", "chair 椅子"), ("sofa", "🛋️", "sofa 沙发"), ("bed", "🛏️", "bed 床"), ("lamp", "🪔", "lamp 台灯"), ("door", "🚪", "door 门"), ("bathtub", "🛁", "bathtub 浴缸"), ("umbrella", "☂️", "umbrella 伞"), ("backpack", "🎒", "backpack 背包"), ("glasses", "👓", "glasses 眼镜"), ("hat", "🎩", "hat 帽子"), ("shirt", "👕", "shirt 衣服"), ("shoe", "👟", "shoe 鞋"), ("ring", "💍", "ring 戒指"), ("balloon", "🎈", "balloon 气球"), ("candle", "🕯️", "candle 蜡烛"), ("book", "📖", "book 书"), ("books", "📚", "books 一摞书"), ("newspaper", "📰", "newspaper 报纸"), ("car", "🚗", "car 汽车"), ("taxi", "🚕", "taxi 出租车"), ("bus", "🚌", "bus 公交车"), ("truck", "🚚", "truck 卡车"), ("train", "🚂", "train 火车"), ("metro", "🚇", "metro 地铁"), ("bike", "🚲", "bike 自行车"), ("scooter", "🛴", "scooter 滑板车"), ("motorcycle", "🏍️", "motorcycle 摩托车"), ("plane", "✈️", "plane 飞机"), ("helicopter", "🚁", "helicopter 直升机"), ("sailboat", "⛵", "sailboat 帆船"), ("ship", "🚢", "ship 轮船"), ("ufo", "🛸", "ufo 飞碟"), ("parachute", "🪂", "parachute 降落伞"), ("anchor", "⚓", "anchor 锚"), ("traffic-light", "🚦", "traffic light 红绿灯"), ("fuel", "⛽", "fuel 加油站"), ("factory", "🏭", "factory 工厂"), ("castle", "🏯", "castle 城堡"), ("bridge", "🌉", "bridge 桥"), ("island", "🏝️", "island 小岛"), ("torii", "⛩️", "torii 鸟居"), ("ferris-wheel", "🎡", "ferris wheel 摩天轮"), ("school", "🏫", "school 学校"), ("bank", "🏦", "bank 银行"), ("shop", "🏪", "shop 商店"), ("barn", "🛖", "barn 小屋"), ("pyramid", "🔺", "pyramid 金字塔"), ("guitar", "🎸", "guitar 吉他"), ("piano", "🎹", "piano 钢琴"), ("drum", "🥁", "drum 鼓"), ("trumpet", "🎺", "trumpet 小号"), ("microphone", "🎤", "microphone 麦克风"), ("music", "🎵", "music 音符"), ("film", "🎬", "film 电影"), ("ticket", "🎫", "ticket 票"), ("joystick", "🕹️", "joystick 摇杆"), ("kite", "🪁", "kite 风筝"), ("soccer", "⚽", "soccer 足球"), ("basketball", "🏀", "basketball 篮球"), ("tennis", "🎾", "tennis 网球"), ("bowling", "🎳", "bowling 保龄球"), ("yin-yang", "☯️", "yin yang 阴阳"), ("peace", "☮️", "peace 和平"), ("skull", "💀", "skull 骷髅"), ("alien", "👽", "alien 外星人"), ("bomb", "💣", "bomb 炸弹"), ("sword", "⚔️", "sword 剑"), ("wand", "🪄", "wand 魔杖"), ("crystal-ball", "🔮", "crystal ball 水晶球"), ("sparkles", "✨", "sparkles 闪光"), ("dice-1", "🎲", "dice 1 骰子 1"), ("dice-2", "🎲", "dice 2 骰子 2"), ("dice-3", "🎲", "dice 3 骰子 3"), ("dice-4", "🎲", "dice 4 骰子 4"), ("dice-5", "🎲", "dice 5 骰子 5"), ("dice-6", "🎲", "dice 6 骰子 6"), ("chess-pawn", "♟️", "chess pawn 棋子 兵"), ("chess-knight", "🐴", "chess knight 棋子 马"), ("chess-bishop", "⛪", "chess bishop 棋子 象"), ("chess-rook", "🏰", "chess rook 棋子 车"), ("chess-queen", "👸", "chess queen 棋子 后"), ("chess-king", "👑", "chess king 棋子 王"), ("suit-spade", "♠️", "suit spade 花色 黑桃"), ("suit-heart", "♥️", "suit heart 花色 红桃 心"), ("suit-diamond", "♦️", "suit diamond 花色 方块"), ("suit-club", "♣️", "suit club 花色 梅花"), ("moon-new", "🌑", "moon new 月相 新月"), ("moon-crescent", "🌒", "moon crescent 月相 蛾眉月"), ("moon-half", "🌓", "moon half 月相 半月"), ("moon-gibbous", "🌔", "moon gibbous 月相 凸月"), ("moon-full", "🌕", "moon full 月相 满月"), ("zodiac-aries", "♈", "zodiac aries 白羊座"), ("zodiac-taurus", "♉", "zodiac taurus 金牛座"), ("zodiac-gemini", "♊", "zodiac gemini 双子座"), ("zodiac-cancer", "♋", "zodiac cancer 巨蟹座"), ("zodiac-leo", "♌", "zodiac leo 狮子座"), ("zodiac-virgo", "♍", "zodiac virgo 处女座"), ("zodiac-libra", "♎", "zodiac libra 天秤座"), ("zodiac-scorpio", "♏", "zodiac scorpio 天蝎座"), ("zodiac-sagittarius", "♐", "zodiac sagittarius 射手座"), ("zodiac-capricorn", "♑", "zodiac capricorn 摩羯座"), ("zodiac-aquarius", "♒", "zodiac aquarius 水瓶座"), ("zodiac-pisces", "♓", "zodiac pisces 双鱼座"), ("digit-0", "🔢", "digit 0 0"), ("digit-1", "🔢", "digit 1 1"), ("digit-2", "🔢", "digit 2 2"), ("digit-3", "🔢", "digit 3 3"), ("digit-4", "🔢", "digit 4 4"), ("digit-5", "🔢", "digit 5 5"), ("digit-6", "🔢", "digit 6 6"), ("digit-7", "🔢", "digit 7 7"), ("digit-8", "🔢", "digit 8 8"), ("digit-9", "🔢", "digit 9 9"), ("shape-triangle", "🔼", "shape triangle 三角"), ("shape-square", "⬜", "shape square 方"), ("shape-pentagon", "⭐", "shape pentagon 五边形"), ("shape-hexagon", "🔷", "shape hexagon 六边形"), ("shape-octagon", "🛑", "shape octagon 八边形")]
 
 // origin: home.mbt:18:1:44:44
@@ -630,9 +631,7 @@ fn here_column() -> ui::Style {
 // origin: local_station.mbt:161:1:34:34
 let here_words : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, w=.Full)
 
-// station_add.pion add_this_machine_node: the first station's one way's words in the middle over its capsule, their
-// lines even (no word or two left alone on the last)
-let here_words_even : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, w=.Full, balance=true)
+let download_site_words : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted)
 
 // origin: local_station.mbt:166:1:29:29
 fn here_room() -> ui::Style {
@@ -1041,8 +1040,19 @@ fn first_steps_column() -> ui::Style {
   css_kept("w=Full pt=S2 gap=S3")
 }
 
-// station_add.pion first_station_steps_node: a phone's way in (relay_phone_node), its capsule and link as far apart as
-// the steps' lines
+fn first_desktop_actions() -> ui::Style {
+  css_kept("row w=Full gap=S2 justify=JCenter align=ACenter")
+}
+
+fn first_phone_actions() -> ui::Style {
+  css_kept("w=Full align=ACenter gap=S3")
+}
+
+fn first_site_row() -> ui::Style {
+  css_kept("row w=Full justify=JBetween align=ACenter gap=S2")
+}
+
+// Separate the primary action from the other ways to add a station.
 fn first_relay_column() -> ui::Style {
   css_kept("w=Full gap=S3")
 }
@@ -1861,6 +1871,7 @@ let words_keys : String =
 "android-settings.files.chat.both\u{1e}" +
 "android-settings.files.chatFiles\u{1e}" +
 "android-settings.files.clear.action\u{1e}" +
+"android-settings.files.clear.actionOn\u{1e}" +
 "android-settings.files.clearAll\u{1e}" +
 "android-settings.files.clearAll.text\u{1e}" +
 "android-settings.files.clearAll.title\u{1e}" +
@@ -2222,6 +2233,7 @@ let words_keys : String =
 "android-settings.station.addNote\u{1e}" +
 "android-settings.station.addOther\u{1e}" +
 "android-settings.station.byCommand\u{1e}" +
+"android-settings.station.copySite\u{1e}" +
 "android-settings.station.download\u{1e}" +
 "android-settings.station.emoji\u{1e}" +
 "android-settings.station.emojiClear\u{1e}" +
@@ -2248,6 +2260,7 @@ let words_keys : String =
 "android-settings.station.name\u{1e}" +
 "android-settings.station.nameDefault\u{1e}" +
 "android-settings.station.namePlaceholder\u{1e}" +
+"android-settings.station.phoneDesktopTip\u{1e}" +
 "android-settings.station.pictures\u{1e}" +
 "android-settings.station.protectSkip\u{1e}" +
 "android-settings.station.relayCopy\u{1e}" +
@@ -2833,6 +2846,24 @@ let words_keys : String =
 "web-pages.appearance.archive.off\u{1e}" +
 "web-pages.appearance.archive.offHint\u{1e}" +
 "web-pages.appearance.archive.title\u{1e}" +
+"web-pages.appearance.commaTheme.back\u{1e}" +
+"web-pages.appearance.commaTheme.canvas\u{1e}" +
+"web-pages.appearance.commaTheme.chroma\u{1e}" +
+"web-pages.appearance.commaTheme.custom\u{1e}" +
+"web-pages.appearance.commaTheme.dark\u{1e}" +
+"web-pages.appearance.commaTheme.default\u{1e}" +
+"web-pages.appearance.commaTheme.description\u{1e}" +
+"web-pages.appearance.commaTheme.hue\u{1e}" +
+"web-pages.appearance.commaTheme.light\u{1e}" +
+"web-pages.appearance.commaTheme.lightness\u{1e}" +
+"web-pages.appearance.commaTheme.select\u{1e}" +
+"web-pages.appearance.commaTheme.signalDark\u{1e}" +
+"web-pages.appearance.commaTheme.signalLight\u{1e}" +
+"web-pages.appearance.commaTheme.softLight\u{1e}" +
+"web-pages.appearance.commaTheme.studio_description\u{1e}" +
+"web-pages.appearance.commaTheme.swatch\u{1e}" +
+"web-pages.appearance.commaTheme.swatches\u{1e}" +
+"web-pages.appearance.commaTheme.system\u{1e}" +
 "web-pages.appearance.drop.description\u{1e}" +
 "web-pages.appearance.drop.file\u{1e}" +
 "web-pages.appearance.drop.path\u{1e}" +
@@ -3020,6 +3051,7 @@ let words_keys : String =
 "web-pages.devices.androidTv.remotePinPlaceholder\u{1e}" +
 "web-pages.devices.androidTv.rescan\u{1e}" +
 "web-pages.devices.androidTv.scanning\u{1e}" +
+"web-pages.devices.androidTv.short\u{1e}" +
 "web-pages.devices.ask.title\u{1e}" +
 "web-pages.devices.baud\u{1e}" +
 "web-pages.devices.baudHint\u{1e}" +
@@ -3037,6 +3069,7 @@ let words_keys : String =
 "web-pages.devices.kindNote.android_tv\u{1e}" +
 "web-pages.devices.kindNote.serial\u{1e}" +
 "web-pages.devices.kindNote.tcp\u{1e}" +
+"web-pages.devices.kindWithProtos\u{1e}" +
 "web-pages.devices.label.kind\u{1e}" +
 "web-pages.devices.label.owner\u{1e}" +
 "web-pages.devices.label.station\u{1e}" +
@@ -4383,6 +4416,7 @@ let en_packed : String =
 "Messages {size} · {n} files {files}\u{1e}" +
 "Files opened in chats\u{1e}" +
 "Delete\u{1e}" +
+"Delete “{name}”\u{1e}" +
 "Clear all\u{1e}" +
 "Deletes {size} of chat history and files stored on this phone. They download again when opened.\u{1e}" +
 "Clear all?\u{1e}" +
@@ -4744,6 +4778,7 @@ let en_packed : String =
 "A station is a machine running {app}. Name it, then run the generated command in its terminal.\u{1e}" +
 "Add another computer or server\u{1e}" +
 "Add with a command\u{1e}" +
+"Copy URL\u{1e}" +
 "Download {app}\u{1e}" +
 "Icon\u{1e}" +
 "No icon\u{1e}" +
@@ -4753,7 +4788,7 @@ let en_packed : String =
 "set the icon\u{1e}" +
 "Add your first station\u{1e}" +
 "Name this machine\u{1e}" +
-"Agents work on your machines. Start by adding a Mac, Windows or Linux machine.\u{1e}" +
+"Agents run on your computer or server. Connect a machine to get started.\u{1e}" +
 "Agents run on a computer or server. Install the desktop app on your computer and sign in to add it in one click.\u{1e}" +
 "e.g. willow, cedar\u{1e}" +
 "No icons found\u{1e}" +
@@ -4770,6 +4805,7 @@ let en_packed : String =
 "Name\u{1e}" +
 "Leave empty to call it {name}\u{1e}" +
 "e.g. willow, cedar\u{1e}" +
+"Or sign in on the Mac or Windows desktop app to add that computer in one click.\u{1e}" +
 "Picture\u{1e}" +
 "Skip\u{1e}" +
 "Copy download link\u{1e}" +
@@ -5355,6 +5391,24 @@ let en_packed : String =
 "Off\u{1e}" +
 "Finished chats look as usual; archive them yourself when you like.\u{1e}" +
 "Archive suggestions\u{1e}" +
+"Back to themes\u{1e}" +
+"Hue, chroma, and lightness pad\u{1e}" +
+"Chroma\u{1e}" +
+"Custom\u{1e}" +
+"Dark\u{1e}" +
+"Default\u{1e}" +
+"Light, dark, or a tinted look. Custom follows the system.\u{1e}" +
+"Hue\u{1e}" +
+"Light\u{1e}" +
+"Lightness\u{1e}" +
+"Select theme\u{1e}" +
+"Signal Dark\u{1e}" +
+"Signal Light\u{1e}" +
+"Soft Light\u{1e}" +
+"Drag any indicator to move the color. The other two follow on their own planes.\u{1e}" +
+"Hue {hue}°\u{1e}" +
+"Color presets\u{1e}" +
+"Auto\u{1e}" +
 "Path tells the agent where the file is; File puts it on the chat's station\u{1e}" +
 "File\u{1e}" +
 "Path\u{1e}" +
@@ -5542,6 +5596,7 @@ let en_packed : String =
 "6-char code (e.g. A3F19C)\u{1e}" +
 "Scan again\u{1e}" +
 "Scanning LAN for Android TV devices…\u{1e}" +
+"Android TV\u{1e}" +
 "Allow this chat's agent to use the device “{device}” (on the station “{name}”)?\u{1e}" +
 "Baud rate\u{1e}" +
 "Left empty: 115200\u{1e}" +
@@ -5559,6 +5614,7 @@ let en_packed : String =
 "Android TV, Google TV, or Android TV box on the LAN with Remote v2 control and ADB debugging\u{1e}" +
 "A serial port on this machine: a dev board, a microcontroller\u{1e}" +
 "Reached at an address and port: a camera, a router, a printer, a Raspberry Pi\u{1e}" +
+"{kind} ({protos})\u{1e}" +
 "Kind\u{1e}" +
 "Owner\u{1e}" +
 "Attached to\u{1e}" +
@@ -6893,6 +6949,7 @@ let ja_packed : String =
 "メッセージ {size} ・ {n} 個のファイル {files}\u{1e}" +
 "チャットで開いたファイル\u{1e}" +
 "削除\u{1e}" +
+"「{name}」を削除\u{1e}" +
 "すべて消去\u{1e}" +
 "このデバイスに保存されている {size} のチャット履歴とファイルを削除します。再度開くとダウンロードし直されます。\u{1e}" +
 "すべて消去しますか？\u{1e}" +
@@ -7254,6 +7311,7 @@ let ja_packed : String =
 "station は {app} を実行するマシンです。名前を付けて、生成されたコマンドをそのターミナルで実行してください。\u{1e}" +
 "別のコンピューターやサーバーを追加\u{1e}" +
 "コマンドで追加\u{1e}" +
+"URL をコピー\u{1e}" +
 "{app} をダウンロード\u{1e}" +
 "アイコン\u{1e}" +
 "アイコンなし\u{1e}" +
@@ -7263,7 +7321,7 @@ let ja_packed : String =
 "アイコンの設定\u{1e}" +
 "最初の station を追加\u{1e}" +
 "このマシンに名前を付ける\u{1e}" +
-"agent はあなたのマシン上で動作します。まずは Mac、Windows または Linux マシンを 1 台追加しましょう。\u{1e}" +
+"エージェントはお使いのコンピューターやサーバーで動作します。まず 1 台接続して始めましょう。\u{1e}" +
 "agent はパソコンまたはサーバーで動作します。パソコンにデスクトップ版を入れてサインインすると、ワンクリックで追加できます。\u{1e}" +
 "例：willow、cedar\u{1e}" +
 "アイコンが見つかりません\u{1e}" +
@@ -7280,6 +7338,7 @@ let ja_packed : String =
 "名前\u{1e}" +
 "空欄なら {name} という名前になります\u{1e}" +
 "例：willow、cedar\u{1e}" +
+"Mac または Windows のデスクトップアプリにサインインして、ワンクリックで追加することもできます。\u{1e}" +
 "画像\u{1e}" +
 "スキップ\u{1e}" +
 "ダウンロードリンクをコピー\u{1e}" +
@@ -7865,6 +7924,24 @@ let ja_packed : String =
 "オフ\u{1e}" +
 "完了したチャットも通常どおり表示されます。必要なときに手動でアーカイブしてください。\u{1e}" +
 "アーカイブ提案\u{1e}" +
+"テーマ一覧に戻る\u{1e}" +
+"色相、彩度、明度のパッド\u{1e}" +
+"彩度\u{1e}" +
+"カスタム\u{1e}" +
+"ダーク\u{1e}" +
+"デフォルト\u{1e}" +
+"ライト、ダーク、または色付きのプリセットを選べます。カスタムはシステムに従います。\u{1e}" +
+"色相\u{1e}" +
+"ライト\u{1e}" +
+"明度\u{1e}" +
+"テーマを選択\u{1e}" +
+"シグナルダーク\u{1e}" +
+"シグナルライト\u{1e}" +
+"ソフトライト\u{1e}" +
+"いずれかの点をドラッグして色を変えます。他の2つの点もそれぞれの平面上で連動します。\u{1e}" +
+"色相 {hue}°\u{1e}" +
+"色のプリセット\u{1e}" +
+"自動\u{1e}" +
 "「パス」はファイルの場所だけを agent に伝え、「ファイル」はチャットの station にファイルを配置します\u{1e}" +
 "ファイル\u{1e}" +
 "パス\u{1e}" +
@@ -8052,6 +8129,7 @@ let ja_packed : String =
 "6 桁のコード（例：A3F19C）\u{1e}" +
 "再スキャン\u{1e}" +
 "LAN 内の Android TV デバイスをスキャン中…\u{1e}" +
+"Android TV\u{1e}" +
 "このチャットの agent にデバイス「{device}」（station「{name}」上）の使用を許可しますか？\u{1e}" +
 "ボーレート\u{1e}" +
 "空欄の場合は 115200\u{1e}" +
@@ -8069,6 +8147,7 @@ let ja_packed : String =
 "同一 LAN 内の Android TV、Google TV、または Android TV ボックス（Remote v2 リモコン操作と ADB デバッグ・スクリーンショットに対応）\u{1e}" +
 "このマシンに接続されたシリアルポート：開発ボード、マイコン\u{1e}" +
 "アドレスとポートで接続：カメラ、ルーター、プリンター、Raspberry Pi\u{1e}" +
+"{kind}（{protos}）\u{1e}" +
 "種類\u{1e}" +
 "所有者\u{1e}" +
 "接続先\u{1e}" +
@@ -9403,6 +9482,7 @@ let ko_packed : String =
 "메시지 {size} · 파일 {n}개 {files}\u{1e}" +
 "대화에서 연 파일\u{1e}" +
 "삭제\u{1e}" +
+"“{name}” 삭제\u{1e}" +
 "모두 지우기\u{1e}" +
 "이 기기에 저장된 대화 기록과 파일 {size}를 삭제합니다. 다시 열면 새로 다운로드됩니다.\u{1e}" +
 "모두 지우시겠습니까?\u{1e}" +
@@ -9764,6 +9844,7 @@ let ko_packed : String =
 "station은 {app}을 실행하는 기기입니다. 이름을 정한 뒤 해당 기기의 터미널에서 생성된 명령어를 실행하세요.\u{1e}" +
 "다른 컴퓨터나 서버 추가\u{1e}" +
 "명령어로 추가\u{1e}" +
+"주소 복사\u{1e}" +
 "{app} 다운로드\u{1e}" +
 "아이콘\u{1e}" +
 "아이콘 없음\u{1e}" +
@@ -9773,7 +9854,7 @@ let ko_packed : String =
 "아이콘 설정\u{1e}" +
 "첫 station 추가\u{1e}" +
 "이 기기 이름 지정\u{1e}" +
-"agent는 사용자의 기기에서 실행됩니다. 먼저 Mac, Windows 또는 Linux 기기를 추가하세요.\u{1e}" +
+"에이전트는 컴퓨터나 서버에서 실행됩니다. 먼저 기기 한 대를 연결해 시작하세요.\u{1e}" +
 "agent는 컴퓨터나 서버에서 실행됩니다. 컴퓨터에 데스크톱 앱을 설치하고 로그인하면 한 번에 추가할 수 있습니다.\u{1e}" +
 "예: willow, cedar\u{1e}" +
 "일치하는 아이콘 없음\u{1e}" +
@@ -9790,6 +9871,7 @@ let ko_packed : String =
 "이름\u{1e}" +
 "비워 두면 {name}(으)로 이름이 지정됩니다\u{1e}" +
 "예: willow, cedar\u{1e}" +
+"Mac 또는 Windows 데스크톱 앱에 로그인해 원클릭으로 추가할 수도 있습니다.\u{1e}" +
 "이미지\u{1e}" +
 "건너뛰기\u{1e}" +
 "다운로드 링크 복사\u{1e}" +
@@ -10375,6 +10457,24 @@ let ko_packed : String =
 "끄기\u{1e}" +
 "완료된 대화도 평소처럼 표시되며, 필요할 때 직접 보관합니다.\u{1e}" +
 "보관 제안 표시\u{1e}" +
+"테마 목록으로 돌아가기\u{1e}" +
+"색상, 채도, 명도 패드\u{1e}" +
+"채도\u{1e}" +
+"사용자 지정\u{1e}" +
+"다크\u{1e}" +
+"기본값\u{1e}" +
+"라이트, 다크 또는 색조가 있는 테마를 선택하세요. 사용자 지정은 시스템 설정을 따릅니다.\u{1e}" +
+"색상\u{1e}" +
+"라이트\u{1e}" +
+"명도\u{1e}" +
+"테마 선택\u{1e}" +
+"시그널 다크\u{1e}" +
+"시그널 라이트\u{1e}" +
+"소프트 라이트\u{1e}" +
+"점을 드래그하여 색을 바꾸세요. 다른 두 점도 각자의 평면에서 함께 움직입니다.\u{1e}" +
+"색상 {hue}°\u{1e}" +
+"색상 프리셋\u{1e}" +
+"자동\u{1e}" +
 "경로 전송은 agent에게 파일 위치만 알려주고, 파일 전송은 대화가 속한 station에 파일을 업로드합니다\u{1e}" +
 "파일 전송\u{1e}" +
 "경로 전송\u{1e}" +
@@ -10562,6 +10662,7 @@ let ko_packed : String =
 "6자리 코드 (예: A3F19C)\u{1e}" +
 "다시 검색\u{1e}" +
 "LAN에서 Android TV 기기 검색 중…\u{1e}" +
+"Android TV\u{1e}" +
 "이 대화의 agent가 기기 \"{device}\"(station \"{name}\")를 사용하도록 허용할까요?\u{1e}" +
 "보드레이트\u{1e}" +
 "비워 두면 115200\u{1e}" +
@@ -10579,6 +10680,7 @@ let ko_packed : String =
 "같은 LAN의 Android TV, Google TV 또는 Android TV 셋톱박스로 Remote v2 제어 및 ADB 디버깅 스크린샷 지원\u{1e}" +
 "이 머신에 연결된 시리얼 포트: 개발 보드, 마이크로컨트롤러\u{1e}" +
 "주소와 포트로 연결: 카메라, 라우터, 프린터, Raspberry Pi\u{1e}" +
+"{kind} ({protos})\u{1e}" +
 "유형\u{1e}" +
 "소유자\u{1e}" +
 "연결된 곳\u{1e}" +
@@ -11913,6 +12015,7 @@ let zh_packed : String =
 "消息 {size} · {n} 个文件 {files}\u{1e}" +
 "对话里打开的文件\u{1e}" +
 "删除\u{1e}" +
+"删除「{name}」\u{1e}" +
 "全部清除\u{1e}" +
 "删除此设备上存储的 {size} 聊天记录和文件，再次打开时会重新下载。\u{1e}" +
 "全部清除？\u{1e}" +
@@ -12272,8 +12375,9 @@ let zh_packed : String =
 "直接添加这台电脑：把本机已有的 station 加入这个 workspace，不用到终端里执行命令。\u{1e}" +
 "直接添加这台电脑：在这里下载 station 并加入这个 workspace，不用到终端里执行命令。运行远程任务需安装 Git for Windows（git-scm.com）。\u{1e}" +
 "station 是一台运行 {app} 的机器。为它命名，再到它的终端里执行生成的命令。\u{1e}" +
-"添加别的电脑或服务器\u{1e}" +
+"添加其他电脑或服务器\u{1e}" +
 "用终端命令添加\u{1e}" +
+"复制地址\u{1e}" +
 "下载 {app}\u{1e}" +
 "图标\u{1e}" +
 "不使用图标\u{1e}" +
@@ -12283,7 +12387,7 @@ let zh_packed : String =
 "设置图标\u{1e}" +
 "添加第一台 station\u{1e}" +
 "为此机器命名\u{1e}" +
-"agent 在你的机器上运行。首先添加一台 Mac、Windows 或 Linux 机器。\u{1e}" +
+"agent 运行在你的电脑或服务器上，先接入一台机器即可开始使用。\u{1e}" +
 "agent 运行在电脑或服务器上。在电脑安装桌面版并登录当前账号，即可一键添加。\u{1e}" +
 "例如 willow、cedar\u{1e}" +
 "未找到图标\u{1e}" +
@@ -12300,6 +12404,7 @@ let zh_packed : String =
 "名称\u{1e}" +
 "不填则命名为 {name}\u{1e}" +
 "例如机器名：willow、cedar\u{1e}" +
+"也可以在 Mac 或 Windows 桌面端登录当前账号，一键添加本机。\u{1e}" +
 "图片\u{1e}" +
 "跳过\u{1e}" +
 "复制下载链接\u{1e}" +
@@ -12885,6 +12990,24 @@ let zh_packed : String =
 "不提示\u{1e}" +
 "做完的 chat 照常显示，需要时自己归档。\u{1e}" +
 "提示归档\u{1e}" +
+"返回主题列表\u{1e}" +
+"色相、色度和明度画板\u{1e}" +
+"色度\u{1e}" +
+"自定义\u{1e}" +
+"深色\u{1e}" +
+"默认\u{1e}" +
+"浅色、深色或带色调的预设。自定义会跟随系统。\u{1e}" +
+"色相\u{1e}" +
+"浅色\u{1e}" +
+"明度\u{1e}" +
+"选择主题\u{1e}" +
+"信号深\u{1e}" +
+"信号浅\u{1e}" +
+"柔浅\u{1e}" +
+"拖动任意指示点改变颜色。另外两个在各自的平面上跟随。\u{1e}" +
+"色相 {hue}°\u{1e}" +
+"颜色预设\u{1e}" +
+"自动\u{1e}" +
 "发路径只告诉 agent 文件在哪；发文件会把文件放进 chat 所在的 station\u{1e}" +
 "发文件\u{1e}" +
 "发路径\u{1e}" +
@@ -13072,6 +13195,7 @@ let zh_packed : String =
 "6 位配对码（如 A3F19C）\u{1e}" +
 "重新扫描\u{1e}" +
 "正在扫描局域网内的安卓电视与盒子…\u{1e}" +
+"安卓电视\u{1e}" +
 "允许这个对话的 agent 使用设备「{device}」（在 station「{name}」上）？\u{1e}" +
 "波特率\u{1e}" +
 "不填就是 115200\u{1e}" +
@@ -13089,6 +13213,7 @@ let zh_packed : String =
 "同一局域网内的 Android TV、Google TV 或安卓电视盒子，支持 Remote v2 遥控与 ADB 调试截屏\u{1e}" +
 "插在这台机器上的串口：开发板、单片机\u{1e}" +
 "用地址和端口连接：摄像头、路由器、打印机、树莓派\u{1e}" +
+"{kind}（{protos}）\u{1e}" +
 "类型\u{1e}" +
 "所有者\u{1e}" +
 "接在\u{1e}" +
@@ -14423,6 +14548,7 @@ let zh_tw_packed : String =
 "訊息 {size} · {n} 個檔案 {files}\u{1e}" +
 "對話裡開啟的檔案\u{1e}" +
 "刪除\u{1e}" +
+"刪除「{name}」\u{1e}" +
 "全部清除\u{1e}" +
 "刪除此裝置上儲存的 {size} 聊天紀錄和檔案，再次開啟時會重新下載。\u{1e}" +
 "全部清除？\u{1e}" +
@@ -14784,6 +14910,7 @@ let zh_tw_packed : String =
 "station 是一台執行 {app} 的機器。為它命名，再到它的終端機裡執行產生的命令。\u{1e}" +
 "新增其他電腦或伺服器\u{1e}" +
 "用終端機命令新增\u{1e}" +
+"複製網址\u{1e}" +
 "下載 {app}\u{1e}" +
 "圖示\u{1e}" +
 "不使用圖示\u{1e}" +
@@ -14793,7 +14920,7 @@ let zh_tw_packed : String =
 "設定圖示\u{1e}" +
 "新增第一台 station\u{1e}" +
 "為此機器命名\u{1e}" +
-"agent 在你的機器上執行。首先新增一台 Mac、Windows 或 Linux 機器。\u{1e}" +
+"agent 運行在你的電腦或伺服器上，先接入一台機器即可開始使用。\u{1e}" +
 "agent 運行在電腦或伺服器上。在電腦安裝桌面版並登入目前帳號，即可一鍵新增。\u{1e}" +
 "例如 willow、cedar\u{1e}" +
 "找不到圖示\u{1e}" +
@@ -14810,6 +14937,7 @@ let zh_tw_packed : String =
 "名稱\u{1e}" +
 "不填則命名為 {name}\u{1e}" +
 "例如機器名：willow、cedar\u{1e}" +
+"也可以在 Mac 或 Windows 桌面端登入目前帳號，一鍵新增本機。\u{1e}" +
 "圖片\u{1e}" +
 "跳過\u{1e}" +
 "複製下載連結\u{1e}" +
@@ -15395,6 +15523,24 @@ let zh_tw_packed : String =
 "不提示\u{1e}" +
 "做完的 chat 照常顯示，需要時自己封存。\u{1e}" +
 "提示封存\u{1e}" +
+"返回主題列表\u{1e}" +
+"色相、彩度和明度畫板\u{1e}" +
+"彩度\u{1e}" +
+"自訂\u{1e}" +
+"深色\u{1e}" +
+"預設\u{1e}" +
+"淺色、深色或帶色調的預設。自訂會跟隨系統。\u{1e}" +
+"色相\u{1e}" +
+"淺色\u{1e}" +
+"明度\u{1e}" +
+"選擇主題\u{1e}" +
+"訊號深\u{1e}" +
+"訊號淺\u{1e}" +
+"柔淺\u{1e}" +
+"拖曳任一指示點改變顏色。另外兩個會在各自的平面上跟隨。\u{1e}" +
+"色相 {hue}°\u{1e}" +
+"顏色預設\u{1e}" +
+"自動\u{1e}" +
 "傳路徑只告訴 agent 檔案在哪；傳檔案會把檔案放進 chat 所在的 station\u{1e}" +
 "傳檔案\u{1e}" +
 "傳路徑\u{1e}" +
@@ -15582,6 +15728,7 @@ let zh_tw_packed : String =
 "6 位配對碼（如 A3F19C）\u{1e}" +
 "重新掃描\u{1e}" +
 "正在掃描區域網路內的 Android 電視與電視盒…\u{1e}" +
+"Android 電視\u{1e}" +
 "允許這個對話的 agent 使用裝置「{device}」（在 station「{name}」上）？\u{1e}" +
 "鮑率\u{1e}" +
 "不填就是 115200\u{1e}" +
@@ -15599,6 +15746,7 @@ let zh_tw_packed : String =
 "同一區域網路內的 Android TV、Google TV 或 Android 電視盒，支援 Remote v2 遙控與 ADB 偵錯截圖\u{1e}" +
 "插在這台機器上的序列埠：開發板、單晶片\u{1e}" +
 "以位址和連接埠連線：攝影機、路由器、印表機、樹莓派\u{1e}" +
+"{kind}（{protos}）\u{1e}" +
 "類型\u{1e}" +
 "擁有者\u{1e}" +
 "接在\u{1e}" +

@@ -128,6 +128,10 @@ fn comma_press_faults(t : ui::Tester, at : String, done : collections::OrderedMa
     let kind = "\{s.label}|\{w}x\{h}|\{maker}|\{caller}"
     let shapes : Array[view::Drawn] = []
     for d in at_rest { shapes.push(d) }
+    // (one of a kind already looked at: the pointer on it only for the keys it shows then, its frames' looks checked with
+    // that kind's own (Tester::check_looks), on again as the pointer has left it)
+    let known = done.get(kind) is Some(_)
+    if known { t.check_looks(false) }
     // (the pointer on it: what it shows only then, a row's keys, looked at too)
     t.move_to(x + w / 2.0, y + h / 2.0)
     t.run_for(160.0)
@@ -137,9 +141,10 @@ fn comma_press_faults(t : ui::Tester, at : String, done : collections::OrderedMa
         queue.push(k)
       }
     }
-    if done.get(kind) is Some(_) {
+    if known {
       t.move_to(1.0, wh - 1.0)
       t.run_for(60.0)
+      t.check_looks(true)
       continue
     }
     for d in cpa_on(tree, s.rect) { shapes.push(d) }
