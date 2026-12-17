@@ -20,3 +20,24 @@ test "search CJK coverage" {
   if !matches_all_with_cjk_fallback("现在搜索的滚动位置", ["搜索滚动位置"]) || !matches_all_with_cjk_fallback("搜索功能有个 bug", ["搜索bug"]) { panic("runs") }
   if cjk_fallback_terms(["搜索页闪退"]).unwrap_or([]) != ["搜索", "闪退"] { panic("anchors") }
 }
+
+test "search weak shortcuts never take Enter" {
+  for pair in [("chat", "Check for updates"), ("so", "Sign out"), ("de", "我的设置"), ("测试", "测量的尝试")] {
+    if cmd_is_strong([pair.0], pair.1, "other") { panic(pair.0) }
+  }
+  if pinyin_match("星火工作室 › 中继", "sz").is_some() || cmd_is_strong(["sz"], "星火工作室 › 中继", "relay") { panic("breadcrumb") }
+  if !cmd_is_strong(["sz"], "设置", "settings") || !cmd_is_strong(["shezhi"], "设置", "settings") { panic("settings") }
+  if !cmd_is_strong(["équipe"], "ÉQUIPE", "team", folded_label=Some("équipe")) { panic("case folding") }
+  if pinyin_match("设置", "SHEZHI").is_none() || pinyin_match("关于 › 更新", "guanyugengxin").is_none() { panic("spelling") }
+  if pinyin_match("设设设设设设设设设设设设", "sheshesheshesheshesheshesheshesheshe").is_some() { panic("long") }
+  for pair in [("女", "nv"), ("女", "nu"), ("女", "nü"), ("虐", "nve"), ("虐", "nue"), ("略", "lve"), ("略", "lue")] {
+    if pinyin_match(pair.0, pair.1).is_none() { panic(pair.1) }
+  }
+}
+
+test "search skips short Han windows and preserves folded literal ranges" {
+  if has_fallback_query(["迁移", "迁移中"]) { panic("short") }
+  for query in ["登录闪退", "搜索bug", "sz", "a_3"] { if !has_fallback_query([query]) { panic(query) } }
+  if match_text_ranges("ÉQUIPE", ["équipe"], folded=Some("équipe")) != [(0, 6)] { panic("folded") }
+  if !match_text_ranges("İ", ["i"], folded=Some("i\u{0307}")).is_empty() { panic("expanded") }
+}

@@ -2,6 +2,7 @@ import "base_codec"
 import "effect"
 import "present"
 import "sqlite_shell"
+import "sql"
 
 fn ws_search_core(rt : effect::Runtime, remote : HeldStation) -> ClientCore {
   let core = mlc_core(rt, remote)
@@ -290,5 +291,52 @@ test "workspace search pinyin titles and split message text" {
   ss_must(py.contains("整理发布清单") && py.index_of("\"title\":\"fbqd\"") >= 0 && py.index_of("\"title\":\"fbqd\"") < py.index_of("整理发布清单"), py)
   let split = ask(921, "登录闪退")
   ss_must(split.contains("\"title\":\"修复登录页的闪退问题\"") && split.contains("\"text\":\"修复登录页的闪退问题\"") && split.contains("\"from\":6"), split)
+  core.stop()
+}
+
+test "workspace search keeps folded messages on recheck and restarts literal after stale split" {
+  let rt = effect::Runtime::new()
+  let db = sqlite_shell::SqliteShell::new(rt)
+  let core = cfp_core_disjoint(rt, db, "acct-search-recheck", 8)
+  mt_run(core.db, "INSERT INTO said(station, thread, seq, n, at, text) SELECT station, thread, 1, 1, thread, '登录闪退 ÉQUIPE' FROM chat WHERE thread = 4")
+  let _ = cf_made(core)
+  let _ = cfp_wire(core, "{\"id\":922,\"subscribe\":{\"topic\":\"search\",\"scope\":\"" + CF_WS + "\",\"query\":\"登录闪退 équipe\",\"limit\":8}}")
+  ss_walk(core, rt)
+  let state = core.station_searches
+  let key = state.local.keys()[0]
+  let held = match state.local.get(key) { Some(h) => h; None => panic("search state") }
+  ss_must(held.hits.unwrap_or([]).length() == 1, "literal hit")
+  state.chat_table_gen.gen += 1L
+  let _ = core.search_said_changed(key)
+  ss_must(held.chat_gen == state.chat_table_gen.gen && held.hits.unwrap_or([]).length() == 1, "folded recheck")
+  ss_must(core.search_said_turn() && held.exact.is_some(), "split phase")
+  let _ = core.search_said_changed(key)
+  ss_must(held.stale, "stale during split")
+  ss_must(core.search_said_turn() && held.walk.is_some() && held.exact.is_none(), "restart")
+  mt_run(core.db, "INSERT INTO said(station, thread, seq, n, at, text) SELECT station, thread, 1, 1, thread, '登录页面闪退 ÉQUIPE' FROM chat WHERE thread = 6")
+  ss_must(core.search_said_turn() && held.exact.unwrap_or([]).length() == 1, "literal before split")
+  ss_walk(core, rt)
+  ss_must(held.hits.unwrap_or([]).length() == 2 && held.walk.is_none(), "split finished")
+  core.stop()
+}
+
+test "workspace search skips recent titles on a full literal page and caches fallback" {
+  let rt = effect::Runtime::new()
+  let db = sqlite_shell::SqliteShell::new(rt)
+  let core = cfp_core_disjoint(rt, db, "acct-search-cache", 8)
+  let _ = cf_made(core)
+  let briefs = [cf_brief(CF_WS + "/maple", "Maple")]
+  let _ = core.search_chat_matches(CF_WS, briefs, ["topic"], 1)
+  for k in core.station_searches.find_kept.keys() { ss_must(!k.starts_with("title-fallback"), "full page") }
+  let _ = core.search_chat_matches(CF_WS, briefs, ["fbqd"], 1)
+  let mut cached = false
+  for k in core.station_searches.find_kept.keys() { if k.starts_with("title-fallback") { cached = true } }
+  ss_must(cached, "empty fallback cached")
+  mt_run(core.db, "UPDATE chat SET json = json_set(json, '$.title', '发布清单') WHERE thread = 2")
+  let _ = cf_made(core)
+  match core.search_chat_matches(CF_WS, briefs, ["fbqd"], 1) {
+    sql::SqlResult::Ok(rows) => ss_must(rows.length() == 1 && rows[0].id == "c-2", "cache invalidated")
+    _ => panic("chat search")
+  }
   core.stop()
 }

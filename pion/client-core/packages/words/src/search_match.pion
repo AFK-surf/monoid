@@ -46,6 +46,8 @@ fn sm_alpha(s : String) -> Bool {
 // Keep each reachable token offset once per reading mode. The first complete
 // spelling wins, otherwise remember the earliest abbreviation.
 pub fn pinyin_match(text : String, token : String) -> Option[(Int, Int, Int)] {
+  if token.length() < 2 || token.length() > 32 { return None }
+  let token = rl_lower_ascii(token).replace("ü", "v")
   if !sm_alpha(token) { return None }
   let u = words_units(rl_lower_ascii(text))
   let n = token.length()
@@ -54,17 +56,25 @@ pub fn pinyin_match(text : String, token : String) -> Option[(Int, Int, Int)] {
     if !sm_han(first) && !sm_letter(first) { continue }
     let mut states = [(0, false, false)]
     let mut han = 0
+    let mut crossed = false
     for i in start..<u.length() {
       let c = u[i]
-      if js_space_unit(c) || c == 0x203A || c == 47 || c == 45 || c == 95 || c == 46 { continue }
+      if c == 0x203A { crossed = true; continue }
+      if js_space_unit(c) || c == 47 || c == 45 || c == 95 || c == 46 { continue }
       let chinese = sm_han(c)
       if !chinese && !sm_ascii(c) { break }
       if chinese { han += 1 }
       let readings = if chinese { pinyin_polyphones(c) } else { [] }
-      readings.push(if chinese { pinyin_primary(c) } else { words_str(u, i, i + 1) })
+      let primary = if chinese { pinyin_primary(c) } else { words_str(u, i, i + 1) }
+      readings.push(primary)
+      // CoreFoundation strips the diaeresis with the tone marks.
+      if primary == "lu" || primary == "nu" || primary == "lue" || primary == "nue" {
+        readings.push(primary.replace("u", "v"))
+      }
       let next : Array[(Int, Bool, Bool)] = []
       for state in states {
         let (at, full, abbreviated) = state
+        if crossed && abbreviated { continue }
         for sound in readings {
           if sound == "" || sound.code_unit_at(0) != token.code_unit_at(at) { continue }
           let mut k = 1
@@ -78,7 +88,7 @@ pub fn pinyin_match(text : String, token : String) -> Option[(Int, Int, Int)] {
             let entry = (at + k, full || chinese, abbreviated)
             if !next.contains(entry) { next.push(entry) }
           }
-          if chinese && sound.length() > 1 {
+          if !crossed && chinese && sound.length() > 1 {
             if at + 1 == n && han >= 2 && best.is_none() { best = Some((start, i + 1, 1)) }
             if at + 1 < n && !next.contains((at + 1, full, true)) { next.push((at + 1, full, true)) }
           }
@@ -223,8 +233,8 @@ pub fn cjk_fallback_match(text : String, token : String) -> Option[(Int, Array[(
   Some((210, sm_merge(hits)))
 }
 
-pub fn matches_all_with_cjk_fallback(text : String, words : Array[String]) -> Bool {
-  let s = rl_lower_ascii(text)
+pub fn matches_all_with_cjk_fallback(text : String, words : Array[String], folded : Option[String] = None) -> Bool {
+  let s = match folded { Some(value) => value; None => rl_lower_ascii(text) }
   for w in words {
     if !s.contains(rl_lower_ascii(w)) && cjk_fallback_match(s, w).is_none() { return false }
   }
@@ -247,6 +257,14 @@ fn sm_fallback(text : String, token : String) -> Option[(Int, Array[(Int, Int)])
 }
 
 pub fn match_text_ranges(text : String, words : Array[String], folded : Option[String] = None) -> Array[(Int, Int)] {
+  sm_ranges(text, words, folded, true)
+}
+
+pub fn cjk_fallback_ranges(text : String, words : Array[String], folded : Option[String] = None) -> Array[(Int, Int)] {
+  sm_ranges(text, words, folded, false)
+}
+
+fn sm_ranges(text : String, words : Array[String], folded : Option[String], title : Bool) -> Array[(Int, Int)] {
   let s = words_units(match folded { Some(value) => value; None => rl_lower_ascii(text) })
   if folded.is_some() && s.length() != words_utf16_len(text) { return [] }
   let hits : Array[(Int, Int)] = []
@@ -254,7 +272,8 @@ pub fn match_text_ranges(text : String, words : Array[String], folded : Option[S
     let w = rl_lower_ascii(word)
     let found = sm_literal(s, words_units(w))
     if found.is_empty() {
-      match sm_fallback(text, w) {
+      let fallback = if title { sm_fallback(text, w) } else { cjk_fallback_match(text, w) }
+      match fallback {
         Some((_, ranges)) => { for r in ranges { hits.push(r) } }
         None => ()
       }
@@ -268,12 +287,13 @@ pub fn has_fallback_query(words : Array[String]) -> Bool {
     if sm_alpha(w) { return true }
     let s = sm_scalars(words_units(w))
     if s.length() < 2 { continue }
-    let mut ascii = true
+    let mut han = 0
+    let mut ascii = 0
     for item in s {
-      if sm_han(item.0) { return true }
-      if item.0 > 127 { ascii = false }
+      if sm_han(item.0) { han += 1 }
+      if item.0 < 128 { ascii += 1 }
     }
-    if ascii && s.length() >= 3 { return true }
+    if han >= 4 || (han > 0 && ascii > 0) || (ascii == s.length() && ascii >= 3) { return true }
   }
   false
 }
@@ -295,9 +315,9 @@ pub fn match_title_score(title : String, words : Array[String], folded : Option[
   if s == query { 400 } else if s.starts_with(query) { 350 } else { 300 }
 }
 
-pub fn cmd_match_score(tokens : Array[String], q : String, label : String, id : String, words : String) -> Int {
+pub fn cmd_match_score(tokens : Array[String], q : String, label : String, id : String, words : String, folded_label : Option[String] = None) -> Int {
   if tokens.is_empty() { return 0 }
-  let l = rl_lower_ascii(label)
+  let l = match folded_label { Some(value) => value; None => rl_lower_ascii(label) }
   let d = rl_lower_ascii(id)
   let w = rl_lower_ascii(words)
   if l == q || d == q { return 400 }
@@ -322,11 +342,24 @@ pub fn cmd_match_score(tokens : Array[String], q : String, label : String, id : 
   if score == 250 && l.starts_with(tokens[0]) { 300 } else { score }
 }
 
-pub fn cmd_is_strong(words : Array[String], label : String, id : String) -> Bool {
+pub fn cmd_is_strong(words : Array[String], label : String, id : String, folded_label : Option[String] = None) -> Bool {
   if words.is_empty() { return false }
   let q = rl_lower_ascii(words.join(" "))
   let d = rl_lower_ascii(id)
   if d == q || (q.contains(".") && d.starts_with(q)) { return true }
-  for word in words { if match_title_score(label, [word]) > 0 { return true } }
+  let l = match folded_label { Some(value) => value; None => rl_lower_ascii(label) }
+  for word in words {
+    let w = rl_lower_ascii(word)
+    if l.contains(w) || cjk_fallback_match(l, w).is_some() { return true }
+    match pinyin_match(label, w) {
+      Some((a, b, _)) => {
+        let u = words_units(label)
+        let mut han = 0
+        for i in a..<b { if sm_han(u[i]) { han += 1 } }
+        if han >= 2 { return true }
+      }
+      None => ()
+    }
+  }
   false
 }

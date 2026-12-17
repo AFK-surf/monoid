@@ -221,12 +221,21 @@ fn search_title_excerpt(row : base_codec::Json, source : String, words : Array[S
     if !ranges.is_empty() && ranges[0].0 <= 12 { return row }
   }
   let text = if title_hit { title } else { source }
-  if text == "" || (!title_hit && !words::matches_all_with_cjk_fallback(text, words)) { return row }
+  if text == "" || (!title_hit && !words::matches_all_with_cjk_fallback(text, words, folded=Some(vault_core::js_lower(text)))) { return row }
   let (found, marks) = present::excerpt(text, words)
   if found.length() == 0 {
     return row
   }
   search_fields(row, [("foundText", base_codec::json_str(found)), ("foundMarks", present::excerpt_marks_json(marks))])
+}
+
+fn search_ranked_rows(rows : Array[base_codec::Json], words : Array[String], tie : (base_codec::Json, base_codec::Json, Int) -> Int) -> Array[base_codec::Json] {
+  let scores : Array[(Int, base_codec::Json)] = []
+  for row in rows { scores.push((search_title_rank(row, words), row)) }
+  let sorted = views::js_sort(scores, fn(a, b) { if a.0 != b.0 { b.0 - a.0 } else { tie(a.1, b.1, a.0) } })
+  let out : Array[base_codec::Json] = []
+  for item in sorted { out.push(item.1) }
+  out
 }
 
 fn search_take(items : Array[base_codec::Json], limit : Int) -> Array[base_codec::Json] {
@@ -420,11 +429,7 @@ fn ClientCore::merge_search(
   for name in SEARCH_KINDS {
     match groups.get(name) {
       Some(rows) if rows.length() > 0 => {
-        let ranked = views::js_sort(rows, fn(a : base_codec::Json, b : base_codec::Json) -> Int {
-          let aa = search_title_rank(a, words)
-          let bb = search_title_rank(b, words)
-          if aa != bb { bb - aa } else { search_latest(a, b, "createdAt") }
-        })
+        let ranked = search_ranked_rows(rows, words, fn(a, b, _) { search_latest(a, b, "createdAt") })
         group_views.push(base_codec::json_obj([
           ("kind", base_codec::json_str(name)),
           ("title", base_codec::json_str(search_group_title(lang, name))),
@@ -435,12 +440,7 @@ fn ClientCore::merge_search(
       _ => ()
     }
   }
-  let ranked = views::js_sort(items, fn(a : base_codec::Json, b : base_codec::Json) -> Int {
-    let ta = search_title_rank(a, words)
-    let tb = search_title_rank(b, words)
-    if ta != tb {
-      return tb - ta
-    }
+  let ranked = search_ranked_rows(items, words, fn(a, b, ta) {
     let aa = present::cj_true(a, "archived")
     let ab = present::cj_true(b, "archived")
     if aa != ab {

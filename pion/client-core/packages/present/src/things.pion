@@ -1018,7 +1018,7 @@ pub fn excerpt(text : String, words : Array[String], lead : Int = EXCERPT_LEAD, 
   }
   if !found {
     for l in lines {
-      if !words::match_text_ranges(l, words).is_empty() { line = l; found = true; break }
+      if !words::cjk_fallback_ranges(l, words, folded=Some(views::js_lower(l))).is_empty() { line = l; found = true; break }
     }
   }
   if !found && lines.length() > 0 {
@@ -1033,7 +1033,7 @@ pub fn excerpt(text : String, words : Array[String], lead : Int = EXCERPT_LEAD, 
     }
   }
   if first < 0 {
-    let ranges = words::match_text_ranges(line, words)
+    let ranges = words::cjk_fallback_ranges(line, words, folded=Some(views::js_lower(line)))
     if !ranges.is_empty() { first = ranges[0].0 }
   }
   let mut start = 0
@@ -1096,7 +1096,7 @@ pub fn excerpt(text : String, words : Array[String], lead : Int = EXCERPT_LEAD, 
     marks.push((from, to))
   }
   if marks.is_empty() || words::cjk_fallback_terms(words).is_some() {
-    return (shown, words::match_text_ranges(shown, words))
+    return (shown, words::cjk_fallback_ranges(shown, words, folded=Some(views::js_lower(shown))))
   }
   (shown, marks)
 }

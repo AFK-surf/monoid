@@ -13,6 +13,7 @@ import "protocol"
 import "sql"
 import "store"
 import "views"
+import "vault_core"
 
 /// The SQL statement limits the rows it checks, including rows that do not match.
 let SAID_PART_ROWS : Int = 256
@@ -501,27 +502,54 @@ fn ClientCore::search_chat_matches(
     seen.set(r.station + "\u{1}" + r.id, true)
   }
   if literal >= limit { return sql::SqlResult::Ok(indexed) }
-  let recent = match store::chat_find_recent_titles(self.db, self.chat_find_key(), stations, store::CHAT_FIND_PENDING, 512) {
-    sql::SqlResult::Ok(rows) => rows
-    sql::SqlResult::Err(_) => return sql::SqlResult::Ok(indexed)
-  }
-  let keys : Array[(String, String)] = []
-  for f in recent {
-    if seen.get(f.station + "\u{1}" + f.id).is_none() && words::match_title_score(f.title, words) > 0 {
-      keys.push((f.station, f.id))
-    }
-  }
-  if keys.is_empty() { return sql::SqlResult::Ok(indexed) }
-  match store::chat_find_records(self.db, keys) {
-    sql::SqlResult::Ok(rows) => {
-      for r in rows {
-        let doc = search_decode(r.json)
-        if !search_in_project(doc, project) || present::cj_true(doc, "pending") { continue }
-        let score = views::listed_search_score(doc, names.get(r.station).unwrap_or(""), words, self.lang)
-        if score > 0 { ranked.push((score, 0, r)) }
+  let key = self.chat_find_key()
+  let parts = ["title-fallback", key, limit.to_string()]
+  match project { Some(name) => { parts[0] = "title-fallback-project"; parts.push(name) }; None => () }
+  for word in words { parts.push(word) }
+  parts.push("")
+  for st in stations { parts.push(st) }
+  let asked = chat_find_asked(parts)
+  let takes = fn(m : store::ChatFindMade) { names.get(m.station).is_some() && (m.flags & store::CHAT_FIND_PENDING) == 0 }
+  // Use the existing generation log and bounded cache. The window can change
+  // even when a new title does not match: it can push an old hit out.
+  let extras = match self.chat_find_standing(asked, takes) {
+    Some(kept) => kept.hits
+    None => {
+      let gen = self.station_searches.find_gen
+      let recent = match store::chat_find_recent_titles(self.db, key, stations, store::CHAT_FIND_PENDING, 512, project=project) {
+        sql::SqlResult::Ok(rows) => rows
+        sql::SqlResult::Err(_) => return sql::SqlResult::Ok(indexed)
       }
+      let scores : Array[(Int, store::ChatFound)] = []
+      for f in recent {
+        let score = words::match_title_score(f.title, words)
+        if score > 0 { scores.push((score, f)) }
+      }
+      let keys : Array[(String, String)] = []
+      let kept : Array[store::ChatFound] = []
+      // Stable ties preserve the index's descending activity order.
+      for item in views::js_sort(scores, fn(a, b) { b.0 - a.0 }) {
+        if keys.length() >= limit { break }
+        let f = item.1
+        keys.push((f.station, f.id))
+        kept.push(f)
+      }
+      let hits = if keys.is_empty() { [] } else {
+        match store::chat_find_records(self.db, keys) {
+          sql::SqlResult::Ok(rows) => rows
+          sql::SqlResult::Err(_) => return sql::SqlResult::Ok(indexed)
+        }
+      }
+      self.chat_find_keep(asked, gen, if recent.length() == 512 { recent } else { kept }, hits, 0)
+      hits
     }
-    sql::SqlResult::Err(_) => return sql::SqlResult::Ok(indexed)
+  }
+  for r in extras {
+    if seen.get(r.station + "\u{1}" + r.id).is_some() { continue }
+    let doc = search_decode(r.json)
+    if !search_in_project(doc, project) || present::cj_true(doc, "pending") { continue }
+    let score = views::listed_search_score(doc, names.get(r.station).unwrap_or(""), words, self.lang)
+    if score > 0 { ranked.push((score, 0, r)) }
   }
   let out : Array[store::SearchChatHit] = []
   for item in views::js_sort(ranked, views::listed_search_cmp) {
@@ -645,7 +673,7 @@ fn ClientCore::with_local_search_messages(
         Some(terms) => Some(store::said_walk(
           stations, terms, topic_text(topic, "exclude"), limit + 1,
           exclude_led=(topic.name == "chatSearch"), project=search_project(topic),
-          post_filter=Some(fn(text) { words::matches_all_with_cjk_fallback(text, words) }),
+          post_filter=Some(fn(text) { words::matches_all_with_cjk_fallback(text, words, folded=Some(vault_core::js_lower(text))) }),
           char_groups=views::unicode_search_char_groups(terms),
         ))
         None => None

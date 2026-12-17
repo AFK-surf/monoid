@@ -415,13 +415,13 @@ fn search_of(src : sfbase::Source, scope_ : String, query : String) -> Option[sf
 
 ///|
 fn finder_cmd_is_strong(words : Array[String], l : Listed, o : Offered) -> Bool {
-  words::cmd_is_strong(words, l.label, o.id)
+  words::cmd_is_strong(words, l.label, o.id, folded_label=Some(utf16::to_lower(l.label)))
 }
 
 fn finder_line_is_strong_cmd(query : String, line : FindLine) -> Bool {
   match line {
     Command(l, o) => {
-      let words = words::search_query_words(query)
+      let words = words::search_query_words(utf16::to_lower(query))
       !words.is_empty() && finder_cmd_is_strong(words, l, o)
     }
     _ => false
@@ -821,7 +821,7 @@ pub fn finder_list_node(v : view::View, combo : sf::SearchCombo, src : sfbase::S
   v.reacts(fn() { finder.field.text() }, fn(words) { finder_typed(words) })
   // non-ui: query separators, including full-width and nonbreaking spaces
   let query = signals::computed(fn(_) { utf16::trim(finder.field.text(), chars=" \t\n\r\u{3000}\u{00A0}") }, loc="src/sfpages/switcher.pion@stillfail")
-  let query_words = signals::computed(fn(_) { words::search_query_words(query.get()) }, loc="src/sfpages/switcher.pion@stillfail")
+  let query_words = signals::computed(fn(_) { words::search_query_words(utf16::to_lower(query.get())) }, loc="src/sfpages/switcher.pion@stillfail")
   // what can be done by its name: the core's `commands.find` of what is offered, asked as what is asked changes;
   // while pending, match the offered commands against the last resolved labels
   finder_src.v = Some(src)
@@ -2149,7 +2149,7 @@ fn finder_local_commands(query : String, all : Array[Offered]) -> Array[(Listed,
       }, label: o.label }
       _ => continue
     }
-    let score = if tokens.is_empty() { if o.typed { 0 } else { 1 } } else { words::cmd_match_score(tokens, q, l.label, o.id, o.words) }
+    let score = if tokens.is_empty() { if o.typed { 0 } else { 1 } } else { words::cmd_match_score(tokens, q, l.label, o.id, o.words, folded_label=Some(utf16::to_lower(l.label))) }
     if score > 0 { matches.push((score, i, l, o)) }
   }
   collections::arr_sort_by(matches, fn(a, b) { if a.0 == b.0 { a.1 - b.1 } else { b.0 - a.0 } })

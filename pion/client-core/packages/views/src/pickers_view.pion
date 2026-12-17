@@ -863,7 +863,7 @@ fn cmd_named(o : base_codec::Json, id : String, lang : String) -> Option[(String
 
 /// Rank whole groups by their best match. Ties keep the group and offer order.
 pub fn commands_find(query : String, offered : Array[base_codec::Json], lang : String) -> base_codec::Json {
-  let tokens = words::search_query_words(query)
+  let tokens = words::search_query_words(search_fold(query))
   let q = tokens.join(" ")
   let seen : Array[String] = []
   let all : Array[(String, String, String, String, Bool)] = []
@@ -899,7 +899,7 @@ pub fn commands_find(query : String, offered : Array[base_codec::Json], lang : S
     let matches : Array[(Int, base_codec::Json)] = []
     for c in all {
       if c.0 != group { continue }
-      let score = if tokens.is_empty() { if c.4 { 0 } else { 1 } } else { words::cmd_match_score(tokens, q, c.2, c.1, c.3) }
+      let score = if tokens.is_empty() { if c.4 { 0 } else { 1 } } else { words::cmd_match_score(tokens, q, c.2, c.1, c.3, folded_label=Some(search_fold(c.2))) }
       if score > 0 {
         matches.push((score, base_codec::json_obj([("id", base_codec::json_str(c.1)), ("label", base_codec::json_str(c.2))])))
       }
