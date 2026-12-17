@@ -5,7 +5,6 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, statfsSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
-import { testPreload } from "../../scripts/share-stripped-tests.mjs";
 
 function makeTestTmp() {
   if (process.env.STILLFAIL_TEST_TMP_BASE) return mkdtempSync(join(process.env.STILLFAIL_TEST_TMP_BASE, "sft-"));
@@ -38,13 +37,19 @@ if (!process.env.STILLFAIL_TEST_TMP) {
   process.on("exit", () => rmSync(own, { recursive: true, force: true, maxRetries: 3 }));
 }
 
-// Create the stripped-module cache after TMPDIR points at /dev/shm so its ~1000 files stay in tmpfs.
-const preload = testPreload("station");
+// Node's compile cache for the run, beside the scratch (tmpfs) and gone with it: each file's process strips and compiles
+// only what no process before it did (the store, the hub, setup-env: most of a short file's start), where each began
+// from the source before. A module changed during the run is compiled again (Node keys it by its text).
+if (!process.env.NODE_COMPILE_CACHE) {
+  const cache = makeTestTmp();
+  process.env.NODE_COMPILE_CACHE = cache;
+  process.on("exit", () => rmSync(cache, { recursive: true, force: true, maxRetries: 3 }));
+}
 
 const concurrency = process.env.STILLFAIL_NODE_TEST_JOBS
   ? Number(process.env.STILLFAIL_NODE_TEST_JOBS)
   : true;
-const stream = run({ files: process.argv.slice(2), concurrency, timeout: 600000, execArgv: [...preload, "--import", "./test/setup-env.mjs"] });
+const stream = run({ files: process.argv.slice(2), concurrency, timeout: 600000, execArgv: ["--import", "./test/setup-env.mjs"] });
 // Each file's seconds (its top-level tests' durations summed), as client/core-ts/test/run-files.mjs counts them: in CI
 // (scripts/check.sh keeps a passed step's `[timing]` lines) the slice's long files, and those scripts/station-slice.sh
 // deals at a weight off by more than twice what they took (or at its default 2 for one of 5 s or more), so the table

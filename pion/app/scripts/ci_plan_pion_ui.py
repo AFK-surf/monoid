@@ -963,7 +963,6 @@ _MAIN_IGNORED_SCRIPT_FILES = frozenset({
     "scripts/set-slack-tokens.py",
     "scripts/shapes.ts",
     "scripts/share-looks.ts",
-    "scripts/share-stripped-tests.mjs",
     "scripts/shared-words.allow",
     "scripts/side.sh",
     "scripts/sqlite-table-lock.py",
