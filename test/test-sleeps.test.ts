@@ -63,3 +63,13 @@ test("against the base, each changed file counted again by this counter: a wait 
   // the base's text counted by this counter: a wait the base had in a string is none there either
   assert.deepEqual(baseCounts(["t.ts", "new.ts"], (f) => (f === "t.ts" ? 'const s = "sleep(1)";\nawait sleep(1);' : undefined)), new Map([["t.ts", 1], ["new.ts", 0]]));
 });
+
+test("what scripts/side.sh runs is read from its commands, never its comments", () => {
+  const tracked = ["e2e/rigs.ts", "station/test/a.test.ts", "station/test/b.test.ts", "station/test/c.test.ts"];
+  const sh = [
+    "# station/test/a.test.ts is not the side run's, though this comment names it",
+    "  run e2e/rigs.ts   # and station/test/b.test.ts named after a command",
+    'echo "#station/test/c.test.ts" # a quoted # is no comment',
+  ].join("\n");
+  assert.deepEqual([...sideFiles(sh, tracked)].sort(), ["e2e/rigs.ts", "station/test/c.test.ts"]);
+});

@@ -326,6 +326,39 @@ paths_re() {
   done | paste -sd '|' -
 }
 ts_cloud=$(paths_re "$cloud_inputs")
+# The gates that read code by TypeScript's parser: the ts part's (check-linux), and the station part's where this run
+# has no ts part (check-base): plan leaves check-linux out of a change to the station alone, and they ran nowhere then.
+parser_gates() {
+  # The tests wait on nothing real (AGENTS.md): what waits on the wall in them only falls (scripts/test-sleeps.ts).
+  if touches '^(station/test|test|e2e)/|^pion/(.+/)?tests/|^client/shell/src/tests\.rs$|^scripts/(test-sleeps\.(ts|allow\.json)|side\.sh|lex\.ts)$'; then
+    # (against the list as it was where the change starts: the commit before, the range's start; `all` has none)
+    case "$mode" in
+      commit) sleeps_base="--base $against" ;;
+      push|full) sleeps_base="--base ${range%%..*}" ;;
+      *) sleeps_base="" ;;
+    esac
+    parsed "the tests' real waits only fall (scripts/test-sleeps.allow.json)" node scripts/test-sleeps.ts $sleeps_base
+  fi
+  if touches '^(station/src|cloud/src)/|^scripts/timers\.ts$'; then
+    # No polling between still.fail's own parts (AGENTS.md): what a change adds to the station or the cloud sets
+    # no timer that reads something of another part again; that part tells (an event, a stream). A timer that must be
+    # says on its line which it is with "timer:" (scripts/timers.ts says what a timer is).
+    # (each file read whole by TypeScript's parser, as the change left it)
+    case "$mode" in
+      commit) git diff --cached -U0 "$against" -- 'station/src/*.ts' 'cloud/src/*.ts' > "$tmp/timers.diff"; timers_at=":" ;;
+      push|full) git diff -U0 "$range" -- 'station/src/*.ts' 'cloud/src/*.ts' > "$tmp/timers.diff"; timers_at=${range##*..}; timers_at=${timers_at:-HEAD} ;;
+      *) : > "$tmp/timers.diff"; timers_at=HEAD ;;
+    esac
+    parsed "no polling between still.fail's parts (in what this adds)" sh -c "node scripts/timers.ts --at '$timers_at' < '$tmp/timers.diff'"
+  fi
+  # No way into a station from outside (AGENTS.md): every socket a station listens on is this machine's own, read from
+  # each listening call's arguments (scripts/check-listeners.ts says which); the mesh's endpoint is bound by
+  # mesh/native.ts. No tunnel in the station or the cloud.
+  if touches '^(station/src|station/native|cloud/src)/|^scripts/check-listeners\.ts$'; then
+    parsed "stations listen on this machine only, and name no tunnel" node scripts/check-listeners.ts
+  fi
+}
+
 if part ts; then
   ts_root='^(scripts|test|spike|shared|bin)/.*\.ts$|^(tsconfig\.json|package\.json|pnpm-lock\.yaml)$'
   ts_web='^web/'
@@ -373,6 +406,8 @@ if part ts; then
   if touches '^shared/shapes/|^scripts/shapes\.ts$|^web/src/core/shapes\.ts$'; then
     step "clients' types" node scripts/shapes.ts --check
   fi
+  # (what reads code by TypeScript's parser: parser_gates, check-base's too)
+  parser_gates
   # The share card's looks' files as the core fetches them, each its size and hash (scripts/share-looks.ts).
   if touches '^web/public/share-looks/|^scripts/share-looks\.ts$|^pion/client-core/packages/present/src/fonts_files\.pion$'; then
     step "the share card's looks' files" sh -c 'node scripts/share-looks.ts --self-test && node scripts/share-looks.ts --check'
@@ -391,16 +426,6 @@ if part ts; then
     step "AGENTS.md check's own test" node --test test/agents-paths.test.ts
   fi
   step "the retired MoonBit app's name only where scripts/legacy-names.allow keeps it" node scripts/legacy-names.ts
-  # The tests wait on nothing real (AGENTS.md): what waits on the wall in them only falls (scripts/test-sleeps.ts).
-  if touches '^(station/test|test|e2e)/|^pion/(.+/)?tests/|^client/shell/src/tests\.rs$|^scripts/(test-sleeps\.(ts|allow\.json)|side\.sh|lex\.ts)$'; then
-    # (against the list as it was where the change starts: the commit before, the range's start; `all` has none)
-    case "$mode" in
-      commit) sleeps_base="--base $against" ;;
-      push|full) sleeps_base="--base ${range%%..*}" ;;
-      *) sleeps_base="" ;;
-    esac
-    parsed "the tests' real waits only fall (scripts/test-sleeps.allow.json)" node scripts/test-sleeps.ts $sleeps_base
-  fi
   if [ $tests_ran = 0 ] && touches '^scripts/test-sleeps\.ts$|^test/test-sleeps\.test\.ts$'; then
     parsed "the tests' real waits check's own test" node --test test/test-sleeps.test.ts
   fi
@@ -660,15 +685,6 @@ if part ts; then
     # popovers (a notice, ⌘K, the composer's list of chats).
     step "small panels on one ground" sh -c '! git grep -n "\.\.\.surface(" -- "web/src/*.css.ts" "web/ui/*.css.ts" ":!web/ui/src/styles/controls.css.ts" ":!web/src/SystemBubbles.css.ts" ":!web/src/Switcher.css.ts" ":!web/src/ChatRef.css.ts"'
   fi
-  # (Its own condition: inside the web pages' block it ran only when a change touched web/src or web/ui.)
-  if touches '^(station/src|cloud/src)/|^scripts/timers\.ts$'; then
-    # No polling between still.fail's own parts (AGENTS.md): what a change adds to the station or the cloud sets
-    # no timer that reads something of another part again; that part tells (an event, a stream). A timer that must be
-    # says on its line which it is with "timer:" (scripts/timers.ts says what a timer is).
-    # (read by TypeScript's parser: after the root's packages, and failing should it not run)
-    added 'station/src/*.ts' 'cloud/src/*.ts' > "$tmp/timers.added"
-    parsed "no polling between still.fail's parts (in what this adds)" sh -c "node scripts/timers.ts < '$tmp/timers.added'"
-  fi
   if [ $tests_ran = 0 ] && touches '^scripts/timers\.ts$|^test/timers\.test\.ts$'; then
     parsed "timers check's own test" node --test test/timers.test.ts
   fi
@@ -765,12 +781,6 @@ if part ts; then
   if [ $tests_ran = 0 ] && touches '^scripts/(station|i18n)-words\.ts$|^test/(station|i18n)-words\.test\.ts$'; then
     prep root deps .
     step "words checks' own tests" after root node --test test/station-words.test.ts test/i18n-words.test.ts
-  fi
-  # No way into a station from outside (AGENTS.md): every socket a station listens on is this machine's own, read from
-  # each listening call's arguments (scripts/check-listeners.ts says which); the mesh's endpoint is bound by
-  # mesh/native.ts. No tunnel in the station or the cloud.
-  if touches '^(station/src|station/native|cloud/src)/|^scripts/check-listeners\.ts$'; then
-    parsed "stations listen on this machine only, and name no tunnel" node scripts/check-listeners.ts
   fi
   if [ $tests_ran = 0 ] && touches '^scripts/check-listeners\.ts$|^test/check-listeners\.test\.ts$'; then
     parsed "listeners guard test" node --test test/check-listeners.test.ts
@@ -1126,6 +1136,7 @@ if [ $full = 1 ]; then
     step "what is deployed for each file" after station node scripts/plan-covers.ts
     plan_covers_ran=1
   fi
+  if part station && ! part ts; then parser_gates; fi
   # A station test wanting the reader skips through station/test/prereq.ts, failing in CI (station/AGENTS.md, Tests).
   if part station && touches '^station/test/|^scripts/reader-skips\.ts$|^test/reader-skips\.test\.ts$'; then
     parsed "station tests: the reader's skips through prereq.ts" node scripts/reader-skips.ts

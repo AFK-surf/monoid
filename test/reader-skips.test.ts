@@ -45,3 +45,12 @@ test("a test's options by name: read through the const it names, refused where t
   // a test's function in the place of options is none
   assert.equal(n('test("x", async () => {});\nconst f = () => {};\ntest("y", f);'), 0);
 });
+
+test("a skip key written as a string or a computed literal is a skip", () => {
+  assert.equal(n('test("x", { "skip": !pinnedPion() }, f);'), 1);
+  assert.equal(n("test(\"x\", { 'skip': pinnedPion() === undefined }, f);"), 1);
+  assert.equal(n('test("x", { ["skip"]: !pinnedPion() }, f);'), 1);
+  assert.equal(n('const opts = { "skip": binary === null };\nconst binary = pionBinary();\ntest("x", opts, f);'), 1);
+  assert.equal(n('helper({ "skip": !pinnedPion() });'), 1);
+  assert.equal(n('test("x", { "skip": readerSkip(pinnedPion(), "no reader") }, f);'), 0);
+});

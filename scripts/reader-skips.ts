@@ -13,7 +13,7 @@ import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
-import type { CallExpression, Expression, Identifier, Node, ObjectLiteralExpression } from "typescript";
+import type { CallExpression, Expression, Identifier, Node, ObjectLiteralExpression, PropertyName } from "typescript";
 
 type Ts = typeof import("typescript");
 let tsLoaded: Ts | undefined;
@@ -67,10 +67,16 @@ export function readerSkips(file: string, raw: string): Hit[] {
   /// A test's options: each `skip` read (and a spread of others, which may hold one, refused).
   const options = (obj: ObjectLiteralExpression) => {
     for (const p of obj.properties) {
-      if (ts.isPropertyAssignment(p) && p.name.getText(sf) === "skip") say(p.initializer, "skip");
+      if (ts.isPropertyAssignment(p) && keyOf(p.name) === "skip") say(p.initializer, "skip");
       else if (ts.isShorthandPropertyAssignment(p) && p.name.text === "skip") say(p.name, "skip");
       else if (ts.isSpreadAssignment(p)) unread(p, "options spread, whose skip is not read here");
     }
+  };
+  /// A property's name as the object has it: `skip`, `"skip"`, `['skip']` alike; a computed one not a literal is none.
+  const keyOf = (k: PropertyName): string | undefined => {
+    if (ts.isIdentifier(k) || ts.isStringLiteral(k) || ts.isNoSubstitutionTemplateLiteral(k) || ts.isNumericLiteral(k)) return k.text;
+    if (ts.isComputedPropertyName(k) && (ts.isStringLiteral(k.expression) || ts.isNoSubstitutionTemplateLiteral(k.expression))) return k.expression.text;
+    return undefined;
   };
   const TEST = /^(test|it|describe|suite)$/;
   const isTestCall = (c: CallExpression) => {
@@ -105,7 +111,7 @@ export function readerSkips(file: string, raw: string): Hit[] {
     } else if (ts.isObjectLiteralExpression(n) && n.parent && ts.isCallExpression(n.parent) && !isTestCall(n.parent)) {
       // `{ skip: … }` given to another call (a helper that makes a test)
       for (const p of n.properties) {
-        if (ts.isPropertyAssignment(p) && p.name.getText(sf) === "skip") say(p.initializer, "skip");
+        if (ts.isPropertyAssignment(p) && keyOf(p.name) === "skip") say(p.initializer, "skip");
         else if (ts.isShorthandPropertyAssignment(p) && p.name.text === "skip") say(p.name, "skip");
       }
     }

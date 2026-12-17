@@ -63,10 +63,26 @@ export function waits(text: string, file = "x.ts"): number {
   return n;
 }
 
-/// The files `scripts/side.sh` runs: its path globs (`e2e/rigs.ts`, `pion/station-host/tests/steady/*.test.ts`).
+/// A shell script's commands: each line up to a `#` that begins a word outside quotes (a comment), the rest gone.
+export function shellCommands(sh: string): string {
+  return sh.split("\n").map((line) => {
+    let quote = "";
+    for (let i = 0; i < line.length; i++) {
+      const c = line[i]!;
+      if (quote) { if (c === "\\" && quote === '"') i++; else if (c === quote) quote = ""; continue; }
+      if (c === "\\") { i++; continue; }
+      if (c === '"' || c === "'") quote = c;
+      else if (c === "#" && (i === 0 || /\s/.test(line[i - 1]!))) return line.slice(0, i);
+    }
+    return line;
+  }).join("\n");
+}
+
+/// The files `scripts/side.sh` runs: the path globs its commands name (`e2e/rigs.ts`,
+/// `pion/station-host/tests/steady/*.test.ts`), never one a comment names.
 export function sideFiles(sideSh: string, tracked: readonly string[]): Set<string> {
   const out = new Set<string>();
-  for (const m of sideSh.matchAll(/(?:e2e|pion|station|test)\/[\w./*-]+\.(?:ts|mjs|rs)/g)) {
+  for (const m of shellCommands(sideSh).matchAll(/(?:e2e|pion|station|test)\/[\w./*-]+\.(?:ts|mjs|rs)/g)) {
     const re = new RegExp(`^${m[0].replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, "[^/]*")}$`);
     for (const f of tracked) if (re.test(f)) out.add(f);
   }
