@@ -181,7 +181,7 @@ fn session_jobs_text(db : sql::Sql, st : String, key : String) -> Option[String]
     }
   }
   let q = if has_session_detail_jobs(db) {
-    "SELECT COALESCE((" + JOBS_LOOKUP + "), (SELECT json_extract(COALESCE(sd.detail,s.detail), '$.jobs') FROM session s LEFT JOIN session_detail sd ON sd.station=s.station AND sd.key=s.key WHERE s.station=?1 AND s.key=?2 AND json_valid(COALESCE(sd.detail,s.detail))))"
+    "SELECT COALESCE((" + jobs_sql(db, JOBS_ONE) + "), (SELECT json_extract(COALESCE(sd.detail,s.detail), '$.jobs') FROM session s LEFT JOIN session_detail sd ON sd.station=s.station AND sd.key=s.key WHERE s.station=?1 AND s.key=?2 AND json_valid(COALESCE(sd.detail,s.detail))))"
   } else if has_session_detail(db) {
     "SELECT json_extract(COALESCE(sd.detail, s.detail), '$.jobs') FROM session s LEFT JOIN session_detail sd ON sd.station = s.station AND sd.key = s.key WHERE s.station = ? AND s.key = ? AND json_valid(COALESCE(sd.detail, s.detail))"
   } else {
@@ -232,7 +232,7 @@ pub fn session_jobs_many(db : sql::Sql, st : String, keys : Array[String]) -> Ma
     let one = batch.length() == 1
     let rows : Map[String, String] = Map::new()
     if split {
-      let q = if one { JOBS_LOOKUP } else { JOBS_MANY_LOOKUP }
+      let q = jobs_sql(db, if one { JOBS_ONE } else { JOBS_MANY_LOOKUP })
       match db.query_each(q, elsewhere_params(st, batch), fn(r : sql::SqlRow) -> Bool {
         if one { rows.set(batch[0], r.col_text(0)) } else { rows.set(r.col_text(0), r.col_text(1)) }
         true
@@ -305,7 +305,7 @@ pub fn session_detail_caches_preserved(db : sql::Sql, before_session_gen : Int64
   if db.is_closed() || !row_cache_trusted(db) { return }
   let after = db.table_generation("session")
   if after != before_session_gen + 1L { return }
-  for cache in [CACHE_SESSION_DETAIL_NO_JOBS, CACHE_SESSION_JOBS, CACHE_JOBS_EDIT] {
+  for cache in [CACHE_SESSION_DETAIL_NO_JOBS, CACHE_SESSION_JOBS] {
     match db.row_caches.get(cache) {
       Some((gen, map)) if gen == before_session_gen => db.row_caches.set(cache, (after, map))
       _ => ()
