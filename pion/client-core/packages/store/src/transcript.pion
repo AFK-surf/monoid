@@ -591,15 +591,34 @@ fn detail_threads_batch(db : sql::Sql, st : String, key_ids : Array[(String, Arr
     }
   }
   let made_keys : Array[base_codec::Json] = []
-  for pair in key_ids { made_keys.push(base_codec::json_str(pair.0)) }
-  let _ = db.query_each(
-    "SELECT m.session, m.thread FROM json_each(?1) AS k CROSS JOIN thread_member AS m WHERE m.station = ?2 AND m.session = k.value",
-    [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(made_keys))), sql::SqlParam::Text(st)],
-    fn(r : sql::SqlRow) -> Bool {
-      take(r.col_text(0), r.col_int(1))
-      true
-    },
-  )
+  // The probe joined members to existing threads. Orphans would also
+  // disappear in the thread lookup below. Either table can change that set.
+  let mg = db.table_generation("thread_member")
+  let tg = db.table_generation("thread")
+  for pair in key_ids {
+    let key = pair.0
+    if projection_hit(db, CACHE_ELSEWHERE_SURFACES, mg, tg, open_reads_key(st, key)) is Some(text) {
+      if card_array(parsed_opt(Some(text))) is Some(xs) {
+        let mut i = 0
+        while i + 1 < xs.length() {
+          match xs[i] { base_codec::Json::Num(n, _) => take(key, n.to_int()); _ => () }
+          i += 2
+        }
+        continue
+      }
+    }
+    made_keys.push(base_codec::json_str(key))
+  }
+  if made_keys.length() > 0 {
+    let _ = db.query_each(
+      "SELECT m.session, m.thread FROM json_each(?1) AS k CROSS JOIN thread_member AS m WHERE m.station = ?2 AND m.session = k.value",
+      [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(made_keys))), sql::SqlParam::Text(st)],
+      fn(r : sql::SqlRow) -> Bool {
+        take(r.col_text(0), r.col_int(1))
+        true
+      },
+    )
+  }
   for pair in key_ids {
     for t in pair.1 { take(pair.0, t) }
   }

@@ -56,7 +56,7 @@ test "elsewhere probes use thread columns, legacy JSON and shared ids absent fro
   }
   let start = s.ran.length()
   let threads = store::session_detail_threads_many(db, EMS_ST, pairs)
-  ems_must(s.ran.length() == start + 2, "two reads for all threads")
+  ems_must(s.ran.length() == start + 1 && s.ran[start].contains("t.json, t.last"), "only marks and thread bodies after probes")
   for key in keys {
     let detail = store::session_detail(db, EMS_ST, key).unwrap_or(base_codec::Json::Null)
     let expected = present::hw_arr(detail, "threads")

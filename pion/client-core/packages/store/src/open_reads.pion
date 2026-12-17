@@ -313,8 +313,35 @@ pub fn session_detail_caches_preserved(db : sql::Sql, before_session_gen : Int64
   }
 }
 
+// A station's tag is the generation at which its owners were read. Only
+// the outer generation advances across writes known to preserve that list.
+let CACHE_SESSION_LISTED_OWNERS : String = "session_listed_owners"
+
+pub fn session_listed_owners_note(db : sql::Sql, read_gen : Int64, st : String) -> Unit {
+  if !db.is_closed() && row_cache_trusted(db) && db.table_generation("session") == read_gen {
+    projection_put(db, CACHE_SESSION_LISTED_OWNERS, read_gen, read_gen, st, "")
+  }
+}
+
+pub fn session_listed_owners_valid(db : sql::Sql, st : String, cached_gen : Int64) -> Bool {
+  projection_hit(db, CACHE_SESSION_LISTED_OWNERS, db.table_generation("session"), cached_gen, st) == Some("")
+}
+
+pub fn session_listed_owners_preserved(db : sql::Sql, before_session_gen : Int64, st : Option[String], invalidate_st : Bool) -> Unit {
+  if db.is_closed() || !row_cache_trusted(db) { return }
+  let after = db.table_generation("session")
+  if after != before_session_gen + 1L { return }
+  match db.row_caches.get(CACHE_SESSION_LISTED_OWNERS) {
+    Some((gen, rows)) if gen == before_session_gen => {
+      if invalidate_st && st is Some(key) { rows.remove(key) }
+      db.row_caches.set(CACHE_SESSION_LISTED_OWNERS, (after, rows))
+    }
+    _ => ()
+  }
+}
+
 /// Summary and listing writes change the card and surface of just these keys.
-pub fn session_summary_caches_preserved(db : sql::Sql, before_session_gen : Int64, st : String, keys : Array[String]) -> Unit {
+pub fn session_summary_caches_preserved(db : sql::Sql, before_session_gen : Int64, st : String, keys : Array[String], owners_unchanged : Bool = false) -> Unit {
   session_detail_caches_preserved(db, before_session_gen)
   if db.is_closed() || !row_cache_trusted(db) { return }
   let after = db.table_generation("session")
@@ -328,6 +355,7 @@ pub fn session_summary_caches_preserved(db : sql::Sql, before_session_gen : Int6
       _ => ()
     }
   }
+  session_listed_owners_preserved(db, before_session_gen, Some(st), !owners_unchanged)
 }
 
 // Keep other sessions only if the cache was current before the write and both tables
@@ -344,6 +372,7 @@ fn session_detail_no_jobs_on_write(
   let after_sess = db.table_generation("session")
   let after_sd = db.table_generation("session_detail")
   if after_sd != before_detail_gen + 1L || after_sess != before_session_gen + expected_sess_delta { return }
+  if expected_sess_delta == 1L { session_listed_owners_preserved(db, before_session_gen, None, false) }
   match db.row_caches.get(CACHE_SESSION_DETAIL_META) {
     Some((gen, map)) if gen == before_detail_gen => {
       map.remove(open_reads_key(st, key))
