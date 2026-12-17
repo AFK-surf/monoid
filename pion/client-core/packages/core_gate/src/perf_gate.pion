@@ -49,7 +49,6 @@ fn known_plan_gaps() -> Array[(String, String)] {
     ("slack_said.pion:SELECT user, who FROM slack_who WHERE station = ? ORDER BY first, user #3a2633", "USE TEMP B-TREE FOR ORDER BY"),
     ("transcript.pion:SELECT t.json, t.last, t.read, t.unread FROM json_each(?) AS k CROSS JOI #577473", "USE TEMP B-TREE FOR ORDER BY"),
     ("transcript_room.pion:WITH RECURSIVE x(station, session) AS ( SELECT station, session FROM (SE #0eacbe", "SCAN transcript USING COVERING INDEX transcript_n; USE TEMP B-TREE FOR ORDER BY"),
-    ("transcript_room.pion:SELECT kind, station, id FROM log_use WHERE evicted = 1 #37cccb", "SCAN log_use USING COVERING INDEX log_use_evicted"),
   ]
 }
 
