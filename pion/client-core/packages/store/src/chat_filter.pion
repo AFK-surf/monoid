@@ -456,7 +456,7 @@ fn window_down(heap : Array[WindowPage], place : Map[String, Int], start : Int, 
 let visible_after : String = visible_at +
 "AND pinned_at IS NULL AND last_active <= ?2 AND (last_active < ?2 OR ord > ?3 OR (ord = ?3 AND id > ?4)) AND (mine = 1) = "
 
-fn visible_window(db : sql::Sql, q : ChatWindowQuery, counts : Option[Map[String, (Int, Int)]], prefix : Option[Array[ChatWindowRow]]) -> sql::SqlResult[Array[ChatWindowRow]] {
+fn visible_window(db : sql::Sql, q : ChatWindowQuery, counts : Option[Map[String, (Int, Int)]], prefix : Option[Array[ChatWindowRow]], density : Option[WindowDensity]) -> sql::SqlResult[Array[ChatWindowRow]] {
   let place : Map[String, Int] = Map::new()
   let stations : Array[String] = []
   let mut total = 0
@@ -477,6 +477,20 @@ fn visible_window(db : sql::Sql, q : ChatWindowQuery, counts : Option[Map[String
   if stations.length() == 0 { return sql::SqlResult::Ok([]) }
   let n = q.limit
   let apart = q.apart_threads.length() > 0 || q.apart_sessions.length() > 0
+  let index = if q.mine { "chat_mine" } else { "chat_recent" }
+  // Many stations' rows after the prefix are read on by key in one statement, where the list is not known to be sparse;
+  // a few stations merge theirs below, a seek each.
+  match prefix {
+    Some(rows) if rows.length() > 0 && rows.length() < n && stations.length() > 1 && !window_sparse(density) &&
+    !db.indexes_later.contains(index) &&
+    (stations.length() >= 4 || !(complete && !apart && rows.length() < total && stations.length() <= n - rows.length())) =>
+    match visible_after_prefix(db, q, place, stations, rows, if complete && !apart { total } else { -1 }, apart, density) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(Some(out)) => return sql::SqlResult::Ok(out)
+      sql::SqlResult::Ok(None) => ()
+    }
+    _ => ()
+  }
   match prefix {
     Some(rows) if complete && !apart &&
     rows.length() > 0 && rows.length() < n && rows.length() < total && stations.length() <= n - rows.length() => {
@@ -501,7 +515,7 @@ fn visible_window(db : sql::Sql, q : ChatWindowQuery, counts : Option[Map[String
       _ => return sql::SqlResult::Ok(found)
     }
   }
-  if stations.length() > 1 && !db.indexes_later.contains(if q.mine { "chat_mine" } else { "chat_recent" }) {
+  if stations.length() > 1 && !db.indexes_later.contains(index) {
     let stmt = visible_prefix(q.mine, apart)
     let args = [sql::SqlParam::Text(in_order(stations)),sql::SqlParam::Int64(n.to_int64()+1L)]
     if apart { args.push(sql::SqlParam::Text(keyed_apart(q.apart_threads))); args.push(sql::SqlParam::Text(keyed_apart(q.apart_sessions))) }
@@ -513,6 +527,8 @@ fn visible_window(db : sql::Sql, q : ChatWindowQuery, counts : Option[Map[String
     // (with rows kept apart, a selection the counts say fits is read whole above; never taken as all here)
     let all = !apart && complete && rows.length() == total
     if all && rows.length() == 0 { return sql::SqlResult::Ok(rows) }
+    // (fewer than a quarter of the index rows read were these stations' visible ones: the next pages merge)
+    if !all && rows.length() * 4 < n + 1 { mark_sparse(density) }
     // A prefix thinned by sub-chats, hidden, kept apart or other workspaces' rows is read once more, as long as its
     // density says (bounded); one that found none of these stations reads none.
     let cap = window_prefix_cap(n, rows.length())
@@ -673,14 +689,14 @@ pub fn query_chat_window_tail(db : sql::Sql, q : ChatWindowQuery) -> sql::SqlRes
 
 /// The first `q.limit` rows of the list `f` filters, in its order (`views.ts` `#window`'s `found`, sorted and cut):
 /// read by the one declaration its filter names, the unclassified of both their columns (no project, and `""`).
-pub fn query_chat_window_filtered(db : sql::Sql, q : ChatWindowQuery, f : ChatListFilter, counts~ : Option[Map[String, (Int, Int)]] = None, prefix~ : Option[Array[ChatWindowRow]] = None) -> sql::SqlResult[Array[ChatWindowRow]] {
+pub fn query_chat_window_filtered(db : sql::Sql, q : ChatWindowQuery, f : ChatListFilter, counts~ : Option[Map[String, (Int, Int)]] = None, prefix~ : Option[Array[ChatWindowRow]] = None, density~ : Option[WindowDensity] = None) -> sql::SqlResult[Array[ChatWindowRow]] {
   let found : Array[ChatWindowRow] = []
   if q.stations.length() == 0 || q.limit <= 0 {
     return sql::SqlResult::Ok(found)
   }
   if q.hidden == 0 && !q.watching && !f.unread && f.tag.is_none() && f.project_mode == 0 &&
   db.verified_tables.contains("chat_visible") && !db.indexes_later.contains("chat_visible") {
-    return visible_window(db, q, counts, prefix)
+    return visible_window(db, q, counts, prefix, density)
   }
   let st = sql::SqlParam::Text(in_order(q.stations))
   let mine = b01(q.mine)
