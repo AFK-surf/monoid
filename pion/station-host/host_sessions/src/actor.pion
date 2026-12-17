@@ -170,6 +170,9 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     let hooks_pool = WaitPool::new(host_plugins::HOOK_THREADS,host_plugins::HOOK_QUEUE_MOST)
     owner.tiers.pool = Some(waits)
     owner.failover.waits = Some(waits)
+    owner.failover.handoff_pool = Some(connect_pool)
+    owner.failover.handoff_plane = plane
+    owner.failover.handoff_plugins = plugins
     owner.cmft.pool = Some(connect_pool); owner.cmft.mcp_pool = Some(cmft_mcp_pool); owner.cmft.mcp_call_pool = Some(cmft_mcp_call_pool); owner.cmft.counter = Some(counter); owner.cmft.station_stop = stop
     let sayer = StationSayer::{ stop, pool: Some(connect_pool), plane, stands: Some(remoting.connect_stands) }
     owner.remote_live = Some(fn(cid : String, ws : String, space : String, tts : String, st : String, mts : Option[String], page : Option[String]) -> Unit { submit_remote_group_live(plane,connect_pool,waits,stop,data,cid,ws,space,tts,st,mts,page_url=page,stands=Some(remoting.connect_stands)) }); let slack_live : Option[(String,String,String,String,SlackLiveAction) -> Unit] = Some(fn(cid : String, ws : String, ch : String, tts : String, act : SlackLiveAction) -> Unit { submit_local_slack_live(connect_pool,waits,data,cid,ws,Some(remoting.connect_stands),ch,tts,act) })
@@ -256,6 +259,12 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       remote_meta_bind_runtime(data,waits,plane)
       grants.start(w,s,runs)
       connect_pool.start(w,s,runs)
+      handoff_load_prepared_on_start(data, owner)
+      handoff_load_outgoing_on_start(data, owner)
+      let cloud_here_start = field(remoting.cloud_state(), "station")
+      if cloud_here_start != "" {
+        maybe_submit_handoff_recover(data, cloud_here_start, owner, owner.mono_ms())
+      }
       comma_rpc_pool.start(w,s,None)
       // (the machine's logins read again: told the actor through a thread of its own, MachineLogins never waiting on it)
       match machine_logins {
@@ -535,6 +544,16 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         telegram_shown.look(db, data, connect_pool, waits, transport_seq=remoting.transport_changes_seq.load().to_int64(), now_ms=owner.mono_ms())
         let now_tick = owner.wall_ms(w)
         let now_mono = owner.mono_ms()
+        // timer: backoff retry for pending cross-station handoff recovery
+        if owner.failover.handoff_recover_next_mono > 0L && now_mono >= owner.failover.handoff_recover_next_mono {
+          let cloud_here_tick = field(remoting.cloud_state(), "station")
+          if cloud_here_tick != "" { maybe_submit_handoff_recover(data, cloud_here_tick, owner, now_mono) }
+        }
+        // timer: deadline/backoff sweep for expired prepared handoffs
+        if owner.failover.handoff_prepared.length() > 0 && owner.failover.handoff_sweep_next_mono > 0L && now_mono >= owner.failover.handoff_sweep_next_mono {
+          owner.failover.handoff_sweep_next_mono = 0L
+          let _ = handoff_sweep_stale_files(db, owner, data, now_tick)
+        }
         lengths.tick(db, now_mono, w=Some(w))
         let _ = consume_undelivered_session_counts(data + "/stillfail.db", profiles.pending_overviews, overview_for, publish)
         profiles.pending_overviews.expire_local(now_mono)
@@ -854,6 +873,13 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 route_intents_tidy_logged(w,db,data,plane)
                 // (a workspace left or joined: its connects stopped or started, connects/part.ts `left`/`changed`)
                 let _ = connects_reload.send(host_connects::ConnectsCtl::Reload)
+                let cloud_here_rc = field(remoting.cloud_state(), "station")
+                if cloud_here_rc != "" { maybe_submit_handoff_recover(data, cloud_here_rc, owner, owner.mono_ms()) }
+                if owner.failover.handoff_prepared.length() > 0 {
+                  owner.failover.handoff_sweep_backoff_ms = 0L
+                  owner.failover.handoff_sweep_next_mono = 0L
+                  let _ = handoff_sweep_stale_files(db, owner, data, owner.wall_ms(w))
+                }
               }
               // (taken up above, as after any request)
               Some(StoreChanged) => ()
@@ -961,6 +987,17 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 )
               }
               Some(ConnectRouteChosen(route_key, cid, ch, tts, station, attempt)) => connect_route_chosen_in_actor(w, db, connect_pool, waits, route_key, cid, ch, tts, station, attempt, clock_now_ms(w))
+              Some(CrossStationHandoffDone(outcome)) => handle_cross_station_handoff_done(w, s, engine, db, owner, data, slack_live, outcome)
+              Some(HandoffLocalRouteCas(cid, ch, tts, station, expected, reply_ch)) => {
+                let here = field(remoting.cloud_state(), "station")
+                let _ = reply_ch.send(handoff_local_route_cas_db(db, here, cid, ch, tts, station, expected))
+              }
+              Some(CrossStationHandoffRecovered(completed, aborted, remaining)) => handle_cross_station_handoff_recovered(w, s, engine, db, owner, completed, aborted, remaining)
+              Some(HandoffPreparedVerified(session_key, all_on_here, none_on_here)) => handle_handoff_prepared_verified(w, s, engine, db, owner, data, session_key, all_on_here, none_on_here)
+              Some(HandoffActivateDone(sk, ok)) => {
+                let _ = owner.failover.handoff_active_jobs.remove(sk)
+                if !ok { handoff_schedule_recover_backoff(owner, owner.mono_ms()) }
+              }
               Some(CommaRpc(rpc)) => handle_comma_rpc(w, s, engine, db, data, owner, remoting, rpc, rpc_pool=Some(comma_rpc_pool))
               Some(GroupRpc(rpc)) => handle_group_rpc(w, s, engine, db, data, owner, remoting, connects, plane, connect_pool, waits, stop, rpc)
               Some(MessagePrepared(req_id, res)) => finish_message_prep(req_id, res)
@@ -1212,6 +1249,16 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                   SessionFile(key,action,query) => match local_session_file(w,s,db,owner,waits,key,action,query,done) { Some(r) => r; None => continue }
                   JobScreen(auth,text) => match remoting.screen_asked(auth,text,done) { Some(r) => r; None => continue }
                   Compact(key) => match compact_chat(w,s,engine,db,owner,key) { Ok(_) => reply(200,"{}"); Err(err) => reply(409,err.text()) }
+                  SessionHandoff(key, body) => {
+                    let to = match base_codec::json_parse(if body == "" { "{}" } else { body }) {
+                      Ok(j) => field(j, "to").trim()
+                      Err(_) => ""
+                    }
+                    match try_submit_cross_station_handoff(Some(w), db, owner, key, "manual", to, clock_now_ms(w), "", "", TurnFailKind::Other, Some(done)) {
+                      Ok(_) => continue
+                      Err(err) => reply(409, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(err))])))
+                    }
+                  }
                   Retry(key, body) => match retry_failed(w,s,engine,db,owner,key,body) { Ok(_) => reply(200,"{\"ok\":true}"); Err((code,err)) => said_refusal(code,err) }
                   Evict(key) => {
                     owner.notices.clear(key)
