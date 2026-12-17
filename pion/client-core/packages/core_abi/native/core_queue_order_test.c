@@ -1,6 +1,8 @@
 // The core queue's one exception to first in, first out (`core_pion.c` `queue_locked`): a chat's subscription goes
-// before the other topics' subscriptions queued last before it, and before nothing else.
-// 1. What a message is read as (`classify_core_msg`): a subscription only where its JSON says so for certain.
+// before the other topics' subscriptions queued last before it (and the calls no chat reads, read as one), and before
+// nothing else.
+// 1. What a message is read as (`classify_core_msg`): a subscription, or such a call, only where its JSON says so for
+//    certain.
 // 2. Where each message lands, the queue built with no worker taking from it.
 // 3. A worker held on a message while a page's subscriptions come: the chat's is taken first, the rest in order.
 
@@ -72,6 +74,111 @@ static void test_classify(void) {
     printf("core_queue_order_test: classify OK\n");
 }
 
+#define PREFS(id, params) "{\"id\":" #id ",\"call\":\"prefs.set\",\"params\":" params "}"
+
+// The calls a chat's subscription may pass: `inbox.keep`, and a `prefs.set` of the page's chrome and looks alone.
+static void test_classify_calls(void) {
+    const uint8_t B = CORE_MSG_PRIO_BARRIER, O = CORE_MSG_PRIO_OTHER_SUB;
+    assert(prio_of("{\"id\":5,\"call\":\"inbox.keep\",\"params\":{\"workspace\":\"w\",\"key\":\"chat:w/s/c\"}}", 0) == O);
+    assert(prio_of(" { \"params\" : {\"key\":\"k\",\"remove\":true} , \"call\" : \"inbox.keep\", \"id\" : 6 } ", 0) == O);
+    assert(prio_of("{\"id\":6,\"call\":\"inbox.keep\"}", 0) == O);
+    assert(prio_of(PREFS(7, "{\"sidebars\":{\"w\":{\"workspace\":\"x\"}}}"), 0) == O);
+    assert(prio_of(PREFS(7, "{\"listFilter\":{\"w\":\"all\"},\"appearance\":\"dark\",\"screenFps\":60}"), 0) == O);
+    assert(prio_of(PREFS(7, "{\"fill\":true,\"reader\":{\"size\":3}}"), 0) == O);
+    assert(prio_of(PREFS(7, "{\"terminalZoom\":null,\"fill\":false}"), 0) == O);
+    assert(prio_of("{\"params\":{\"monoidHintDismissed\":true},\"id\":7,\"call\":\"prefs.set\"}", 0) == O);
+    assert(prio_of("{\"id\":7,\"call\":\"prefs.set\",\"params\":{\"badge\":\"\\u4e00\"},\"auth\":{\"ws\":\"w\"}}", 0) == O);
+    for (size_t i = 0; i < CORE_PREFS_UI_KEY_COUNT; i++) {
+        char m[160];
+        snprintf(m, sizeof(m), "{\"id\":8,\"call\":\"prefs.set\",\"params\":{\"%s\":1}}", CORE_PREFS_UI_KEYS[i]);
+        assert(prio_of(m, 0) == O);
+    }
+    // a key a chat reads, or one written beside what the core may act on: each alone and beside a UI key
+    static const char *const held[] = {"workspace", "otherWorkspaces", "lang", "language", "device", "chatTabs",
+                                       "stationUpdatesDismissed", "experimental", "failsGone", "archiveHint",
+                                       "groupCollapsed", "openChat", "lastChat", "speechMode", "speechPorts",
+                                       "speechConfig", "fillOff", "fillMax", "reports", "dht", "meshDscp", "keys",
+                                       "folderOrder", "projectOrder", "futureKey", "Sidebars", "sidebars ", ""};
+    for (size_t i = 0; i < sizeof(held) / sizeof(held[0]); i++) {
+        char m[200];
+        snprintf(m, sizeof(m), "{\"id\":9,\"call\":\"prefs.set\",\"params\":{\"%s\":\"x\"}}", held[i]);
+        assert(prio_of(m, 0) == B);
+        snprintf(m, sizeof(m), "{\"id\":9,\"call\":\"prefs.set\",\"params\":{\"sidebars\":{},\"%s\":\"x\"}}", held[i]);
+        assert(prio_of(m, 0) == B);
+        snprintf(m, sizeof(m), "{\"id\":9,\"call\":\"prefs.set\",\"params\":{\"%s\":\"x\",\"appearance\":\"dark\"}}", held[i]);
+        assert(prio_of(m, 0) == B);
+    }
+    // its params none, empty, no object, `fill` alone or no bool, a key spelt with an escape or said twice
+    assert(prio_of("{\"id\":9,\"call\":\"prefs.set\"}", 0) == B);
+    assert(prio_of(PREFS(9, "{}"), 0) == B);
+    assert(prio_of(PREFS(9, "[]"), 0) == B);
+    assert(prio_of(PREFS(9, "[{\"sidebars\":{}}]"), 0) == B);
+    assert(prio_of(PREFS(9, "\"sidebars\""), 0) == B);
+    assert(prio_of(PREFS(9, "null"), 0) == B);
+    assert(prio_of(PREFS(9, "{\"fill\":true}"), 0) == B);
+    assert(prio_of(PREFS(9, "{\"fill\":1,\"sidebars\":{}}"), 0) == B);
+    assert(prio_of(PREFS(9, "{\"fill\":\"true\",\"sidebars\":{}}"), 0) == B);
+    assert(prio_of(PREFS(9, "{\"fill\":true,\"fill\":false,\"sidebars\":{}}"), 0) == B);
+    assert(prio_of(PREFS(9, "{\"sid\\u0065bars\":{}}"), 0) == B);
+    assert(prio_of(PREFS(9, "{\"sidebars\":{},\"w\\u006frkspace\":\"x\"}"), 0) == B);
+    assert(prio_of(PREFS(9, "{\"f\\u0069ll\":true,\"sidebars\":{}}"), 0) == B);
+    assert(prio_of(PREFS(9, "{\"sidebars\":{},\"sidebars\":{}}"), 0) == B);
+    assert(prio_of(PREFS(9, "{\"appearance\":\"dark\",\"sidebars\":{},\"appearance\":\"light\"}"), 0) == B);
+    // the call said twice, spelt with an escape, of another name, no string; its params said twice
+    assert(prio_of("{\"id\":9,\"call\":\"prefs.set\",\"call\":\"prefs.set\",\"params\":{\"sidebars\":{}}}", 0) == B);
+    assert(prio_of("{\"id\":9,\"call\":\"inbox.keep\",\"call\":\"inbox.keep\"}", 0) == B);
+    assert(prio_of("{\"id\":9,\"call\":\"inbox.keep\",\"call\":\"client.focus\"}", 0) == B);
+    assert(prio_of("{\"id\":9,\"call\":\"prefs\\u002eset\",\"params\":{\"sidebars\":{}}}", 0) == B);
+    assert(prio_of("{\"id\":9,\"c\\u0061ll\":\"inbox.keep\"}", 0) == B);
+    assert(prio_of("{\"id\":9,\"call\":\"prefs.get\",\"params\":{}}", 0) == B);
+    assert(prio_of("{\"id\":9,\"call\":\"inbox.dismiss\",\"params\":{}}", 0) == B);
+    assert(prio_of("{\"id\":9,\"call\":\"prefs.set \",\"params\":{\"sidebars\":{}}}", 0) == B);
+    assert(prio_of("{\"id\":9,\"call\":7}", 0) == B);
+    assert(prio_of("{\"id\":9,\"call\":[\"inbox.keep\"]}", 0) == B);
+    assert(prio_of("{\"id\":9,\"call\":\"prefs.set\",\"params\":{\"sidebars\":{}},\"params\":{\"workspace\":\"x\"}}", 0) == B);
+    assert(prio_of("{\"id\":9,\"call\":\"inbox.keep\",\"params\":{},\"params\":{}}", 0) == B);
+    // bytes beside it, a subscription or `from` beside it, cancelled or let go of, no id fit to be one, cut short
+    assert(prio_of(PREFS(9, "{\"sidebars\":{}}"), 1) == B);
+    assert(prio_of("{\"id\":9,\"call\":\"inbox.keep\"}", 1) == B);
+    assert(prio_of("{\"id\":9,\"call\":\"inbox.keep\",\"subscribe\":{\"topic\":\"chats\"}}", 0) == B);
+    assert(prio_of("{\"id\":9,\"subscribe\":{\"topic\":\"chat\"},\"call\":\"prefs.set\",\"params\":{\"sidebars\":{}}}", 0) == B);
+    assert(prio_of("{\"id\":9,\"call\":\"inbox.keep\",\"from\":2}", 0) == B);
+    assert(prio_of("{\"id\":9,\"call\":\"inbox.keep\",\"cancel\":true}", 0) == B);
+    assert(prio_of("{\"id\":9,\"call\":\"inbox.keep\",\"unsubscribe\":true}", 0) == B);
+    assert(prio_of("{\"call\":\"inbox.keep\"}", 0) == B);
+    assert(prio_of("{\"id\":-9,\"call\":\"inbox.keep\"}", 0) == B);
+    assert(prio_of("{\"id\":9.5,\"call\":\"inbox.keep\"}", 0) == B);
+    assert(prio_of("{\"id\":\"9\",\"call\":\"inbox.keep\"}", 0) == B);
+    assert(prio_of("{\"id\":9,\"id\":10,\"call\":\"inbox.keep\"}", 0) == B);
+    assert(prio_of("{\"id\":9,\"call\":\"inbox.keep\"}x", 0) == B);
+    assert(prio_of("{\"id\":9,\"call\":\"inbox.keep\"", 0) == B);
+    assert(prio_of(PREFS(9, "{\"sidebars\":{}"), 0) == B);
+    assert(prio_of(PREFS(9, "{\"sidebars\":{},}"), 0) == B);
+    assert(prio_of(PREFS(9, "{\"sidebars\" {}}"), 0) == B);
+    assert(prio_of(PREFS(9, "{\"sidebars\":tru}"), 0) == B);
+    assert(prio_of("{\"id\":9,\"call\":\"inbox.keep\",\"params\":{\"key\":\"\\q\"}}", 0) == B);
+    // a call named only inside another value
+    assert(prio_of("{\"id\":9,\"params\":{\"call\":\"inbox.keep\"}}", 0) == B);
+    assert(prio_of("{\"id\":9,\"x\":{\"call\":\"prefs.set\",\"params\":{\"sidebars\":{}}}}", 0) == B);
+    // a UI key's value nested past what is read
+    char deep[240];
+    size_t n = 0;
+    n += (size_t)snprintf(deep + n, sizeof(deep) - n, "{\"id\":9,\"call\":\"prefs.set\",\"params\":{\"sidebars\":");
+    for (int i = 0; i < CORE_SCAN_DEPTH_MOST; i++) deep[n++] = '[';
+    for (int i = 0; i < CORE_SCAN_DEPTH_MOST; i++) deep[n++] = ']';
+    deep[n++] = '}';
+    deep[n++] = '}';
+    deep[n] = '\0';
+    assert(prio_of(deep, 0) == B);
+    // what a call says is kept for the queue as a subscription's is: its id
+    int has_id, has_from;
+    int64_t id, from;
+    const char *keep = "{\"id\":42,\"call\":\"inbox.keep\"}";
+    assert(classify_core_msg(keep, strlen(keep), 0, &has_id, &id, &has_from, &from) == O);
+    assert(has_id == 1 && id == 42 && has_from == 0);
+    printf("core_queue_order_test: classify calls OK\n");
+}
+
 // ── 2. Where each message lands ──
 
 static void q_open(void) {
@@ -115,6 +222,8 @@ static void q_expect(const char *want) {
 }
 
 #define SUB(id, topic) "{\"id\":" #id ",\"subscribe\":{\"topic\":\"" topic "\",\"workspace\":\"w\"}}"
+#define KEEP(id) "{\"id\":" #id ",\"call\":\"inbox.keep\",\"params\":{\"workspace\":\"w\",\"key\":\"chat:w/s/c-1\"}}"
+#define UI_PREFS(id) PREFS(id, "{\"listFilter\":{\"w\":\"all\"},\"sidebars\":{\"w\":true}}")
 
 static void test_order(void) {
     q_open();
@@ -181,6 +290,51 @@ static void test_order(void) {
     assert(g_tail->msg_id == 3 && g_tail->bypass_count == 1);
     pthread_mutex_unlock(&g_lock);
     q_expect("2,4,1,3");
+    // a call no chat reads is passed as a subscription is, all of them kept in the order they came
+    q_send(SUB(1, "chats"), 0);
+    q_send(UI_PREFS(2), 0);
+    q_send(KEEP(3), 0);
+    q_send(SUB(4, "chat"), 0);
+    q_expect("4,1,2,3");
+    q_send(KEEP(1), 0);
+    q_send(UI_PREFS(2), 0);
+    q_send(KEEP(3), 0);
+    q_send(SUB(5, "workspaceMarks"), 0);
+    q_send(SUB(4, "chat"), 0);
+    q_expect("4,1,2,3,5");
+    // a prefs.set a chat may read, or any other call: never passed, what is after it passed
+    q_send(SUB(1, "chats"), 0);
+    q_send(PREFS(2, "{\"workspace\":\"w2\"}"), 0);
+    q_send(SUB(4, "chat"), 0);
+    q_expect("1,2,4");
+    q_send(UI_PREFS(1), 0);
+    q_send(PREFS(2, "{\"sidebars\":{},\"chatTabs\":{}}"), 0);
+    q_send(KEEP(3), 0);
+    q_send(SUB(4, "chat"), 0);
+    q_expect("1,2,4,3");
+    q_send(UI_PREFS(2), 0);
+    q_send("{\"id\":3,\"call\":\"prefs.get\",\"params\":{}}", 0);
+    q_send(SUB(4, "chat"), 0);
+    q_expect("2,3,4");
+    q_send(KEEP(2), 1);
+    q_send(SUB(4, "chat"), 0);
+    q_expect("b2,4");
+    // its id, or one a keyed subscription names
+    q_send(KEEP(7), 0);
+    q_send("{\"id\":7,\"subscribe\":{\"topic\":\"chat\"}}", 0);
+    q_expect("7,7");
+    q_send(UI_PREFS(2), 0);
+    q_send("{\"id\":8,\"subscribe\":{\"topic\":\"chat\"},\"keyed\":true,\"from\":2}", 0);
+    q_expect("2,8");
+    // passed over at most CORE_SUB_BYPASS_CAP times, as a subscription is
+    q_send(UI_PREFS(1), 0);
+    q_send(KEEP(2), 0);
+    q_send(SUB(21, "chat"), 0);
+    q_send(SUB(22, "chat"), 0);
+    q_send(SUB(23, "chat"), 0);
+    q_send(SUB(24, "chat"), 0);
+    q_send(SUB(25, "chat"), 0);
+    q_expect("21,22,23,24,1,2,25");
     pthread_mutex_lock(&g_lock);
     g_started = 0;
     pthread_mutex_unlock(&g_lock);
@@ -240,35 +394,50 @@ static void os_message(const char *json, size_t len, const uint8_t *bytes, size_
     (void)ctx;
 }
 
-static void test_worker(void) {
+// A worker held on `held` while `msgs` come: the order it takes them in is `want`.
+static void run_worker(const char *held, const char *const *msgs, int n, const char *want) {
+    pthread_mutex_lock(&g_os.mu);
+    g_os.held = g_os.release = g_os.sent = 0;
+    g_os.n = 0;
+    g_os.order[0] = '\0';
+    pthread_mutex_unlock(&g_os.mu);
     mb_core_driver_t drv = {os_start, os_send, os_stop, NULL, NULL, NULL};
     mb_core_register_driver(&drv);
     mb_core_start("/tmp/pion-core-order-test", "https://app.still.fail", 0, os_message, NULL);
-    q_send("{\"id\":100,\"call\":\"client.focus\"}", 0);
+    q_send(held, 0);
     pthread_mutex_lock(&g_os.mu);
     while (!g_os.held) pthread_cond_wait(&g_os.cv, &g_os.mu);
     pthread_mutex_unlock(&g_os.mu);
-    q_send(SUB(1, "stations"), 0);
-    q_send(SUB(2, "chats"), 0);
-    q_send("{\"id\":3,\"call\":\"prefs.set\"}", 0);
-    q_send(SUB(4, "longJobs"), 0);
-    q_send(SUB(5, "chat"), 0);
+    for (int i = 0; i < n; i++) q_send(msgs[i], 0);
     pthread_mutex_lock(&g_os.mu);
     g_os.release = 1;
     pthread_cond_broadcast(&g_os.cv);
-    while (g_os.sent < 6) pthread_cond_wait(&g_os.cv, &g_os.mu);
+    while (g_os.sent < n + 1) pthread_cond_wait(&g_os.cv, &g_os.mu);
     pthread_mutex_unlock(&g_os.mu);
     mb_core_stop();
     mb_core_register_driver(NULL);
-    if (strcmp(g_os.order, "1,2,3,5,4") != 0) {
-        fprintf(stderr, "worker order: %s\n", g_os.order);
+    if (strcmp(g_os.order, want) != 0) {
+        fprintf(stderr, "worker order: got %s, want %s\n", g_os.order, want);
         abort();
     }
     printf("core_queue_order_test: worker OK (%s)\n", g_os.order);
 }
 
+static void test_worker(void) {
+    const char *const page[] = {SUB(1, "stations"), SUB(2, "chats"), "{\"id\":3,\"call\":\"prefs.set\"}",
+                                SUB(4, "longJobs"), SUB(5, "chat")};
+    run_worker("{\"id\":100,\"call\":\"client.focus\"}", page, 5, "1,2,3,5,4");
+    // a chat tapped as the page keeps where it is: the chat's first, the rest in the order they came
+    const char *const tap[] = {SUB(1, "chats"), SUB(2, "workspaceMarks"), UI_PREFS(3), KEEP(4), SUB(5, "chat")};
+    run_worker("{\"id\":100,\"call\":\"client.focus\"}", tap, 5, "5,1,2,3,4");
+    // a workspace moved: the chat waits behind it
+    const char *const moved[] = {SUB(1, "chats"), PREFS(3, "{\"workspace\":\"w2\"}"), KEEP(4), SUB(5, "chat")};
+    run_worker("{\"id\":100,\"call\":\"client.focus\"}", moved, 4, "1,3,5,4");
+}
+
 int main(void) {
     test_classify();
+    test_classify_calls();
     test_order();
     test_worker();
     return 0;

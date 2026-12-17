@@ -278,6 +278,11 @@ pub fn AuthGenTracker::ensure_workspace(self : AuthGenTracker, ws : String) -> U
   }
 }
 
+/// Whether `ensure_workspace(ws)` registered `ws` already (it would change nothing).
+pub fn AuthGenTracker::knows_workspace(self : AuthGenTracker, ws : String) -> Bool {
+  ws.length() > 0 && self.ws_gens.get(ws).is_some() && self.vault_ws_gens.get(ws).is_some()
+}
+
 pub fn AuthGenTracker::workspace_auth_gen(self : AuthGenTracker, ws : String) -> Int {
   let g = match self.ws_gens.get(ws) {
     Some(v) => v
