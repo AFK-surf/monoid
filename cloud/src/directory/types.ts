@@ -5,7 +5,7 @@ import type { Lang } from "../i18n.ts";
 import { isIconUrl } from "../icons";
 import type { Shows } from "../noticeText";
 import { parseRelays } from "../relays";
-import type { AccountEvent, FeedbackReply, OrgAuditEvent, RigView, Role, ViewTold, WorkspaceView } from "../types";
+import type { AccountEvent, FeedbackReply, OrgAuditEvent, RigView, Role, ViewTold, WorkspaceUiConfig, WorkspaceView } from "../types";
 
 export type { Role };
 
@@ -151,7 +151,7 @@ for (const name of ["adminUsers", "setMayCreate", "adminPending", "setPending", 
   "adminEnrollment", "adminWorkspaces", "inviteCodes", "createInviteCode", "revokeInviteCode", "adminFeedback", "setFeedbackStatus", "replyToFeedback", "adminLoad", "noteOperator", "isAdminAccount",
   "adminFeedbackItem", "adminAddOwners", "adminRemoveAdded", "recordAudit", "adminAudit", "auditName",
   "adminKeys", "createAdminKey", "createScopedAdminKey", "revokeAdminKey", "verifyAdminKey",
-  "adminHubConfig", "adminSetHubConfig", "adminRotateHubKey", "adminSetWorkspaceHub", "adminRotateHubWakeToken",
+  "adminHubConfig", "adminSetHubConfig", "adminRotateHubKey", "adminSetWorkspaceHub", "adminSetWorkspaceUiConfig", "adminRotateHubWakeToken",
   "adminOverview", "adminLocks", "adminUsersPage", "adminWorkspacesPage", "adminInviteCodesPage", "adminUser", "adminWorkspace"]) FAMILIES[name] = "admin";
 for (const name of ["orgsOf", "org", "orgRead", "updateOrg", "orgTeams", "createTeam", "updateTeam", "deleteTeam", "setTeamMember", "orgGrants", "addGrant", "removeGrant",
   "orgWorkspaces", "createOrgWorkspace", "updateOrgWorkspace", "deleteOrgWorkspace", "adoptWorkspace", "accessRules", "addAccess", "removeAccess", "accessReview",
@@ -272,6 +272,47 @@ export function viewTold(before: AlikeView, now: AlikeView, manager: boolean): V
     if (gone.length > 0) told.gone[list] = gone;
   }
   return Object.fromEntries(Object.entries(told).filter(([, v]) => (Array.isArray(v) ? v.length > 0 : Object.keys(v).length > 0))) as ViewTold;
+}
+
+/** The switches a workspace's `ui_config` may hold (`WorkspaceUiConfig`). */
+const UI_CONFIG_KEYS = ["chats_mine_only"] as const;
+
+/** A workspace's kept `ui_config` (its column's JSON text, NULL for none) as its switches turned on, null with none on:
+ * one kept by a cloud that knew more switches keeps only those this one knows. */
+export function parseUiConfig(raw: unknown): WorkspaceUiConfig | null {
+  if (typeof raw !== "string" || raw === "") return null;
+  let kept: unknown;
+  try {
+    kept = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (typeof kept !== "object" || kept === null || Array.isArray(kept)) return null;
+  const on: WorkspaceUiConfig = {};
+  for (const key of UI_CONFIG_KEYS) if ((kept as Record<string, unknown>)[key] === true) on[key] = true;
+  return Object.keys(on).length > 0 ? on : null;
+}
+
+/** A workspace's `ui_config` as its views and lists carry it: only with a switch on (clients from before it know none). */
+export function uiConfigOf(raw: unknown): { ui_config?: WorkspaceUiConfig } {
+  const on = parseUiConfig(raw);
+  return on ? { ui_config: on } : {};
+}
+
+/** The operator's change to a workspace's `ui_config` merged into what it has: a plain object of known switches only,
+ * each `true` (on), `false` or `null` (off); anything else refused. Null when no switch is left on. */
+export function validateUiConfigPatch(input: unknown, current: WorkspaceUiConfig | null): WorkspaceUiConfig | null {
+  if (typeof input !== "object" || input === null || Array.isArray(input)) fail(400, "invalid_request");
+  const entries = Object.entries(input as Record<string, unknown>);
+  if (entries.length === 0) fail(400, "invalid_request");
+  const next: Record<string, true> = { ...(current ?? {}) };
+  for (const [key, value] of entries) {
+    if (!(UI_CONFIG_KEYS as readonly string[]).includes(key)) fail(400, "invalid_request");
+    if (value === true) next[key] = true;
+    else if (value === false || value === null) delete next[key];
+    else fail(400, "invalid_request");
+  }
+  return Object.keys(next).length > 0 ? (next as WorkspaceUiConfig) : null;
 }
 
 /** A workspace's emoji and icon as its views carry them: each only when set (clients from before them know neither). */

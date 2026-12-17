@@ -803,9 +803,9 @@ pub fn board_set(src : Source, on : Bool) -> Unit {
     match filter_of(src, w.id) {
       "watching" => {
         board_lane.set("watch")
-        set_filter_of(src, w.id, "all")
+        set_filter_of(src, w.id, filter_base(w.id))
       }
-      "hidden" => set_filter_of(src, w.id, "all")
+      "hidden" => set_filter_of(src, w.id, filter_base(w.id))
       _ => ()
     }
   }
@@ -831,7 +831,7 @@ pub fn board_set(src : Source, on : Bool) -> Unit {
 /// What the board of workspace `ws` is narrowed to: `mine` where its list is, else `all` (its 监控中 a column of its own,
 /// what is hidden the list's).
 pub fn board_filter_of(src : Source, ws : String) -> String {
-  if filter_of(src, ws) == "mine" {
+  if workspace_chats_mine_only(ws) || filter_of(src, ws) == "mine" {
     "mine"
   } else {
     "all"

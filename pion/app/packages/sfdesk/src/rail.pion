@@ -57,7 +57,9 @@ fn rail_own(items : Array[String]) -> Array[String] {
 /// 对话列表看板视图 is on (board_rail_at), and at their end the workspace's plugins' sidebar applets while 实验性功能's
 /// `plugins` is on (sfbase's plugin_rail_places: off, nothing of them is read).
 pub fn rail_items(src : sfbase::Source, ws : String) -> Array[String] {
-  let places = words_in(settings::items(rail_of(src, ws), "items"))
+  let kept = words_in(settings::items(rail_of(src, ws), "items"))
+  // (where the workspace's lists are the person's own alone, 对话 is 我参与的: not said twice)
+  let places = if sfbase::workspace_chats_mine_only(ws) { collections::arr_filter(kept, fn(p) { p != "mine" }) } else { kept }
   match board_rail_at(src, ws, places) {
     Some(at) => collections::arr_insert(places, at, "board")
     Option::None => ()
@@ -249,7 +251,7 @@ fn rail_lit(src : sfbase::Source, w : sfbase::Workspace, place : String) -> Bool
   let lit = lit_place()
   match place {
     "chats" | "mine" | "watching" | "hidden" | "archive" => {
-      let list = list_place(list_mode(src, w))
+      let list = rail_list_place(src, w)
       let shown_list = if rail_shown(src, w).contains(list) { list } else { "chats" }
       lit == "chats" && shown_list == place
     }
@@ -290,6 +292,14 @@ pub fn list_mode(src : sfbase::Source, w : sfbase::Workspace) -> Int {
       _ => 0
     }
   }
+}
+
+///|
+/// The rail's place of the list shown in workspace `w`: 对话 for its `mine` where its lists are the person's own alone
+/// (`sfbase::workspace_chats_mine_only`: 我参与的 is no place of its own there, rail_items).
+fn rail_list_place(src : sfbase::Source, w : sfbase::Workspace) -> String {
+  let list = list_place(list_mode(src, w))
+  if list == "mine" && sfbase::workspace_chats_mine_only(w.id) { "chats" } else { list }
 }
 
 ///|
@@ -575,12 +585,15 @@ fn rail_go_told(src : sfbase::Source, w : sfbase::Workspace, place : String, tel
       }
       // Picking a specific scope ("all"/"mine"/"watching"/"hidden") updates listFilter; returning to the
       // "chats" rail entry preserves the workspace's remembered filter unless that scope is its own rail item.
+      // (where the workspace's lists are the person's own alone, 全部 is 我参与的: sfbase::filter_base)
+      let base = sfbase::filter_base(w.id)
       let set_scope : Option[String] = match place {
-        "all" | "mine" | "watching" | "hidden" => Some(place)
+        "all" => Some(base)
+        "mine" | "watching" | "hidden" => Some(place)
         _ => {
           let cur = sfbase::filter_of(src, w.id)
-          if cur != "all" && lit_place() == "chats" && !sfbase::app.nav.pages().contains(.Archived) && rail_items(src, w.id).contains(cur) {
-            Some("all")
+          if cur != base && lit_place() == "chats" && !sfbase::app.nav.pages().contains(.Archived) && rail_items(src, w.id).contains(cur) {
+            Some(base)
           } else {
             Option::None
           }
@@ -653,7 +666,7 @@ fn rail_in_view(src : sfbase::Source, w : sfbase::Workspace) -> String {
     return ""
   }
   let in_view = if lit == "chats" {
-    list_place(list_mode(src, w))
+    rail_list_place(src, w)
   } else if rail_places(src).contains(lit) {
     lit
   } else {

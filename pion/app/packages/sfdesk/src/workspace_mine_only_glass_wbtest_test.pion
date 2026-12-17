@@ -1,0 +1,28 @@
+import "collections"
+import "sf"
+import "sfbase"
+
+// The glass sidebar's filter rows of a workspace whose lists are the person's own alone: no 全部会话, its `chats` the
+// person's own; any other workspace's as before.
+
+///|
+test "the glass sidebar's filter offers no 全部会话 where a workspace's lists are the person's own alone" {
+  sf::set_words(sfbase::fill)
+  let keys = fn(rows : Array[(String, String, Bool, String, Bool)]) -> Array[String] {
+    collections::arr_map(rows, fn(r : (String, String, Bool, String, Bool)) { r.0 })
+  }
+  let checked = fn(rows : Array[(String, String, Bool, String, Bool)]) -> Array[String] {
+    keys(collections::arr_filter(rows, fn(r : (String, String, Bool, String, Bool)) { r.2 }))
+  }
+  let before = filter_glass_rows("chats")
+  if keys(before) != ["sidebar/filter/all", "sidebar/filter/mine", "sidebar/filter/watching", "sidebar/filter/hidden", "sidebar/filter/archive"] {
+    panic("every list as before: " + keys(before).join(","))
+  }
+  if checked(before) != ["sidebar/filter/all"] { panic("all checked as before") }
+  let mine_only = filter_glass_rows("chats", mine_only=true)
+  if keys(mine_only) != ["sidebar/filter/mine", "sidebar/filter/watching", "sidebar/filter/hidden", "sidebar/filter/archive"] {
+    panic("no all: " + keys(mine_only).join(","))
+  }
+  if checked(mine_only) != ["sidebar/filter/mine"] { panic("its chats are mine: " + checked(mine_only).join(",")) }
+  if checked(filter_glass_rows("watching", mine_only=true)) != ["sidebar/filter/watching"] { panic("watching as ever") }
+}

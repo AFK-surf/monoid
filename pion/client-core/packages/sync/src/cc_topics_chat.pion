@@ -170,10 +170,11 @@ pub fn ClientCore::answer_chats_topic(
     Some(base_codec::Json::Str(s)) => s
     _ => self.workspace
   }
-  let mine_only = match topic.param("mine") {
+  // (a workspace whose operator turned its lists to the viewer's own chats shows no other, whatever the page asks)
+  let mine_only = self.membership.chats_mine_only(ws_scope) || (match topic.param("mine") {
     Some(base_codec::Json::Bool(b)) => b
     _ => false
-  }
+  })
   let watching_only = match topic.param("watching") {
     Some(base_codec::Json::Bool(b)) => b
     _ => false
@@ -218,7 +219,7 @@ pub fn ClientCore::answer_chats_topic(
   let unknown : Array[String] = []
   let move_parts = base_codec::json_obj(moves)
   let rows_began = match work { Some(w) => (w.now)(); None => 0L }
-  let paging = self.chats_paging_of(ws_scope, filter, topic)
+  let paging = self.chats_paging_of(ws_scope, filter, topic, mine_only)
   let lists = ChatsAsk::{ ws: ws_scope, briefs, host, marks, mine_only, watching_only, hidden_mode, unread_only, moves, move_parts, work, rows_began }
   match self.chats_project_arc(lists, topic, filter, changed_keys, header_only, working, unknown, paging, window~) {
     sql::SqlResult::Ok(j) => {

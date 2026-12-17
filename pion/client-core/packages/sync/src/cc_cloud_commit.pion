@@ -202,6 +202,7 @@ pub fn ClientCore::commit_cloud_me(
     changed_ws_seen.set(dropped.0, true)
   }
   let ws_upserts : Array[(String, String)] = []
+  let ws_upserted_rows : Array[(String, base_codec::Json)] = []
   for i in 0..<me.workspaces.length() {
     let wid = me.workspaces[i].id
     if !applies(wid) {
@@ -212,6 +213,7 @@ pub fn ClientCore::commit_cloud_me(
         let existing_opt = if rejoined_set.contains(wid) { None } else { existing_ws_rows.get(wid) }
         let merged_row = merge_me_summary_into_workspace_row(existing_opt, me_item)
         ws_upserts.push((wid, base_codec::json_stringify(merged_row)))
+        ws_upserted_rows.push((wid, merged_row))
         let unchanged = match existing_opt {
           Some(old) => present::cj_eq(old, merged_row)
           None => false
@@ -374,6 +376,11 @@ pub fn ClientCore::commit_cloud_me(
   self.cloud_me_changes = CloudMeChanges::{ account: account_changed, workspaces: changed_ws }
 
   // SQLite transaction committed atomically! Now update in-memory caches, cred/auth gens, and roles.
+  // (what a workspace's operator turned off of its app, as its row now says: a change of it is in `changed_ws` already,
+  // its row having moved)
+  for upserted in ws_upserted_rows {
+    let _ = self.membership.note_ui_config(upserted.0, upserted.1)
+  }
   let dropped_events : Array[(String, Array[String])] = []
   for i in 0..<to_drop.length() {
     let (wid, sts) = to_drop[i]
@@ -753,6 +760,7 @@ pub fn ClientCore::commit_cloud_workspace(
       self.ws_inventory_clean.set(ws.id, InventoryClean::{ db_id: self.db.id, wanted: clean[0], local_gens: local_station_gens(self.db) })
     }
   }
+  let _ = self.membership.note_ui_config(ws.id, ws.raw)
   // (a write's answer is ordered by its fence and `rev`, never by a seq: it moves none, so a read sent before it and
   // answered after it is still taken where it is newer)
   if full_read {

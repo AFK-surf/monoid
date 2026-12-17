@@ -177,7 +177,9 @@ fn rail_menu_items(src : sfbase::Source, w : sfbase::Workspace, place : String, 
   }
   let kept = rail_items(src, w.id)
   let extra = rail_in_view(src, w)
-  let away = collections::arr_filter(rail_places(src), fn(i) { !kept.contains(i) && i != "attention" && i != extra })
+  // (我参与的 is 对话 itself where the workspace's lists are the person's own alone: not a place to add)
+  let mine_only = sfbase::workspace_chats_mine_only(w.id)
+  let away = collections::arr_filter(rail_places(src), fn(i) { !kept.contains(i) && i != "attention" && i != extra && !(mine_only && i == "mine") })
   let items : Array[(Option[sf::MenuItem], Option[sf::MenuEnd])] = []
   let item = fn(m : sf::MenuItem) { items.push((Some(m), Option::None)) }
   if away.length() > 0 {

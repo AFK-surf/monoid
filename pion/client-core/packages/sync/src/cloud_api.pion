@@ -130,6 +130,19 @@ fn check_opt_str_array_field(obj : base_codec::Json, key : String, idx : Int) ->
   }
 }
 
+/// A workspace's `ui_config` (cloud `WorkspaceUiConfig`): absent, null or an object; a switch a later cloud adds is let
+/// through, but one this core knows must be a boolean or null.
+fn check_opt_ui_config_field(obj : base_codec::Json, idx : Int) -> Result[Unit, String] {
+  match base_codec::json_get(obj, "ui_config") {
+    None | Some(base_codec::Json::Null) => Ok(())
+    Some(base_codec::Json::Obj(fs)) => match base_codec::json_get(base_codec::json_obj(fs), "chats_mine_only") {
+      None | Some(base_codec::Json::Null) | Some(base_codec::Json::Bool(_)) => Ok(())
+      _ => Err("malformed /v1/me: workspaces[" + idx.to_string() + "].ui_config.chats_mine_only must be boolean or null")
+    }
+    _ => Err("malformed /v1/me: workspaces[" + idx.to_string() + "].ui_config must be object or null")
+  }
+}
+
 /// Strictly validate `/v1/me` payload before any membership diff or persistence:
 /// - Root MUST be a JSON object.
 /// - `sub` MUST be a non-empty string (on `user.sub` or root `sub`).
@@ -226,6 +239,10 @@ pub fn parse_cloud_me_strict(j : base_codec::Json) -> Result[CloudMe, String] {
       Ok(_) => ()
     }
     match check_opt_str_array_field(w, "ways_off", i) {
+      Err(e) => return Err(e)
+      Ok(_) => ()
+    }
+    match check_opt_ui_config_field(w, i) {
       Err(e) => return Err(e)
       Ok(_) => ()
     }
