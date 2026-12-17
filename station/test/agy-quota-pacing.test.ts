@@ -3,12 +3,13 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { Accounts } from "../src/accounts/index.ts";
+import { AgyNoCatalog } from "../src/agents/agy.ts";
 import { ConfigFile } from "../src/ops/config.ts";
 import { Store } from "../src/store/store.ts";
 import { temp } from "./accounts-fakes.ts";
 import { testClock } from "./hub-fakes.ts";
 
-function fixture(t: TestContext, hold?: Promise<void>, random = () => 0.25) {
+function fixture(t: TestContext, hold?: Promise<void>, random = () => 0.25, missing?: () => void) {
   const data = temp("agy-pacing");
   const profiles = Array.from({ length: 9 }, (_, i) => ({
     id: "p" + i, home: "homes/p" + i, runtime: i === 8 ? "codex" : "agy", access: { kind: "subscription" },
@@ -23,6 +24,13 @@ function fixture(t: TestContext, hold?: Promise<void>, random = () => 0.25) {
   let peak = 0;
   const accounts = new Accounts({
     data, store, config: new ConfigFile(data), machine: null, clock: time.clock, random, following: () => true,
+    check: async () => ({ state: "ok", detail: "", models: null, checkedAt: now() }),
+    agy: () => missing && ({
+      models() {
+        missing();
+        throw new AgyNoCatalog();
+      },
+    }),
     quota: async (p) => {
       starts.push(p.id);
       if (p.runtime === "agy") {
@@ -96,4 +104,20 @@ test("a random sample of one stays inside the last slot", async (t) => {
   accounts.followed();
   await time.adjust(299_999);
   assert.deepEqual(times, [0, ...Array.from({ length: 7 }, (_, i) => (i + 2) * 37_500 - 1)]);
+});
+
+test("a manual empty-catalog check takes the next usage slot before background quota reads", async (t) => {
+  const gate = Promise.withResolvers<void>();
+  const catalog = Promise.withResolvers<void>();
+  const { accounts, starts, peak } = fixture(t, gate.promise, undefined, catalog.resolve);
+  const running = accounts.refreshQuota("p0");
+  const waiting = accounts.refreshQuota("p1");
+  const check = accounts.askedCheck("p2", "en", true);
+  // The synchronous catalog failure queues the fallback before the first read can resume.
+  await catalog.promise;
+  assert.deepEqual(starts, ["p0"]);
+  gate.resolve();
+  await Promise.all([running, waiting, check]);
+  assert.deepEqual(starts, ["p0", "p2", "p1"]);
+  assert.equal(peak(), 1);
 });

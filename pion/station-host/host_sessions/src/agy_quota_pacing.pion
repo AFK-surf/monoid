@@ -4,8 +4,9 @@ import "host_mesh"
 import "sql_db"
 import "station_common"
 
-// A check can also run /usage when the catalog is empty. Queue both kinds of work
-// on the actor so only one worker can run the CLI, even for a borrowed login's host.
+// CheckAny and CheckAnyByPerson share the local agy quota slot even when the
+// catalog succeeds. A worker can fall back to /usage on an empty catalog, so
+// concurrent catalog checks could otherwise start several CLI probes at once.
 struct AgyQuotaLane {
   mut active : Option[ProfileJob]
   urgent : station_common::FifoQueue[ProfileJob]
@@ -68,8 +69,9 @@ fn ProfileDoor::fail_agy_job(self : ProfileDoor, db : sql_db::Db, job : ProfileJ
     QuotaAny(id,_,ticket,_) => {
       if self.tokens.quota_in_flight.get(id) == Some(ticket) {
         let _ = self.tokens.quota_in_flight.remove(id)
-        self.settle_lent_health_for(db,id,false,now)
       }
+      // Changing the login clears the ticket before the queued job can settle its borrowers.
+      self.settle_lent_health_for(db,id,false,now)
       for a in self.tokens.take_quota_waiters(ticket) { answer_refused(Some(a),status,words) }
     }
     CheckAny(id,_,_,ticket,_,_,_) => {
@@ -103,7 +105,11 @@ fn ProfileDoor::release_agy(self : ProfileDoor, db : sql_db::Db, token : Int64, 
       QuotaAny(id,_,ticket,_) => !self.tokens.quota_current(id,ticket)
       _ => false
     }
-    if !stale && self.pool.submit(Profile(next)) { lane.active = Some(next); return }
+    if stale {
+      self.fail_agy_job(db,next,now,409,failover_words_for(None,self.data).tr("station.profile.changedRecheck",[]))
+      continue
+    }
+    if self.pool.submit(Profile(next)) { lane.active = Some(next); return }
     self.fail_agy_job(db,next,now,503,"the station is busy; try again shortly")
   }
 }
