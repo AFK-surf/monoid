@@ -457,7 +457,7 @@ export function routes(tools: Tools, cloud?: Cloud, syncProposalInfo = applyProp
       // The one-step tidy's plan: which chats go to which folder and which new folders to make, asked of a model
       // (sessions/organize.ts) and kept only as far as it names what was asked (projects/organize.ts).
       method: "POST",
-      pattern: /^\/projects\/organize-plan$/,
+      pattern: /^\/(?:projects|folders)\/organize-plan$/,
       handle: async (r: Request): Promise<Answer> => {
         const hub = tools.agents?.hub;
         if (!hub) return error(503, "station hub is not ready");

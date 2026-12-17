@@ -182,7 +182,7 @@ pub let CONV_GROUPED_OF_SQL : String = "SELECT s.key FROM json_each(?1) j CROSS 
 
 /// The viewer's (?1) pins of some sessions (?2, `readops_core::key_set_json`'s list, so in the key order the primary
 /// key gave them).
-pub let PINS_OF_SQL : String = "SELECT p.session, p.at FROM (SELECT 1 WHERE EXISTS (SELECT 1 FROM pins WHERE viewer = ?1)) g CROSS JOIN json_each(?2) j CROSS JOIN pins p ON p.viewer = ?1 AND p.session = j.value"
+pub let PINS_OF_SQL : String = "SELECT p.* FROM (SELECT 1 WHERE EXISTS (SELECT 1 FROM pins WHERE viewer = ?1)) g CROSS JOIN json_each(?2) j CROSS JOIN pins p ON p.viewer = ?1 AND p.session = j.value"
 
 /// Which of the chats `hide_ids` names (each a thread row's id) the viewer hid (`hidden_chats`) or their connect hid by
 /// default (`default_hidden`, the ids whose thread row says 1) and they did not show again (`shown_chats`): in
@@ -930,10 +930,12 @@ pub fn chat_marks(
     selves.push(su)
     selves_json.push(base_codec::json_str(su))
   }
-  let pins : Array[(String, base_codec::Json)] = []
+  let mut pin_folders : Array[(String, base_codec::Json)] = []
+  let times : Map[String,Double] = Map::new()
+  let mut pins : Array[(String, base_codec::Json)] = []
   let pin_rows = match scope_opt {
     None => {
-      match db.all("SELECT session, at FROM pins WHERE viewer = ?", [base_codec::json_str(email)]) {
+      match db.all("SELECT * FROM pins WHERE viewer = ?", [base_codec::json_str(email)]) {
         Ok(rs) => rs
         Err(e) => return Err(readops_core::ReadError::Sql(e))
       }
@@ -1035,15 +1037,21 @@ pub fn chat_marks(
         continue
       }
       let at = readops_core::field(r, "at")
-      match readops_chats::obj_get(pins, anchor) {
-        None => readops_chats::obj_set(pins, anchor, at)
-        Some(prev) => {
-          if readops_core::num(at) < readops_core::num(prev) {
-            readops_chats::obj_set(pins, anchor, at)
-          }
-        }
+      if let Some(prev) = times.get(anchor) {
+        if readops_core::num(at) >= prev { continue }
+        pins = readops_chats::obj_remove(pins,anchor)
+        pin_folders = readops_chats::obj_remove(pin_folders,anchor)
+      }
+      times.set(anchor,readops_core::num(at))
+      match readops_core::field(r,"folder") {
+        Str(id) if id != "" => pin_folders.push((anchor,base_codec::json_obj([("folder",base_codec::json_str(id)),("at",at)])))
+        _ => pins.push((anchor,at))
       }
     }
+  }
+  let with_folders = fn(fields : Array[(String, base_codec::Json)]) {
+    if pin_folders.length() > 0 { fields.push(("pinFolders", base_codec::json_obj(pin_folders))) }
+    base_codec::json_obj(fields)
   }
   let reads : Map[String, base_codec::Json] = Map::new()
   let hidden : Array[base_codec::Json] = []
@@ -1086,7 +1094,7 @@ pub fn chat_marks(
   }
   if own_only {
     return Ok(
-      base_codec::json_obj([
+      with_folders([
         ("kept", base_codec::json_arr(kept_list)),
         ("hidden", base_codec::json_arr(hidden)),
         ("muted", base_codec::json_arr(muted)),
@@ -1425,7 +1433,7 @@ pub fn chat_marks(
     }
   }
   Ok(
-    base_codec::json_obj([
+    with_folders([
       ("card", by_thread(card)),
       ("need", by_thread(need)),
       ("answered", by_thread(answered_out)),

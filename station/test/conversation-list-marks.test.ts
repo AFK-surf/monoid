@@ -163,6 +163,9 @@ test("marks: pin normalization, unpin all members, legacy non-anchor pin folding
     const rows = JSON.parse(await r.readers.read("chats", { viewer: v, words: { untitled: "Untitled", directMessage: "DM" }, archived: false }, "en"));
     const convRow = rows.find((x: any) => x.id === "b1:C1:200.1");
     assert.equal(convRow?.pinned, 1234);
+    r.store.db.prepare("INSERT INTO pins(viewer,session,at,folder) VALUES(?,?,1000,'blue')").run(v.email,"b1:C1:200.1");
+    const mixed = JSON.parse(await r.readers.read("chats", { viewer: v, words: { untitled: "Untitled", directMessage: "DM" }, archived: false }, "en"));
+    assert.equal(mixed.find((x: any) => x.id === "b1:C1:200.1")?.pinned, null);
 
     // Unpin via anchor clears legacy non-anchor pin too.
     const [unpinSt] = await r.ask("DELETE", `/sessions/${encodeURIComponent("b1:C1:200.1")}/pin`);

@@ -35,9 +35,9 @@ test "preset projects: merged a preset at a time, moved along renames once, kept
   }
   // Active (2000) and cleared tombstone (500) pools stay separate; exceeding active cap refuses.
   let full_kept : Array[(String,PProject)] = []
-  for i in 0..<PRESET_PROJECTS_MOST { full_kept.push(("p-" + i.to_string(),PProject::{project:Some("Alpha"),rev:1L,at:i.to_int64(),ren:None})) }
-  for i in 0..<GONE_PRESET_PROJECTS_MOST { full_kept.push(("g-" + i.to_string(),PProject::{project:None,rev:2L,at:(100 + i).to_int64(),ren:None})) }
-  debug_assert(merge_preset_projects(full_kept,[("p-over",PProject::{project:Some("Beta"),rev:1L,at:9999L,ren:None})]).is_err(),"active overflow refused")
-  let trimmed = match merge_preset_projects(full_kept,[("g-new",PProject::{project:None,rev:2L,at:9999L,ren:None})]) { Ok(m) => m; Err(e) => panic(e) }
+  for i in 0..<PRESET_PROJECTS_MOST { full_kept.push(("p-" + i.to_string(),PProject::{folder:None,project:Some("Alpha"),rev:1L,at:i.to_int64(),ren:None})) }
+  for i in 0..<GONE_PRESET_PROJECTS_MOST { full_kept.push(("g-" + i.to_string(),PProject::{folder:None,project:None,rev:2L,at:(100 + i).to_int64(),ren:None})) }
+  debug_assert(merge_preset_projects(full_kept,[("p-over",PProject::{folder:None,project:Some("Beta"),rev:1L,at:9999L,ren:None})]).is_err(),"active overflow refused")
+  let trimmed = match merge_preset_projects(full_kept,[("g-new",PProject::{folder:None,project:None,rev:2L,at:9999L,ren:None})]) { Ok(m) => m; Err(e) => panic(e) }
   debug_assert(trimmed.length() == PRESET_PROJECTS_MOST + GONE_PRESET_PROJECTS_MOST && pp_get(trimmed,"g-0").is_none() && pp_get(trimmed,"g-new").is_some() && pp_get(trimmed,"p-0").is_some(),"tombstone trim keeps active intact")
 }

@@ -1089,6 +1089,7 @@ fn rch_run_chats_selftest_inner(temp_dir : String) -> Result[Int, String] {
     hidden: Map::new(),
     muted: own_muted,
     pins: own_pins,
+    pin_folders: Map::new(),
   }
   let shared_sample = base_codec::json_obj([
     ("id", base_codec::json_str("s1")),

@@ -1,8 +1,9 @@
 // What a viewer marks on chats and sessions, written straight to the store (admin/mod.rs): read positions, names,
 // pins, keeping, dismissing, closing a card, widget states. What needs a running session (messages, archiving, stopping)
 // is the hub's (routes/hub.ts).
+import { FOLDER_BYTES, folderId, userFoldersOf } from "../../../../shared/folder-records.ts";
 import { EVENT_HEADER } from "../events.ts";
-import { checkWrite, members } from "../seen.ts";
+import { checkWrite, members, sessionSeen } from "../seen.ts";
 import { type Request, type Answer, codedError, codedRefusal, genericRefusal, segment, ok, Refused, input, saidRefusal, thrownAnswer } from "../request.ts";
 import type { Route, Tools } from "../admin.ts";
 import { STILLFAIL_SURFACE, cardOfEntry } from "../../store/rows.ts";
@@ -38,6 +39,12 @@ function whole(v: unknown, min: number): number | null {
 export function withEvent(answer: Answer, at: string | null): Answer {
   if (at !== null && answer.status >= 200 && answer.status < 300) answer.headers[EVENT_HEADER] = at;
   return answer;
+}
+
+function pinFolder(value: unknown): string | null {
+  if (value == null || value === "") return null;
+  if (!folderId(value)) throw genericRefusal(400, "invalid folder");
+  return value;
 }
 
 export const routes = ({ read, store, cardChoice, events }: Tools): Route[] => {
@@ -97,6 +104,52 @@ export const routes = ({ read, store, cardChoice, events }: Tools): Route[] => {
           return ok({ ok: true });
         }),
     },
+    {
+      method: "POST", pattern: /^\/folders\/migrate-from-projects$/,
+      handle: r => write(s => {
+        const { workspace, home, email, sub } = r.viewer;
+        if (!sub) throw genericRefusal(403, "folders are a person's own");
+        const body = input(r);
+        const { singleMember = false, extraSessions: manualSessions = body.manualSessions ?? [] } = body;
+        if (typeof singleMember !== "boolean" || !Array.isArray(manualSessions) || manualSessions.length > 10000 ||
+            manualSessions.some(k => typeof k !== "string" || !k)) throw genericRefusal(400, "invalid folder migration");
+        return marked(ok(s.migrateFolders(workspace, home !== false, sub, email, singleMember, manualSessions, key => sessionSeen(s, r.viewer, key))));
+      }),
+    },
+    ...["GET", "PUT"].map((method): Route => ({
+      method, pattern: /^\/folders$/,
+      handle: r => write(s => {
+        const { workspace, sub, email } = r.viewer;
+        if (!sub) throw genericRefusal(403, "folders are a person's own");
+        if (method === "GET") return ok(s.userFolders(workspace, sub));
+        let result;
+        const raw = input(r, FOLDER_BYTES);
+        try {
+          result = s.putUserFolders(workspace, sub, email, userFoldersOf(raw), r.viewer.home !== false);
+        } catch (e) {
+          if (e instanceof RangeError) throw genericRefusal(413, "request too large");
+          if (e instanceof Error && e.message === "invalid folder record") throw genericRefusal(400, e.message);
+          throw e;
+        }
+        if (result.changed) events?.tell("folders", { workspace }, `folders\0${workspace}\0${sub}`, { workspace, subs: [sub] });
+        return marked(ok(result.doc));
+      }),
+    })),
+    {
+      method: "POST", pattern: /^\/sessions\/batch-pin$/,
+      handle: r => write(s => {
+        const items = input(r).items;
+        if (!Array.isArray(items) || items.length > 200) throw genericRefusal(400, "invalid pins");
+        return marked(ok(s.batchPin(r.viewer.email, items.map(item => {
+          if (typeof item?.session !== "string" || typeof item.pinned !== "boolean" ||
+              (item.expectPinned !== undefined && typeof item.expectPinned !== "boolean")) throw genericRefusal(400, "invalid pin");
+          if (!sessionSeen(s,r.viewer,item.session)) throw codedRefusal(404, "unknown session", "station.refused.chat.gone");
+          session(s, item.session);
+          return { session: item.session, pinned: item.pinned, folder: pinFolder(item.folder),
+            expectPinned: item.expectPinned, expectFolder: item.expectFolder === undefined ? undefined : pinFolder(item.expectFolder) };
+        }))));
+      }),
+    },
     // A chat kept at the top of the viewer's list (PUT), or let go: by its item's id, its session's key.
     ...["PUT", "DELETE"].map(
       (method): Route => ({
@@ -107,8 +160,10 @@ export const routes = ({ read, store, cardChoice, events }: Tools): Route[] => {
             const key = segment(k!);
             session(s, key);
             const anchor = s.conversationOf(key);
-            s.setPin(r.viewer.email, anchor, method === "PUT");
-            return marked(ok({ session: anchor, pinned: method === "PUT" }));
+            const pinned = method === "PUT";
+            const folder = pinned ? pinFolder(input(r).folder) : null;
+            s.setPin(r.viewer.email, key, pinned, folder);
+            return marked(ok({ session: anchor, pinned, ...(pinned ? { folder } : {}) }));
           }),
       }),
     ),

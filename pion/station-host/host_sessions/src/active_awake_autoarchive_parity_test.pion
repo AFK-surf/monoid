@@ -503,7 +503,7 @@ test "autoarchive parity: autoarchive_pass skips pinned sessions via archive_pin
   debug_assert(init_db.exec("PRAGMA journal_mode=WAL").is_ok(), "wal mode")
   debug_assert(station_store::init_schema(init_db, 1).is_ok(), "wal init_schema")
   debug_assert(!archive_pin_index_ready(init_db), "pre-index db unready")
-  debug_assert(init_db.exec("INSERT INTO pins VALUES('v','p',1)").is_ok(), "seed pre-index pin")
+  debug_assert(init_db.exec("INSERT INTO pins(viewer,session,at) VALUES('v','p',1)").is_ok(), "seed pre-index pin")
   init_db.close()
   let lock_db = match sql_db::Db::attach(wal_path) { Ok(d) => d; Err(e) => panic(e.message) }
   debug_assert(lock_db.exec("BEGIN IMMEDIATE").is_ok(), "writer holds write lock")

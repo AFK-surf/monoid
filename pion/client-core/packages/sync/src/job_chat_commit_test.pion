@@ -19,7 +19,8 @@ fn jc_plan(db : sql::Sql, stmt : String) -> String {
 fn chat_trigger_v7(stmt : String) -> String {
   let prev = stmt.replace("IN (8, -8)", "IN (7, -7)")
   let creation = ", created_at = (CASE WHEN json_type(new.json, '$.createdAt') IN ('integer', 'real') THEN json_extract(new.json, '$.createdAt') END)"
-  prev.replace(creation, "").replace("(json_type(new.json, '$.creator') IS NOT NULL OR json_type(new.json, '$.createdAt') IS NOT NULL)", "json_type(new.json, '$.creator') IS NOT NULL")
+  let folder = ", pin_folder = (CASE json_type(new.json, '$.pinFolder') WHEN 'text' THEN json_extract(new.json, '$.pinFolder') END)"
+  prev.replace(folder, "").replace(creation, "").replace("(json_type(new.json, '$.creator') IS NOT NULL OR json_type(new.json, '$.createdAt') IS NOT NULL)", "json_type(new.json, '$.creator') IS NOT NULL")
 }
 
 test "job chat commit: version 6 keeps counts and reads the same creator across deferred migration" {
@@ -33,7 +34,7 @@ test "job chat commit: version 6 keeps counts and reads the same creator across 
       cmt_exec(db, chat_trigger_v7(t.1).replace("IN (7, -7)", "IN (6, -6)").replace(", creator = (json_extract(new.json, '$.creator'))", ""))
     }
   }
-  cmt_exec(db, "DROP INDEX chat_project_folder; ALTER TABLE chat DROP COLUMN created_at;" +
+  cmt_exec(db, "DROP INDEX chat_pin_folder; ALTER TABLE chat DROP COLUMN pin_folder; DROP INDEX chat_project_folder; ALTER TABLE chat DROP COLUMN created_at;" +
     "DROP INDEX chat_session; DROP INDEX chat_named_id; ALTER TABLE chat DROP COLUMN creator;" +
     "CREATE INDEX chat_session ON chat (station, session, archived, ord, id, title, thread, mine, archived_mark);" +
     "CREATE INDEX chat_named_id ON chat (station, archived, id, ord, title, thread, mine, archived_mark);" +
@@ -42,7 +43,7 @@ test "job chat commit: version 6 keeps counts and reads the same creator across 
   let n = cmt_count(db, "SELECT count(*) FROM chat_counts")
   let start = sh.ran.length()
   match store::ensure_chat_tag(db, later=true) {
-    sql::SqlResult::Ok(m) => jcm_must(m.added == 2 && m.derived == 0 && !m.refilled, "only adds creator and creation time")
+    sql::SqlResult::Ok(m) => jcm_must(m.added == 3 && m.derived == 0 && !m.refilled, "only adds creator, creation time and folder pin")
     sql::SqlResult::Err(e) => panic(e.message)
   }
   for q in ctu_ran_slice(sh, start) {

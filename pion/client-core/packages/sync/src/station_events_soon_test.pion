@@ -234,7 +234,7 @@ test "real SQLite: apply_shared_delta_in_burst (81 rows) and multi-event chat-sh
   // 3) Same SSE burst mutates shared_mark (pin on sh-2) between two chat-shared events -> cache MUST invalidate and see the new pin!
   let mut_batch : Array[wire::Event] = [
     wire::Event::{ id: Some("m.1"), name: "chat-shared", data: base_codec::json_stringify(ses_shared_row(2, rev=3)) },
-    wire::Event::{ id: Some("m.2"), name: "pin", data: "{\"session\":\"sh-2\",\"pinned\":true,\"at\":9999}" },
+    wire::Event::{ id: Some("m.2"), name: "pin", data: "{\"session\":\"sh-2\",\"pinned\":false,\"at\":null,\"folderAt\":9999,\"folder\":\"abc\"}" },
     wire::Event::{ id: Some("m.3"), name: "chat-shared", data: base_codec::json_stringify(ses_shared_row(2, rev=4)) },
   ]
   let start_mut = sh.ran.length()
@@ -247,8 +247,8 @@ test "real SQLite: apply_shared_delta_in_burst (81 rows) and multi-event chat-sh
   // `shared_mark`, so the second reads them again, once)
   ses_must(mut_selects == 1, "mid-burst shared_mark mutation must invalidate held marks and reload once (expected 1, got " + mut_selects.to_string() + ")")
   // Verify sh-2 row in SQLite reflects the new pin!
-  match core.db.all("SELECT pinned_at FROM chat WHERE station = 'ws/a' AND id = 'sh-2'") {
-    sql::SqlResult::Ok(rs) if rs.length() == 1 => ses_must(sql::col_int64(rs[0], 0) == 9999L, "sh-2 must reflect mid-burst pin 9999")
+  match core.db.all("SELECT pinned_at IS NULL,pin_folder,json_extract(json,'$.pinFolderAt') FROM chat WHERE station = 'ws/a' AND id = 'sh-2'") {
+    sql::SqlResult::Ok(rs) if rs.length() == 1 => ses_must(sql::col_int64(rs[0], 0) == 1L && sql::col_int64(rs[0],2) == 9999L && sql::col_text(rs[0],1) == "abc", "sh-2 must reflect mid-burst pin 9999")
     _ => panic("sh-2 chat row missing")
   }
   let _ = core.db.flush_soon()

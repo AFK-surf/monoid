@@ -351,10 +351,18 @@ CREATE TABLE IF NOT EXISTS identities (
 );
 -- Came after schema version 12 without changing it: made in place on open, like add_archive_columns' columns.
 -- The chats a viewer keeps at the top of their list, by their item's id (its session's key), and since when.
+CREATE TABLE IF NOT EXISTS folder_migrations (ws TEXT NOT NULL, sub TEXT NOT NULL, discovered TEXT NOT NULL, PRIMARY KEY (ws, sub));
+CREATE TABLE IF NOT EXISTS user_folders (
+  ws TEXT NOT NULL,
+  sub TEXT NOT NULL,
+  json TEXT NOT NULL,
+  PRIMARY KEY (ws, sub)
+);
 CREATE TABLE IF NOT EXISTS pins (
   viewer TEXT NOT NULL,
   session TEXT NOT NULL,
   at INTEGER NOT NULL,
+  folder TEXT,
   PRIMARY KEY (viewer, session)
 );
 CREATE TABLE IF NOT EXISTS widget_states (
@@ -601,7 +609,8 @@ CREATE TABLE IF NOT EXISTS preset_projects (
 CREATE TABLE IF NOT EXISTS session_creators (
   session_key TEXT PRIMARY KEY,
   email_lower TEXT,
-  sub TEXT NOT NULL
+  sub TEXT NOT NULL,
+  initial_folder TEXT
 );
 CREATE INDEX IF NOT EXISTS session_creators_by_email ON session_creators (email_lower, sub) WHERE email_lower IS NOT NULL;
 -- Ordered append-only log of workspace project renames/merges:
@@ -1804,6 +1813,8 @@ export function addConvColumn(db: DatabaseSync): void {
 /// Chat classification columns (`threads.project`, `threads.project_locked`, `threads.tags`) and
 /// non-blocking project creation proposals (`entries.proposal`), plus partial indexes for bounded lookups.
 export function addProjectColumns(db: DatabaseSync): void {
+  if (db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='pins'").get() && !has(db, "pins", "folder")) db.exec("ALTER TABLE pins ADD COLUMN folder TEXT");
+  if (db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='session_creators'").get() && !has(db, "session_creators", "initial_folder")) db.exec("ALTER TABLE session_creators ADD COLUMN initial_folder TEXT");
   const hasPresetProjectsTbl = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'preset_projects'").get() !== undefined;
   if (hasPresetProjectsTbl && !has(db, "preset_projects", "meta")) db.exec("ALTER TABLE preset_projects ADD COLUMN meta TEXT");
   const hasRenameEventsTbl = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'project_rename_events'").get() !== undefined;

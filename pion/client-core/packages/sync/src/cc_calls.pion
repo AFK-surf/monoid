@@ -281,6 +281,7 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
       None => ()
     }
   }
+  if is_folder_call(call_name) { return self.call_folder(id,call_name,params) }
   if is_organize_call(call_name) {
     return self.call_organize(id, call_name, params)
   }
@@ -429,6 +430,9 @@ fn ClientCore::call_station_op(self : ClientCore, id : Int64, call_name : String
       }
     }
   }
+  let with_lang = if call_name == "chat.pin" && j_has(with_lang,"folder") && !j_has(with_lang,"pinned") {
+    j_set_field(with_lang,"pinned",base_codec::json_bool(true))
+  } else { with_lang }
   let op_probe = ops_request(call_name, with_lang)
   match op_probe {
     OpResult::Invalid(msg) => {
@@ -483,6 +487,9 @@ fn ClientCore::call_station_op(self : ClientCore, id : Int64, call_name : String
               }
             }
             // (pinned, first at the Arc sidebar's top at once; unpinned, out of it: put back as it was where refused)
+            if call_name == "chat.pin" && (j_has(with_lang,"folder") || j_has(with_lang,"place") || self.folder_scopes.contains(choose_scope_of(st_target))) {
+              return Some(self.call_folder_pin(id,st_target,chat_id,with_lang,req))
+            }
             let arc_was = if call_name == "chat.pin" { self.arc_pinned(st_target, with_lang) } else { None }
             return Some(self.call_overlay_op(id, call_name, req, st_target, chat_id, arc_was~))
           }

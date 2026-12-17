@@ -105,7 +105,7 @@ test "Arc stable order refreshes a stopped title only in an expanded folder" {
 test "Arc stable order survives a version 7 upgrade before the folder index is ready" {
   let (core, _) = ok_core(effect::Runtime::new(), [gp_chat("legacy", 12, "alpha", 1000L)])
   let db = core.db
-  cmt_exec(db, "DROP INDEX chat_project_folder")
+  cmt_exec(db, "DROP INDEX chat_project_folder; DROP INDEX chat_pin_folder")
   for trigger in store::chat_tag_triggers() {
     let old = chat_trigger_v7(trigger.1)
     if old != trigger.1 {
@@ -113,14 +113,14 @@ test "Arc stable order survives a version 7 upgrade before the folder index is r
       cmt_exec(db, old)
     }
   }
-  cmt_exec(db, "ALTER TABLE chat DROP COLUMN created_at")
+  cmt_exec(db, "ALTER TABLE chat DROP COLUMN pin_folder; ALTER TABLE chat DROP COLUMN created_at")
   cmt_exec(db, "UPDATE chat SET made = 7")
   cmt_exec(db, "INSERT OR REPLACE INTO meta(key, value) VALUES ('chat_made', '7')")
   let made = match store::ensure_chat_tag(db, later=true) {
     sql::SqlResult::Ok(v) => v
     sql::SqlResult::Err(e) => panic(e.message)
   }
-  gp_must(made.added == 1 && made.derived == 0 && !made.refilled, "only the new column on open")
+  gp_must(made.added == 2 && made.derived == 0 && !made.refilled, "only the two new columns on open")
   gp_must(cmt_count(db, "SELECT count(*) FROM meta WHERE key IN ('chat_tag_rebuild','chat_counts_rebuild')") == 0, "no rebuild")
   gp_must(db.indexes_later.contains("chat_project_folder") && !db.as_built(store::sql_chat_window_groups_folder()).contains("INDEXED BY"), "index deferred")
   gp_must(arc_shape(arc_groups_of(core, 1, 1)) == "project:alpha=legacy", "read before indexing")

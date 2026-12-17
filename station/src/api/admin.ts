@@ -75,7 +75,9 @@ const BATCH_AT_ONCE = 4;
 
 /// Whether `r` is one a read-only member may make: reads (GET, HEAD, and a list's changes), and their own marks.
 export function readOnlyMay(r: { method: string; path: string }): boolean {
-  return r.method === "GET" || r.method === "HEAD" || (r.method === "PUT" && OWN_MARKS.test(r.path)) || (r.method === "POST" && READS.test(r.path));
+  return r.method === "GET" || r.method === "HEAD" || (r.method === "PUT" && (OWN_MARKS.test(r.path) || r.path === "/folders")) ||
+    ((r.method === "PUT" || r.method === "DELETE") && /^\/sessions\/[^/]+\/pin$/.test(r.path)) ||
+    (r.method === "POST" && ["/sessions/batch-pin", "/folders/migrate-from-projects"].includes(r.path)) || (r.method === "POST" && READS.test(r.path));
 }
 
 export type Handler = (r: Request, args: string[]) => Promise<Answer>;
