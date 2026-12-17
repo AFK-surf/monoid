@@ -144,7 +144,8 @@ fn rig_carry_schedule_later(outbox : RigOutboxState, ws : String, rig : String, 
   let k = rig_pair_key(ws, rig)
   match outbox.carry.get(k) {
     Some(e) => {
-      if e.over { return }
+      // The grant and its batch can report the same failure. Keep the timer until it comes due.
+      if e.over || e.due_ms > now_ms { return }
       if now_ms - e.since_ms >= CARRY_FOR_MS {
         e.over = true
         return
