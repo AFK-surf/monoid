@@ -255,6 +255,11 @@ test("a forwarded organization sign-in returns to the guest console, which serve
     const path = "/v1/auth/google/start?" + start;
     const begin = await h.fetch(path, { redirect: "manual", headers: forwarded(org) });
     assert.equal(begin.headers.get("location"), GUEST + path);
+    const afk = "/v1/auth/afk/start?" + start;
+    assert.equal((await h.fetch(afk, { redirect: "manual", headers: forwarded(org) })).headers.get("location"), GUEST + afk);
+    const methods = await h.fetch("/v1/auth/methods", { headers: forwarded(org) });
+    assert.equal(methods.status, 200);
+    assert.deepEqual(await methods.json(), { afk: false, afk_name: "AFK", google: true, apple: false, email: false, password: false });
     const google = await h.fetch(path, { redirect: "manual", headers: forwarded() });
     assert.equal(google.status, 302);
     assert.equal(new URL(google.headers.get("location")!).searchParams.get("redirect_uri"), GUEST + "/v1/auth/google/callback");

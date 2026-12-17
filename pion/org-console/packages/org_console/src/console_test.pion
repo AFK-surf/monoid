@@ -93,7 +93,7 @@ test "audit next page and exports carry the filters but only pages carry the cur
 }
 
 test "Chinese proof layouts including both modal gates" {
-  for page in ["login", "overview", "workspaces", "members", "offboard", "stations", "bind", "audit"] {
+  for page in ["login", "loginFallback", "overview", "workspaces", "members", "offboard", "stations", "bind", "audit"] {
     for narrow in [false, true] {
       let t = ui::Tester::tree(fn(root) { demo(root, page, false, lang="zh") }, w=if narrow { 390.0 } else { 1440.0 }, h=if narrow { 844.0 } else { 900.0 })
       t.frame(ms=250.0)
@@ -155,8 +155,9 @@ test "adoption previews risks before sending a write" {
 test "OAuth leaves password available and exits ignore a stale logout" {
   let a = sample("login", false)
   a.product = "monoid"
+  a.auth_password = true
   let t = ui::Tester::tree(fn(root) { render(root, a) }, w=1440.0, h=900.0)
-  t.click(view::Role::Button, label=tr(a, "googleLogin"))
+  t.click(view::Role::Button, label=tr(a, "afkLogin").replace("{name}", "AFK"))
   t.frame(ms=100.0)
   if a.busy || !t.find("monoid").is_some() { panic("OAuth locked the landing page") }
   t.click(view::Role::Button,label=tr(a,"passwordLogin"))
@@ -169,6 +170,86 @@ test "OAuth leaves password available and exits ignore a stale logout" {
   receive(a, "{\"status\":401}")
   if a.error != "" || a.busy { panic("stale logout") }
   t.dispose()
+}
+
+fn signing_in(sent : Array[String], afk : Bool, other : Bool, password : Bool) -> App {
+  let a = app(fn(s) { sent.push(s) })
+  a.page = "login"
+  a.product = "still.fail"
+  a.auth_afk = afk
+  a.auth_other = other
+  a.auth_password = password
+  a
+}
+
+test "AFK is the one way in, with the password only for review accounts" {
+  let sent : Array[String] = []
+  let a = signing_in(sent, true, true, true)
+  a.auth_afk_name = "Example"
+  let t = ui::Tester::tree(fn(root) { render(root, a) }, w=1440.0, h=900.0)
+  t.frame(ms=16.0)
+  t.click(view::Role::Button, label="Continue with Example")
+  t.frame(ms=16.0)
+  if sent.length() != 1 || str(json(sent[0]), "op") != "oauth" || str(json(sent[0]), "provider") != "afk" { panic(sent.join("\n")) }
+  for label in [tr(a, "continueLogin"), "Other sign-in options"] {
+    if t.query(view::Role::Button, label=label).is_some() { panic("a second way in: " + label) }
+  }
+  t.click(view::Role::Button, label=tr(a, "passwordLogin"))
+  t.frame(ms=250.0)
+  if a.dialog != "password" { panic("password unavailable") }
+  t.dispose()
+  let plain = signing_in(sent, true, true, false)
+  let u = ui::Tester::tree(fn(root) { render(root, plain) }, w=1440.0, h=900.0)
+  u.frame(ms=16.0)
+  if u.query(view::Role::Button, label=tr(plain, "passwordLogin")).is_some() { panic("password without review accounts") }
+  u.dispose()
+}
+
+test "without AFK one button continues to the cloud's sign-in page, or the password when it is the only way" {
+  let sent : Array[String] = []
+  let a = signing_in(sent, false, true, false)
+  let t = ui::Tester::tree(fn(root) { render(root, a) }, w=1440.0, h=900.0)
+  t.frame(ms=16.0)
+  for key in ["afkLogin", "passwordLogin"] {
+    if t.query(view::Role::Button, label=tr(a, key).replace("{name}", "AFK")).is_some() { panic("offered " + key) }
+  }
+  t.click(view::Role::Button, label=tr(a, "continueLogin"))
+  t.frame(ms=16.0)
+  if sent.length() != 1 || str(json(sent[0]), "provider") != "choose" { panic(sent.join("\n")) }
+  t.dispose()
+  let only = signing_in(sent, false, false, true)
+  let u = ui::Tester::tree(fn(root) { render(root, only) }, w=1440.0, h=900.0)
+  u.frame(ms=16.0)
+  if u.query(view::Role::Button, label=tr(only, "continueLogin")).is_some() { panic("a sign-in page with nothing on it") }
+  u.click(view::Role::Button, label=tr(only, "passwordLogin"))
+  u.frame(ms=250.0)
+  if only.dialog != "password" { panic("password unavailable") }
+  u.dispose()
+}
+
+test "a sign-in that came back unfinished says why in the console's language and keeps the ways in" {
+  for pair in [("afk_login_failed", "err.afk_login_failed"), ("login_cancelled", "err.login_cancelled"), ("google_login_failed", "err.google_login_failed"), ("apple_login_failed", "err.apple_login_failed"), ("invalid_callback", "failed")] {
+    let a = app(fn(_) { () })
+    start(a)
+    let auth = obj([("afk", "true"), ("afk_name", q(" Example ")), ("other", "false"), ("password", "true")])
+    receive(a, obj([("id", q(a.seq.to_string())), ("status", "401"), ("data", obj([("error", q(pair.0)), ("lang", q("zh")), ("auth", auth)]))]))
+    if a.busy || a.page != "login" || a.lang != "zh" || a.error != word("zh", pair.1) { panic(pair.0 + ": " + a.error) }
+    if !a.auth_afk || a.auth_afk_name != "Example" || a.auth_other || !a.auth_password { panic("auth " + pair.0) }
+  }
+  // An expired session's 401 with nothing said of the ways in keeps what was known.
+  let a = sample("overview", false)
+  ask(a, "api", [("path", q("/v1/me"))], fn(_) { () })
+  receive(a, obj([("id", q(a.seq.to_string())), ("status", "401"), ("data", "{}")]))
+  if a.page != "login" || !a.auth_afk || a.error != tr(a, "failed") { panic("expired session") }
+}
+
+test "signing out reads the ways in again without waiting or touching an error" {
+  let a = sample("overview", false)
+  logout(a)
+  if a.busy || a.page != "login" { panic("logout waited") }
+  a.error = "kept"
+  receive(a, obj([("id", q("logout")), ("status", "200"), ("data", obj([("auth", obj([("afk", "false"), ("other", "true"), ("password", "false")]))]))]))
+  if a.auth_afk || a.auth_password || !a.auth_other || a.error != "kept" || a.page != "login" { panic("logout reply") }
 }
 
 test "a read and clipboard operations cannot overwrite each other or block dismissal" {
@@ -381,9 +462,10 @@ fn assert_mobile_width(t : ui::Tester, name : String) -> Unit {
 }
 
 test "360px login, password, station list and organization menu fit the viewport" {
-  for page in ["login", "stations", "members"] {
+  for page in ["login", "loginFallback", "stations", "members"] {
     let a = sample(page, false)
     a.lang = "zh"
+    if page == "login" { a.auth_password = true }
     let t = ui::Tester::tree(fn(root) { render(root, a) }, w=360.0, h=800.0)
     assert_mobile_width(t, page)
     if page == "login" {

@@ -8,6 +8,11 @@ fn sample(page : String, dark : Bool) -> App {
   a.org = "org_8f3a0000000000000000002c9e"
   a.orgs = [json(obj([("id", q(a.org)), ("name", q("Acme Robotics"))])), json(obj([("id", q("org_next")), ("name", q("Studio North"))]))]
   a.page = page
+  a.auth_afk = true
+  a.auth_afk_name = "AFK"
+  a.auth_other = true
+  a.auth_password = false
+  if page == "loginFallback" { a.page = "login"; a.auth_afk = false; a.auth_other = true; a.auth_password = false }
   a.info = json("{\"name\":\"Acme Robotics\",\"role\":" + q(if page=="readPolicy" {"admin"}else{"owner"}) + ",\"used\":{\"seats\":32,\"workspaces\":6,\"stations\":6},\"max\":{\"seats\":48,\"workspaces\":12,\"stations\":20},\"multi_workspace_warnings\":1,\"allow_member_create_ws\":true,\"allow_external_xshare\":false,\"allow_byod_station\":false,\"allow_guests\":true,\"hub_default\":true}")
   a.spaces = [json("{\"id\":\"ws1\",\"name\":\"Design studio\",\"members\":12,\"stations\":1,\"hub_enabled\":true,\"owners\":[{\"email\":\"lin@example.com\"}]}"), json("{\"id\":\"ws2\",\"name\":\"Engineering\",\"members\":24,\"stations\":2,\"hub_enabled\":true,\"owners\":[{\"email\":\"chen@example.com\"}]}")]
   a.members = [json("{\"name\":\"Lin\",\"sub\":\"lin\",\"email\":\"lin@example.com\",\"role\":\"owner\",\"status\":\"active\",\"workspaces\":[{\"id\":\"ws1\",\"name\":\"Design studio\",\"role\":\"owner\"}]}"), json("{\"name\":\"Chen\",\"sub\":\"chen\",\"email\":\"chen@example.com\",\"role\":\"member\",\"status\":\"active\",\"workspaces\":[{\"id\":\"ws2\",\"name\":\"Engineering\",\"role\":\"owner\"}]}")]

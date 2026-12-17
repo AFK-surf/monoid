@@ -36,12 +36,16 @@ fn identity(n : view::View, a : App, id : String) -> Unit {
   }
 }
 
+fn oauth(a : App, provider : String) -> Unit {
+  a.send(obj([("op",q("oauth")),("id",q("oauth")),("provider",q(provider))]))
+}
+
 fn logout(a : App) -> Unit {
   clear_org(a)
   a.org = ""
   a.orgs = []
   a.page = "login"
-  a.send(obj([("op", q("logout"))]))
+  a.send(obj([("op", q("logout")), ("id", q("logout"))]))
   draw(a)
 }
 
@@ -153,8 +157,17 @@ fn landing(n : view::View, a : App, layer : comma_ui::Layer) -> Unit {
           comma_ui::button_node(p,fn(){tr(a,"signin")},fn(){submit(a)},hierarchy=comma_ui::Hierarchy::Primary,disabled=fn(){let _=a.redraw.get(); !allowed(a)})
           command(p,a,tr(a,"cancel"),fn(){close(a);draw(a)})
         } else {
-          command(p,a,tr(a,"googleLogin"),fn(){a.send(obj([("op",q("oauth")),("id",q("oauth"))]))},primary=true)
-          command(p,a,tr(a,"passwordLogin"),fn(){open_dialog(a,"password",json("{}"));a.fields[0].focus()})
+          // One way in: AFK where the cloud has it (its own page offers Google, Apple and email, and the cloud falls back
+          // to its sign-in page while AFK is down), else the cloud's sign-in page; the review accounts' password last.
+          let password=fn(){open_dialog(a,"password",json("{}"));a.fields[0].focus()}
+          if a.auth_afk {
+            command(p,a,tr(a,"afkLogin").replace("{name}",a.auth_afk_name),fn(){oauth(a,"afk")},primary=true)
+            if a.auth_password {command(p,a,tr(a,"passwordLogin"),password,tertiary=true)}
+          } else {
+            let choose=a.auth_other || !a.auth_password
+            if choose {command(p,a,tr(a,"continueLogin"),fn(){oauth(a,"choose")},primary=true)}
+            if a.auth_password {command(p,a,tr(a,"passwordLogin"),password,primary=!choose)}
+          }
         }
       } else {
         text(p,tr(a,a.page),c.text_secondary)
