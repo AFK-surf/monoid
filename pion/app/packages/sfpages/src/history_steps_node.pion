@@ -672,8 +672,7 @@ fn rail_shapes(head_h : Double, body_h : Double, rail_next : Bool, color : Int64
 }
 
 ///|
-/// The side rail as a `GroundShape` for a `1 × 1` overlay box anchored at `(0, 0)`, matching `rail_pts` so
-/// `View::shown_by` tracks an expanding or folding body frame-accurately without per-frame layout reads.
+/// The side rail as a `GroundShape` for a `1 × 1` overlay box anchored at `(0, 0)`, tracking the visible body height.
 fn rail_ground(head_h : Double, body_h : Double, rail_next : Bool) -> view::GroundShape {
   match rail_pts(head_h, body_h, rail_next) {
     xs => if xs.length() == 4 { let el = xs[0]; let item = xs[1]; let first = xs[2]; let second = xs[3]; match (match (el, item, first, second) { (_, y0, _, y1) => if (y1 > y0) { Option::Some(view::GroundShape::{ dx: 3.5, dy: y0, dw: 0.0, dh: y1 - y0 - 1.0, corners: Option::None }) } else { Option::None }, _ => Option::None }) { Option::Some(v) => v, Option::None => match xs { _ => { dx: 3.5, dy: 20.0, dw: 0.0, dh: -1.0, corners: None } } } } else { match xs { _ => { dx: 3.5, dy: 20.0, dw: 0.0, dh: -1.0, corners: None } } }
@@ -681,8 +680,8 @@ fn rail_ground(head_h : Double, body_h : Double, rail_next : Bool) -> view::Grou
 }
 
 ///|
-/// Overlay side-rail box at `x = 4.0` in `v`; callers with animated bodies bind it via `View::shown_by`.
-fn steps_rail_box_node(v : view::View, color : () -> Int64, head_h : () -> Double, rail_next : () -> Bool) -> view::View {
+/// Overlay side-rail box at `x = 4.0` in `v`; drawn as far as the visible body reaches.
+fn steps_rail_box_node(v : view::View, color : () -> Int64, head_h : () -> Double, rail_next : () -> Bool, shown~ : () -> Double) -> view::View {
   v.box(fn(rail) {
     rail
     .over(.Is(true), loc="src/sfpages/history_steps_node.mbt:697:5-698:20@stillfail")
@@ -690,7 +689,7 @@ fn steps_rail_box_node(v : view::View, color : () -> Int64, head_h : () -> Doubl
     .width(.Is(Some(1.0)), loc="src/sfpages/history_steps_node.mbt:697:5-700:27@stillfail")
     .height(.Is(Some(1.0)), loc="src/sfpages/history_steps_node.mbt:697:5-701:27@stillfail")
     .ground(.By(color), loc="src/sfpages/history_steps_node.mbt:697:5-702:23@stillfail")
-    .ground_drawn(.By(fn() { rail_ground(head_h(), 0.0, rail_next()) }), loc="src/sfpages/history_steps_node.mbt:697:5-703:72@stillfail")
+    .ground_drawn(.By(fn() { rail_ground(head_h(), shown(), rail_next()) }), loc="src/sfpages/history_steps_node.mbt:697:5-703:72@stillfail")
     |> ignore
   }, loc="src/sfpages/history_steps_node.mbt:696:3-705:5@stillfail")
 }
@@ -744,8 +743,8 @@ fn event_stack_node(parent : view::View, failed? : () -> Bool, rail_next? : () -
 
 ///|
 /// Full-width event stack whose subordinate body reveals and hides smoothly via `steps_reveal_node`, keeping the side
-/// rail synchronized with the reveal node's animated height on every frame (`View::shown_by`).
-fn event_reveal_stack_node(parent : view::View, open : () -> Bool, rail_next? : () -> Bool, head : (view::View) -> Unit, body : (view::View) -> Unit) -> Unit {
+/// rail synchronized with the reveal node's animated height on every frame.
+fn event_reveal_stack_node(parent : view::View, open : () -> Bool, rail_next? : () -> Bool, head : (view::View, () -> Double) -> Unit, body : (view::View) -> Unit) -> Unit {
   let rail_next = match rail_next { Some(x) => x, None => fn() { false } }
 
   parent.by_room(fn(v, room) {
@@ -757,20 +756,15 @@ fn event_reveal_stack_node(parent : view::View, open : () -> Bool, rail_next? : 
         Option::None => 20.0
       }
     }
+    let reveal = StepsReveal::new()
     v.box(fn(h) {
       h.fills_across(.Is(true), loc="src/sfpages/history_steps_node.mbt:779:7-779:31@stillfail") |> ignore
       head_ref.v = Some(h)
-      head(h)
+      head(h, fn() { reveal.progress() })
     }, loc="src/sfpages/history_steps_node.mbt:778:5-782:7@stillfail")
     |> ignore
-    let rail = steps_rail_box_node(v, fn() { ui::tree_theme().color(.Line) }, head_h, rail_next)
-    steps_reveal_node(v, open, fn(s) {
-      rail.shown_by(s, fn(s_tall) {
-        rail_ground(signals::untracked(head_h), s_tall, signals::untracked(rail_next))
-      })
-      |> ignore
-      body(s)
-    })
+    steps_rail_box_node(v, fn() { ui::tree_theme().color(.Line) }, head_h, rail_next, shown=fn() { reveal.height() }) |> ignore
+    steps_reveal_node(v, open, reveal, body)
   }, loc="src/sfpages/history_steps_node.mbt:769:3-797:5@stillfail")
   .fills_across(.Is(true), loc="src/sfpages/history_steps_node.mbt:769:3-798:26@stillfail")
   |> ignore
@@ -990,13 +984,42 @@ fn md_live_node(v : view::View, words : () -> String, md : () -> Option[codec::J
 }
 
 ///|
-/// A block under its line in `parent` that opens and closes smoothly across the full row width (`cuts_softly`),
-/// without `@motion.reveal_node`'s horizontal center-scaling.
-fn steps_reveal_node(parent : view::View, open : () -> Bool, make : (view::View) -> Unit) -> Unit {
-  parent.show(open, fn(s) {
-    s.fills_across(.Is(true), loc="src/sfpages/history_steps_node.mbt:1080:5-1080:29@stillfail").cuts_softly(.Is(true), loc="src/sfpages/history_steps_node.mbt:1080:5-1080:51@stillfail") |> ignore
-    make(s)
-  }, loc="src/sfpages/history_steps_node.mbt:1079:3-1082:5@stillfail")
+/// The row is mounted only while visible. Follow its size for paint alone so the header
+/// and rail keep a single binding across any number of opens.
+struct StepsReveal {
+  views : signals::Signal[Option[(view::View, view::View)]]
+}
+
+///|
+fn StepsReveal::new() -> StepsReveal {
+  StepsReveal::{ views: signals::signal_by(Option::None, same=fn(_, _) { false }) }
+}
+
+///|
+fn StepsReveal::height(self : StepsReveal) -> Double {
+  guard self.views.get() is Some((room, _)) && room.laid_size_told() is Some((_, shown)) else { return 0.0 }
+  shown
+}
+
+///|
+fn StepsReveal::progress(self : StepsReveal) -> Double {
+  guard self.views.get() is Some((_, body)) && body.laid_size_told() is Some((_, full)) && full > 0.0 else { return 0.0 }
+  self.height() / full
+}
+
+///|
+/// In a windowed list a show scales and fades the whole block. A keyed row makes the same
+/// way in the column but lets the clip alone reveal the unshrunk contents.
+fn steps_reveal_node(parent : view::View, open : () -> Bool, reveal : StepsReveal, make : (view::View) -> Unit) -> Unit {
+  parent.each(fn() { if open() { [0] } else { [] } }, fn(k) { k }, fn(room, _) {
+    room.fills_across(.Is(true)).holds_whole().cuts_softly(.Is(true)) |> ignore
+    room.box(fn(body) {
+      body.fills_across(.Is(true)).shrink(.Is(0.0)) |> ignore
+      reveal.views.set(Some((room, body)))
+      signals::on_cleanup(fn() { reveal.views.set(Option::None) })
+      make(body)
+    }) |> ignore
+  })
 }
 
 ///|
@@ -1005,36 +1028,21 @@ fn steps_opened_contains_fn(key_fn : () -> String) -> Bool {
 }
 
 ///|
-/// A chevron icon in `parent` that rotates smoothly on `@motion.moved()` when `open` changes (`"chevron-right"`
-/// turns +pi/2 to down; `"chevron-down"` turns -pi to up).
-fn steps_chevron_node(parent : view::View, name : String, size : Double, color : view::Live[Int64], open : () -> Bool) -> Unit {
-  let turn_rad = if name == "chevron-right" { 1.5707963267948966 } else { -3.141592653589793 }
-  let way = motion::Way::new(if signals::untracked(open) { 1.0 } else { 0.0 })
-  let icon = sf::icon_node(parent, name, size, color, loc="src/sfpages/history_steps_node.mbt:1102:14-1102:54@stillfail")
-  icon.reacts(open, at_start=false, fn(o) {
-    let target = if o { 1.0 } else { 0.0 }
-    if view::answering_now() {
-      way.put(target, loc="src/sfpages/history_steps_node.mbt:1106:7-1106:22@stillfail")
-    } else {
-      way.go(target, motion::moved(), at=icon.cause_at(), loc="src/sfpages/history_steps_node.mbt:1108:7-1108:58@stillfail")
-    }
-  })
-  icon
-  .turn(.By(fn() {
-    way.said()
-    way.value_at(icon.drawn_while(fn(t) { way.goes_at(t) })) * turn_rad
-  }), drawn=true, loc="src/sfpages/history_steps_node.mbt:1111:3-1118:4@stillfail")
+/// Read the actual revealed height so a second press also reverses the arrow at the same frame.
+fn steps_chevron_node(parent : view::View, size : Double, color : view::Live[Int64], progress : () -> Double) -> Unit {
+  sf::icon_node(parent, "chevron-down", size, color, loc="src/sfpages/history_steps_node.mbt:1102:14-1102:54@stillfail")
+  .turn(.By(fn() { -3.141592653589793 * sf::dmin(1.0, sf::dmax(0.0, progress())) }), drawn=true, loc="src/sfpages/history_steps_node.mbt:1111:3-1118:4@stillfail")
   |> ignore
 }
 
 ///|
 /// The mark at the end of a row `r` pressed to open and shut what it holds: a small chevron turning as it opens, in a box
 /// as high as the row's first line, so on a row of several lines it stays by the first.
-fn steps_fold_mark_node(r : view::View, open : () -> Bool) -> Unit {
+fn steps_fold_mark_node(r : view::View, progress : () -> Double) -> Unit {
   r.box(fn(c) {
     sf::style_node(c, fn() { h_one_mark() }, loc="src/sfpages/history_steps_node.mbt:1127:5-1127:43@stillfail")
     c.shrink(.Is(0.0), loc="src/sfpages/history_steps_node.mbt:1128:5-1128:22@stillfail") |> ignore
-    steps_chevron_node(c, "chevron-down", steps_chevron_size, .By(fn() { if sf::lit_node(r) { sf::theme().p.blue } else { sf::theme().p.muted } }), open)
+    steps_chevron_node(c, steps_chevron_size, .By(fn() { if sf::lit_node(r) { sf::theme().p.blue } else { sf::theme().p.muted } }), progress)
   }, loc="src/sfpages/history_steps_node.mbt:1126:3-1136:5@stillfail")
   |> ignore
 }
@@ -1061,7 +1069,7 @@ fn one_line_ev_node(v : view::View, icon : String, ev_tone : String, key : Strin
   }
   let make_expandable = fn(host : view::View) {
     let open = fn() { steps_own.opened.contains(key) }
-    event_reveal_stack_node(host, open, rail_next=fn() { rail_next }, fn(ev) {
+    event_reveal_stack_node(host, open, rail_next=fn() { rail_next }, fn(ev, progress) {
       ev_node(ev, icon, "", ev_tone, row=true, fn(b) {
         steps_press_box(b, fn() { steps_flip(key) }, label=fn() { line }, folds=true, open=open, fn(r) {
           sf::style_node(r, fn() { h_one_press() }, loc="src/sfpages/history_steps_node.mbt:1178:13-1178:52@stillfail")
@@ -1082,7 +1090,7 @@ fn one_line_ev_node(v : view::View, icon : String, ev_tone : String, key : Strin
           } else {
             steps_box_node(r, h_grow(), fn(_) { }, in_row=true)
           }
-          steps_fold_mark_node(r, open)
+          steps_fold_mark_node(r, progress)
         })
         |> ignore
       })
@@ -1328,6 +1336,16 @@ fn message_fold_stack_node(v : view::View, key_fn : () -> String, icon : String,
     }
     let long_sig = signals::computed(fn(_) { tall() > most() + 0.65 * line_h() }, same=fn(a, b) { a == b }, loc="src/sfpages/history_steps_node.mbt:1460:20-1460:108@stillfail")
     let long = fn() { long_sig.get() }
+    let way = motion::NodeWay::new(if signals::untracked(open) { 1.0 } else { 0.0 })
+    vp.reacts(open, at_start=false, fn(o) {
+      let target = if o { 1.0 } else { 0.0 }
+      if vp.allows_transition() && signals::untracked(long) {
+        way.go(vp, target, motion::moved(points=tall() - most()))
+      } else {
+        way.put(target)
+      }
+    })
+    let progress = fn() { sf::dmin(1.0, sf::dmax(0.0, way.shown(vp))) }
     let head_slot : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
     vp.box(fn(hw) {
       hw.fills_across(.Is(true), loc="src/sfpages/history_steps_node.mbt:1464:7-1464:32@stillfail") |> ignore
@@ -1358,10 +1376,10 @@ fn message_fold_stack_node(v : view::View, key_fn : () -> String, icon : String,
         .holds_whole()
         .cuts_softly(.By(long), loc="src/sfpages/history_steps_node.mbt:1488:9-1490:31@stillfail")
         .max_height(.By(fn() {
-          if open() || !long() {
+          if !long() || progress() >= 1.0 {
             Option::None
           } else {
-            Some(most())
+            Some(most() + (tall() - most()) * progress())
           }
         }), loc="src/sfpages/history_steps_node.mbt:1488:9-1497:12@stillfail")
         |> ignore
@@ -1369,15 +1387,10 @@ fn message_fold_stack_node(v : view::View, key_fn : () -> String, icon : String,
     })
     vp.show(at_once=true, fn() { rail_used.get() }, fn(host) {
       host.over(.Is(true), loc="src/sfpages/history_steps_node.mbt:1502:7-1502:26@stillfail").points(.Is(false)) |> ignore
-      let rail = steps_rail_box_node(host, fn() { ui::tree_theme().color(if failed() { .Danger } else { .Line }) }, head_h, rail_next)
-      match room_ref.v {
-        Some(room) =>
-        rail.shown_by(room, fn(rt) {
-          rail_ground(signals::untracked(head_h), sf::dmax(0.0, rt) + body_pad, signals::untracked(rail_next))
-        })
-        |> ignore
-        Option::None => ()
-      }
+      steps_rail_box_node(host, fn() { ui::tree_theme().color(if failed() { .Danger } else { .Line }) }, head_h, rail_next, shown=fn() {
+        guard room_ref.v is Some(room) && room.laid_size_told() is Some((_, height)) else { return 0.0 }
+        height + body_pad
+      }) |> ignore
     }, loc="src/sfpages/history_steps_node.mbt:1501:5-1517:7@stillfail")
     vp.shapes(.By(fn() {
       if rail_used.get() {
@@ -1409,17 +1422,13 @@ fn message_fold_stack_node(v : view::View, key_fn : () -> String, icon : String,
         // chat_nodes_open_budget)
         sf::action_box_node(t, words, fn(_) {
           rail_used.set(true, loc="src/sfpages/history_steps_node.mbt:1553:15-1553:34@stillfail")
-          match room_ref.v {
-            Some(rm) => rm.resizes(loc="src/sfpages/history_steps_node.mbt:1555:29-1555:41@stillfail") |> ignore
-            Option::None => ()
-          }
           steps_flip(signals::untracked(key_fn))
         }, expanded=open, in_node=true, fn(t) {
           sf::words_node(t, words, fn() {
             if sf::lit_node(t) { h_msg_toggle_hot } else { h_msg_toggle_words }
           }, loc="src/sfpages/history_steps_node.mbt:1563:15-1565:17@stillfail")
           |> ignore
-          steps_chevron_node(t, "chevron-down", steps_chevron_size, .By(fn() { if sf::lit_node(t) { sf::theme().p.text } else { sf::theme().p.muted } }), open)
+          steps_chevron_node(t, steps_chevron_size, .By(fn() { if sf::lit_node(t) { sf::theme().p.text } else { sf::theme().p.muted } }), progress)
         }, loc="src/sfpages/history_steps_node.mbt:1549:11-1575:12@stillfail")
         |> ignore
       }, loc="src/sfpages/history_steps_node.mbt:1532:9-1577:11@stillfail")
@@ -1728,7 +1737,7 @@ fn task_node(v : view::View, key : String, task : Option[codec::Json], rail : Bo
   let line = fn(v : view::View) { sf::node_sp(v, ui::style_words(wrapped).line) }
   // Keep the first line wrapped while the continuation leaves. Both use the same width and font.
   let showing = signals::signal(signals::untracked(open))
-  event_reveal_stack_node(v, open, rail_next=fn() { rail || rail_last }, fn(ev) {
+  event_reveal_stack_node(v, open, rail_next=fn() { rail || rail_last }, fn(ev, progress) {
     ev_node(ev, icon, "", tone, row=true, fn(b) {
       steps_press_box(b, fn() { steps_flip(key) }, label=fn() { title }, folds=true, open=open, fn(r) {
         sf::style_node(r, fn() { h_one_press() })
@@ -1739,7 +1748,7 @@ fn task_node(v : view::View, key : String, task : Option[codec::Json], rail : Bo
             if showing.get() { wrapped } else if sf::lit_node(r) { h_one_hot } else { h_one_words }
           }).shrink(.Is(0.0)) |> ignore
         }) |> ignore
-        steps_fold_mark_node(r, open)
+        steps_fold_mark_node(r, progress)
       }) |> ignore
     })
   }, fn(b) {
@@ -1802,7 +1811,7 @@ fn wait_node(v : view::View, src : sfbase::Source, key : () -> String, mark : ()
     if words == "" { settings::text(wait(), "what") } else { words }
   }
   let open = fn() { steps_opened_contains_fn(key) }
-  event_reveal_stack_node(v, open, rail_next=rail, fn(ev) {
+  event_reveal_stack_node(v, open, rail_next=rail, fn(ev, progress) {
     ev_node(ev, "wait", if running { "waiting" } else { "waited" }, "", fn(b) {
       let line = fn(host : view::View, time : () -> String, stacked : Bool) {
         steps_press_box(host, fn() { steps_flip(signals::untracked(key)) }, label=raw, folds=true, open=open, fn(r) {
@@ -1822,7 +1831,7 @@ fn wait_node(v : view::View, src : sfbase::Source, key : () -> String, mark : ()
               if running { h_phase_now } else if sf::lit_node(r) { h_one_hot } else { h_one_words }
             })
           }
-          steps_fold_mark_node(r, open)
+          steps_fold_mark_node(r, progress)
         }) |> ignore
       }
       if !running {
@@ -1970,7 +1979,7 @@ fn ended_node(v : view::View, key : String, ends : String, words : String, rail 
   }
   let make_expandable = fn(host : view::View) {
     let open = fn() { steps_own.opened.contains(key) }
-    event_reveal_stack_node(host, open, rail_next=fn() { rail }, fn(ev) {
+    event_reveal_stack_node(host, open, rail_next=fn() { rail }, fn(ev, progress) {
       ev_node(ev, icon, state, "", row=true, fn(b) {
         steps_press_box(b, fn() { steps_flip(key) }, label=fn() { first }, folds=true, open=open, fn(r) {
           sf::style_node(r, fn() { h_one_press() }, loc="src/sfpages/history_steps_node.mbt:2116:13-2116:52@stillfail")
@@ -1979,7 +1988,7 @@ fn ended_node(v : view::View, key : String, ends : String, words : String, rail 
             ended_words_node(l, state, fn() { first }, cut=true, fn() { sf::lit_node(r) })
           }, loc="src/sfpages/history_steps_node.mbt:2117:13-2120:15@stillfail")
           |> ignore
-          steps_fold_mark_node(r, open)
+          steps_fold_mark_node(r, progress)
         })
         |> ignore
       })
@@ -2082,7 +2091,7 @@ fn group_node(v : view::View, src : sfbase::Source, station : String, key : Stri
       break
     }
   }
-  event_reveal_stack_node(v, open, rail_next=fn() { rail }, fn(gv) {
+  event_reveal_stack_node(v, open, rail_next=fn() { rail }, fn(gv, progress) {
     steps_press_box(gv, fn() { steps_flip(gk) }, label=fn() { settings::text(g, "summary") }, folds=true, open=open, fn(h) {
       sf::style_node(h, fn() { h_group_head() }, loc="src/sfpages/history_steps_node.mbt:2250:9-2250:49@stillfail")
       let hot = fn() { sf::lit_node(h) }
@@ -2113,7 +2122,7 @@ fn group_node(v : view::View, src : sfbase::Source, station : String, key : Stri
       if pending > 0 {
         steps_words(h, fn() { sf::t("web-main.history.pending", args=[("n", pending.to_string())]) }, h_pending_count)
       }
-      steps_fold_mark_node(h, open)
+      steps_fold_mark_node(h, progress)
       ignore(tips)
     })
     |> ignore
@@ -2542,8 +2551,8 @@ fn steps_reused_row_node(slot : view::View, src : sfbase::Source, station : Stri
               let summary = fn() { summary_sig.get() }
               b.box(fn(gv) {
                 sf::style_node(gv, fn() { h_group() }, loc="src/sfpages/history_steps_node.mbt:2767:21-2767:57@stillfail")
+                let reveal = StepsReveal::new()
                 let rail_used = signals::signal(signals::untracked(open), same=fn(a, b) { a == b })
-                let rail_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
                 steps_press_box(gv, fn() {
                   rail_used.set(true, loc="src/sfpages/history_steps_node.mbt:2771:23-2771:42@stillfail")
                   steps_flip(signals::untracked(gk))
@@ -2575,13 +2584,13 @@ fn steps_reused_row_node(slot : view::View, src : sfbase::Source, station : Stri
                       sf::t("web-main.history.pending", args=[("n", settings::number(content(), "pending").to_int().to_string())])
                     }, h_pending_count)
                   }, loc="src/sfpages/history_steps_node.mbt:2803:23-2808:25@stillfail")
-                  steps_fold_mark_node(h, open)
+                  steps_fold_mark_node(h, fn() { reveal.progress() })
                   ignore(tips)
                 })
                 |> ignore
                 gv.show(at_once=true, fn() { rail_used.get() }, fn(host) {
                   host.over(.Is(true), loc="src/sfpages/history_steps_node.mbt:2814:23-2814:42@stillfail").points(.Is(false)) |> ignore
-                  rail_ref.v = Some(steps_rail_box_node(host, fn() { ui::tree_theme().color(.Line) }, fn() { 20.0 }, has_rail),)
+                  steps_rail_box_node(host, fn() { ui::tree_theme().color(.Line) }, fn() { 20.0 }, has_rail, shown=fn() { reveal.height() }) |> ignore
                 }, loc="src/sfpages/history_steps_node.mbt:2813:21-2823:23@stillfail")
                 gv.shapes(.By(fn() {
                   if rail_used.get() {
@@ -2591,18 +2600,9 @@ fn steps_reused_row_node(slot : view::View, src : sfbase::Source, station : Stri
                   }
                 }), loc="src/sfpages/history_steps_node.mbt:2824:21-2830:24@stillfail")
                 |> ignore
-                gv.show(open, fn(s) {
-                  s.fills_across(.Is(true), loc="src/sfpages/history_steps_node.mbt:2833:23-2833:47@stillfail").cuts_softly(.Is(true), loc="src/sfpages/history_steps_node.mbt:2833:23-2833:69@stillfail") |> ignore
-                  match rail_ref.v {
-                    Some(rail) =>
-                    rail.shown_by(s, fn(s_tall) {
-                      rail_ground(20.0, s_tall, signals::untracked(has_rail))
-                    })
-                    |> ignore
-                    Option::None => ()
-                  }
+                steps_reveal_node(gv, open, reveal, fn(s) {
                   group_rows_each_node(s, src, station, key, gk, fn() { settings::items(content(), "rows") }, on_link=on_link)
-                }, loc="src/sfpages/history_steps_node.mbt:2832:21-2843:23@stillfail")
+                })
               }, loc="src/sfpages/history_steps_node.mbt:2766:19-2844:21@stillfail")
               .fills_across(.Is(true), loc="src/sfpages/history_steps_node.mbt:2766:19-2845:42@stillfail")
               |> ignore
@@ -2978,14 +2978,15 @@ fn opened_node(v : view::View, src : sfbase::Source, station : String, key : Str
     }
   }
   steps_box_node(v, h_step(), fn(s) {
+    let reveal = StepsReveal::new()
     steps_press_box(s, toggle, folds=true, open=open, fn(line) {
       sf::style_node(line, fn() { h_step_summary() }, loc="src/sfpages/history_steps_node.mbt:3288:7-3288:52@stillfail")
       sf::hover_ground_node(line, lit=Some(fn() { sf::lit_in_node(line) }))
       summary(line)
-      steps_chevron_node(line, "chevron-down", 12.0, .By(fn() { if sf::lit_in_node(line) { sf::theme().p.blue } else { sf::theme().p.muted } }), open)
+      steps_chevron_node(line, 12.0, .By(fn() { if sf::lit_in_node(line) { sf::theme().p.blue } else { sf::theme().p.muted } }), fn() { reveal.progress() })
     })
     |> ignore
-    steps_reveal_node(s, open, fn(o) { whole_node(o, src, station, key, rk, content, body) })
+    steps_reveal_node(s, open, reveal, fn(o) { whole_node(o, src, station, key, rk, content, body) })
   })
 }
 
