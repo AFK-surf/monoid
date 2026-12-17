@@ -1,4 +1,6 @@
 import "collections"
+import "comma_tokens"
+import "comma_ui"
 import "dmath"
 import "paint"
 import "signals"
@@ -49,6 +51,25 @@ pub fn spokes_lines(size : Double, box : Double, ink : Int64) -> Array[paint::Li
 /// Apply the eight resident-clock steps to the marks this node draws.
 pub fn spokes_look(v : view::View) -> Unit {
   ui::cycle_look(v, 8.0 * spoke_step_ms, fn(p) { ui::look(rot=p * 2.0 * 3.141592653589793) }, resident=true, held=true, loc="src/controls/marks_node.pion@ui")
+}
+
+///|
+/// Comma's task status glyph (`comma_ui::TaskStatus`) for chat marks under `comma_look()`.
+/// `kind`: `"busy"` (spinning `InProgress`), `"wait"` (`NeedsReview`), `"done"` (`Done`),
+/// `"alert"` (`Cancelled`), `"watch"` (`Loops`).
+pub fn comma_task_status_node(parent : view::View, kind : String, side : Double, spins~ : Bool = true, loc~ : String = "") -> Unit {
+  let st = match kind {
+    "busy" => comma_ui::TaskStatus::InProgress
+    "wait" => comma_ui::TaskStatus::NeedsReview
+    "done" => comma_ui::TaskStatus::Done
+    "alert" => comma_ui::TaskStatus::Cancelled
+    "watch" => comma_ui::TaskStatus::Loops
+    _ => return
+  }
+  let v = comma_ui::icon_node(parent, st.glyph(), side, fn() { st.look().1 })
+  if spins && kind == "busy" {
+    ui::cycle_look(v, comma_tokens::ms_task_status_spin, fn(p) { ui::look(rot=p * 2.0 * 3.141592653589793) }, resident=true, loc=loc)
+  }
 }
 
 ///|
