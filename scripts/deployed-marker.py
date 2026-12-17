@@ -13,6 +13,8 @@ import urllib.parse
 import urllib.request
 
 API = 'https://api.github.com'
+PAGE_SIZE = 30
+MAX_PAGES = 10
 SHA = re.compile(r'[0-9a-f]{40}')
 
 
@@ -63,22 +65,27 @@ def record(env, sha):
 
 
 def latest(env):
-    query = urllib.parse.urlencode({'environment': env, 'per_page': 10})
-    deployments = request('?' + query)
-    if not isinstance(deployments, list):
-        raise RuntimeError('Invalid GitHub deployment list')
-    for item in deployments:
-        states = request(statuses(item) + '?per_page=1')
-        if not isinstance(states, list):
-            raise RuntimeError('Invalid GitHub deployment status list')
-        if not states:
-            continue
-        if not isinstance(states[0], dict) or not states[0].get('state'):
-            raise RuntimeError('Invalid GitHub deployment status')
-        sha = item.get('sha')
-        if states[0]['state'] == 'success' and isinstance(sha, str) and SHA.fullmatch(sha):
-            return sha
-    return ''
+    for page in range(1, MAX_PAGES + 1):
+        query = urllib.parse.urlencode({'environment': env, 'per_page': PAGE_SIZE, 'page': page})
+        deployments = request('?' + query)
+        if not isinstance(deployments, list):
+            raise RuntimeError('Invalid GitHub deployment list')
+        if page == 1 and not deployments:
+            return ''
+        for item in deployments:
+            states = request(statuses(item) + '?per_page=1')
+            if not isinstance(states, list):
+                raise RuntimeError('Invalid GitHub deployment status list')
+            if not states:
+                continue
+            if not isinstance(states[0], dict) or not states[0].get('state'):
+                raise RuntimeError('Invalid GitHub deployment status')
+            sha = item.get('sha')
+            if states[0]['state'] == 'success' and isinstance(sha, str) and SHA.fullmatch(sha):
+                return sha
+        if len(deployments) < PAGE_SIZE:
+            break
+    raise RuntimeError(f'No successful deployment found for {env}')
 
 
 def legacy_tag(tag):

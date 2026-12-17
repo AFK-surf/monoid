@@ -686,8 +686,16 @@ test("workflows never hardcode a self-hosted runner", () => {
   const dir = new URL("../.github/workflows/", import.meta.url);
   for (const name of readdirSync(dir).filter((n) => /\.ya?ml$/.test(n))) {
     const workflow = readFileSync(new URL(name, dir), "utf8");
-    for (const line of workflow.match(/^\s*runs-on:.*self-hosted.*$/gm) ?? []) {
-      assert.match(line, /runs-on: \$\{\{.*vars\.MINI1.*\}\}/, name + ": " + line);
+    const lines = workflow.split("\n").map((line) => line.replace(/(?:^|\s)#.*$/, ""));
+    for (const [i, line] of lines.entries()) {
+      const where = name + ":" + (i + 1) + ": " + line;
+      if (/^\s*runs-on:.*self-hosted/.test(line)) {
+        assert.match(line, /runs-on: \$\{\{.*vars\.MINI1\b.*\}\}/, where);
+      } else if (/\[\s*\\?"self-hosted\\?"/.test(line) && !line.includes("runner.environment")) {
+        // The plan writes JSON runner labels inside a shell condition.
+        const guard = lines.slice(Math.max(0, i - 5), i).reverse().find((l) => l.trim());
+        if (!/\bvars\.MINI1\b/.test(line)) assert.match(guard ?? "", /^\s*(?:if|elif)\b.*\bvars\.MINI1\b/, where);
+      }
     }
   }
 });
@@ -1216,15 +1224,27 @@ test("deltas-web runs on main when web_beta=true and app-web succeeded, and neve
 
 // Parse Actions YAML once with Ruby's standard library (also on the Ubuntu runner). The plan job
 // runs workflow guards before pnpm install. Resolve aliases before examining individual jobs.
-type Step = { uses?: string; with?: Record<string, string | boolean>; run?: string; "working-directory"?: string };
+type Step = { if?: string; uses?: string; with?: Record<string, string | boolean>; run?: string; "working-directory"?: string };
+const docs: Record<string, { jobs?: Record<string, { steps?: Step[] }>; runs?: { steps?: Step[] } }> =
+  JSON.parse(execFileSync("ruby", ["-ryaml", "-rjson", "-e", [
+    'files = Dir[".github/workflows/*.yml", ".github/actions/*/action.yml"]',
+    'puts JSON.generate(files.map { |f| [f, YAML.safe_load(File.read(f), aliases: true)] }.to_h)',
+  ].join("\n")], { cwd: join(import.meta.dirname, ".."), encoding: "utf8", maxBuffer: 8 << 20 }));
+
+test("setup only restores caches in the merge queue", () => {
+  const steps = docs[".github/actions/setup/action.yml"]!.runs!.steps!;
+  const saves = steps.filter((step) => step.uses === "actions/cache@v6");
+  assert.equal(saves.length, 4);
+  for (const save of saves) {
+    assert.match(save.if ?? "", /github\.event_name != 'merge_group'/);
+    const restore = steps.find((step) => step.uses === "actions/cache/restore@v6" && step.with?.key === save.with?.key);
+    assert.deepEqual(restore?.with, save.with);
+    assert.match(restore?.if ?? "", /github\.event_name == 'merge_group'/);
+  }
+});
+
 test("sparse checkouts include local actions and the modules their jobs run", () => {
   const root = join(import.meta.dirname, "..");
-  const docs: Record<string, { jobs?: Record<string, { steps?: Step[] }>; runs?: { steps?: Step[] } }> =
-    JSON.parse(execFileSync("ruby", ["-ryaml", "-rjson", "-e", [
-      'files = Dir[".github/workflows/*.yml", ".github/actions/*/action.yml"]',
-      'puts JSON.generate(files.map { |f| [f, YAML.safe_load(File.read(f), aliases: true)] }.to_h)',
-    ].join("\n")], { cwd: root, encoding: "utf8", maxBuffer: 8 << 20 }));
-
   const missing = new Set<string>();
   const runnerInputs = inputsByGit(inputsOf("runner"));
   const launcherInputs = inputsByGit(inputsOf("launcher"));
