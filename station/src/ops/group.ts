@@ -56,7 +56,7 @@ export function endGroup(
     sig(pgid, "SIGKILL");
     if (!alive(pgid)) return;
     for (let i = 0; i < Math.max(1, Math.ceil(confirmMs / KILL_LOOK_MS)); i++) {
-      yield* Effect.sleep(KILL_LOOK_MS);
+      yield* Effect.sleep(KILL_LOOK_MS); // timer: bounded post-SIGKILL exit check
       if (!alive(pgid)) return;
     }
     if (alive(pgid)) return yield* Effect.fail(new Error(`process group ${pgid} remained alive after SIGKILL`));

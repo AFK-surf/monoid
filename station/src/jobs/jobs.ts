@@ -1138,8 +1138,7 @@ export class Jobs {
     if (this.closing) return;
     const at = this.store.scheduleNextDue();
     if (at === null) return;
-    // timer: next scheduled job wall-clock trigger
-    const wait = Effect.sleep(Math.max(at <= this.store.now() ? retry : 0, at - this.store.now())).pipe(Effect.andThen(Effect.sync(() => this.fireDue())));
+    const wait = Effect.sleep(Math.max(at <= this.store.now() ? retry : 0, at - this.store.now())).pipe(Effect.andThen(Effect.sync(() => this.fireDue()))); // timer: next scheduled job wall-clock trigger
     this.scheduleWait = Effect.runFork(this.clock ? wait.pipe(Effect.provideService(Clock.Clock, this.clock)) : wait);
   }
 

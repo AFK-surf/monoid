@@ -31,9 +31,11 @@ pub let JOBS_HELD_MOST : Int = 20
 /// How many paused schedules session `session` has, counted at most JOBS_HELD_MOST (`jobs_schedule_paused`): what a
 /// chat's jobs up count beside its running ones (the store's running-jobs read, `chat_jobs_full`), a pause making no room.
 pub fn schedules_paused_of(db : sql_db::Db, session : String) -> Result[Int, sql_db::SqlError] {
-  match db.first(SCHEDULES_PAUSED_SQL, [base_codec::json_str(session), base_codec::json_int(JOBS_HELD_MOST)])? {
-    Some(r) => Ok(ss_i64(r, "n").to_int())
-    None => Ok(0)
+  match db.first(SCHEDULES_PAUSED_SQL, [base_codec::json_str(session), base_codec::json_int(JOBS_HELD_MOST)]) {
+    Ok(Some(r)) => Ok(ss_i64(r, "n").to_int())
+    Ok(None) => Ok(0)
+    Err(e) if e.message.contains("no such index: jobs_schedule_paused") || e.message.contains("no such column: kind") => Ok(0)
+    Err(e) => Err(e)
   }
 }
 

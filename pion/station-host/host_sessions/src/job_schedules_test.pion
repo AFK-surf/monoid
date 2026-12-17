@@ -802,3 +802,19 @@ test "round 12: UpJobsIn / schedule_carried_of SQL error returns 500/Err; hand_w
   js_must(!handed_over, "run_hand_over never called when jobs_up_of fails")
   js_must(restored == [item1], "prior session's stopped job restored")
 }
+
+test "job_start: whitespace-only command returns command is empty; missing command returns command is required" (w : World) {
+  station_sys::set_world(w)
+  let db = notices_store()
+  let dir = scratch("job-start-empty-cmd")
+  js_must(db.run("UPDATE sessions SET workspace = ?1", [base_codec::json_str(dir)]).is_ok(), "workspace")
+  let notices = InboxNotices::new()
+  let jobs = station_jobs::JobManager::new(dir, station_jobs::sys_fs(), station_jobs::real_proc_backend(), "", jobs_tell(db, notices, fn(_ : String) -> Unit {}), fn(_ : station_jobs::JobRecord) -> Unit {})
+  let schedule = JobSchedule::new()
+  let t0 = 1797500000000L
+  let ws_err = js_tool(db, jobs, schedule, dir, "job_start", [("command", base_codec::json_str("  "))], t0)
+  js_must(ws_err.contains("command is empty"), ws_err)
+  let req_err = js_tool(db, jobs, schedule, dir, "job_start", [("name", base_codec::json_str("x"))], t0)
+  js_must(req_err.contains("command is required"), req_err)
+  db.close()
+}

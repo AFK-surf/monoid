@@ -511,7 +511,8 @@ fn job_tool_with(now : Int64, probe_ready : (Int) -> Bool, db : sql_db::Db, jobs
     return Some(schedule_job_start(db, jobs, session, args, cwd, now))
   }
   if tool == "job_start" {
-    if field(args, "command").trim() == "" { return Some(text_result("command is required (or schedule with prompt)",true)) }
+    let has_command = !(prop(args, "command") is base_codec::Json::Null)
+    if !has_command { return Some(text_result("command is required (or schedule with prompt)",true)) }
     let start = match JobStart::from_json_value(args) { Ok(req) => req; Err(e) => return Some(text_result(e,true)) }
     let command = start.command
     if command.trim() == "" { return Some(text_result("command is empty",true)) }

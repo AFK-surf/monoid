@@ -3,6 +3,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { dueSlot, nextRunAfter, parseSchedule, scheduleJson, scheduleOfJson, zoneOffsetMs, type ScheduleSpec } from "../src/store/job-schedule.ts";
+import { jobTools } from "../src/tools/jobs.ts";
+import type { Jobs } from "../src/jobs/jobs.ts";
 
 const utc = (y: number, mo: number, d: number, h: number, mi: number) => Date.UTC(y, mo - 1, d, h, mi);
 const HOUR = 3_600_000;
@@ -152,4 +154,11 @@ test("near a change of clocks the runs on both sides are weighed: the repeated h
   assert.equal(next(quarter, utc(2026, 3, 8, 7, 10)), utc(2026, 3, 8, 7, 15));
   assert.equal(next(quarter, utc(2026, 3, 8, 6, 50)), utc(2026, 3, 8, 7, 0));
   assert.equal(next(back, utc(2026, 11, 1, 5, 30)), utc(2026, 11, 2, 6, 30), "a repeated time runs once");
+});
+
+test("job_start rejects whitespace-only command as empty and missing command as required", async () => {
+  const start = jobTools({} as Jobs, () => "/tmp").find((t) => t.name === "job_start");
+  assert.ok(start);
+  await assert.rejects(() => start.run("s1", { command: "  " }), /command is empty/);
+  await assert.rejects(() => start.run("s1", { name: "x" }), /command is required/);
 });

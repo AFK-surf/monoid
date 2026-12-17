@@ -65,7 +65,8 @@ export function jobTools(jobs: Jobs, workspace: (session: string) => string | nu
         }
         const watch = args.watch === true;
         const schedule = text(args, "schedule").trim();
-        if (schedule === "" && text(args, "command").trim() === "") throw new Error("command is required (or schedule with prompt)");
+        if (schedule === "" && (args.command === undefined || args.command === null)) throw new Error("command is required (or schedule with prompt)");
+        if (schedule === "" && text(args, "command").trim() === "") throw new Error("command is empty");
         if (schedule !== "" && text(args, "command").trim() === "" && text(args, "prompt").trim() === "") throw new Error("a schedule runs a command or wakes you with a prompt: give one");
         if (schedule !== "" && port !== null) throw new Error("a schedule has no port");
         // A directory given is looked at first, as ops/places.ts does; the job itself runs there as the station's
