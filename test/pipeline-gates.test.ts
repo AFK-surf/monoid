@@ -689,9 +689,18 @@ test("workflows never hardcode a self-hosted runner", () => {
     const lines = workflow.split("\n").map((line) => line.replace(/(?:^|\s)#.*$/, ""));
     for (const [i, line] of lines.entries()) {
       const where = name + ":" + (i + 1) + ": " + line;
+      const list = /^(\s*)runs-on:\s*$/.exec(line);
+      if (list) {
+        for (let j = i + 1; j < lines.length; j++) {
+          const item = lines[j]!;
+          if (!item.trim()) continue;
+          if (!item.startsWith(list[1]!) || !/^\s*-/.test(item)) break;
+          assert.doesNotMatch(item, /^\s*-\s*["']?self-hosted\b["']?/, name + ":" + (j + 1) + ": " + item);
+        }
+      }
       if (/^\s*runs-on:.*self-hosted/.test(line)) {
         assert.match(line, /runs-on: \$\{\{.*vars\.MINI1\b.*\}\}/, where);
-      } else if (/\[\s*\\?"self-hosted\\?"/.test(line) && !line.includes("runner.environment")) {
+      } else if (/\[\s*\\?["']self-hosted\\?["']/.test(line) && !line.includes("runner.environment")) {
         // The plan writes JSON runner labels inside a shell condition.
         const guard = lines.slice(Math.max(0, i - 5), i).reverse().find((l) => l.trim());
         if (!/\bvars\.MINI1\b/.test(line)) assert.match(guard ?? "", /^\s*(?:if|elif)\b.*\bvars\.MINI1\b/, where);
@@ -1057,9 +1066,10 @@ for (const job of ["desktop-win", "desktop-win-arm64"]) {
 }
 
 const stepIfOf = (step: string) => step.match(/^ {6}- if: (.+)$|^ {8}if: (.+)$/m)?.slice(1).find(Boolean);
-function stepRuns(cond: string | undefined, outputs: Record<string, string>, steps: Record<string, string> = {}) {
+function stepRuns(cond: string | undefined, outputs: Record<string, string>, steps: Record<string, string> = {}, event = "push") {
   if (!cond) return true;
   const lookup = (path: string) => {
+    if (path === "github.event_name") return event;
     if (path === "github.ref") return "refs/heads/main";
     const plan = path.match(/^needs\.plan\.outputs\.([\w-]+)$/);
     if (plan) return outputs[plan[1]!] ?? "false";
@@ -1150,13 +1160,18 @@ test("bundle: the browser's iroh (wasm32) for the web app, or for deploy.py's de
   assert.equal(natives.length, 1);
   assert.match(natives[0]!, /targets: wasm32/);
   const gated = [natives[0]!, ...stepsOf(block).filter((s) => /The browser's iroh's key|path: ~\/\.cache\/stillfail-native/.test(s))];
-  assert.equal(gated.length, 3, "natives, the key and its cache");
-  for (const step of gated) {
-    assert.equal(stepRuns(stepIfOf(step), { api: "true", static: "false", web_beta: "false" }), false, `api alone: ${step}`);
-    assert.equal(stepRuns(stepIfOf(step), { api: "false", static: "true", web_beta: "false" }), false, `admin alone: ${step}`);
-    assert.equal(stepRuns(stepIfOf(step), { api: "true", static: "true", web_beta: "true" }), true, `web-beta: ${step}`);
-    // .github/deploy.sh alone: no part named, deploy.py's default parts (the web app's among them) bundled
-    assert.equal(stepRuns(stepIfOf(step), { api: "false", static: "false", web_beta: "false" }), true, `no part: ${step}`);
+  assert.equal(gated.length, 4, "natives, the key and both cache paths");
+  for (const event of ["push", "merge_group"]) {
+    for (const step of gated) {
+      const runs = (outputs: Record<string, string>) => stepRuns(stepIfOf(step), outputs, {}, event);
+      const enabled = step.includes("actions/cache/restore@") ? event === "merge_group"
+        : step.includes("actions/cache@") ? event !== "merge_group" : true;
+      assert.equal(runs({ api: "true", static: "false", web_beta: "false" }), false, `api alone: ${step}`);
+      assert.equal(runs({ api: "false", static: "true", web_beta: "false" }), false, `admin alone: ${step}`);
+      assert.equal(runs({ api: "true", static: "true", web_beta: "true" }), enabled, `web-beta: ${step}`);
+      // .github/deploy.sh alone: no part named, deploy.py's default parts (the web app's among them) bundled
+      assert.equal(runs({ api: "false", static: "false", web_beta: "false" }), enabled, `no part: ${step}`);
+    }
   }
   assert.ok(jobBlock(pipeline, "plan").includes("web_beta: ${{ steps.plan.outputs.web_beta }}"), "plan says web_beta");
 });
@@ -1241,6 +1256,24 @@ test("setup only restores caches in the merge queue", () => {
     assert.deepEqual(restore?.with, save.with);
     assert.match(restore?.if ?? "", /github\.event_name == 'merge_group'/);
   }
+});
+
+test("merge groups only restore launcher, Mac check, bundle and Windows desktop caches", () => {
+  const jobs = docs[".github/workflows/pipeline.yml"]!.jobs!;
+  let count = 0;
+  for (const name of ["launcher-windows", "check-mac", "bundle", "desktop-win", "desktop-win-arm64"]) {
+    const steps = jobs[name]!.steps!;
+    const saves = steps.filter((step) => step.uses === "actions/cache@v6");
+    assert.equal(saves.length, name === "desktop-win" ? 2 : 1, name);
+    count += saves.length;
+    for (const save of saves) {
+      assert.match(save.if ?? "", /github\.event_name != 'merge_group'$/, name);
+      const restore = steps.find((step) => step.uses === "actions/cache/restore@v6" && step.with?.key === save.with?.key);
+      assert.deepEqual(restore?.with, save.with, name);
+      assert.equal(restore?.if, save.if!.replace("github.event_name !=", "github.event_name =="), name);
+    }
+  }
+  assert.equal(count, 6);
 });
 
 test("sparse checkouts include local actions and the modules their jobs run", () => {
