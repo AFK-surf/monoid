@@ -715,11 +715,17 @@ fn level_place_with(
     progress(k, uploaded)
     Ok(())
   }
-  if local_chat.length() > 0 {
-    let found = match sources(local_chat) { Ok(m) => m; Err(e) => return Err(fail(e)) }
-    for h in local_chat { send(h, false, false, found.get(h))? }
-  }
+  // (local attachments `LOCAL_SOURCE_BATCH` at a time, as live_publish.pion: one ask naming thousands holds the
+  // exporter's pipe for seconds)
   let mut i = 0
+  while i < local_chat.length() {
+    let batch : Array[String] = []
+    for j in i..<(if i + LOCAL_SOURCE_BATCH < local_chat.length() { i + LOCAL_SOURCE_BATCH } else { local_chat.length() }) { batch.push(local_chat[j]) }
+    let found = match sources(batch) { Ok(m) => m; Err(e) => return Err(fail(e)) }
+    for h in batch { send(h, false, false, found.get(h))? }
+    i += LOCAL_SOURCE_BATCH
+  }
+  i = 0
   while i < shared_chat.length() {
     let batch = slice(shared_chat, i)
     let found = match sources(batch) { Ok(m) => m; Err(e) => return Err(fail(e)) }
