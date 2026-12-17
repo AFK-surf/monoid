@@ -502,6 +502,27 @@ pub fn transcripts_of_row(
   }
 }
 
+let TRANSCRIPTS_SESSION_SQL : String = "SELECT runtime, original_runtime, profile, runtime_session_id, workspace, cwd FROM sessions WHERE key = ?1"
+
+fn transcripts_session_row(db : sql_db::Db, key : base_codec::Json) -> Result[Map[String, base_codec::Json], ReadError] {
+  let row = match db.first(TRANSCRIPTS_SESSION_SQL, [key]) {
+    Err(e) if e.message.contains("no such column") => one(db, "SELECT runtime, profile, runtime_session_id, workspace, cwd FROM sessions WHERE key = ?1", [key])
+    Err(e) => Err(ReadError::Sql(e))
+    Ok(r) => Ok(r)
+  }
+  match row {
+    Ok(Some(r)) => Ok(r)
+    Ok(None) => {
+      let kstr = match key {
+        base_codec::Json::Str(s) => s
+        other => sql_db::stringify_json(other)
+      }
+      Err(refused_coded(404, "unknown session " + kstr, "station.refused.chat.gone"))
+    }
+    Err(e) => Err(e)
+  }
+}
+
 /// sessions.ts `transcriptsOf` with `current` flag (whether the latest source transcript exists on disk).
 pub fn transcripts_of_with_current(
   db : sql_db::Db,
@@ -509,7 +530,7 @@ pub fn transcripts_of_with_current(
   data : String,
   key : base_codec::Json,
 ) -> Result[Option[(String, Array[(String, String)], Bool)], ReadError] {
-  let row = match session_row(db, key) {
+  let row = match transcripts_session_row(db, key) {
     Ok(r) => r
     Err(e) => return Err(e)
   }
@@ -524,7 +545,7 @@ pub fn transcripts_of(
   data : String,
   key : base_codec::Json,
 ) -> Result[Option[(String, Array[(String, String)])], ReadError] {
-  let row = match session_row(db, key) {
+  let row = match transcripts_session_row(db, key) {
     Ok(r) => r
     Err(e) => return Err(e)
   }
