@@ -3203,18 +3203,20 @@ test("R14: client core cardShown+decider (as written above), GET /rigs+log+setti
     const decA = await adminCall(adminConn, "POST", `/rigs/requests/${reqA.id}/decide`, { "content-type": "application/json" }, Buffer.from(JSON.stringify({ allow: true, signed: grantA, chain: owner.chain })));
     assert.equal(decA.status, 200, decA.body);
 
-    // Verify card outcome updated; its agent told as a station notice (rigs/requests.ts `#settle`: hub.notify), never an
-    // entry or a delivery of its chat (host_devices rig_notice_test.pion holds the notice itself).
-    const ndb = new DatabaseSync(join(wholeDir, "stillfail.db"), { readOnly: true, timeout: 5000 });
-    try {
-      const c2 = ndb.prepare("SELECT card FROM entries WHERE card LIKE ?1").get(`%${reqA.id}%`);
-      const shown2 = cardShown(JSON.parse(c2.card));
-      assert.equal(shown2.rigAsk?.status, "granted", `card outcome not updated: ${JSON.stringify(shown2)}`);
-      const notice = ndb.prepare("SELECT thread, n, text FROM entries WHERE author_kind = 'station' AND text LIKE ?1").get(`%${reqA.id}%`);
-      assert.equal(notice, undefined, `the agent's notice kept in its chat: ${JSON.stringify(notice)}`);
-    } finally {
-      ndb.close();
-    }
+    // The worker appends an edit asynchronously. The agent's notice must stay out of the chat.
+    await until(() => {
+      const ndb = new DatabaseSync(join(wholeDir, "stillfail.db"), { readOnly: true, timeout: 5000 });
+      try {
+        const c2 = ndb.prepare("SELECT card FROM entries WHERE kind = 'edit' AND card LIKE ?1 ORDER BY n DESC LIMIT 1").get(`%${reqA.id}%`);
+        assert.ok(c2, `missing approval edit for ${reqA.id}`);
+        const shown2 = cardShown(JSON.parse(c2.card));
+        assert.equal(shown2.rigAsk?.status, "granted", `card outcome not updated: ${JSON.stringify(shown2)}`);
+        const notice = ndb.prepare("SELECT thread, n, text FROM entries WHERE author_kind = 'station' AND text LIKE ?1").get(`%${reqA.id}%`);
+        assert.equal(notice, undefined, `the agent's notice kept in its chat: ${JSON.stringify(notice)}`);
+      } finally {
+        ndb.close();
+      }
+    }, 5000, 50);
 
     // ── 4. `back` overwrites pre-existing 14-byte `out.bin` with 20 MiB + explicit `station_file` refuses overwrite ──
     const SIZE_20M = 20 * 1024 * 1024;

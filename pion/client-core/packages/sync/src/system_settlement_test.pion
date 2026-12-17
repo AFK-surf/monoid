@@ -1,0 +1,160 @@
+import "base_codec"
+import "effect"
+import "protocol"
+
+test "system settlement: local decisions and grant events clear a shared wait and keep it read" {
+  for item in [("adb", false), ("adb", true), ("password", false), ("password", true), ("rig", false), ("signin", false)] {
+    let (field, remote) = item
+    let rt = effect::Runtime::new()
+    let (core, station, _) = marks_flow(rt)
+    imt_ok(core, 4, "prefs.set", "{\"experimental\":{\"inbox\":true}}")
+    let st = ch_st("st1")
+    let ask = "{\"id\":\"r1\",\"request\":\"r1\",\"session\":\"k7\",\"mode\":\"env\",\"rig\":\"desk\",\"status\":\"pending\"}"
+    let card = lc_card(4, "{\"type\":\"options\",\"" + field + "\":" + ask + ",\"assignee\":\"lin@example.com\",\"options\":[{\"label\":\"Yes\"}]}", "t-4", "choose")
+    card_mend_push(core, "{\"id\":\"k7\",\"session\":\"k7\",\"thread\":7,\"title\":\"Review\",\"mineOf\":[{\"email\":\"lin@example.com\"}],\"digest\":\"wait\",\"last\":{\"seq\":4},\"agents\":[],\"card\":" + card + "}")
+    let _ = core.drain_pending_wire_events()
+    let event = if field == "adb" { "adb-grant" } else { "password-request" }
+    if field == "adb" || field == "password" { core.station_memory_told(st, event, mis_parse(ask)) }
+    let before = base_codec::json_stringify(mis_view(core, false))
+    mis_must(before.contains("\"kind\":\"wait\""), field + before)
+    if remote {
+      core.station_memory_told(st, event, mis_parse("{\"id\":\"r1\",\"status\":\"denied\"}"))
+    } else {
+      let path = match field {
+        "password" => {
+          let req = PwRequest::{ id: "r1", station: "st1", request: mis_parse(ask) }
+          core.passwords.deciding.set(pw_key(CH_WS, "r1"), 1L)
+          core.pw_decide_k(CH_WS, core.rig_fence_unsigned(CH_WS), req, "/passwords/denials", base_codec::json_obj([]), 1L, pw_settled_of("denied"),
+            fn() -> Option[protocol::CoreError] { None }, fn(r : Result[Unit, (protocol::CoreError, Int)]) -> Unit { mis_must(r.is_ok(), "password reply") })
+          "/passwords/denials"
+        }
+        "rig" => {
+          let _ = ch_call(core, 5, "rig.decide", "{\"station\":\"" + st + "\",\"request\":\"r1\",\"allow\":false,\"ask\":" + ask + "}")
+          "/rigs/requests/r1/decide"
+        }
+        "signin" => {
+          let _ = ch_call(core, 5, "signin.deny", "{\"station\":\"" + st + "\",\"id\":\"r1\"}")
+          "/browser/sign-ins/r1/deny"
+        }
+        _ => {
+          let _ = ch_call(core, 5, "adb.decide", "{\"station\":\"" + st + "\",\"request\":\"r1\"}")
+          "/adb"
+        }
+      }
+      let _ = rt.run_ready()
+      station.answer("POST", path, 200, "{\"ok\":true}")
+      let _ = rt.run_ready()
+    }
+    let after = base_codec::json_stringify(mis_view(core, false))
+    mis_must(!after.contains("\"kind\":\"wait\"") && after.contains("\"read\":true"), field + after)
+    core.stop()
+  }
+}
+
+fn settlement_clear_read(core : ClientCore) -> Unit {
+  let key = "chat:" + CH_WS + "/st1/k7"
+  mis_must(core.inbox_state_shown(CH_WS).kept.contains(key), "answer kept")
+  imt_ok(core, 6, "inbox.clearRead", "{\"workspace\":\"" + CH_WS + "\",\"keys\":[\"" + key + "\"]}")
+  mis_must(core.inbox_state_shown(CH_WS).kept.length() == 0, "cleared")
+}
+
+fn settlement_chat(core : ClientCore, field : String, owner : String) -> (Int, String) -> Unit {
+  let raw = "{\"type\":\"options\",\"" + field + "\":{\"id\":\"r1\",\"request\":\"r1\""
+  let card = lc_card(4, raw + "},\"assignee\":\"" + owner + "\",\"options\":[{\"label\":\"Yes\"}]}", "t-4", "choose")
+  card_mend_push(core, "{\"id\":\"k7\",\"session\":\"k7\",\"thread\":7,\"title\":\"Review\",\"mineOf\":[{\"email\":\"" + owner + "\"}],\"digest\":\"wait\",\"last\":{\"seq\":4},\"agents\":[],\"card\":" + card + "}")
+  let _ = core.drain_pending_wire_events()
+  fn(n : Int, outcome : String) -> Unit {
+    let entry = "{\"n\":" + n.to_string() + ",\"kind\":\"edit\",\"target\":4,\"authorKind\":\"agent\",\"author\":\"k7\",\"text\":\"review\",\"at\":100,\"card\":" + raw + ",\"outcome\":" + outcome + "}}}"
+    nr_told(core, [("thread", "{\"id\":7,\"entries\":[" + entry + "]}")])
+    let _ = core.drain_pending_wire_events()
+  }
+}
+
+test "system settlement: another member's answered edits never enter the viewer's inbox" {
+  for item in [("adb", "granted"), ("rig", "denied"), ("signin", "done"), ("plugin", "approved")] {
+    let (field, status) = item
+    let (core, _) = mis_core([1700000000000L])
+    imt_ok(core, 4, "prefs.set", "{\"experimental\":{\"inbox\":true}}")
+    let edit = settlement_chat(core, field, "other@example.com")
+    let before = base_codec::json_stringify(mis_view(core, false))
+    mis_must(!before.contains("\"kind\":\"wait\""), field + before)
+    edit(5, "{\"status\":\"" + status + "\"}")
+    let key = if field == "adb" { "phone:r1" } else { field + ":r1" }
+    mis_must(core.workspace_marks.is_ask_settled(key), field + " edit delivered")
+    mis_must(core.inbox_state_shown(CH_WS).kept.length() == 0, field + " other member")
+    core.stop()
+  }
+}
+
+test "system settlement: unattended denial clears a wait without keeping the chat" {
+  for grant in [false, true] {
+    let (core, _) = mis_core([1700000000000L])
+    imt_ok(core, 4, "prefs.set", "{\"experimental\":{\"inbox\":true}}")
+    let edit = settlement_chat(core, "adb", "lin@example.com")
+    let before = base_codec::json_stringify(mis_view(core, false))
+    mis_must(before.contains("\"kind\":\"wait\""), before)
+    let denial = "{\"id\":\"r1\",\"session\":\"k7\",\"status\":\"denied\",\"why\":\"unattended\"}"
+    if grant {
+      core.station_memory_told(ch_st("st1"), "adb-grant", mis_parse(denial))
+    } else {
+      edit(5, denial)
+    }
+    let after = base_codec::json_stringify(mis_view(core, false))
+    mis_must(!after.contains("\"kind\":\"wait\"") && !after.contains("\"read\":true") && core.inbox_state_shown(CH_WS).kept.length() == 0, after)
+    core.stop()
+  }
+}
+
+test "system settlement: live edits clear waits but keep only human answers once" {
+  for item in [
+    ("signin", "done", true), ("plugin", "approved", true), ("rig", "granted", true),
+    ("vault", "granted", true), ("password", "denied", true), ("adb", "granted", true),
+    ("signin", "expired", false), ("plugin", "withdrawn", false), ("signin", "ended", false),
+    ("plugin", "rejected", true),
+  ] {
+    let (field, status, answered) = item
+    let (core, _) = mis_core([1700000000000L])
+    imt_ok(core, 4, "prefs.set", "{\"experimental\":{\"inbox\":true}}")
+    let edit = settlement_chat(core, field, "lin@example.com")
+    if status == "done" { edit(5, "{\"status\":\"done\",\"save\":\"s1\"}") }
+    let before = base_codec::json_stringify(mis_view(core, false))
+    mis_must(before.contains("\"kind\":\"wait\""), field + before)
+    let outcome = if status == "done" { "{\"status\":\"done\",\"save\":\"s1\",\"kept\":\"granted\"}" } else { "{\"status\":\"" + status + "\"}" }
+    let n = if status == "done" { 6 } else { 5 }
+    edit(n, outcome)
+    let after = base_codec::json_stringify(mis_view(core, false))
+    mis_must(!after.contains("\"kind\":\"wait\"") && after.contains("\"read\":true") == answered, field + status + after)
+    if answered {
+      settlement_clear_read(core)
+      edit(n + 1, outcome)
+    }
+    mis_must(core.inbox_state_shown(CH_WS).kept.length() == 0, field + status)
+    core.stop()
+  }
+}
+
+test "system settlement: reconnecting a previously granted phone cannot restore cleared read chats" {
+  let (core, _) = mis_core([1700000000000L])
+  imt_ok(core, 4, "prefs.set", "{\"experimental\":{\"inbox\":true}}")
+  let st = ch_st("st1")
+  card_mend_push(core, "{\"id\":\"k7\",\"session\":\"k7\",\"thread\":7,\"title\":\"Review\",\"mineOf\":[{\"email\":\"lin@example.com\"}],\"last\":{\"seq\":4},\"agents\":[]}")
+  let _ = core.drain_pending_wire_events()
+  core.station_memory_told(st, "adb-grant", mis_parse("{\"id\":\"r1\",\"session\":\"k7\",\"status\":\"granted\",\"link\":\"connecting\"}"))
+  settlement_clear_read(core)
+  core.workspace_marks.clear()
+  core.station_memory_told(st, "adb-grant", mis_parse("{\"id\":\"r1\",\"session\":\"k7\",\"status\":\"granted\",\"link\":\"connected\"}"))
+  mis_must(core.workspace_marks.is_ask_settled("phone:r1") && core.inbox_state_shown(CH_WS).kept.length() == 0, "link change only")
+  core.stop()
+}
+
+test "system settlement: a password answer resolves only its own card before the edit" {
+  let (core, _) = mis_core([1700000000000L])
+  let st = ch_st("st1")
+  let view = mis_parse("{\"decision\":{\"seq\":7},\"asks\":[{\"seq\":7},{\"seq\":8}],\"messages\":[{\"seq\":7,\"asked\":true,\"decision\":{\"resolved\":false},\"card\":{\"passwordAsk\":{\"request\":\"r1\",\"status\":\"pending\"}}}]}")
+  core.station_memory_told(st, "password-request", mis_parse("{\"id\":\"r1\",\"status\":\"denied\"}"))
+  let shown = core.with_password_cards(view, st)
+  let text = base_codec::json_stringify(shown)
+  mis_must(text.contains("\"status\":\"denied\"") && text.contains("\"resolved\":true") && !text.contains("\"asked\"") &&
+    text.contains("\"asks\":[{\"seq\":8}]") && base_codec::json_get(shown, "decision").is_none(), text)
+  core.stop()
+}

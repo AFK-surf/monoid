@@ -1,0 +1,65 @@
+import "base_codec"
+import "host_devices"
+import "host_native"
+import "host_runtime"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+test "device outcomes: sessions publish the edit and refresh the shared row without its pending card" (w : World) {
+  station_sys::set_world(w)
+  let root = ds_tmp("device-outcomes")
+  tc_must(host_native::acquire_shell(root), "shell")
+  for which in ["adb", "rig"] {
+    let st = ds_open_station("station-A", root + "/" + which, [1L], 0L, 1L)
+    let ev = st.remoting.events
+    let db = st.db
+    tc_must(station_store::install_card_outbox(db).is_ok(), "install")
+    tc_must(read_indexes(db).is_ok(), "read indexes")
+    mb_c_session(db, "a", "ember", None, Some("lin@example.com"), None, 100L)
+    tc_must(db.exec("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'chat','CHAT','a',1)").is_ok(), "thread")
+    tc_must(db.exec("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'a','ember',1)").is_ok(), "joined")
+    let raw = "{\"type\":\"options\",\"options\":[{\"label\":\"Allow\"}],\"" + which + "\":{\"request\":\"r1\",\"rig\":\"rig1\"}}"
+    tc_must(db.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at,card) VALUES(1,1,'message','card','agent','a','ask',1,?1)", [base_codec::json_str(raw)]).is_ok(), "seed")
+    let read = fn() -> base_codec::Json {
+      let text = mb_c_read_ok(db, st.data, "sharedOf", base_codec::json_obj([("sessions", base_codec::json_null()), ("threads", base_codec::json_null())]), "en")
+      match base_codec::json_parse(text) { Ok(v) => v; Err(e) => panic(e) }
+    }
+    let before = read()
+    tc_must(base_codec::json_stringify(before).contains("r1"), "pending " + base_codec::json_stringify(before))
+    let _ = ev.apply_shared_baseline(before)
+    ev.shared.reading = true
+    let since = ev.log.at()
+    let q = host_devices::DeviceEventsQueue::new()
+    let worker = CardOutcomeWorker::new()
+    let stop = host_runtime::CancelToken::new()
+    let tick = fn() -> Unit { let _ = actor_card_tick(None, db, st.data + "/stillfail.db", 5000L, true, true, worker, stop, st.requests) }
+    tick()
+    // Devices close the card before replay, so the edit alone must trigger the shared refresh.
+    tc_must(db.exec("INSERT INTO closed_cards(thread,n,viewer,at) VALUES(1,1,'a',4999)").is_ok(), "pre-close")
+    tc_must(station_store::save_with_card_outcome(db, 1L, "card", "a", which, true, "{\"status\":\"denied\"}",
+      fn(_t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { Ok(()) }).is_ok(), "enqueue")
+    q.wake_card_outbox()
+    let _ = q.drain()
+    if q.take_card_outbox_wake() { worker.wake(5000L) }
+    tick()
+    match st.requests.try_recv() {
+      Ok(Some(Request::Told(name, data, to, key))) => apply_told_event(st.remoting, st.admin, None, name, data, to, key)
+      _ => panic("missing edit")
+    }
+    tc_must(ev.shared.pending_thread_set.contains(1L), "shared refresh")
+    ev.apply_shared_diff(read())
+    let told = ev.log.after(since)
+    tc_must(told.length() == 2, "edit and shared row: " + told.length().to_string())
+    let edit = told[0].text
+    tc_must(edit.contains("event: thread\n") && edit.contains("\"kind\":\"edit\"") && edit.contains("\"" + which + "\":") && edit.contains("\"outcome\":{\"status\":\"denied\"}"), edit)
+    let shared = told[1].text
+    tc_must(shared.contains("event: chat-shared\n") && !shared.contains("\"card\":{"), shared)
+    ev.shared.reading = false
+    q.close()
+    worker.close(db=Some(db))
+    st.close()
+  }
+  host_native::release_shell()
+  ds_rm_rf(root)
+}
