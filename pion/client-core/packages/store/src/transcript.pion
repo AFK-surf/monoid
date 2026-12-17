@@ -760,7 +760,8 @@ pub fn session_detail_put(db : sql::Sql, st : String, key : String, answer : bas
     if !replace && jobs == old_jobs { return false }
     let sg = db.table_generation("session")
     let dg = db.table_generation("session_detail")
-    let result = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    let jg = jobs_generation(db)
+    let result = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[(Bool, Int64)] {
       if row.is_none() {
         match b.run_typed("INSERT INTO session (station, key, listed, ord) VALUES (?, ?, 0, 0)", params=tr_params_typed(st, key)) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -779,18 +780,19 @@ pub fn session_detail_put(db : sql::Sql, st : String, key : String, answer : bas
           }
         }
       }
-      let write = match jobs {
+      match jobs {
         Some(text) => write_jobs(b, st, key, text, slots && !replace)
-        None if !replace => b.run_typed("DELETE FROM session_detail_jobs WHERE station=? AND key=?", params=tr_params_typed(st, key))
-        None => return sql::SqlResult::Ok(())
-      }
-      match write {
-        sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-        _ => sql::SqlResult::Ok(())
+        None if !replace => job_write(b.run_typed("DELETE FROM session_detail_jobs WHERE station=? AND key=?", params=tr_params_typed(st, key)))
+        None => sql::SqlResult::Ok((false, 0L))
       }
     })
-    if result is sql::SqlResult::Err(_) { return false }
-    if replace { session_detail_no_jobs_on_write(db, sg, dg, if legacy || row.is_none() { 1L } else { 0L }, st, key) }
+    let writes = match result {
+      sql::SqlResult::Err(_) => return false
+      sql::SqlResult::Ok((_, n)) => n
+    }
+    let sessions = if legacy || row.is_none() { 1L } else { 0L }
+    preserve_projections(db, st, key, sg, dg, jg, sessions, if replace { 1L } else { 0L }, writes)
+    if replace { session_detail_no_jobs_on_write(db, sg, dg, sessions, st, key) }
     return row.is_none() || prev != Some(json) || (old_jobs.is_some() && jobs != old_jobs)
   }
   let prev = match first_opt_text(db, "SELECT detail FROM session WHERE station = ? AND key = ?", tr_params_typed(st, key)) {

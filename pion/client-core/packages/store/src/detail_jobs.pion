@@ -92,17 +92,27 @@ fn job_slot(b : sql::Burst, st : String, key : String, ord : Int64, job : base_c
     [sql::SqlParam::Text(st), sql::SqlParam::Text(key), sql::SqlParam::Int64(ord), id, sql::SqlParam::Text(text)])
 }
 
-// Keep gaps in the keys. A head insert or removal must not renumber the other jobs.
-fn write_jobs(b : sql::Burst, st : String, key : String, text : String, keep : Bool) -> sql::SqlResult[Int] {
-  if !has_session_job(b.db) { return b.run_typed(JOBS_INSERT, jobs_params(st, key, text)) }
-  match parsed_opt(Some(text)) {
-    Some(base_codec::Json::Arr(xs)) => write_slots(b, st, key, xs, keep)
-    _ => b.run_typed(JOBS_INSERT, jobs_params(st, key, text))
+// A successful statement advances its table even when no row matched.
+// Keep that count separate from whether the caller should report a change.
+fn job_write(result : sql::SqlResult[Int]) -> sql::SqlResult[(Bool, Int64)] {
+  match result {
+    sql::SqlResult::Ok(n) => sql::SqlResult::Ok((n > 0, 1L))
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
   }
 }
 
-fn write_slots(b : sql::Burst, st : String, key : String, jobs : Array[base_codec::Json], keep : Bool) -> sql::SqlResult[Int] {
+// Keep gaps in the keys. A head insert or removal must not renumber the other jobs.
+fn write_jobs(b : sql::Burst, st : String, key : String, text : String, keep : Bool) -> sql::SqlResult[(Bool, Int64)] {
+  if !has_session_job(b.db) { return job_write(b.run_typed(JOBS_INSERT, jobs_params(st, key, text))) }
+  match parsed_opt(Some(text)) {
+    Some(base_codec::Json::Arr(xs)) => write_slots(b, st, key, xs, keep)
+    _ => job_write(b.run_typed(JOBS_INSERT, jobs_params(st, key, text)))
+  }
+}
+
+fn write_slots(b : sql::Burst, st : String, key : String, jobs : Array[base_codec::Json], keep : Bool) -> sql::SqlResult[(Bool, Int64)] {
   let params = tr_params_typed(st, key)
+  let mut writes = 0L
   let prior = if keep {
     match rows_typed(b.db, "SELECT ord,json FROM session_job WHERE station=? AND key=? ORDER BY ord", params, fn(r : sql::SqlRow) -> (Int64, String) { (r.col_int64(0), r.col_text(1)) }) {
       sql::SqlResult::Ok(rows) => rows
@@ -111,11 +121,11 @@ fn write_slots(b : sql::Burst, st : String, key : String, jobs : Array[base_code
   } else {
     match b.run_typed("DELETE FROM session_job WHERE station=? AND key=?", params) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      _ => ()
+      _ => writes += 1L
     }
     match b.run_typed(JOBS_INSERT, jobs_params(st, key, "s")) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      _ => ()
+      _ => writes += 1L
     }
     []
   }
@@ -126,34 +136,37 @@ fn write_slots(b : sql::Burst, st : String, key : String, jobs : Array[base_code
     if i >= prior.length() || prior[i].1 != raw {
       match job_slot(b, st, key, ord, jobs[i], raw) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-        _ => ()
+        _ => writes += 1L
       }
     }
     ord += 1L
   }
   if jobs.length() < prior.length() {
     params.push(sql::SqlParam::Int64(prior[jobs.length()].0))
-    return b.run_typed("DELETE FROM session_job WHERE station=? AND key=? AND ord>=?", params)
+    match b.run_typed("DELETE FROM session_job WHERE station=? AND key=? AND ord>=?", params) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      _ => writes += 1L
+    }
   }
-  sql::SqlResult::Ok(1)
+  sql::SqlResult::Ok((true, writes))
 }
 
 let JOB_BY_ID : String = " FROM session_job INDEXED BY session_job_jid WHERE station=?1 AND key=?2 AND jid=?3"
 
-fn edit_slot(b : sql::Burst, st : String, key : String, edit : JobsEdit) -> sql::SqlResult[Int] {
+fn edit_slot(b : sql::Burst, st : String, key : String, edit : JobsEdit) -> sql::SqlResult[(Bool, Int64)] {
   match edit {
-    JobsEdit::Out(want) => b.run_typed("DELETE" + JOB_BY_ID, jobs_params(st, key, base_codec::json_stringify(base_codec::json_str(want))))
+    JobsEdit::Out(want) => job_write(b.run_typed("DELETE" + JOB_BY_ID, jobs_params(st, key, base_codec::json_stringify(base_codec::json_str(want)))))
     JobsEdit::In(job, id) => {
       let text = base_codec::json_stringify(job)
       match id {
         Some(want) => match row_typed(b.db, "SELECT ord,json" + JOB_BY_ID + " ORDER BY ord LIMIT 1", jobs_params(st, key, want), fn(r : sql::SqlRow) -> (Int64, String) { (r.col_int64(0), r.col_text(1)) }) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           sql::SqlResult::Ok(Some((ord, old))) => {
-            if old == text { return sql::SqlResult::Ok(0) }
+            if old == text { return sql::SqlResult::Ok((false, 0L)) }
             let params = tr_params_typed(st, key)
             params.push(sql::SqlParam::Int64(ord))
             params.push(sql::SqlParam::Text(text))
-            return b.run_typed("UPDATE session_job SET json=?4 WHERE station=?1 AND key=?2 AND ord=?3", params)
+            return job_write(b.run_typed("UPDATE session_job SET json=?4 WHERE station=?1 AND key=?2 AND ord=?3", params))
           }
           _ => ()
         }
@@ -161,7 +174,7 @@ fn edit_slot(b : sql::Burst, st : String, key : String, edit : JobsEdit) -> sql:
       }
       match row_typed(b.db, "SELECT coalesce(min(ord),1)-1 FROM session_job WHERE station=? AND key=?", tr_params_typed(st, key), fn(r : sql::SqlRow) -> Int64 { r.col_int64(0) }) {
         sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-        sql::SqlResult::Ok(n) => job_slot(b, st, key, n.unwrap_or(0L), job, text)
+        sql::SqlResult::Ok(n) => job_write(job_slot(b, st, key, n.unwrap_or(0L), job, text))
       }
     }
   }
@@ -170,6 +183,20 @@ fn edit_slot(b : sql::Burst, st : String, key : String, edit : JobsEdit) -> sql:
 let JOBS_EDIT_READ : String = "SELECT s.detail IS NOT NULL, COALESCE(s.detail, (" + DETAIL_JOBS_LOOKUP + ")) FROM (SELECT (" + JOBS_LOOKUP + ") AS detail LIMIT 1 OFFSET 0) s"
 
 fn patch_split_jobs(b : sql::Burst, st : String, key : String, edit : JobsEdit) -> sql::SqlResult[Bool] {
+  let db = b.db
+  let sg = db.table_generation("session")
+  let dg = db.table_generation("session_detail")
+  let jg = jobs_generation(db)
+  match apply_split_jobs(b, st, key, edit) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok((changed, writes)) => {
+      if writes > 0L { preserve_projections(db, st, key, sg, dg, jg, 0L, 0L, writes) }
+      sql::SqlResult::Ok(changed)
+    }
+  }
+}
+
+fn apply_split_jobs(b : sql::Burst, st : String, key : String, edit : JobsEdit) -> sql::SqlResult[(Bool, Int64)] {
   let (hit, raw) = match row_typed(b.db, JOBS_EDIT_READ, tr_params_typed(st, key), fn(r : sql::SqlRow) -> (Bool, Option[String]) {
     (r.col_int(0) == 1, r.col_opt_text(1))
   }) {
@@ -177,25 +204,18 @@ fn patch_split_jobs(b : sql::Burst, st : String, key : String, edit : JobsEdit) 
     sql::SqlResult::Ok(row) => row.unwrap_or((false, None))
   }
   if hit && raw == Some("s") && has_session_job(b.db) {
-    return match edit_slot(b, st, key, edit) {
-      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(n) => sql::SqlResult::Ok(n > 0)
-    }
+    return edit_slot(b, st, key, edit)
   }
   let jobs = match parsed_opt(raw) {
     Some(base_codec::Json::Arr(xs)) => xs
     _ => {
       if !hit { session_detail_no_jobs_note(b.db, b.db.table_generation("session"), b.db.table_generation("session_detail"), st, key) }
-      return sql::SqlResult::Ok(false)
+      return sql::SqlResult::Ok((false, 0L))
     }
   }
   let current = if hit { raw.unwrap_or("") } else { base_codec::json_stringify(base_codec::json_arr(jobs)) }
   let changed = jobs_edit_apply(edit, jobs)
   let next = base_codec::json_stringify(base_codec::json_arr(changed))
-  if current == next { return sql::SqlResult::Ok(false) }
-  let written = if has_session_job(b.db) { write_slots(b, st, key, changed, false) } else { b.run_typed(JOBS_INSERT, jobs_params(st, key, next)) }
-  match written {
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    _ => sql::SqlResult::Ok(true)
-  }
+  if current == next { return sql::SqlResult::Ok((false, 0L)) }
+  if has_session_job(b.db) { write_slots(b, st, key, changed, false) } else { job_write(b.run_typed(JOBS_INSERT, jobs_params(st, key, next))) }
 }
