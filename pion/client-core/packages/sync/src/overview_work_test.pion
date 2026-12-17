@@ -317,3 +317,55 @@ test "overview work: derive machineProfileBindings from kept rows without json_e
   pcs_must(base_codec::json_stringify(base_codec::json_arr(present::logins_offered(logins, updated_bindings))) == updated_expected, "updated profile refreshes memoized machineProfileBindings")
   s.dispose()
 }
+
+test "overview work: validate only new or changed profiles and machine logins" {
+  let c = present::PresentClock::{ now: 0L, offset_min: 0, lang: "zh", origin: "" }
+  let seed = pc_parse(mm_overview(""))
+  let p = present::cj_arr(seed, "profiles")[0]
+  let q = present::cj_with(p, "id", base_codec::json_str("q"))
+  let r = present::cj_with(p, "id", base_codec::json_str("r"))
+  let l = present::cj_arr(seed, "machineLogins")[0]
+  let m = present::cj_with(l, "id", base_codec::json_str("m"))
+  let doc = fn(ps : Array[base_codec::Json], ls : Array[base_codec::Json]) -> base_codec::Json {
+    present::cj_with(present::cj_with(seed, "profiles", base_codec::json_arr(ps)), "machineLogins", base_codec::json_arr(ls))
+  }
+  let prev = doc([p, q], [l, m])
+  pcs_must(present::overview_fits(prev, c, DL_ST), "previous fits")
+  let fields = Some(present::cj_fields(prev))
+  let check = fn(next : base_codec::Json, keys : Array[String], ps : Array[base_codec::Json], ls : Array[base_codec::Json], expected : Bool) -> Unit {
+    let ed : Map[String, Option[base_codec::Json]] = Map::new()
+    for key in keys { ed.set(key, base_codec::json_get(next, key)) }
+    let trimmed = overview_for_fit_check(next, true, false, fields, if keys.length() == 0 { None } else { Some(ed) })
+    pcs_must(present::cj_eq(present::cj_at(trimmed, "profiles"), base_codec::json_arr(ps)), "profile delta")
+    pcs_must(present::cj_eq(present::cj_at(trimmed, "machineLogins"), base_codec::json_arr(ls)), "login delta")
+    pcs_must(present::overview_fits(next, c, DL_ST) == expected && present::overview_fits(trimmed, c, DL_ST) == expected, "fit parity")
+  }
+  let both = ["profiles", "machineLogins"]
+  let changed = present::cj_with(l, "email", base_codec::json_str("other@example.com"))
+  let renamed = present::cj_with(q, "name", base_codec::json_str("New"))
+  check(doc([p, q], [changed, m]), ["machineLogins"], [], [changed], true)
+  check(doc([p, renamed], [m, changed]), both, [renamed], [changed], true)
+  check(doc([r, p, q], [m, changed]), both, [r], [changed], true)
+  check(doc([q], [m]), both, [], [], true)
+  check(doc([q, p], [m, changed]), [], [], [changed], true)
+  let bad_p = present::cj_with(q, "homeExists", base_codec::json_str("bad"))
+  let bad_l = present::cj_with(l, "email", base_codec::json_bool(false))
+  check(doc([bad_p, p], [m, changed]), both, [bad_p], [changed], false)
+  check(doc([q, p], [m, bad_l]), both, [], [bad_l], false)
+  check(doc([p, q], [bad_l, m]), [], [], [bad_l], false)
+  let ed : Map[String, Option[base_codec::Json]] = Map::new()
+  ed.set("machineLogins", Some(base_codec::json_arr([l, m])))
+  for key in both {
+    let broken = present::cj_with(prev, key, base_codec::json_bool(false))
+    let trimmed = overview_for_fit_check(broken, true, false, fields, Some(ed))
+    pcs_must(present::cj_false(trimmed, key) && !present::overview_fits(trimmed, c, DL_ST), "malformed array")
+    let pairs = present::cj_fields(prev).copy()
+    pairs.push((key, base_codec::json_arr([])))
+    pairs.push((key, base_codec::json_bool(false)))
+    let repeated = base_codec::json_obj(pairs)
+    pcs_must(physical_equal(overview_for_fit_check(repeated, true, false, fields, Some(ed)), repeated), "check every duplicate")
+  }
+  let no_id = present::cj_without(l, "id")
+  let delta = diff_validated_array([q, renamed, no_id], [renamed, no_id, q, bad_p])
+  pcs_must(delta.length() == 1 && present::cj_eq(delta[0], bad_p), "duplicate and missing ids")
+}
