@@ -95,11 +95,13 @@ jobs:
       - name: Warm Cargo target cache
         if: (matrix.slot == 'shell' && steps.native-shell-cargo.outputs.cache-hit != 'true') || (matrix.slot == 'mesh' && steps.native-mesh-cargo.outputs.cache-hit != 'true')
         env:
+          STILLFAIL_CARGO_REPORT: "1"
           PART: ${{ matrix.part }}
           TARGET: ${{ matrix.target }}
         run: node scripts/native.ts build "$PART" "$TARGET"
       - if: matrix.slot == 'shell' && steps.native-shell-cargo.outputs.cache-hit != 'true'
         run: |
+          python3 .github/cargo_cache.py shell-station shell
           for d in "$RUNNER_TEMP/native-target/native/shell-station" "$RUNNER_TEMP/native-target/native/shell"; do
             [ -d "$d" ] || continue
             find "$d" -maxdepth 4 -type f \( -name 'libstillfail_shell*' -o -name 'stillfail_shell*' -o -name '*.d' \) -delete 2>/dev/null || true
@@ -115,6 +117,7 @@ jobs:
           key: native-shell-cargo-v2-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('client/Cargo.lock') }}
       - if: matrix.slot == 'mesh' && steps.native-mesh-cargo.outputs.cache-hit != 'true'
         run: |
+          python3 .github/cargo_cache.py mesh-${{ matrix.target }}
           d="$RUNNER_TEMP/native-target/native/mesh-${{ matrix.target }}"
           if [ -d "$d" ]; then
             find "$d" -maxdepth 4 -type f \( -name 'libstillfail_mesh*' -o -name 'stillfail_mesh*' -o -name '*.d' \) -delete 2>/dev/null || true

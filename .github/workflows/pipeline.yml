@@ -689,6 +689,7 @@ jobs:
       - id: build
         name: Build native parts
         env:
+          STILLFAIL_CARGO_REPORT: "1"
           GH_TOKEN: ${{ github.token }}
           PION_TOKEN: ${{ secrets.PION_TOKEN }}
         run: |
@@ -729,6 +730,7 @@ jobs:
       - if: always() && !cancelled() && steps.cargo-save-budget.outputs.ok == 'true' && steps.native-shell-cargo.outcome == 'success' && steps.native-shell-cargo.outputs.cache-hit != 'true' && (steps.build.outcome == 'success' || github.ref == 'refs/heads/main')
         continue-on-error: ${{ steps.build.outcome != 'success' }}
         run: |
+          if [ "${{ steps.build.outcome }}" = success ]; then python3 .github/cargo_cache.py shell-station shell; fi
           for d in "$RUNNER_TEMP/native-target/native/shell-station" "$RUNNER_TEMP/native-target/native/shell"; do
             [ -d "$d" ] || continue
             find "$d" -maxdepth 4 -type f \( -name 'libstillfail_shell*' -o -name 'stillfail_shell*' -o -name '*.d' \) -delete 2>/dev/null || true
@@ -745,6 +747,7 @@ jobs:
       - if: always() && !cancelled() && steps.cargo-save-budget.outputs.ok == 'true' && steps.native-mesh-cargo.outcome == 'success' && steps.native-mesh-cargo.outputs.cache-hit != 'true' && (steps.build.outcome == 'success' || github.ref == 'refs/heads/main')
         continue-on-error: ${{ steps.build.outcome != 'success' }}
         run: |
+          if [ "${{ steps.build.outcome }}" = success ]; then python3 .github/cargo_cache.py mesh-$TARGET; fi
           d="$RUNNER_TEMP/native-target/native/mesh-$TARGET"
           if [ -d "$d" ]; then
             find "$d" -maxdepth 4 -type f \( -name 'libstillfail_mesh*' -o -name 'stillfail_mesh*' -o -name '*.d' \) -delete 2>/dev/null || true
@@ -759,6 +762,7 @@ jobs:
       - if: always() && !cancelled() && steps.cargo-save-budget.outputs.ok == 'true' && steps.native-rescue-cargo.outcome == 'success' && steps.native-rescue-cargo.outputs.cache-hit != 'true' && (steps.build.outcome == 'success' || github.ref == 'refs/heads/main')
         continue-on-error: ${{ steps.build.outcome != 'success' }}
         run: |
+          if [ "${{ steps.build.outcome }}" = success ]; then python3 .github/cargo_cache.py rescue-$TARGET; fi
           d="$RUNNER_TEMP/native-target/native/rescue-$TARGET"
           if [ -d "$d" ]; then
             find "$d" -maxdepth 4 -type f \( -name 'stillfail-rescue*' -o -name '*.d' \) -delete 2>/dev/null || true

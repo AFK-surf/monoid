@@ -509,6 +509,9 @@ if part ts; then
   if touches '^\.github/(actions/setup-mac/(disk-floor|upkeep)\.sh|actions/disk-mark/|test_setup_mac_disk_floor\.sh)'; then
     step "CI: macos-ci jobs stop in setup-mac on a full disk, and say its free space at start and end" sh .github/test_setup_mac_disk_floor.sh
   fi
+  if touches '^\.github/((test_)?cargo_cache\.py|workflows/(native-cargo-cache|pipeline)\.yml)$|^scripts/native\.ts$'; then
+    step "CI: native Cargo cache" python3 .github/test_cargo_cache.py
+  fi
   if touches '^\.github/(mac_signing|test_mac_signing)\.py$'; then
     step "macOS notary: one submission, its verdict waited for until a bound" python3 -m unittest discover -s .github -p 'test_mac_signing.py'
   fi
