@@ -110,6 +110,7 @@ pub struct PlaneInbox {
   stopping : AtomicInt
   // The presence socket retired ahead of the stop (presence_retire.pion): 0 not, 1 stopping, 2 handing over.
   retired : AtomicInt
+  dark_wake : AtomicInt
   probe_ask : Mutex[Option[PlaneMessage]]
   reservations : Mutex[ReservedPorts]
   host_description : Mutex[String]
@@ -191,7 +192,7 @@ pub fn PlaneInbox::stop(self : PlaneInbox, ms : Int64) -> Unit {
   self.drain_probe_ask_on_stop()
 }
 
-pub fn PlaneInbox::new() -> PlaneInbox { PlaneInbox::{input:host_runtime::BoundedChan::new(256),gate:AtomicInt::new(0),stop_ch:Channel::new(1),stopping:AtomicInt::new(0),retired:AtomicInt::new(0),probe_ask:Mutex::new(None),reservations:Mutex::new(ReservedPorts::new()),host_description:Mutex::new(""),description_generation:AtomicInt::new(0),scheduling_generation:AtomicInt::new(0),account_summary:Mutex::new(""),task_slots:Mutex::new([]),sched_said:Mutex::new(Map::new()),sched_generation:AtomicInt::new(0),hub_connectors_available:AtomicInt::new(0),relay_load:Mutex::new("null"),listening:AtomicInt::new(0),relay_conflict:AtomicInt::new(0),restart_front_fd:AtomicInt::new(-1),reach:Reaches::new(),busy:StationBusy::new(),mesh_dir:Mutex::new(None),peer_rtts:PeerRttBook::new()} }
+pub fn PlaneInbox::new() -> PlaneInbox { PlaneInbox::{input:host_runtime::BoundedChan::new(256),gate:AtomicInt::new(0),stop_ch:Channel::new(1),stopping:AtomicInt::new(0),retired:AtomicInt::new(0),dark_wake:AtomicInt::new(0),probe_ask:Mutex::new(None),reservations:Mutex::new(ReservedPorts::new()),host_description:Mutex::new(""),description_generation:AtomicInt::new(0),scheduling_generation:AtomicInt::new(0),account_summary:Mutex::new(""),task_slots:Mutex::new([]),sched_said:Mutex::new(Map::new()),sched_generation:AtomicInt::new(0),hub_connectors_available:AtomicInt::new(0),relay_load:Mutex::new("null"),listening:AtomicInt::new(0),relay_conflict:AtomicInt::new(0),restart_front_fd:AtomicInt::new(-1),reach:Reaches::new(),busy:StationBusy::new(),mesh_dir:Mutex::new(None),peer_rtts:PeerRttBook::new()} }
 
 // Applies rig downgrade delta for `due_ws` through the live Plane CloudStore writer so concurrent
 // presence updates (revocations, memberships, locks) are never clobbered.
@@ -384,6 +385,7 @@ struct Plane {
   client : station_cloud::PresenceClient
   version : String
   mut serial : Int64
+  mut dark_wake_paused : Bool
   mut stale_open : Bool
   mut opening : Int64
   mut reading : Int64
@@ -547,7 +549,7 @@ fn Plane::send_next(self : Plane,id : Int) -> Unit {
 }
 
 fn Plane::tick(self : Plane,now : Int64,secs : Int64) -> Unit {
-  if self.retire_tick(now,secs) { return }
+  if self.retire_tick(now,secs) || self.dark_wake_tick(now,secs) { return }
   if now<self.next || self.opening!=0L { return }
   match self.client.ws_handle {
     None => {
@@ -596,12 +598,12 @@ fn Plane::tick(self : Plane,now : Int64,secs : Int64) -> Unit {
 }
 
 fn Plane::completed(self : Plane,w : Option[World],d : host_shim::ShellDone,now : Int64,secs : Int64) -> Unit {
-  if d.id==self.opening && (self.stale_open || self.inbox.presence_retired()) {
+  if d.id==self.opening && (self.stale_open || self.inbox.presence_retired() || self.inbox.is_dark_wake()) {
     match station_http::decode_ws_open_done(d) { Ok(handle) => { let _=self.call("ws.close",socket_arg(handle)) }; Err(_) => () }
     self.stale_open=false
     self.opening=0L
     // (retired: none opened again, so the loop waits on its inbox, presence_retire.pion)
-    self.next=if self.inbox.presence_retired() { now+station_cloud::BACKOFF_MAX_MS } else { now }
+    self.next=if self.inbox.presence_retired() || self.inbox.is_dark_wake() { now+station_cloud::BACKOFF_MAX_MS } else { now }
     return
   }
   if d.id==self.opening {
@@ -768,7 +770,7 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
     sbx_sandbox=env_get(w,"SBX_SANDBOX_ID").unwrap_or(""),
     on_sleep=match sleep_host { Some(host) => Some(fn() -> Bool { host.sleep(w) }); None => None },
     clock_ms=Some(fn() -> Int64 { clock_monotonic_us() / 1000L }))
-  let p=Plane::{net:PeerTransport::new(),front:match env_get(w,"STILLFAIL_MESH_FRONT") { Some(path) if path!="" => Some(FrontLink::new(path,host_shim::pid())); _ => None },forwards:Forwards::new(),members:Members::new(),gate:Gate::new(),inbox:inbox,client:station_cloud::PresenceClient::new(store,key),version:version,serial:0L,stale_open:false,opening:0L,reading:0L,sending:0L,queued: station_common::FifoQueue::new(),next:0L,last:"",said:[],watchers:[],roster_latches:[],said_watchers:[],synced_person_roots:Map::new(),person_lock_retries:station_cloud::PersonLockRetries::new(),lock_sync:LockSyncState::new(),ways:ways,ways_sync:WaysSyncState::new(),tools:PresenceTools::new(data,proc_scope=Some(proc_scope)),cloud_entry:CloudEntryWatch::new(config_path(w,data),app=app),hub:hub,mesh_ops:MeshOps::new(),mesh_watch:None,rescue:RescueSide::new(),membership_token:None}
+  let p=Plane::{net:PeerTransport::new(),front:match env_get(w,"STILLFAIL_MESH_FRONT") { Some(path) if path!="" => Some(FrontLink::new(path,host_shim::pid())); _ => None },forwards:Forwards::new(),members:Members::new(),gate:Gate::new(),inbox:inbox,client:station_cloud::PresenceClient::new(store,key),version:version,serial:0L,dark_wake_paused: false, stale_open:false,opening:0L,reading:0L,sending:0L,queued: station_common::FifoQueue::new(),next:0L,last:"",said:[],watchers:[],roster_latches:[],said_watchers:[],synced_person_roots:Map::new(),person_lock_retries:station_cloud::PersonLockRetries::new(),lock_sync:LockSyncState::new(),ways:ways,ways_sync:WaysSyncState::new(),tools:PresenceTools::new(data,proc_scope=Some(proc_scope)),cloud_entry:CloudEntryWatch::new(config_path(w,data),app=app),hub:hub,mesh_ops:MeshOps::new(),mesh_watch:None,rescue:RescueSide::new(),membership_token:None}
   let said = p.said
   store.warn_lock = fn(line : String) -> Unit { said.push("WARN lock: " + line) }
   match (fs.read_text)(data + "/mesh/cloud.json") { Ok(Some(s)) => update_rig_ips_from_json(p.net.rig_ips, decoded(s)); _ => () }

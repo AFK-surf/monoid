@@ -8,6 +8,16 @@
 extern "C" {
 #endif
 
+enum { STH_POWER_FULL, STH_POWER_SLEEP, STH_POWER_DARK };
+enum { STH_PM_CAP_GRAPHICS = 2u };
+enum { STH_PWR_EV_INIT, STH_PWR_EV_WILL_SLEEP, STH_PWR_EV_WILL_NOT_SLEEP,
+       STH_PWR_EV_HAS_POWERED_ON, STH_PWR_EV_PAUSED_RECHECK };
+int sth_power_state_step(int cur, int ev, int caps_ok, uint32_t caps, int prevent_sleep);
+int sth_power_watch_open(void);
+int sth_power_watch_read(int fd);
+void sth_power_watch_close(int fd);
+int sth_power_watch_run_stdio(void);
+
 // Event kinds returned by `sth_wait` in frame byte 0:
 // Frame layout: [kind:1][id:8 little-endian][payload...]
 #define STH_EV_STDIN_DATA 1u

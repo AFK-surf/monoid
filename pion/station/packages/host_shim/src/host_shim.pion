@@ -5,6 +5,16 @@ import "base_codec"
 import "station_fs_ops"
 
 extern "C" fn sth_start(shell_dir : Ptr, start_stdin : Int) -> Int
+extern "C" fn sth_power_watch_open() -> Int
+extern "C" fn sth_power_watch_read(fd : Int) -> Int
+extern "C" fn sth_power_watch_close(fd : Int) -> Unit
+extern "C" fn sth_power_watch_run_stdio() -> Int
+
+pub fn power_watch_open() -> Int { sth_power_watch_open() }
+pub fn power_watch_read(fd : Int) -> Int { sth_power_watch_read(fd) }
+pub fn power_watch_close(fd : Int) -> Unit { sth_power_watch_close(fd) }
+pub fn power_watch_run_stdio() -> Int { sth_power_watch_run_stdio() }
+
 extern "C" fn sth_stop() -> Unit
 extern "C" fn sth_shell_active() -> Int
 extern "C" fn sth_wait(ms : Int64, out_len : Ptr) -> Ptr
