@@ -28,7 +28,8 @@ Hardening guarantees:
     so any crash, signal, fixture error, or geometric regression (e.g. `346×8` vs
     `346×80`) fails CI loudly (exit 1).
   - Any allowlisted test that now passes emits a `::notice::` so the allowlist
-    can be tightened.
+    can be tightened. An entry may name the rates it fails at (`"fps": [120]`):
+    every other rate's pass holds that test to passing.
 """
 from __future__ import annotations
 import argparse
@@ -146,8 +147,22 @@ def load_known_fails(path: str | None) -> dict[str, dict]:
                 f"FAIL: known-fail entry {name!r} in {path} must define non-empty string list 'expected_lines'\n"
             )
             sys.exit(2)
+        fps = spec.get("fps")
+        if fps is not None and (
+            not isinstance(fps, list) or not fps or not all(isinstance(x, int) and not isinstance(x, bool) and x > 0 for x in fps)
+        ):
+            sys.stderr.write(f"FAIL: known-fail entry {name!r} in {path} has 'fps' that is not a non-empty list of positive ints\n")
+            sys.exit(2)
         out[name] = {"expected_lines": [x.strip() for x in exp]}
+        if fps is not None:
+            out[name]["fps"] = list(fps)
     return out
+
+
+def known_fails_at(known_fails: dict[str, dict], fps: int | None) -> dict[str, dict]:
+    """The entries that hold for a pass at `fps` (an entry with `fps` only at those rates; every other rate's pass, and
+    one with no rate, holds that test to passing)."""
+    return {n: s for n, s in known_fails.items() if "fps" not in s or (fps is not None and fps in s["fps"])}
 
 
 def match_known_fail(spec: dict, returncode: int, full_detail: str) -> tuple[bool, str]:
@@ -168,21 +183,26 @@ def match_known_fail(spec: dict, returncode: int, full_detail: str) -> tuple[boo
     return True, ""
 
 
+# Invar's run-wide tester switches (`ui/src/tester_fps.pion`): read only from the build's defines (`build_define`), never
+# from the process environment, so a frame rate or the motion judge is a testbin of its own.
+TEST_SWITCH_ENV = ("INVAR_TEST_FPS", "INVAR_TEST_MOTION", "MBUI_TEST_FPS", "MBUI_TEST_MOTION")
+
+
 def build_and_find_testbin(
     pionc: str,
     pkg_dir: str,
-    tmp_dir: str,
+    out_bin: str,
     all_tests: list[tuple[int, str, str]],
+    defines: dict[str, str] | None = None,
 ) -> tuple[str, dict[str, str]]:
-    """Link `<pkg_dir>`'s testbin with `pionc test --release --no-run --json -o <tmp_dir>/testbin` (pionc's own
+    """Link `<pkg_dir>`'s testbin with `pionc test --release --no-run --json [-D K=V ...] -o <out_bin>` (pionc's own
     build-only contract, on the real CAS) and cross-check the compiler's ordered test list against `all_tests`."""
-    out_bin = os.path.join(tmp_dir, "testbin")
     env = os.environ.copy()
-    # Linking runs no test; keep motion judge and FPS sweeps out of the build's environment.
-    env.pop("INVAR_TEST_MOTION", None)
-    env.pop("INVAR_TEST_FPS", None)
+    define_args: list[str] = []
+    for key, val in sorted((defines or {}).items()):
+        define_args += ["-D", f"{key}={val}"]
     r = subprocess.run(
-        [pionc, "test", "--release", "--no-run", "--json", "-o", out_bin, pkg_dir],
+        [pionc, "test", "--release", "--no-run", "--json", *define_args, "-o", out_bin, pkg_dir],
         capture_output=True,
         text=True,
         env=env,
@@ -574,12 +594,17 @@ def main() -> int:
     ap.add_argument(
         "--fps",
         default=None,
-        help="Optional comma-separated INVAR_TEST_FPS values (e.g. 60,120) run across one shared worker pool on one linked testbin",
+        help="Optional comma-separated frame rates (e.g. 60,120): one pass each, on a testbin built with -D INVAR_TEST_FPS=<fps>, all in one shared worker pool",
+    )
+    ap.add_argument(
+        "--judge",
+        action="store_true",
+        help="Build the --fps passes' testbins with -D INVAR_TEST_MOTION=judge too (Invar's motion judge)",
     )
     ap.add_argument(
         "--motion-fps",
         default=None,
-        help="Optional comma-separated INVAR_TEST_FPS values (e.g. 60,120) for an additional INVAR_TEST_MOTION=judge pass scheduled in the same worker pool on the same linked testbin",
+        help="Optional comma-separated frame rates (e.g. 60,120) for additional motion judge passes, each on a testbin built with -D INVAR_TEST_MOTION=judge -D INVAR_TEST_FPS=<fps>, scheduled in the same worker pool",
     )
     ap.add_argument("--motion-shard", default=None, help="1-indexed k/N for --motion-fps (default 1/1)")
     ap.add_argument("--motion-include-file", action="append", default=[])
@@ -595,6 +620,20 @@ def main() -> int:
         ap.error("--build-only requires --save-testbin")
     if args.save_testbin and args.reuse_testbin:
         sys.stderr.write("FAIL: --save-testbin and --reuse-testbin are mutually exclusive\n")
+        return 2
+
+    leaked = [k for k in TEST_SWITCH_ENV if k in os.environ]
+    if leaked:
+        sys.stderr.write(
+            f"FAIL: {', '.join(leaked)} set in the environment: Invar reads its tester switches only when the tests are "
+            "built, so the run would not be what it says; use --fps, --judge or --motion-fps\n"
+        )
+        return 2
+    if args.judge and args.fps is None:
+        sys.stderr.write("FAIL: --judge requires --fps\n")
+        return 2
+    if (args.fps is not None or args.judge) and (args.save_testbin or args.reuse_testbin or args.build_only):
+        sys.stderr.write("FAIL: --save-testbin/--reuse-testbin/--build-only carry the testbin built with no defines; not with --fps/--judge\n")
         return 2
 
     if args.chunk_size <= 0:
@@ -669,7 +708,7 @@ def main() -> int:
 
     if args.build_only:
         with tempfile.TemporaryDirectory(prefix="pion-shard-") as tmp_dir:
-            testbin, bin_env = build_and_find_testbin(pionc, args.pkg_dir, tmp_dir, all_tests)
+            testbin, bin_env = build_and_find_testbin(pionc, args.pkg_dir, os.path.join(tmp_dir, "testbin"), all_tests)
             save_testbin(testbin, args.save_testbin, args.pkg_dir, all_tests, bin_env)
         return 0
 
@@ -741,12 +780,69 @@ def main() -> int:
     any_failed = False
     t_all = time.monotonic()
     with tempfile.TemporaryDirectory(prefix="pion-shard-") as tmp_dir:
-        if args.reuse_testbin:
-            testbin, bin_env = verify_reused_testbin(args.reuse_testbin, args.pkg_dir, all_tests)
-        else:
-            testbin, bin_env = build_and_find_testbin(pionc, args.pkg_dir, tmp_dir, all_tests)
-            if args.save_testbin:
-                save_testbin(testbin, args.save_testbin, args.pkg_dir, all_tests, bin_env)
+        # One testbin per distinct set of build defines the passes ask for, linked side by side (pionc's CAS is
+        # shared safely between processes): the plain one (no defines), each --fps rate's, each --motion-fps rate's.
+        def pass_defines(fps: int | None, judge: bool) -> dict[str, str]:
+            d: dict[str, str] = {}
+            if judge:
+                d["INVAR_TEST_MOTION"] = "judge"
+            if fps is not None:
+                d["INVAR_TEST_FPS"] = str(fps)
+            return d
+
+        def variant_key(d: dict[str, str]) -> tuple[tuple[str, str], ...]:
+            return tuple(sorted(d.items()))
+
+        variants: dict[tuple[tuple[str, str], ...], dict[str, str]] = {}
+        for fps in fps_passes:
+            d = pass_defines(fps, args.judge)
+            variants.setdefault(variant_key(d), d)
+        if motion_shard_tests:
+            for mfps in motion_fps_passes:
+                d = pass_defines(mfps, True)
+                variants.setdefault(variant_key(d), d)
+        built: dict[tuple[tuple[str, str], ...], tuple[str, dict[str, str]]] = {}
+        to_build: list[tuple[tuple[tuple[str, str], ...], dict[str, str]]] = []
+        for key, d in variants.items():
+            if not d and args.reuse_testbin:
+                built[key] = verify_reused_testbin(args.reuse_testbin, args.pkg_dir, all_tests)
+            else:
+                to_build.append((key, d))
+        t_build = time.monotonic()
+        with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, len(to_build))) as bex:
+            futs = {
+                key: bex.submit(
+                    build_and_find_testbin,
+                    pionc,
+                    args.pkg_dir,
+                    os.path.join(tmp_dir, f"testbin{i}"),
+                    all_tests,
+                    d,
+                )
+                for i, (key, d) in enumerate(to_build)
+            }
+            for key, fut in futs.items():
+                built[key] = fut.result()
+        if to_build:
+            print(
+                f"Linked {len(to_build)} testbin(s) for {args.pkg_dir} in {time.monotonic() - t_build:.1f}s: "
+                + ", ".join(" ".join(f"-D {k}={v}" for k, v in key) or "(no defines)" for key, _ in to_build),
+                flush=True,
+            )
+        # Builds whose defines differ must differ: one that came out the same was a run its switch never reached.
+        by_sha: dict[str, tuple[tuple[str, str], ...]] = {}
+        for key, (b, _) in built.items():
+            sha = sha256_file(b)
+            if sha in by_sha:
+                sys.stderr.write(
+                    f"FAIL: testbins built with {dict(by_sha[sha]) or 'no defines'} and {dict(key) or 'no defines'} are the "
+                    f"same bytes: {args.pkg_dir}'s tests read neither switch, so these passes would all run one test\n"
+                )
+                sys.exit(2)
+            by_sha[sha] = key
+        if args.save_testbin:
+            testbin, bin_env = built[variant_key({})]
+            save_testbin(testbin, args.save_testbin, args.pkg_dir, all_tests, bin_env)
         weighted_chunks = build_chunks(
             shard_tests,
             args.chunk_size,
@@ -777,39 +873,34 @@ def main() -> int:
         has_motion_weights = bool(m_tests_w or m_files_w)
         normal_fps_sum = float(sum(f for f in fps_passes if f is not None))
         motion_fps_sum = float(sum(motion_fps_passes))
-        passes: list[tuple[str, str, dict[str, str], list[tuple[float, list[tuple[int, str]]]], dict[str, dict], float]] = []
+        passes: list[tuple[str, str, str, dict[str, str], list[tuple[float, list[tuple[int, str]]]], dict[str, dict], float]] = []
         for fps in fps_passes:
+            testbin, bin_env = built[variant_key(pass_defines(fps, args.judge))]
             e = os.environ.copy()
             e.update(bin_env)
-            if motion_fps_passes and fps is None:
-                e.pop("INVAR_TEST_MOTION", None)
-                e.pop("INVAR_TEST_FPS", None)
-            if fps is not None:
-                e["INVAR_TEST_FPS"] = str(fps)
-            fps_tag = f" [{fps}fps]" if fps is not None else ""
+            fps_tag = f" [{'judge ' if args.judge else ''}{fps}fps]" if fps is not None else ""
             if has_normal_weights:
                 fps_scale = (float(fps) / normal_fps_sum) if (fps is not None and normal_fps_sum > 0.0) else 1.0
             else:
                 fps_scale = (float(fps) / 60.0) if fps is not None else 1.0
-            passes.append((f"{k}/{n}", fps_tag, e, weighted_chunks, known_fails, fps_scale))
+            passes.append((f"{k}/{n}", fps_tag, testbin, e, weighted_chunks, known_fails_at(known_fails, fps), fps_scale))
 
         for mfps in motion_fps_passes:
             if not motion_weighted_chunks:
                 continue
+            testbin, bin_env = built[variant_key(pass_defines(mfps, True))]
             e = os.environ.copy()
             e.update(bin_env)
-            e["INVAR_TEST_MOTION"] = "judge"
-            e["INVAR_TEST_FPS"] = str(mfps)
             if has_motion_weights:
                 m_scale = float(mfps) / motion_fps_sum if motion_fps_sum > 0.0 else 1.0
             elif has_normal_weights:
                 m_scale = float(mfps) / 60.0
             else:
                 m_scale = (float(mfps) / 60.0) * 2.0
-            passes.append((f"{mk}/{mn}", f" [motion {mfps}fps]", e, motion_weighted_chunks, motion_known_fails, m_scale))
+            passes.append((f"{mk}/{mn}", f" [motion {mfps}fps]", testbin, e, motion_weighted_chunks, known_fails_at(motion_known_fails, mfps), m_scale))
 
         work_items: list[tuple[float, int, int, list[tuple[int, str]]]] = []
-        for pass_idx, (_, _, _, p_chunks, _, p_scale) in enumerate(passes):
+        for pass_idx, (_, _, _, _, p_chunks, _, p_scale) in enumerate(passes):
             for chunk_idx, (w, chunk) in enumerate(p_chunks):
                 work_items.append((w * p_scale, pass_idx, chunk_idx, chunk))
         work_items.sort(key=lambda it: (-it[0], it[1], it[2]))
@@ -818,13 +909,13 @@ def main() -> int:
             i: [] for i in range(len(passes))
         }
         pass_remaining: dict[int, int] = {
-            i: len(passes[i][3]) for i in range(len(passes))
+            i: len(passes[i][4]) for i in range(len(passes))
         }
         pass_elapsed: dict[int, float] = {}
         t_exec = time.monotonic()
         with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as ex:
             fut_meta = {
-                ex.submit(run_chunk, testbin, chunk, passes[pass_idx][2]): (pass_idx, chunk_idx)
+                ex.submit(run_chunk, passes[pass_idx][2], chunk, passes[pass_idx][3]): (pass_idx, chunk_idx)
                 for _, pass_idx, chunk_idx, chunk in work_items
             }
             for fut in concurrent.futures.as_completed(fut_meta):
@@ -835,7 +926,7 @@ def main() -> int:
                     pass_elapsed[pass_idx] = time.monotonic() - t_exec
         exec_elapsed = time.monotonic() - t_exec
 
-        for pass_idx, (shard_str, pass_tag, _, _, p_known_fails, _) in enumerate(passes):
+        for pass_idx, (shard_str, pass_tag, _, _, _, p_known_fails, _) in enumerate(passes):
             ordered = sorted(results_by_pass[pass_idx], key=lambda pair: pair[0])
             results: list[tuple[str, bool, int, str]] = []
             for _, batch in ordered:
