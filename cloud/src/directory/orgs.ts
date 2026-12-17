@@ -1,25 +1,31 @@
 import { ulid } from "ulid";
 import { b64url, digest, nowSeconds, pastedSecret } from "../auth";
-import type { OrgAccessReview, OrgAccessRuleView, OrgAuditEvent, OrgControlRole, OrgGrantView, OrgIsolation, OrgList, OrgMemberView, OrgPolicyMode, OrgPoolView, OrgProvisionKeyView, OrgStationMode, OrgStationView, OrgStatus, OrgSummary, OrgTeamView, OrgView, OrgWorkspaceView, Role } from "../types";
+import type { OrgAccessReview, OrgAccessRuleView, OrgAuditEvent, OrgBindingView, OrgControlRole, OrgGrantView, OrgIsolation, OrgList, OrgMemberView, OrgPerm, OrgPolicyMode, OrgPoolView, OrgProvisionKeyView, OrgRoleView, OrgStationMode, OrgStationView, OrgStatus, OrgSummary, OrgTeamView, OrgView, OrgWorkspaceView, Role } from "../types";
 import type { DirectoryDb, DirectoryHost } from "./db";
-import { MAX_TEAM_DEPTH, accessOf, controlHolders, controlOf, controlRole, iamTargets, lineage, managesPath, pathEnd, workspacesNaming, workspacesOfSub, type Control } from "./org-iam";
+import { BUILTIN_ROLES, MAX_TEAM_DEPTH, ORG_PERMS, PERM_SCOPES, UNDER, WORKSPACE_ROLES, accessOf, can, controlHolders, controlOf, controlRole, customRole, iamTargets, legacyRole, lineage, maxExpiry, pathEnd, permissionsOf, roleOf, workspacesNaming, workspacesOfSub, type Control, type RoleDef, type ScopeType } from "./org-iam";
 import { DirectoryError, ENROLLMENT_TTL_SEC, LIST, cleanName, emailsOf, fail, type OrgCaps, type Row } from "./types";
 
-// ── enterprise orgs (RFD v3.1) ───────────────────────────────────────────
+// ── enterprise orgs (RFD v4.1) ───────────────────────────────────────────
 // An org is a tenant above workspaces: its people (org_members, and emails invited before they signed in, org_invited),
-// one team tree (org-iam.ts), its control plane (org_control_grants: owners, admins of the org or of a team's subtree,
-// auditors), its workspaces and the rules letting people into them (org_workspace_access), its compute pools and the
-// workspaces each serves one way, the stations it holds, and a pool of seats, workspaces, stations and rigs its
-// workspaces share. A control role lets nobody into a workspace: its rules do, projected into `members` as
-// `source = 'iam'` in the transaction that changes what they read (`#project`). An owner or admin steps into one only by
-// a rule on themselves that ends within two hours, saying why (`addAccess`), its credentials ending with it
-// (`credentialLimit`) and the rule taken out as it ends (`sweepExpiredAccess`, by the Directory's alarm). Whoever else
-// is in an org's workspace is a guest there (`source = 'guest'`), where the org's policy lets guests in.
-// Nobody gives what they could not have given themselves: a team's people, its place in the tree and a rule naming it
-// are changed only by one who manages everything that team inherits (`#guardInherit`).
-// Org workspaces trust the cloud: they take no lock, and no owner is kept in them (the org governs them). Every change
-// is one transaction with its audit event, written to the outbox and delivered to the org's own log (org-audit.ts); its
-// control plane's people are told the lists that changed (AccountEvent `org`).
+// one team tree (org-iam.ts), its own control-plane roles beside the built-in ones (org_roles, org-iam.ts
+// BUILTIN_ROLES), one table of role bindings (org_role_bindings) saying who holds which role over the org, a team's
+// subtree or a workspace, its workspaces, its compute pools and the workspaces each serves one way, the stations it
+// holds, and a pool of seats, workspaces, stations and rigs its workspaces share. A control-plane role lets nobody into
+// a workspace: `ws_admin` and `ws_member` bindings do, projected into `members` as `source = 'iam'` in the transaction
+// that changes what they read (`#project`). Whoever else is in an org's workspace is a guest there (`source = 'guest'`),
+// where the org's policy lets guests in.
+// Nobody gives (or takes) what they do not hold, nor for longer than they hold it (`#mayBind`): a control-plane role's
+// binding by one holding `bindings.manage` and each of its permissions over its scope, a workspace's by one holding
+// `workspaces.manage` over it. One letting themselves (any account of their email) into a workspace, or raising
+// themselves in it, whoever the binding names, does it for two hours at most and says why (`#guardSelf`), its
+// credentials ending with it (`credentialLimit`) and the binding taken out as it ends (`sweepExpiredBindings`, by the
+// Directory's alarm). A team's people and its place in the tree change only by one who may give and take every
+// control-plane binding that team inherits (`#guardInherit`); who is let into workspaces by them follows the people
+// (HR moves a colleague with `people.manage` alone). Moving a team moves what belongs to it: both parents' managers of
+// its workspaces and pools agree. Creating a workspace (its maker's admin) and adopting one (its owner's) bind no
+// differently than they ever did. Org workspaces trust the cloud: they take no lock, and no owner is kept in them (the
+// org governs them). Every change is one transaction with its audit event, written to the outbox and delivered to the
+// org's own log (org-audit.ts); its control plane's people are told the lists that changed (AccountEvent `org`).
 
 /** An org provisioning key's beginning, which `/v1/provision/*` takes beside a workspace's (`sfpk_`). */
 export const ORG_PROVISION_KEY_PREFIX = "sfopk_";
@@ -27,7 +33,7 @@ export const ORG_PROVISION_KEY_PREFIX = "sfopk_";
 const ORG_MAX = { seats: 100_000, workspaces: 10_000, stations: 10_000, rigs: 10_000 } as const;
 const ORG_PROVISION_KEYS_MAX = 20;
 const PROVISION_USED_EVERY_S = 300;
-/** The longest an owner or admin lets themselves into a workspace for (RFD v3.1 §3.2). */
+/** The longest anyone lets themselves into a workspace for (RFD v4.1 §4.2). */
 export const INTERVENTION_MAX_S = 2 * 60 * 60;
 /** Who stands for an org in rows that name a person (a station's `enrolled_by`, a pool's binding): no account is. */
 export const orgActor = (org: string) => `org:${org}`;
@@ -133,6 +139,29 @@ const nullableFlag = (v: unknown): 0 | 1 | null => (v === null ? null : asFlag(v
 const reasonOf = (v: unknown): string => (typeof v === "string" ? v.trim().slice(0, REASON_MAX) : v === undefined ? "" : fail(400, "invalid_request"));
 const json = (values: Iterable<string>) => JSON.stringify([...values]);
 
+/** Where a binding holds: the org, a team's subtree or a workspace; `path` the team's whose managers manage it (null:
+ * the org's alone). */
+type Scope = { type: ScopeType; id: string; path: string | null; label: string };
+/** What a control-plane binding gives, as read for `#mayBind`. */
+/** How one is let into a workspace: its role, until when that role holds (null: for good), by which bindings. */
+/** How one is let into a workspace: until when as its admin and until when at all (undefined: not; null: for good),
+ * each by which bindings. */
+type Rule = { role: "admin" | "member"; expires_at: number | null; reason: string };
+type Stay = { adminExp: number | null | undefined; anyExp: number | null | undefined; adminRules: Rule[]; allRules: Rule[] };
+/** The latest a set of bindings holds until: undefined for none, null for good. */
+const latest = (rules: Rule[]): number | null | undefined => (rules.length === 0 ? undefined : rules.some((r) => r.expires_at === null) ? null : Math.max(...rules.map((r) => r.expires_at!)));
+/** Whether `a` holds longer than `b` (undefined: not at all, before any end; null: for good, after every end). */
+const longer = (a: number | null | undefined, b: number | null | undefined) => a !== undefined && (b === undefined || (b !== null && (a === null || a > b)));
+/** A workspace one stepped into by break-glass, until when and why. */
+type Intervention = { ws: string; expires: number | null; reason: string };
+type Held = Row & { role_id: string; scope_type: ScopeType; scope_id: string; principal_type: "user" | "team"; expires_at: number | null };
+const permsOf = (v: unknown): OrgPerm[] => {
+  if (!Array.isArray(v) || v.length === 0 || v.length > ORG_PERMS.length) fail(400, "invalid_permissions");
+  const out = [...new Set(v as unknown[])];
+  if (out.some((p) => typeof p !== "string" || !Object.hasOwn(PERM_SCOPES, p))) fail(400, "invalid_permissions");
+  return ORG_PERMS.filter((p) => out.includes(p));
+};
+
 export class DirectoryOrgs {
   #db: DirectoryDb;
   #host: DirectoryHost;
@@ -151,10 +180,10 @@ export class DirectoryOrgs {
   /** The caller's control in an org: 404 for one not its active member. */
   #ctl(sub: string, org: string): Control {
     this.#org(org);
-    return controlOf(this.#db, org, sub) ?? fail(404, "org_not_found");
+    return controlOf(this.#db, org, sub, nowSeconds()) ?? fail(404, "org_not_found");
   }
 
-  /** One who reads the org's directory: any control role. */
+  /** One who reads the org's directory: any control-plane role. */
   #reader(sub: string, org: string): Control {
     const c = this.#ctl(sub, org);
     if (!c.any) fail(403, "forbidden");
@@ -169,6 +198,11 @@ export class DirectoryOrgs {
     return c;
   }
 
+  /** Refuses one not holding `perm` over what belongs to the team of `path` (null: the org's alone). */
+  #need(c: Control, perm: OrgPerm, path: unknown): void {
+    if (!can(c, perm, typeof path === "string" ? path : null)) fail(403, "forbidden");
+  }
+
   #team(org: string, id: unknown): Row {
     return this.#db.one("SELECT * FROM org_teams WHERE org = ? AND id = ?", org, idOf(id)) ?? fail(404, "team_not_found");
   }
@@ -181,47 +215,152 @@ export class DirectoryOrgs {
     return this.#db.one("SELECT p.*, t.path AS team_path FROM org_pools p LEFT JOIN org_teams t ON t.org = p.org AND t.id = p.team_id WHERE p.org = ? AND p.id = ?", org, idOf(id)) ?? fail(404, "pool_not_found");
   }
 
-  /** Refuses one who does not manage what belongs to the team of `path` (null: to no team). */
-  #manages(c: Control, path: unknown): void {
-    if (!managesPath(c, typeof path === "string" ? path : null)) fail(403, "forbidden");
+  /** The accounts of the caller's email: whoever lets any of them in lets themselves in. */
+  #mine(sub: string): Set<string> {
+    return new Set([sub, ...this.#db.byEmail(this.#db.one("SELECT email FROM users WHERE sub = ?", sub)?.email as string | null ?? null)]);
   }
 
-  /** Whether `c` may give (or take) a control grant: an owner any; an org-wide admin an admin's; a team admin a team
-   * admin's within what it manages. */
-  #mayGrant(c: Control, g: { role?: unknown; scope_type?: unknown; scope_path?: unknown }): boolean {
-    if (c.owner) return true;
-    if (g.role !== "admin") return false;
-    if (g.scope_type === "org") return c.admin;
-    return managesPath(c, typeof g.scope_path === "string" ? g.scope_path : null);
+  /** A binding's scope as given (`scope_type`, `scope_id`), or a refusal; a team's or workspace's not of the org, 404. */
+  #scope(org: string, type: unknown, id: unknown): Scope {
+    if (type === "org") {
+      if (id !== undefined && id !== null && id !== org) fail(400, "invalid_scope");
+      return { type, id: org, path: null, label: this.#org(org).name as string };
+    }
+    if (type === "team") {
+      const t = this.#team(org, id);
+      return { type, id: t.id as string, path: t.path as string, label: t.name as string };
+    }
+    if (type === "workspace") {
+      const w = this.#workspace(org, idOf(id));
+      return { type, id: w.id as string, path: (w.team_path as string | null) ?? null, label: w.name as string };
+    }
+    return fail(400, "invalid_scope");
+  }
+
+  /** A kept binding's scope; one whose team or workspace is gone is the org's to clean up. */
+  #scopeOfKept(org: string, b: { scope_type: unknown; scope_id: unknown }): Scope {
+    try {
+      return this.#scope(org, b.scope_type, b.scope_id);
+    } catch (error) {
+      if (error instanceof DirectoryError && error.status === 404) return { type: b.scope_type as ScopeType, id: b.scope_id as string, path: null, label: b.scope_id as string };
+      throw error;
+    }
+  }
+
+  /** A kept binding's role: one of the org's gone (none should be: `role_in_use`) gives nothing and asks `bindings.manage`. */
+  #roleOfKept(org: string, b: { role_id: unknown; scope_type: unknown }): RoleDef {
+    const id = b.role_id as string;
+    return roleOf(this.#db, org, id) ?? { id, name: id, description: "", kind: "control", scopes: [b.scope_type as ScopeType], permissions: [], builtin: false };
   }
 
   /**
-   * Refuses what would give the people of `teams` (ids) what `c` could not give: every control grant and every
-   * workspace those teams hold must be within what `c` manages. A team's people are changed, it is moved under another,
-   * only so (RFD v3.1 §3.3).
+   * Refuses a binding of `role` over `scope` that `c` may not give (`expires`: its end, null for good) or take back
+   * (`expires` undefined) (RFD v4.1 §4.2): an owner's by an owner alone, to a person, for good; a control-plane role's
+   * by one holding `bindings.manage` and each of its permissions over the scope, each of which holds there; a
+   * workspace role's by one holding `workspaces.manage` over the workspace (`bindings.manage` opens no workspace). What
+   * is given ends no later than what the giver holds it by (§4.1): a one-hour admin gives nobody anything for good.
    */
-  #guardInherit(c: Control, teams: string[]): void {
-    if (c.owner || teams.length === 0) return;
-    const grants = this.#db.rows(`SELECT g.role, g.scope_type, s.path AS scope_path FROM org_control_grants g
-      LEFT JOIN org_teams s ON g.scope_type = 'team' AND s.org = g.org AND s.id = g.scope_id
-      WHERE g.org = ? AND g.principal_type = 'team' AND g.principal_id IN (SELECT value FROM json_each(?))`, c.org, json(teams));
-    for (const g of grants) if (!this.#mayGrant(c, g)) fail(403, "forbidden");
-    const held = this.#db.rows(`SELECT DISTINCT t.path FROM org_workspace_access a JOIN workspaces w ON w.id = a.workspace
-      LEFT JOIN org_teams t ON t.org = w.org AND t.id = w.team_id
-      WHERE a.org = ? AND a.principal_type = 'team' AND a.principal_id IN (SELECT value FROM json_each(?))`, c.org, json(teams));
-    for (const w of held) this.#manages(c, w.path);
+  #mayBind(c: Control, role: RoleDef, scope: Scope, principal: "user" | "team", expires: number | null | undefined): void {
+    if (role.id === "owner") {
+      if (principal !== "user" || scope.type !== "org" || (expires !== undefined && expires !== null)) fail(400, "invalid_role");
+      if (!c.owner) fail(403, "forbidden");
+      return;
+    }
+    if (!role.scopes.includes(scope.type)) fail(400, "invalid_scope");
+    if (role.kind === "control" && role.permissions.some((p) => !PERM_SCOPES[p].includes(scope.type as "org" | "team"))) fail(400, "invalid_scope");
+    const required: OrgPerm[] = role.kind === "workspace" ? ["workspaces.manage"] : ["bindings.manage", ...role.permissions];
+    for (const p of required) if (!can(c, p, scope.path)) fail(403, "forbidden");
+    if (expires === undefined) return;
+    let cap: number | null = null;
+    for (const p of required) {
+      const until = maxExpiry(c, p, scope.path) ?? null;
+      if (until !== null) cap = cap === null ? until : Math.min(cap, until);
+    }
+    if (cap !== null && (expires === null || expires > cap)) fail(400, "invalid_expires");
   }
 
-  /** Whether `c` may put people into the team of `path`: it manages it and all it inherits (`#guardInherit`). */
-  #mayInherit(c: Control, path: string): boolean {
-    if (!managesPath(c, path)) return false;
+  /**
+   * Refuses a change to the people of `teams` (ids: a team and those above it) that `c` could not make by giving
+   * (`gain`) or taking back each control-plane binding those teams hold (RFD v4.1 §4.3): HR never puts anyone, itself
+   * neither, into the team holding SRE's role, nor takes the org's admins out of theirs. A workspace's bindings on those
+   * teams follow the people, but where they would let the caller in (`#guardSelf`).
+   */
+  #guardInherit(c: Control, teams: string[], gain: boolean): void {
+    if (teams.length === 0) return;
+    const held = this.#db.rows(`SELECT b.role_id, b.scope_type, b.scope_id, b.principal_type, b.expires_at FROM org_role_bindings b
+      WHERE b.org = ? AND b.scope_type IN ('org', 'team') AND b.principal_type = 'team' AND b.principal_id IN (SELECT value FROM json_each(?))
+      AND (b.expires_at IS NULL OR b.expires_at > ?)`, c.org, json(teams), nowSeconds()) as Held[];
+    for (const b of held) this.#mayBind(c, this.#roleOfKept(c.org, b), this.#scopeOfKept(c.org, b), "team", gain ? b.expires_at : undefined);
+  }
+
+  /** Whether `c` may put people (not of its own email: `self`) into the team of `path`: as `setTeamMember` would. */
+  #mayInherit(c: Control, path: string, self: boolean): boolean {
+    if (!can(c, "people.manage", path)) return false;
+    const line = lineage(this.#db, c.org, path).map((a) => a.id);
     try {
-      this.#guardInherit(c, lineage(this.#db, c.org, path).map((a) => a.id));
-      return true;
+      this.#guardInherit(c, line, true);
     } catch (error) {
       if (error instanceof DirectoryError) return false;
       throw error;
     }
+    return !self || workspacesNaming(this.#db, c.org, line).length === 0;
+  }
+
+  /**
+   * How each of `mine` (the caller's accounts) is let into each of `workspaces` at `now`: its role there, and until when
+   * the bindings giving that role hold it (null: for good; an admin's by `ws_admin` bindings alone), with why the
+   * latest of them was given. Before a change, for `#guardSelf`. A few reads for each of `mine`, whatever the org's size.
+   */
+  #targets(org: string, workspaces: Iterable<string>, mine: Set<string>, now: number): Map<string, Map<string, Stay>> {
+    return new Map([...new Set(workspaces)].map((ws) => [ws, this.#stays(org, ws, mine, now)]));
+  }
+
+  #stays(org: string, ws: string, mine: Set<string>, now: number): Map<string, Stay> {
+    const out = new Map<string, Stay>();
+    for (const m of mine) {
+      const allRules = accessOf(this.#db, org, ws, m, now);
+      if (allRules.length === 0) continue;
+      const adminRules = allRules.filter((r) => r.role === "admin");
+      out.set(m, { adminExp: latest(adminRules), anyExp: latest(allRules), adminRules, allRules });
+    }
+    return out;
+  }
+
+  /**
+   * Inside the transaction of a change, after it: refuses it where it kept any account of the caller's (`mine`) in a
+   * workspace, or as its admin there, longer than it was kept before (into it newly, raised in it, a break-glass made
+   * lasting by a second binding, a team's or its own again, or a lasting member's binding under a passing admin's:
+   * each level of `none < member < admin` held to its own end), but by bindings ending within two hours that say why,
+   * given by one who holds `workspaces.manage` over it (RFD v4.1 §4.2, its break-glass): whether the caller bound
+   * itself, a team it is of, or put itself into a team. What it changed undone with it. Where it stepped in, until when
+   * and why, to be told to those workspaces' admins (`#notifyIntervention`).
+   */
+  #guardSelf(c: Control, mine: Set<string>, before: Map<string, Map<string, Stay>>, now: number, by: "bind" | "team"): Intervention[] {
+    const out: Intervention[] = [];
+    for (const [ws, was] of before) {
+      const after = this.#stays(c.org, ws, mine, now);
+      const giving: Rule[] = [];
+      for (const [m, a] of after) {
+        const b = was.get(m);
+        if (longer(a.adminExp, b?.adminExp)) giving.push(...a.adminRules);
+        if (longer(a.anyExp, b?.anyExp)) giving.push(...a.allRules);
+      }
+      if (giving.length === 0) continue;
+      this.#need(c, "workspaces.manage", this.#workspace(c.org, ws).team_path);
+      for (const r of giving) {
+        if (r.expires_at === null || r.expires_at - now > INTERVENTION_MAX_S) fail(by === "bind" ? 400 : 403, by === "bind" ? "invalid_expires" : "break_glass_required");
+        if (!r.reason) fail(by === "bind" ? 400 : 403, by === "bind" ? "reason_required" : "break_glass_required");
+      }
+      giving.sort((x, y) => y.expires_at! - x.expires_at!);
+      out.push({ ws, expires: giving[0]!.expires_at, reason: giving[0]!.reason });
+    }
+    return out;
+  }
+
+  /** The admins of a workspace the caller stepped into (but the caller's own accounts) told so, at once. */
+  #notifyIntervention(org: string, by: string, mine: Set<string>, step: Intervention): void {
+    const admins = this.#db.rows("SELECT sub FROM members WHERE workspace = ? AND role IN ('owner', 'admin')", step.ws).map((r) => r.sub as string).filter((a) => !mine.has(a));
+    this.#host.tell(admins, { type: "org_intervention", org, workspace: step.ws, by, reason: step.reason, expires_at: step.expires });
   }
 
   /** An event for the org's log, written to the outbox in the caller's transaction (org-audit.ts). */
@@ -237,7 +376,7 @@ export class DirectoryOrgs {
 
   /** Tells the org's control plane which of its lists changed, and the operator's console. */
   #told(org: string, ...lists: OrgList[]): void {
-    const readers = controlHolders(this.#db, org);
+    const readers = controlHolders(this.#db, org, nowSeconds());
     if (readers.length > 0) this.#host.tell(readers, { type: "org", id: org, lists: [...new Set([...lists, "audit" as const])] });
     this.#host.adminChanged("orgs");
   }
@@ -250,7 +389,7 @@ export class DirectoryOrgs {
 
   /** An org keeps an active owner: refused (inside the transaction that would leave none, which it undoes) otherwise. */
   #keepAnOwner(org: string): void {
-    if (controlHolders(this.#db, org, "owner").length === 0) fail(409, "last_org_owner");
+    if (controlHolders(this.#db, org, nowSeconds(), "owner").length === 0) fail(409, "last_org_owner");
   }
 
   // ── the projection ──────────────────────────────────────────────────
@@ -307,7 +446,7 @@ export class DirectoryOrgs {
   // (what the operator does is kept in the platform's own `admin_audit` (org-api.ts `audited`), never in the org's log:
   // its people would read of acts none of them can do, by an operator's account they were never told of)
 
-  #view(row: Row, roles?: OrgControlRole[]): OrgView {
+  #view(row: Row, c?: Control): OrgView {
     const id = row.id as string;
     return {
       id, name: row.name as string, status: row.status as OrgStatus,
@@ -321,7 +460,7 @@ export class DirectoryOrgs {
       allow_member_create_ws: flag(row.allow_member_create_ws), allow_byod_station: flag(row.allow_byod_station),
       guests_policy: row.guests_policy as OrgPolicyMode, xshare_policy: row.xshare_policy as OrgPolicyMode,
       created_by: row.created_by as string, created_at: row.created_at as number,
-      ...(roles ? { roles } : {}),
+      ...(c ? { roles: c.roles, my_permissions: permissionsOf(c) } : {}),
     };
   }
 
@@ -337,14 +476,14 @@ export class DirectoryOrgs {
         id, name, max.max_seats, max.max_workspaces, max.max_stations, max.max_rigs, by, now);
       const accounts = this.#db.byEmail(owner!);
       if (accounts.length === 0) {
-        this.#db.run("INSERT INTO org_invited (org, email, control_role, added_by, added_at) VALUES (?, ?, 'owner', ?, ?)", id, owner, by, now);
+        this.#db.run("INSERT INTO org_invited (org, email, initial_role_id, added_by, added_at) VALUES (?, ?, 'owner', ?, ?)", id, owner, by, now);
       }
       for (const account of accounts) {
         this.#db.run("INSERT INTO org_members (org, sub, status, added_by, added_at) VALUES (?, ?, 'active', ?, ?)", id, account, by, now);
-        this.#db.run("INSERT INTO org_control_grants (id, org, principal_type, principal_id, role, scope_type, scope_id, granted_by, created_at) VALUES (?, ?, 'user', ?, 'owner', 'org', ?, ?, ?)", `g_${ulid()}`, id, account, id, by, now);
+        this.#db.run("INSERT INTO org_role_bindings (id, org, principal_type, principal_id, role_id, scope_type, scope_id, granted_by, created_at) VALUES (?, ?, 'user', ?, 'owner', 'org', ?, ?, ?)", `b_${ulid()}`, id, account, id, by, now);
       }
     });
-    this.#told(id, "overview", "members", "grants");
+    this.#told(id, "overview", "members", "grants", "bindings");
     return this.#view(this.#org(id));
   }
 
@@ -355,9 +494,9 @@ export class DirectoryOrgs {
   adminGetOrg(id: string): OrgView & { owners: { sub: string | null; email: string }[] } {
     const row = this.#org(id);
     const owners = [
-      ...this.#db.rows(`SELECT g.principal_id AS sub, COALESCE(u.email, '') AS email FROM org_control_grants g LEFT JOIN users u ON u.sub = g.principal_id
-        WHERE g.org = ? AND g.role = 'owner' AND g.principal_type = 'user' ORDER BY g.created_at, g.id`, id).map((r) => ({ sub: r.sub as string, email: r.email as string })),
-      ...this.#db.rows("SELECT email FROM org_invited WHERE org = ? AND control_role = 'owner' ORDER BY added_at", id).map((r) => ({ sub: null, email: r.email as string })),
+      ...this.#db.rows(`SELECT g.principal_id AS sub, COALESCE(u.email, '') AS email FROM org_role_bindings g LEFT JOIN users u ON u.sub = g.principal_id
+        WHERE g.org = ? AND g.role_id = 'owner' AND g.principal_type = 'user' ORDER BY g.created_at, g.id`, id).map((r) => ({ sub: r.sub as string, email: r.email as string })),
+      ...this.#db.rows("SELECT email FROM org_invited WHERE org = ? AND initial_role_id = 'owner' ORDER BY added_at", id).map((r) => ({ sub: null, email: r.email as string })),
     ];
     return { ...this.#view(row), owners };
   }
@@ -393,30 +532,32 @@ export class DirectoryOrgs {
 
   // ── an org as its people see it ─────────────────────────────────────
 
-  /** The orgs an account is an active member of, with its control roles in each. */
+  /** The orgs an account is an active member of, with its control roles in each (as consoles from before read them). */
   orgsOf(sub: string): OrgSummary[] {
+    const now = nowSeconds();
     return this.#db.rows(`SELECT o.id, o.name, o.status FROM org_members om JOIN orgs o ON o.id = om.org
       WHERE om.sub = ? AND om.status = 'active' ORDER BY o.created_at`, sub)
-      .map((r) => ({ id: r.id as string, name: r.name as string, status: r.status as OrgStatus, roles: controlOf(this.#db, r.id as string, sub)?.roles ?? [] }));
+      .map((r) => ({ id: r.id as string, name: r.name as string, status: r.status as OrgStatus, roles: controlOf(this.#db, r.id as string, sub, now)?.roles ?? [] }));
   }
 
-  /** An org: its whole view to its control plane; its name and what it lets a member do, to a member. */
-  org(sub: string, id: string): OrgView | (OrgSummary & { allow_member_create_ws: boolean }) {
+  /** An org: its whole view to its control plane; its name and what it lets a member do, to a member. Each with what the
+   * caller may do in it (`my_permissions`). */
+  org(sub: string, id: string): OrgView | (OrgSummary & { allow_member_create_ws: boolean; my_permissions: OrgView["my_permissions"] }) {
     const c = this.#ctl(sub, id);
     const row = this.#org(id);
-    if (c.any) return this.#view(row, c.roles);
-    return { id, name: row.name as string, status: row.status as OrgStatus, roles: [], allow_member_create_ws: flag(row.allow_member_create_ws) };
+    if (c.any) return this.#view(row, c);
+    return { id, name: row.name as string, status: row.status as OrgStatus, roles: [], allow_member_create_ws: flag(row.allow_member_create_ws), my_permissions: permissionsOf(c) };
   }
 
-  /** Its owners, org-wide admins and auditors read its audit log (on its own object). */
+  /** Who holds `audit.read` over the org reads its audit log (on its own object). */
   orgRead(sub: string, id: string): void {
-    if (!this.#ctl(sub, id).reader) fail(403, "forbidden");
+    if (!can(this.#ctl(sub, id), "audit.read", null)) fail(403, "forbidden");
   }
 
-  /** An org's name and policy, its owners' to change. Guests a policy no longer lets in go at once. */
+  /** An org's name and policy, changed by who holds `org.settings.write`. Guests a policy no longer lets in go at once. */
   updateOrg(sub: string, id: string, input: Record<string, unknown>): OrgView {
     const c = this.#writer(sub, id);
-    if (!c.owner) fail(403, "forbidden");
+    this.#need(c, "org.settings.write", null);
     const row = this.#org(id);
     const name = input.name === undefined ? undefined : cleanName(input.name) ?? fail(400, "invalid_name");
     const set: Record<string, unknown> = {};
@@ -434,7 +575,7 @@ export class DirectoryOrgs {
     if (name !== undefined) for (const w of this.#db.rows("SELECT id FROM workspaces WHERE org = ?", id)) this.#host.changed(w.id as string, true, [], null, "none");
     this.#pushPolicy(id);
     this.#told(id, "overview", "workspaces");
-    return this.#view(this.#org(id), c.roles);
+    return this.#view(this.#org(id), c);
   }
 
   /** The guests of the org's workspaces (or the one `only`) its policy no longer lets in taken out, in the caller's transaction. */
@@ -477,12 +618,12 @@ export class DirectoryOrgs {
     return this.#db.one("SELECT sub FROM org_members WHERE org = ? AND sub = ?", org, idOf(value))?.sub as string ?? fail(404, "member_not_found");
   }
 
-  /** A team made under `parent_id` (none: a root), by one who manages its parent (a root, an org-wide admin). */
+  /** A team made under `parent_id` (none: a root), by who holds `people.manage` over its parent (a root: the org). */
   createTeam(sub: string, id: string, input: Record<string, unknown>): OrgTeamView {
     const c = this.#writer(sub, id);
     const name = cleanName(input.name) ?? fail(400, "invalid_name");
     const parent = input.parent_id === undefined || input.parent_id === null ? null : this.#team(id, input.parent_id);
-    this.#manages(c, parent?.path ?? null);
+    this.#need(c, "people.manage", parent?.path ?? null);
     const depth = parent ? (parent.depth as number) + 1 : 0;
     if (depth > MAX_TEAM_DEPTH) fail(400, "team_depth_exceeded");
     const manager = this.#managerOf(id, input.manager_sub);
@@ -497,9 +638,11 @@ export class DirectoryOrgs {
   }
 
   /**
-   * A team renamed or its manager named (by one who manages it), or moved under another (`parent_id`, null a root): by
-   * one who manages both its parent and the new one, and all the new parent brings it (`#guardInherit`), never under
-   * itself (`team_cycle`) nor deeper than MAX_TEAM_DEPTH with all under it (`team_depth_exceeded`).
+   * A team renamed or its manager named (by who holds `people.manage` over it), or moved under another (`parent_id`,
+   * null a root): by who holds it over both its parent and the new one, may give all the new parent brings it and take
+   * all the old one gave (`#guardInherit`), and, where workspaces or pools belong to the team or one under it, holds
+   * `workspaces.manage` or `infra.manage` over both parents too (what is moved changes hands); never under itself
+   * (`team_cycle`) nor deeper than MAX_TEAM_DEPTH with all under it (`team_depth_exceeded`).
    */
   async updateTeam(sub: string, id: string, team: string, input: Record<string, unknown>): Promise<OrgTeamView> {
     const c = this.#writer(sub, id);
@@ -508,65 +651,90 @@ export class DirectoryOrgs {
     const manager = input.manager_sub === undefined ? undefined : this.#managerOf(id, input.manager_sub);
     const moving = input.parent_id !== undefined && (input.parent_id ?? null) !== ((t.parent_id as string | null) ?? null);
     if (name === undefined && manager === undefined && !moving) fail(400, "invalid_request");
-    this.#manages(c, t.path);
+    this.#need(c, "people.manage", t.path);
     let gained: string[] = [];
     let lost: string[] = [];
     let move: { path: string; delta: number; parent: string | null } | null = null;
     if (moving) {
       const parent = input.parent_id === null ? null : this.#team(id, input.parent_id);
       const old = t.parent_id === null ? null : this.#team(id, t.parent_id);
-      this.#manages(c, old?.path ?? null);
-      this.#manages(c, parent?.path ?? null);
+      this.#need(c, "people.manage", old?.path ?? null);
+      this.#need(c, "people.manage", parent?.path ?? null);
       if (parent && (parent.path as string).startsWith(t.path as string)) fail(409, "team_cycle");
       const depth = parent ? (parent.depth as number) + 1 : 0;
       const deepest = this.#db.one(`SELECT MAX(depth) AS d FROM org_teams WHERE org = ? AND path >= ? AND path < ?`, id, t.path, pathEnd(t.path as string))!.d as number;
       if (deepest - (t.depth as number) + depth > MAX_TEAM_DEPTH) fail(400, "team_depth_exceeded");
+      // (its workspaces and pools go with it: out of the old parent's managers' hands, into the new one's)
+      const holds = this.#db.one(`SELECT EXISTS (SELECT 1 FROM workspaces w JOIN org_teams s ON s.org = w.org AND s.id = w.team_id WHERE w.org = ? AND s.path >= ? AND s.path < ?) AS ws,
+        EXISTS (SELECT 1 FROM org_pools p JOIN org_teams s ON s.org = p.org AND s.id = p.team_id WHERE p.org = ? AND s.path >= ? AND s.path < ?) AS pools`,
+        id, t.path, pathEnd(t.path as string), id, t.path, pathEnd(t.path as string))!;
+      for (const [perm, held] of [["workspaces.manage", holds.ws], ["infra.manage", holds.pools]] as const) {
+        if (held !== 1) continue;
+        this.#need(c, perm, old?.path ?? null);
+        this.#need(c, perm, parent?.path ?? null);
+      }
       const before = new Set(lineage(this.#db, id, t.path as string).map((a) => a.id).filter((a) => a !== team));
       const after = new Set(parent ? lineage(this.#db, id, parent.path as string).map((a) => a.id) : []);
       gained = [...after].filter((a) => !before.has(a));
       lost = [...before].filter((a) => !after.has(a));
-      // (what it leaves is taken from its people as much as what it gains is given them: both only by one who manages it all)
-      this.#guardInherit(c, [...gained, ...lost]);
+      // (what it leaves is taken from its people as much as what it gains is given them: both only by one who may)
+      this.#guardInherit(c, gained, true);
+      this.#guardInherit(c, lost, false);
       move = { path: `${(parent?.path as string | undefined) ?? "/"}${team}/`, delta: depth - (t.depth as number), parent: parent?.id as string ?? null };
     }
     let moved: Moved[] = [];
+    let entered: Intervention[] = [];
+    const mine = this.#mine(sub);
     this.#db.ctx.storage.transactionSync(() => {
       if (name !== undefined) this.#db.run("UPDATE org_teams SET name = ? WHERE org = ? AND id = ?", name, id, team);
       if (manager !== undefined) this.#db.run("UPDATE org_teams SET manager_sub = ? WHERE org = ? AND id = ?", manager, id, team);
       if (move) {
         const old = t.path as string;
+        const now = nowSeconds();
+        const touched = workspacesNaming(this.#db, id, [...gained, ...lost]);
+        const before = this.#targets(id, touched, mine, now);
         this.#db.run("UPDATE org_teams SET parent_id = ? WHERE org = ? AND id = ?", move.parent, id, team);
         this.#db.run(`UPDATE org_teams SET path = ? || substr(path, ?), depth = depth + ? WHERE org = ? AND path >= ? AND path < ?`,
           move.path, old.length + 1, move.delta, id, old, pathEnd(old));
-        moved = this.#projectAll(id, workspacesNaming(this.#db, id, [...gained, ...lost]));
+        entered = this.#guardSelf(c, mine, before, now, "team");
+        moved = this.#projectAll(id, touched, now);
         // (its people may have been owners by a team it is no longer under)
         if (lost.length > 0) this.#keepAnOwner(id);
       }
       this.#audit(id, sub, move ? "org.team.move" : "org.team.update", { kind: "team", id: team, label: name ?? (t.name as string) },
-        { ...(name !== undefined ? { name } : {}), ...(manager !== undefined ? { manager_sub: manager } : {}), ...(move ? { parent_id: move.parent, was: t.parent_id } : {}) });
+        { ...(name !== undefined ? { name } : {}), ...(manager !== undefined ? { manager_sub: manager } : {}), ...(move ? { parent_id: move.parent, was: t.parent_id } : {}), ...(entered.length > 0 ? { self_included: entered.map((e) => e.ws) } : {}) });
     });
     this.#announce(moved);
+    for (const step of entered) this.#notifyIntervention(id, sub, mine, step);
     this.#told(id, "teams", ...(moved.length > 0 ? (["access", "workspaces"] as const) : []));
     await this.#host.delivered();
     return this.#teamView(id, team);
   }
 
-  /** A team with none under it deleted, by one who manages its parent: its people, the grants and rules naming it, go. */
+  /**
+   * A team with none under it deleted, by who holds `people.manage` over its parent: its people leave what it and every
+   * team above it let them into, and the bindings naming it (as principal or as scope) go, as taking each of them back
+   * would, only by one who may (`#guardInherit`, `#mayBind`). Its workspaces and pools become the org's, by one who
+   * manages them over the org.
+   */
   async deleteTeam(sub: string, id: string, team: string): Promise<void> {
     const c = this.#writer(sub, id);
     const t = this.#team(id, team);
-    this.#manages(c, t.parent_id === null ? null : this.#team(id, t.parent_id).path);
+    this.#need(c, "people.manage", t.parent_id === null ? null : this.#team(id, t.parent_id).path);
     if (this.#db.one("SELECT 1 AS x FROM org_teams WHERE org = ? AND parent_id = ?", id, team)) fail(409, "team_has_children");
-    // (its people leave what it and every team above it let them into, and the grants it holds go: as taking each of
-    // them out of it would, only by one who manages all of that)
     const line = lineage(this.#db, id, t.path as string).map((a) => a.id);
-    this.#guardInherit(c, line);
+    this.#guardInherit(c, line, false);
+    for (const b of this.#db.rows("SELECT role_id, scope_type, scope_id, principal_type FROM org_role_bindings WHERE org = ? AND scope_type = 'team' AND scope_id = ?", id, team) as Held[]) {
+      this.#mayBind(c, this.#roleOfKept(id, b), this.#scopeOfKept(id, b), b.principal_type, undefined);
+    }
+    const holds = this.#db.one("SELECT EXISTS (SELECT 1 FROM workspaces WHERE org = ? AND team_id = ?) AS ws, EXISTS (SELECT 1 FROM org_pools WHERE org = ? AND team_id = ?) AS pools", id, team, id, team)!;
+    if (holds.ws === 1) this.#need(c, "workspaces.manage", null);
+    if (holds.pools === 1) this.#need(c, "infra.manage", null);
     let moved: Moved[] = [];
     this.#db.ctx.storage.transactionSync(() => {
       const touched = workspacesNaming(this.#db, id, line);
       this.#db.run("DELETE FROM org_team_members WHERE org = ? AND team_id = ?", id, team);
-      this.#db.run("DELETE FROM org_control_grants WHERE org = ? AND ((principal_type = 'team' AND principal_id = ?) OR (scope_type = 'team' AND scope_id = ?))", id, team, team);
-      this.#db.run("DELETE FROM org_workspace_access WHERE org = ? AND principal_type = 'team' AND principal_id = ?", id, team);
+      this.#db.run("DELETE FROM org_role_bindings WHERE org = ? AND ((principal_type = 'team' AND principal_id = ?) OR (scope_type = 'team' AND scope_id = ?))", id, team, team);
       this.#db.run("UPDATE workspaces SET team_id = NULL WHERE org = ? AND team_id = ?", id, team);
       this.#db.run("UPDATE org_pools SET team_id = NULL WHERE org = ? AND team_id = ?", id, team);
       this.#db.run("DELETE FROM org_teams WHERE org = ? AND id = ?", id, team);
@@ -576,27 +744,36 @@ export class DirectoryOrgs {
       this.#audit(id, sub, "org.team.delete", { kind: "team", id: team, label: t.name as string });
     });
     this.#announce(moved);
-    this.#told(id, "teams", "grants", "workspaces", "pools", "access", "members");
+    this.#told(id, "teams", "grants", "bindings", "workspaces", "pools", "access", "members");
     await this.#host.delivered();
   }
 
-  /** One of the org's people into a team (`on`) or out of it, by one who manages the team and all it inherits. */
+  /** One of the org's people into a team (`on`) or out of it, by who holds `people.manage` over the team and may give or
+   * take every control-plane binding it inherits; into workspaces its bindings open, the caller themselves only by
+   * break-glass (`#guardSelf`). */
   async setTeamMember(sub: string, id: string, team: string, target: string, on: boolean): Promise<OrgTeamView> {
     const c = this.#writer(sub, id);
     const t = this.#team(id, team);
     this.#db.one("SELECT 1 AS x FROM org_members WHERE org = ? AND sub = ?", id, target) ?? fail(404, "member_not_found");
-    this.#manages(c, t.path);
+    this.#need(c, "people.manage", t.path);
     const line = lineage(this.#db, id, t.path as string).map((a) => a.id);
-    this.#guardInherit(c, line);
+    this.#guardInherit(c, line, on);
     let moved: Moved[] = [];
+    let entered: Intervention[] = [];
+    const mine = this.#mine(sub);
     this.#db.ctx.storage.transactionSync(() => {
-      if (on) this.#db.run("INSERT INTO org_team_members (org, team_id, sub, added_at) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING", id, team, target, nowSeconds());
+      const now = nowSeconds();
+      const touched = workspacesNaming(this.#db, id, line);
+      const before = on ? this.#targets(id, touched, mine, now) : null;
+      if (on) this.#db.run("INSERT INTO org_team_members (org, team_id, sub, added_at) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING", id, team, target, now);
       else this.#db.run("DELETE FROM org_team_members WHERE org = ? AND team_id = ? AND sub = ?", id, team, target);
+      if (before) entered = this.#guardSelf(c, mine, before, now, "team");
       if (!on) this.#keepAnOwner(id);
-      moved = this.#projectAll(id, workspacesNaming(this.#db, id, line));
-      this.#audit(id, sub, on ? "org.team.member_add" : "org.team.member_remove", { kind: "team", id: team, label: t.name as string }, { sub: target });
+      moved = this.#projectAll(id, touched, now);
+      this.#audit(id, sub, on ? "org.team.member_add" : "org.team.member_remove", { kind: "team", id: team, label: t.name as string }, { sub: target, ...(entered.length > 0 ? { self_included: entered.map((e) => e.ws) } : {}) });
     });
     this.#announce(moved);
+    for (const step of entered) this.#notifyIntervention(id, sub, mine, step);
     this.#told(id, "teams", "members", "access");
     await this.#host.delivered();
     return this.#teamView(id, team);
@@ -618,28 +795,28 @@ export class DirectoryOrgs {
     const members = this.#db.rows(`SELECT om.sub, COALESCE(u.email, '') AS email, COALESCE(u.name, '') AS name, om.status, om.added_by, om.added_at
       FROM org_members om LEFT JOIN users u ON u.sub = om.sub WHERE om.org = ? ORDER BY om.added_at, om.sub`, id)
       .map((r): OrgMemberView => ({ sub: r.sub as string, email: r.email as string, name: r.name as string, status: r.status as OrgStatus, added_by: r.added_by as string, added_at: r.added_at as number, teams: teams.get(r.sub as string) ?? [], workspaces: inWorkspaces.get(r.sub as string) ?? [] }));
-    const pending = this.#db.rows("SELECT email, initial_teams_json, control_role, added_by, added_at FROM org_invited WHERE org = ? ORDER BY added_at, email", id)
-      .map((r): OrgMemberView => ({ sub: null, email: r.email as string, name: "", status: "pending", added_by: r.added_by as string, added_at: r.added_at as number, teams: JSON.parse(r.initial_teams_json as string) as string[], ...(r.control_role ? { control_role: r.control_role as OrgControlRole } : {}), workspaces: [] }));
+    const pending = this.#db.rows("SELECT email, initial_teams_json, initial_role_id, added_by, added_at FROM org_invited WHERE org = ? ORDER BY added_at, email", id)
+      .map((r): OrgMemberView => ({ sub: null, email: r.email as string, name: "", status: "pending", added_by: r.added_by as string, added_at: r.added_at as number, teams: JSON.parse(r.initial_teams_json as string) as string[], ...(r.initial_role_id === "owner" ? { control_role: "owner" as const, initial_role_id: "owner" as const } : {}), workspaces: [] }));
     return [...members, ...pending];
   }
 
   /**
    * People added to the org by email, into `teams` at once if given: an account's membership now, else an invitation
-   * its first sign-in takes up. An org-wide admin adds anyone; a team admin into the teams it manages alone, as
-   * `setTeamMember` does. The pool keeps a seat for each new one.
+   * its first sign-in takes up. Who holds `people.manage` over the org adds anyone; over a team's subtree into its
+   * teams alone, as `setTeamMember` does. The pool keeps a seat for each new one.
    */
   async addOrgMembers(sub: string, id: string, input: Record<string, unknown>): Promise<{ joined: string[]; invited: string[]; already: string[] }> {
     const c = this.#writer(sub, id);
     const row = this.#org(id);
     const emails = emailsOf(input.emails);
     const teams = (Array.isArray(input.teams) ? input.teams : input.teams === undefined ? [] : fail(400, "invalid_request")).map((t) => this.#team(id, t));
-    if (teams.length === 0 && !c.admin) fail(403, "forbidden");
+    if (teams.length === 0) this.#need(c, "people.manage", null);
     const line = new Set<string>();
     for (const t of teams) {
-      this.#manages(c, t.path);
+      this.#need(c, "people.manage", t.path);
       for (const a of lineage(this.#db, id, t.path as string)) line.add(a.id);
     }
-    this.#guardInherit(c, [...line]);
+    this.#guardInherit(c, [...line], true);
     if (orgSeats(this.#db, id, emails) > (row.max_seats as number)) fail(429, "org_seats_full");
     const teamIds = [...new Set(teams.map((t) => t.id as string))];
     const joined: string[] = [];
@@ -647,8 +824,12 @@ export class DirectoryOrgs {
     const already: string[] = [];
     const subs: string[] = [];
     let moved: Moved[] = [];
+    let entered: Intervention[] = [];
+    const mine = this.#mine(sub);
     this.#db.ctx.storage.transactionSync(() => {
       const now = nowSeconds();
+      const touched = workspacesNaming(this.#db, id, line);
+      const before = this.#targets(id, touched, mine, now);
       for (const email of emails) {
         const accounts = this.#db.byEmail(email);
         if (accounts.length === 0) {
@@ -670,35 +851,59 @@ export class DirectoryOrgs {
         }
         (fresh ? joined : already).push(email);
       }
-      moved = this.#projectAll(id, workspacesNaming(this.#db, id, line));
-      this.#audit(id, sub, "org.member.add", { kind: "org", id, label: row.name as string }, { emails, teams: teamIds });
+      entered = this.#guardSelf(c, mine, before, now, "team");
+      moved = this.#projectAll(id, touched, now);
+      this.#audit(id, sub, "org.member.add", { kind: "org", id, label: row.name as string }, { emails, teams: teamIds, ...(entered.length > 0 ? { self_included: entered.map((e) => e.ws) } : {}) });
     });
     this.#announce(moved);
+    for (const step of entered) this.#notifyIntervention(id, sub, mine, step);
     if (subs.length > 0) this.#host.tell(subs, { type: "org", id, lists: ["overview"] });
     this.#told(id, "overview", "members", "teams", "access");
     await this.#host.delivered();
     return { joined, invited, already };
   }
 
-  /** An org member's membership suspended (out of every workspace of the org at once) or active again. */
+  /**
+   * Refuses suspending, letting back or offboarding `target` (RFD v4.1 §4.5) to one not holding `people.manage` over
+   * the org, or who could not take back (or, letting back: give) each control-plane binding holding for them, their
+   * own or their teams': HR suspends no admin it could not have made. An owner, by an owner alone. Who is let into
+   * workspaces follows the people, as `setTeamMember` has it.
+   */
+  #mayHandle(c: Control, target: string, giving: boolean): void {
+    this.#need(c, "people.manage", null);
+    const held = this.#db.rows(`SELECT b.role_id, b.scope_type, b.scope_id, b.principal_type, b.expires_at FROM org_role_bindings b
+      WHERE b.org = ? AND b.scope_type IN ('org', 'team') AND (b.expires_at IS NULL OR b.expires_at > ?) AND ((b.principal_type = 'user' AND b.principal_id = ?)
+        OR (b.principal_type = 'team' AND EXISTS (SELECT 1 FROM org_teams g JOIN org_teams t ON t.org = g.org AND t.path >= g.path AND t.path < substr(g.path, 1, length(g.path) - 1) || '0'
+          JOIN org_team_members tm ON tm.org = g.org AND tm.team_id = t.id AND tm.sub = ? WHERE g.org = b.org AND g.id = b.principal_id)))`, c.org, nowSeconds(), target, target) as Held[];
+    if (held.some((b) => b.role_id === "owner") && !c.owner) fail(403, "forbidden");
+    for (const b of held) this.#mayBind(c, this.#roleOfKept(c.org, b), this.#scopeOfKept(c.org, b), b.principal_type, giving ? b.expires_at : undefined);
+  }
+
+  /** An org member's membership suspended (out of every workspace of the org at once) or active again (`#mayHandle`). */
   async updateOrgMember(sub: string, id: string, target: string, input: Record<string, unknown>): Promise<OrgMemberView> {
     const c = this.#writer(sub, id);
-    if (!c.admin) fail(403, "forbidden");
     const row = this.#org(id);
     const current = this.#db.one("SELECT status FROM org_members WHERE org = ? AND sub = ?", id, target) ?? fail(404, "member_not_found");
     const status = input.status === "active" || input.status === "suspended" ? (input.status as OrgStatus) : fail(400, "invalid_status");
-    if (!c.owner && controlHolders(this.#db, id, "owner").includes(target)) fail(403, "forbidden");
+    this.#mayHandle(c, target, status === "active");
     let moved: Moved[] = [];
+    let entered: Intervention[] = [];
+    const mine = this.#mine(sub);
     this.#db.ctx.storage.transactionSync(() => {
+      const now = nowSeconds();
+      const touched = workspacesOfSub(this.#db, id, target);
+      const before = status === "active" ? this.#targets(id, touched, mine, now) : null;
       this.#db.run("UPDATE org_members SET status = ? WHERE org = ? AND sub = ?", status, id, target);
       if (status === "suspended") this.#keepAnOwner(id);
       if (status === "active" && current.status === "suspended" && orgSeats(this.#db, id) > (row.max_seats as number)) fail(429, "org_seats_full");
-      moved = this.#projectAll(id, workspacesOfSub(this.#db, id, target));
+      if (before) entered = this.#guardSelf(c, mine, before, now, "team");
+      moved = this.#projectAll(id, touched, now);
       // (suspended, out of the org's workspaces it is in otherwise too: a guest from before it joined, say)
       if (status === "suspended") moved.push(...this.#dropOthers(id, target));
-      this.#audit(id, sub, "org.member.update", { kind: "member", id: target, label: this.#label(target) }, { status, was: current.status });
+      this.#audit(id, sub, "org.member.update", { kind: "member", id: target, label: this.#label(target) }, { status, was: current.status, ...(entered.length > 0 ? { self_included: entered.map((e) => e.ws) } : {}) });
     });
     this.#announce(moved);
+    for (const step of entered) this.#notifyIntervention(id, sub, mine, step);
     this.#host.tell([target], LIST, { type: "org", id, lists: ["overview"] });
     this.#told(id, "members", "access");
     await this.#host.delivered();
@@ -722,10 +927,10 @@ export class DirectoryOrgs {
   /** An invited email taken back, with what waits for it in the org's workspaces. */
   removeOrgInvited(sub: string, id: string, raw: string): void {
     const c = this.#writer(sub, id);
-    if (!c.admin) fail(403, "forbidden");
+    this.#need(c, "people.manage", null);
     const email = emailsOf([raw])[0]!;
-    const pending = this.#db.one("SELECT control_role FROM org_invited WHERE org = ? AND email = ?", id, email) ?? fail(404, "member_not_found");
-    if (pending.control_role !== null && !c.owner) fail(403, "forbidden");
+    const pending = this.#db.one("SELECT initial_role_id FROM org_invited WHERE org = ? AND email = ?", id, email) ?? fail(404, "member_not_found");
+    if (pending.initial_role_id !== null && !c.owner) fail(403, "forbidden");
     const touched = this.#db.rows(`SELECT id FROM workspaces WHERE org = ? AND id IN (SELECT workspace FROM added WHERE email = ? UNION SELECT workspace FROM invitations WHERE email = ?)`, id, email, email);
     this.#db.ctx.storage.transactionSync(() => {
       this.#db.run("DELETE FROM org_invited WHERE org = ? AND email = ?", id, email);
@@ -737,24 +942,22 @@ export class DirectoryOrgs {
   }
 
   /**
-   * One person out of the org at once, in one transaction (JML's leaver): out of its teams, its grants and the rules
-   * naming them gone, out of every workspace of the org (by a rule or not), what waits for their email there gone,
-   * their credentials there revoked and their rigs there gone; their org membership removed, or suspended. Their account
-   * and every workspace of no org or of another org are left as they are.
+   * One person out of the org at once, in one transaction (JML's leaver), by one who may (`#mayHandle`): out of its
+   * teams, the bindings naming them gone, out of every workspace of the org (by a binding or not), what waits for their
+   * email there gone, their credentials there revoked and their rigs there gone; their org membership removed, or
+   * suspended. Their account and every workspace of no org or of another org are left as they are.
    */
   async offboardMember(sub: string, id: string, target: string, mode: unknown = "remove"): Promise<{ sub: string; mode: "remove" | "suspend"; workspaces: string[] }> {
     const c = this.#writer(sub, id);
-    if (!c.admin) fail(403, "forbidden");
     const how = mode === undefined || mode === "remove" ? "remove" : mode === "suspend" ? "suspend" : fail(400, "invalid_mode");
     this.#db.one("SELECT 1 AS x FROM org_members WHERE org = ? AND sub = ?", id, target) ?? fail(404, "member_not_found");
-    if (!c.owner && controlHolders(this.#db, id, "owner").includes(target)) fail(403, "forbidden");
+    this.#mayHandle(c, target, false);
     const email = this.#label(target);
     const touched = new Set(workspacesOfSub(this.#db, id, target));
     let moved: Moved[] = [];
     this.#db.ctx.storage.transactionSync(() => {
       this.#db.run("DELETE FROM org_team_members WHERE org = ? AND sub = ?", id, target);
-      this.#db.run("DELETE FROM org_control_grants WHERE org = ? AND principal_type = 'user' AND principal_id = ?", id, target);
-      this.#db.run("DELETE FROM org_workspace_access WHERE org = ? AND principal_type = 'user' AND principal_id = ?", id, target);
+      this.#db.run("DELETE FROM org_role_bindings WHERE org = ? AND principal_type = 'user' AND principal_id = ?", id, target);
       this.#db.run("DELETE FROM org_invited WHERE org = ? AND email = ?", id, email);
       if (how === "remove") this.#db.run("DELETE FROM org_members WHERE org = ? AND sub = ?", id, target);
       else this.#db.run("UPDATE org_members SET status = 'suspended' WHERE org = ? AND sub = ?", id, target);
@@ -767,7 +970,7 @@ export class DirectoryOrgs {
     this.#host.resetDevicesSeen({ sub: target });
     this.#announce(moved);
     this.#host.tell([target], LIST, { type: "org", id, lists: ["overview"] });
-    this.#told(id, "overview", "members", "teams", "grants", "workspaces", "access");
+    this.#told(id, "overview", "members", "teams", "grants", "bindings", "workspaces", "access");
     await this.#host.delivered();
     return { sub: target, mode: how, workspaces: moved.filter((m) => m.removed.length > 0).map((m) => m.ws) };
   }
@@ -775,7 +978,7 @@ export class DirectoryOrgs {
   /** An account signing in with an email invited to orgs: their member from now on, in the teams and role it was given
    * (workspaces.ts upsertUser). */
   joinOrgInvited(sub: string, email: string): void {
-    const rows = this.#db.rows("SELECT org, initial_teams_json, control_role, added_by FROM org_invited WHERE email = ? AND org IN (SELECT id FROM orgs WHERE status = 'active')", email.toLowerCase());
+    const rows = this.#db.rows("SELECT org, initial_teams_json, initial_role_id, added_by FROM org_invited WHERE email = ? AND org IN (SELECT id FROM orgs WHERE status = 'active')", email.toLowerCase());
     if (rows.length === 0) return;
     const moved: Moved[] = [];
     this.#db.ctx.storage.transactionSync(() => {
@@ -785,38 +988,42 @@ export class DirectoryOrgs {
         this.#db.run("INSERT INTO org_members (org, sub, status, added_by, added_at) VALUES (?, ?, 'active', ?, ?) ON CONFLICT (org, sub) DO NOTHING", org, sub, r.added_by, now);
         // (into the teams its inviter may still put people in, as `setTeamMember` would let them now: the rest skipped)
         const given = this.#db.rows("SELECT id, path FROM org_teams WHERE org = ? AND id IN (SELECT value FROM json_each(?))", org, r.initial_teams_json);
-        const inviter = controlOf(this.#db, org, r.added_by as string);
-        const teams = given.filter((t) => inviter !== null && this.#mayInherit(inviter, t.path as string));
+        const inviter = controlOf(this.#db, org, r.added_by as string, now);
+        const self = this.#mine(r.added_by as string).has(sub);
+        const teams = given.filter((t) => inviter !== null && this.#mayInherit(inviter, t.path as string, self));
         const skipped = given.filter((t) => !teams.includes(t)).map((t) => t.id as string);
         for (const t of teams) this.#db.run("INSERT INTO org_team_members (org, team_id, sub, added_at) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING", org, t.id, sub, now);
-        if (r.control_role) this.#db.run("INSERT INTO org_control_grants (id, org, principal_type, principal_id, role, scope_type, scope_id, granted_by, created_at) VALUES (?, ?, 'user', ?, ?, 'org', ?, ?, ?)", `g_${ulid()}`, org, sub, r.control_role, org, r.added_by, now);
+        // (an owner's role the operator gave, its first owner's: none of the org's people gives one by email)
+        if (r.initial_role_id === "owner") {
+          this.#db.run(`INSERT INTO org_role_bindings (id, org, principal_type, principal_id, role_id, scope_type, scope_id, granted_by, created_at) VALUES (?, ?, 'user', ?, 'owner', 'org', ?, ?, ?)
+            ON CONFLICT DO NOTHING`, `b_${ulid()}`, org, sub, org, r.added_by, now);
+        }
         this.#db.run("DELETE FROM org_invited WHERE org = ? AND email = ?", org, email.toLowerCase());
         const line = teams.flatMap((t) => lineage(this.#db, org, t.path as string).map((a) => a.id));
         moved.push(...this.#projectAll(org, workspacesNaming(this.#db, org, line)));
-        this.#audit(org, sub, "org.member.activate", { kind: "member", id: sub, label: email.toLowerCase() }, { teams: teams.map((t) => t.id), ...(skipped.length ? { skipped_teams: skipped } : {}), ...(r.control_role ? { control_role: r.control_role } : {}) });
+        this.#audit(org, sub, "org.member.activate", { kind: "member", id: sub, label: email.toLowerCase() }, { teams: teams.map((t) => t.id), ...(skipped.length ? { skipped_teams: skipped } : {}), ...(r.initial_role_id ? { control_role: r.initial_role_id, initial_role_id: r.initial_role_id } : {}) });
       }
     });
     this.#announce(moved);
-    for (const r of rows) this.#told(r.org as string, "members", "overview", "teams", "grants", "access");
+    for (const r of rows) this.#told(r.org as string, "members", "overview", "teams", "grants", "bindings", "access");
   }
 
   /** An account is not deleted while it is the last active owner of an org: an org keeps one to govern it. */
   orgAccountGoing(sub: string): void {
     for (const r of this.#db.rows("SELECT org FROM org_members WHERE sub = ? AND status = 'active'", sub)) {
-      const owners = controlHolders(this.#db, r.org as string, "owner");
+      const owners = controlHolders(this.#db, r.org as string, nowSeconds(), "owner");
       if (owners.length === 1 && owners[0] === sub) fail(409, "last_org_owner");
     }
   }
 
-  /** An account deleted (members.ts `deleteAccount`, inside its transaction): out of every org, its teams, grants and
-   * rules naming it gone, written to each org's log. */
+  /** An account deleted (members.ts `deleteAccount`, inside its transaction): out of every org, its teams and the
+   * bindings naming it gone, written to each org's log. */
   orgAccountGoneTx(sub: string, email: string | null): string[] {
     const lower = email?.toLowerCase() ?? null;
     const orgs = this.#db.rows("SELECT org FROM org_members WHERE sub = ? UNION SELECT org FROM org_invited WHERE email = ?", sub, lower).map((r) => r.org as string);
     for (const org of orgs) this.#audit(org, sub, "org.member.account_deleted", { kind: "member", id: sub, label: lower ?? sub });
     this.#db.run("DELETE FROM org_team_members WHERE sub = ?", sub);
-    this.#db.run("DELETE FROM org_control_grants WHERE principal_type = 'user' AND principal_id = ?", sub);
-    this.#db.run("DELETE FROM org_workspace_access WHERE principal_type = 'user' AND principal_id = ?", sub);
+    this.#db.run("DELETE FROM org_role_bindings WHERE principal_type = 'user' AND principal_id = ?", sub);
     this.#db.run("DELETE FROM org_members WHERE sub = ?", sub);
     this.#db.run("UPDATE org_teams SET manager_sub = NULL WHERE manager_sub = ?", sub);
     if (lower) this.#db.run("DELETE FROM org_invited WHERE email = ?", lower);
@@ -825,55 +1032,254 @@ export class DirectoryOrgs {
 
   /** The orgs an account left told, their control plane reading their people again. */
   orgsTold(orgs: string[]): void {
-    for (const org of orgs) this.#told(org, "overview", "members", "teams", "grants", "access");
+    for (const org of orgs) this.#told(org, "overview", "members", "teams", "grants", "bindings", "access");
   }
 
-  // ── its control plane ───────────────────────────────────────────────
+  // ── its roles ───────────────────────────────────────────────────────
 
-  orgGrants(sub: string, id: string): OrgGrantView[] {
+  #roleView(r: RoleDef, row: Row | null = null): OrgRoleView {
+    return {
+      id: r.id, name: r.name, description: r.description, kind: r.kind, builtin: r.builtin, scope_kinds: [...r.scopes], permissions: [...r.permissions],
+      created_by: (row?.created_by as string | undefined) ?? null, created_at: (row?.created_at as number | undefined) ?? null,
+    };
+  }
+
+  /** The org's roles: the built-in ones, then its own (oldest first). */
+  orgRoles(sub: string, id: string): OrgRoleView[] {
     this.#reader(sub, id);
-    return this.#db.rows("SELECT id, principal_type, principal_id, role, scope_type, scope_id, granted_by, created_at FROM org_control_grants WHERE org = ? ORDER BY created_at, id", id) as unknown as OrgGrantView[];
+    const own = this.#db.rows("SELECT * FROM org_roles WHERE org = ? ORDER BY created_at, id", id);
+    return [...Object.values(BUILTIN_ROLES).map((r) => this.#roleView(r)), ...own.flatMap((row) => { const r = customRole(row); return r ? [this.#roleView(r, row)] : []; })];
+  }
+
+  /** A role's scopes as given: what each of its permissions holds over, all of them if none is given. */
+  #scopeKinds(v: unknown, perms: OrgPerm[]): ("org" | "team")[] {
+    const kinds = v === undefined ? (["org", "team"] as const).filter((k) => perms.every((p) => PERM_SCOPES[p].includes(k)))
+      : Array.isArray(v) && v.length > 0 && v.every((k) => k === "org" || k === "team") ? [...new Set(v as ("org" | "team")[])] : fail(400, "invalid_scope");
+    if (kinds.length === 0 || kinds.some((k) => perms.some((p) => !PERM_SCOPES[p].includes(k)))) fail(400, "invalid_scope");
+    return (["org", "team"] as const).filter((k) => kinds.includes(k));
+  }
+
+  /** A control-plane role of the org's own (RFD v4.1 §2), by who holds `roles.manage` and each of its permissions over
+   * the org: nobody makes a role of more than they hold. */
+  createRole(sub: string, id: string, input: Record<string, unknown>): OrgRoleView {
+    const c = this.#writer(sub, id);
+    this.#need(c, "roles.manage", null);
+    const name = cleanName(input.name) ?? fail(400, "invalid_name");
+    const description = input.description === undefined ? "" : typeof input.description === "string" ? input.description.trim().slice(0, REASON_MAX) : fail(400, "invalid_request");
+    const permissions = permsOf(input.permissions);
+    const scopes = this.#scopeKinds(input.scope_kinds, permissions);
+    for (const p of permissions) this.#need(c, p, null);
+    if (this.#db.one("SELECT 1 AS x FROM org_roles WHERE org = ? AND name = ?", id, name)) fail(409, "name_taken");
+    const role = `r_${ulid()}`;
+    this.#db.ctx.storage.transactionSync(() => {
+      this.#db.run("INSERT INTO org_roles (org, id, name, description, scope_kinds_json, permissions_json, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        id, role, name, description, JSON.stringify(scopes), JSON.stringify(permissions), sub, nowSeconds());
+      this.#audit(id, sub, "org.role.create", { kind: "role", id: role, label: name }, { permissions, scope_kinds: scopes });
+    });
+    this.#told(id, "roles");
+    return this.orgRoles(sub, id).find((r) => r.id === role)!;
   }
 
   /**
-   * A control role given to a person of the org or a team (its people and those under it): an owner's or an auditor's
-   * over the org, an admin's over the org or a team's subtree. An owner gives any; an org-wide admin an admin's; a team
-   * admin an admin's within what it manages (`#mayGrant`).
+   * One of the org's roles renamed, described or given other permissions or scopes (RFD v4.1 §4.4), by who holds
+   * `roles.manage`: each permission added or taken away held by them over the org, and each binding of it one they
+   * could give (anything added) or take back as it is after, over its scope. A built-in role is code (`builtin_role`).
    */
-  addGrant(sub: string, id: string, input: Record<string, unknown>): OrgGrantView {
+  updateRole(sub: string, id: string, roleId: string, input: Record<string, unknown>): OrgRoleView {
+    const c = this.#writer(sub, id);
+    if (Object.hasOwn(BUILTIN_ROLES, roleId)) fail(400, "builtin_role");
+    this.#need(c, "roles.manage", null);
+    const row = this.#db.one("SELECT * FROM org_roles WHERE org = ? AND id = ?", id, roleId) ?? fail(404, "role_not_found");
+    const was = customRole(row) ?? fail(409, "role_unreadable");
+    const name = input.name === undefined ? undefined : cleanName(input.name) ?? fail(400, "invalid_name");
+    const description = input.description === undefined ? undefined : typeof input.description === "string" ? input.description.trim().slice(0, REASON_MAX) : fail(400, "invalid_request");
+    const permissions = input.permissions === undefined ? [...was.permissions] : permsOf(input.permissions);
+    const scopes = input.scope_kinds === undefined && input.permissions === undefined ? [...was.scopes] as ("org" | "team")[] : this.#scopeKinds(input.scope_kinds ?? was.scopes, permissions);
+    if (name === undefined && description === undefined && input.permissions === undefined && input.scope_kinds === undefined) fail(400, "invalid_request");
+    const added = permissions.filter((p) => !was.permissions.includes(p));
+    const removed = was.permissions.filter((p) => !permissions.includes(p));
+    const rescoped = scopes.length !== was.scopes.length || scopes.some((k) => !was.scopes.includes(k));
+    if (added.length > 0 || removed.length > 0 || rescoped) {
+      for (const p of [...added, ...removed]) this.#need(c, p, null);
+      const after: RoleDef = { ...was, permissions, scopes };
+      for (const b of this.#db.rows("SELECT role_id, scope_type, scope_id, principal_type, expires_at FROM org_role_bindings WHERE org = ? AND role_id = ?", id, roleId) as Held[]) {
+        if (!scopes.includes(b.scope_type as "org" | "team")) fail(409, "role_in_use");
+        this.#mayBind(c, after, this.#scopeOfKept(id, b), b.principal_type, added.length > 0 ? b.expires_at : undefined);
+      }
+    }
+    if (name !== undefined && this.#db.one("SELECT 1 AS x FROM org_roles WHERE org = ? AND name = ? AND id != ?", id, name, roleId)) fail(409, "name_taken");
+    this.#db.ctx.storage.transactionSync(() => {
+      this.#db.run("UPDATE org_roles SET name = ?, description = ?, permissions_json = ?, scope_kinds_json = ? WHERE org = ? AND id = ?",
+        name ?? was.name, description ?? was.description, JSON.stringify(permissions), JSON.stringify(scopes), id, roleId);
+      this.#audit(id, sub, "org.role.update", { kind: "role", id: roleId, label: name ?? was.name },
+        { ...(name !== undefined ? { name } : {}), ...(added.length ? { added } : {}), ...(removed.length ? { removed } : {}), ...(rescoped ? { scope_kinds: scopes } : {}) });
+    });
+    this.#told(id, "roles", "bindings", "grants", "overview");
+    return this.orgRoles(sub, id).find((r) => r.id === roleId)!;
+  }
+
+  /** One of the org's roles deleted by who holds `roles.manage`, while nobody is bound to it (`role_in_use`). */
+  deleteRole(sub: string, id: string, roleId: string): void {
+    const c = this.#writer(sub, id);
+    if (Object.hasOwn(BUILTIN_ROLES, roleId)) fail(400, "builtin_role");
+    this.#need(c, "roles.manage", null);
+    const row = this.#db.one("SELECT name FROM org_roles WHERE org = ? AND id = ?", id, roleId) ?? fail(404, "role_not_found");
+    this.#db.ctx.storage.transactionSync(() => {
+      if (this.#db.one("SELECT 1 AS x FROM org_role_bindings WHERE org = ? AND role_id = ? LIMIT 1", id, roleId)) fail(409, "role_in_use");
+      this.#db.run("DELETE FROM org_roles WHERE org = ? AND id = ?", id, roleId);
+      this.#audit(id, sub, "org.role.delete", { kind: "role", id: roleId, label: row.name as string });
+    });
+    this.#told(id, "roles");
+  }
+
+  // ── its bindings ────────────────────────────────────────────────────
+
+  #bindingView(r: Row): OrgBindingView {
+    return {
+      id: r.id as string, principal_type: r.principal_type as "user" | "team", principal_id: r.principal_id as string, role_id: r.role_id as string,
+      scope_type: r.scope_type as ScopeType, scope_id: r.scope_id as string, granted_by: r.granted_by as string, reason: (r.reason as string | null) ?? "",
+      created_at: r.created_at as number, expires_at: (r.expires_at as number | null) ?? null,
+    };
+  }
+
+  /** The org's bindings, in one read: every control-plane one to its control plane; a workspace's to who reads the audit
+   * log or manages that workspace. */
+  orgBindings(sub: string, id: string): OrgBindingView[] {
+    const c = this.#reader(sub, id);
+    const auditor = can(c, "audit.read", null);
+    return this.#db.rows(`SELECT b.*, wt.path AS ws_path FROM org_role_bindings b
+      LEFT JOIN workspaces w ON b.scope_type = 'workspace' AND w.id = b.scope_id LEFT JOIN org_teams wt ON wt.org = w.org AND wt.id = w.team_id
+      WHERE b.org = ? AND (b.expires_at IS NULL OR b.expires_at > ?) ORDER BY b.created_at, b.id`, id, nowSeconds())
+      .filter((b) => b.scope_type !== "workspace" || auditor || can(c, "workspaces.manage", (b.ws_path as string | null) ?? null))
+      .map((b) => this.#bindingView(b));
+  }
+
+  /** A binding's principal as given: one of the org's people (404 for none) or one of its teams. */
+  #principal(org: string, type: "user" | "team", v: unknown): string {
+    return type === "team" ? (this.#team(org, v).id as string)
+      : (this.#db.one("SELECT sub FROM org_members WHERE org = ? AND sub = ?", org, idOf(v))?.sub as string | undefined) ?? fail(404, "member_not_found");
+  }
+
+  /**
+   * A role given to a person of the org or a team (its people and those under it) over the org, a team's subtree or a
+   * workspace, until `expires_at` if given, by one who may (`#mayBind`). The same binding given again is the one kept,
+   * its end and reason as given now. One letting themselves into a workspace or raising themselves there (any account
+   * of their email, by a team or not) does it for two hours at most and says why, the workspace's admins told at once
+   * (`#guardSelf`).
+   */
+  async addBinding(sub: string, id: string, input: Record<string, unknown>): Promise<OrgBindingView> {
     const c = this.#writer(sub, id);
     const type = principalType(input.principal_type);
-    const principal = type === "team" ? (this.#team(id, input.principal_id).id as string)
-      : (this.#db.one("SELECT sub FROM org_members WHERE org = ? AND sub = ?", id, idOf(input.principal_id))?.sub as string | undefined) ?? fail(404, "member_not_found");
+    const principal = this.#principal(id, type, input.principal_id);
+    const role = (typeof input.role_id === "string" ? roleOf(this.#db, id, input.role_id) : null) ?? fail(400, "invalid_role");
+    const scope = this.#scope(id, input.scope_type ?? (role.kind === "workspace" ? "workspace" : "org"), input.scope_id);
+    const now = nowSeconds();
+    const expires = input.expires_at === undefined || input.expires_at === null ? null
+      : typeof input.expires_at === "number" && Number.isInteger(input.expires_at) && input.expires_at > now ? input.expires_at : fail(400, "invalid_expires");
+    const reason = reasonOf(input.reason);
+    this.#mayBind(c, role, scope, type, expires);
+    const mine = this.#mine(sub);
+    const self = type === "user" && mine.has(principal);
+    if (role.kind === "workspace" && self && (expires === null || expires - now > INTERVENTION_MAX_S)) fail(400, "invalid_expires");
+    if (role.kind === "workspace" && self && !reason) fail(400, "reason_required");
+    let binding = "";
+    let moved: Moved[] = [];
+    let entered: Intervention[] = [];
+    this.#db.ctx.storage.transactionSync(() => {
+      const before = role.kind === "workspace" ? this.#targets(id, [scope.id], mine, now) : null;
+      this.#db.run(`INSERT INTO org_role_bindings (id, org, principal_type, principal_id, role_id, scope_type, scope_id, granted_by, reason, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT (org, principal_type, principal_id, role_id, scope_type, scope_id) DO UPDATE SET granted_by = excluded.granted_by, reason = excluded.reason, expires_at = excluded.expires_at`,
+        `b_${ulid()}`, id, type, principal, role.id, scope.type, scope.id, sub, reason, now, expires);
+      binding = this.#db.one("SELECT id FROM org_role_bindings WHERE org = ? AND principal_type = ? AND principal_id = ? AND role_id = ? AND scope_type = ? AND scope_id = ?", id, type, principal, role.id, scope.type, scope.id)!.id as string;
+      const detail = { binding, principal_type: type, principal_id: principal, role_id: role.id, scope_type: scope.type, scope_id: scope.id, expires_at: expires, ...(reason ? { reason } : {}) };
+      if (before) {
+        entered = this.#guardSelf(c, mine, before, now, "bind");
+        moved = [this.#project(id, scope.id, now)];
+        this.#audit(id, sub, self ? "access.intervene" : "access.grant", { kind: "workspace", id: scope.id, label: scope.label },
+          { ...detail, rule: binding, role: WORKSPACE_ROLES[role.id], ...(entered.length > 0 && !self ? { self_included: true } : {}) });
+      } else {
+        this.#audit(id, sub, "org.grant.add", { kind: "grant", id: binding, label: `${role.id}:${scope.type}` }, detail);
+      }
+    });
+    this.#announce(moved);
+    if (expires !== null) await this.#host.orgExpiry(expires);
+    if (role.kind === "workspace") {
+      if (self || entered.length > 0) this.#notifyIntervention(id, sub, mine, { ws: scope.id, expires, reason });
+      this.#told(id, "access", "bindings", "workspaces", "members");
+      await this.#host.delivered();
+    } else {
+      this.#told(id, "grants", "bindings", "overview");
+    }
+    return this.#bindingView(this.#db.one("SELECT * FROM org_role_bindings WHERE id = ?", binding)!);
+  }
+
+  /** A binding taken back, by one who could give it (`#mayBind`); an org keeps an active owner. `only` holds it to a
+   * workspace's (a rule of `/access`) or to the control plane's (a grant of `/grants`). */
+  async removeBinding(sub: string, id: string, binding: string, only: { workspace: string } | "control" | null = null): Promise<void> {
+    const c = this.#writer(sub, id);
+    // (who may not change the org learns nothing of what is in it: its workspace looked up after)
+    if (only !== null && only !== "control") this.#workspace(id, only.workspace);
+    const b = this.#db.one("SELECT * FROM org_role_bindings WHERE org = ? AND id = ?", id, binding) as Held | null;
+    const kind = only === null ? null : only === "control" ? "grant" : "access";
+    if (!b || (only === "control" && b.scope_type === "workspace") || (typeof only === "object" && only !== null && (b.scope_type !== "workspace" || b.scope_id !== only.workspace))) {
+      fail(404, kind === "grant" ? "grant_not_found" : kind === "access" ? "access_not_found" : "binding_not_found");
+    }
+    const scope = this.#scopeOfKept(id, b!);
+    this.#mayBind(c, this.#roleOfKept(id, b!), scope, b!.principal_type, undefined);
+    let moved: Moved[] = [];
+    this.#db.ctx.storage.transactionSync(() => {
+      this.#db.run("DELETE FROM org_role_bindings WHERE id = ?", binding);
+      const detail = { binding, principal_type: b!.principal_type, principal_id: b!.principal_id, role_id: b!.role_id, scope_type: b!.scope_type, scope_id: b!.scope_id };
+      if (b!.scope_type === "workspace") {
+        moved = [this.#project(id, b!.scope_id)];
+        this.#audit(id, sub, "access.revoke", { kind: "workspace", id: b!.scope_id, label: scope.label }, { ...detail, rule: binding, role: WORKSPACE_ROLES[b!.role_id] });
+      } else {
+        this.#keepAnOwner(id);
+        this.#audit(id, sub, "org.grant.remove", { kind: "grant", id: binding, label: `${b!.role_id}:${b!.scope_type}` }, detail);
+      }
+    });
+    this.#announce(moved);
+    if (b!.scope_type === "workspace") {
+      this.#told(id, "access", "bindings", "workspaces", "members");
+      await this.#host.delivered();
+    } else {
+      this.#told(id, "grants", "bindings", "overview");
+    }
+  }
+
+  // ── its control plane as consoles from before RFD v4 read it ─────────
+  // (`/grants`: the control-plane bindings, each role read as an owner, an admin of any kind or an auditor; given as one
+  // of those three, over the org or (an admin) a team's subtree, as `org_admin` or `team_admin`)
+
+  #grantView(r: Row, role: OrgControlRole): OrgGrantView {
+    return {
+      id: r.id as string, principal_type: r.principal_type as "user" | "team", principal_id: r.principal_id as string,
+      role, scope_type: r.scope_type as "org" | "team", scope_id: r.scope_id as string,
+      granted_by: r.granted_by as string, created_at: r.created_at as number,
+    };
+  }
+
+  orgGrants(sub: string, id: string): OrgGrantView[] {
+    this.#reader(sub, id);
+    const own = new Map(this.#db.rows("SELECT * FROM org_roles WHERE org = ?", id).map((r) => [r.id as string, customRole(r)]));
+    return this.#db.rows("SELECT * FROM org_role_bindings WHERE org = ? AND scope_type IN ('org', 'team') AND (expires_at IS NULL OR expires_at > ?) ORDER BY created_at, id", id, nowSeconds()).flatMap((r) => {
+      const role = Object.hasOwn(BUILTIN_ROLES, r.role_id as string) ? BUILTIN_ROLES[r.role_id as string]! : own.get(r.role_id as string) ?? null;
+      const legacy = legacyRole(role);
+      return legacy ? [this.#grantView(r, legacy)] : [];
+    });
+  }
+
+  async addGrant(sub: string, id: string, input: Record<string, unknown>): Promise<OrgGrantView> {
     const role = controlRole(input.role);
     const scopeType = input.scope_type === undefined ? (role === "admin" && input.scope_id !== undefined ? "team" : "org") : input.scope_type === "org" || input.scope_type === "team" ? input.scope_type : fail(400, "invalid_request");
     if (scopeType === "team" && role !== "admin") fail(400, "invalid_role");
-    const scope = scopeType === "org" ? { id, path: null } : (() => { const t = this.#team(id, input.scope_id); return { id: t.id as string, path: t.path as string }; })();
-    if (!this.#mayGrant(c, { role, scope_type: scopeType, scope_path: scope.path })) fail(403, "forbidden");
-    const kept = this.#db.one("SELECT id FROM org_control_grants WHERE org = ? AND principal_type = ? AND principal_id = ? AND role = ? AND scope_type = ? AND scope_id = ?", id, type, principal, role, scopeType, scope.id);
-    const grant = (kept?.id as string | undefined) ?? `g_${ulid()}`;
-    if (!kept) {
-      this.#db.ctx.storage.transactionSync(() => {
-        this.#db.run("INSERT INTO org_control_grants (id, org, principal_type, principal_id, role, scope_type, scope_id, granted_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", grant, id, type, principal, role, scopeType, scope.id, sub, nowSeconds());
-        this.#audit(id, sub, "org.grant.add", { kind: "grant", id: grant, label: `${role}:${scopeType}` }, { principal_type: type, principal_id: principal, role, scope_type: scopeType, scope_id: scope.id });
-      });
-      this.#told(id, "grants", "overview");
-    }
-    return this.#db.one("SELECT id, principal_type, principal_id, role, scope_type, scope_id, granted_by, created_at FROM org_control_grants WHERE id = ?", grant) as unknown as OrgGrantView;
+    const roleId = role === "admin" ? (scopeType === "team" ? "team_admin" : "org_admin") : role;
+    const made = await this.addBinding(sub, id, { principal_type: input.principal_type, principal_id: input.principal_id, role_id: roleId, scope_type: scopeType, scope_id: scopeType === "org" ? id : input.scope_id });
+    return this.#grantView(made as unknown as Row, role);
   }
 
-  /** A control role taken back, by one who could give it; an org keeps an active owner. */
-  removeGrant(sub: string, id: string, grant: string): void {
-    const c = this.#writer(sub, id);
-    const g = this.#db.one(`SELECT g.*, s.path AS scope_path FROM org_control_grants g LEFT JOIN org_teams s ON g.scope_type = 'team' AND s.org = g.org AND s.id = g.scope_id
-      WHERE g.org = ? AND g.id = ?`, id, grant) ?? fail(404, "grant_not_found");
-    if (!this.#mayGrant(c, g)) fail(403, "forbidden");
-    this.#db.ctx.storage.transactionSync(() => {
-      this.#db.run("DELETE FROM org_control_grants WHERE id = ?", grant);
-      this.#keepAnOwner(id);
-      this.#audit(id, sub, "org.grant.remove", { kind: "grant", id: grant, label: `${g.role}:${g.scope_type}` }, { principal_type: g.principal_type, principal_id: g.principal_id });
-    });
-    this.#told(id, "grants", "overview");
+  removeGrant(sub: string, id: string, grant: string): Promise<void> {
+    return this.removeBinding(sub, id, grant, "control");
   }
 
   // ── its workspaces ──────────────────────────────────────────────────
@@ -934,17 +1340,16 @@ export class DirectoryOrgs {
   }
 
   /**
-   * A workspace made in the org (`team_id` the team whose admins manage it): by one who manages that team (none: an
-   * org-wide admin), or by any member where the org lets them, who is let into it as its admin by a rule of its own.
-   * Nobody else is in it until its rules say so.
+   * A workspace made in the org (`team_id` the team whose managers manage it): by who holds `workspaces.manage` over
+   * that team (none: the org), or by any member where the org lets them, who is let into it as its admin by a binding of
+   * its own, for good (as ever: no break-glass of theirs). Nobody else is in it until its bindings say so.
    */
   async createOrgWorkspace(sub: string, id: string, input: Record<string, unknown>): Promise<OrgWorkspaceView> {
-    this.#org(id);
-    const c = controlOf(this.#db, id, sub) ?? fail(404, "org_not_found");
+    const c = this.#ctl(sub, id);
     const row = this.#org(id);
     orgWritable(row);
     const team = input.team_id === undefined || input.team_id === null ? null : this.#team(id, input.team_id);
-    const manager = managesPath(c, (team?.path as string | undefined) ?? null);
+    const manager = can(c, "workspaces.manage", (team?.path as string | undefined) ?? null);
     if (!manager && (!flag(row.allow_member_create_ws) || team !== null)) fail(403, "forbidden");
     const name = cleanName(input.name) ?? fail(400, "invalid_name");
     const limits = this.#subLimits(input);
@@ -955,29 +1360,30 @@ export class DirectoryOrgs {
     this.#db.ctx.storage.transactionSync(() => {
       this.#db.run("INSERT INTO workspaces (id, name, created_by, created_at, org, team_id, max_members, max_stations) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", ws, name, sub, now, id, team?.id ?? null, limits.max_members ?? null, limits.max_stations ?? null);
       if (!manager) {
-        this.#db.run("INSERT INTO org_workspace_access (id, org, workspace, principal_type, principal_id, role, granted_by, reason, created_at) VALUES (?, ?, ?, 'user', ?, 'admin', ?, 'created', ?)", `a_${ulid()}`, id, ws, sub, sub, now);
+        this.#db.run("INSERT INTO org_role_bindings (id, org, principal_type, principal_id, role_id, scope_type, scope_id, granted_by, reason, created_at) VALUES (?, ?, 'user', ?, 'ws_admin', 'workspace', ?, ?, 'created', ?)", `b_${ulid()}`, id, sub, ws, sub, now);
         moved = [this.#project(id, ws, now)];
       }
       this.#audit(id, sub, "org.workspace.create", { kind: "workspace", id: ws, label: name }, { team_id: team?.id ?? null, ...limits });
     });
     this.#announce(moved);
     this.#host.adminChanged("workspaces");
-    this.#told(id, "overview", "workspaces", "access");
+    this.#told(id, "overview", "workspaces", "access", "bindings");
     await this.#host.delivered();
     return this.#workspaceView(id, ws);
   }
 
-  /** A workspace of the org renamed, moved to another team, its sub-limits, Hub or overrides changed, by one who manages it. */
+  /** A workspace of the org renamed, moved to another team (by who manages both), its sub-limits, Hub or overrides
+   * changed, by who holds `workspaces.manage` over it. */
   updateOrgWorkspace(sub: string, id: string, ws: string, input: Record<string, unknown>): OrgWorkspaceView {
     const c = this.#writer(sub, id);
     const w = this.#workspace(id, ws);
-    this.#manages(c, w.team_path);
+    this.#need(c, "workspaces.manage", w.team_path);
     const row = this.#org(id);
     const name = input.name === undefined ? undefined : cleanName(input.name) ?? fail(400, "invalid_name");
     const limits = this.#subLimits(input);
     const hub = input.hub_enabled === undefined ? undefined : asFlag(input.hub_enabled);
     const team = input.team_id === undefined ? undefined : input.team_id === null ? null : this.#team(id, input.team_id);
-    if (team !== undefined) this.#manages(c, team?.path ?? null);
+    if (team !== undefined) this.#need(c, "workspaces.manage", team?.path ?? null);
     const guests = input.allow_guests_override === undefined ? undefined : nullableFlag(input.allow_guests_override);
     const xshare = input.allow_external_xshare_override === undefined ? undefined : nullableFlag(input.allow_external_xshare_override);
     if (guests === 1 && row.guests_policy !== "by_workspace") fail(409, "org_policy_locked");
@@ -1004,17 +1410,19 @@ export class DirectoryOrgs {
     return this.#workspaceView(id, ws);
   }
 
-  /** A workspace of the org deleted, by one who manages it (its serverless stations first: directory/l4es.ts `managedGuard`). */
+  /** A workspace of the org deleted, by who holds `workspaces.manage` over it (its serverless stations first:
+   * directory/l4es.ts `managedGuard`). */
   async deleteOrgWorkspace(sub: string, id: string, ws: string): Promise<void> {
     const c = this.#writer(sub, id);
-    this.#manages(c, this.#workspace(id, ws).team_path);
+    this.#need(c, "workspaces.manage", this.#workspace(id, ws).team_path);
     this.#host.removeWorkspace(ws, false, sub);
     await this.#host.delivered();
   }
 
-  /** What of the org named a workspace going (workspaces.ts `remove`, inside its transaction). */
+  /** What of the org named a workspace going (workspaces.ts `remove`, inside its transaction): its bindings with it, so
+   * none is left naming nothing. */
   orgWorkspaceDeletedTx(id: string, ws: string, name: string, actor: string): void {
-    this.#db.run("DELETE FROM org_workspace_access WHERE org = ? AND workspace = ?", id, ws);
+    this.#db.run("DELETE FROM org_role_bindings WHERE org = ? AND scope_type = 'workspace' AND scope_id = ?", id, ws);
     this.#db.run("DELETE FROM org_pool_workspaces WHERE org = ? AND workspace = ?", id, ws);
     this.#db.run("DELETE FROM org_enrollments WHERE org = ? AND workspace_id = ?", id, ws);
     this.#db.run("UPDATE org_provision_keys SET revoked_at = ? WHERE org = ? AND workspace_id = ? AND revoked_at IS NULL", nowSeconds(), id, ws);
@@ -1024,12 +1432,13 @@ export class DirectoryOrgs {
 
   orgWorkspaceRemoved(id: string): void {
     this.#pushPolicy(id);
-    this.#told(id, "overview", "workspaces", "stations", "members", "access", "pools");
+    this.#told(id, "overview", "workspaces", "stations", "members", "access", "bindings", "pools");
   }
 
   /**
-   * A workspace of no org brought into this one (under `team_id`, if given): by one who manages that team and owns the
-   * workspace. Its people of the org are let in by rules of their own (owners and admins as admins), the others stay
+   * A workspace of no org brought into this one (under `team_id`, if given): by who holds `workspaces.manage` over that
+   * team and owns the workspace. Its people of the org are let in by bindings of their own, for good (owners and admins
+   * as admins, its owner among them: as ever, no break-glass of theirs), the others stay
    * as guests where the org lets guests in (`workspace_has_external_members` where it lets none). One in safe mode is
    * unlocked first (the org's workspaces trust the cloud, a lock's do not); one of another org stays there. `dry_run`
    * says what it would bring (its guests, whatever the policy) and changes nothing.
@@ -1039,7 +1448,7 @@ export class DirectoryOrgs {
     const row = this.#org(id);
     const ws = typeof input.workspace === "string" ? input.workspace : fail(400, "invalid_request");
     const team = input.team_id === undefined || input.team_id === null ? null : this.#team(id, input.team_id);
-    this.#manages(c, team?.path ?? null);
+    this.#need(c, "workspaces.manage", team?.path ?? null);
     const caller = this.#db.one("SELECT role FROM members WHERE workspace = ? AND sub = ?", ws, sub) ?? fail(404, "workspace_not_found");
     if (caller.role !== "owner") fail(403, "workspace_owner_required");
     const w = this.#db.one("SELECT id, name, org FROM workspaces WHERE id = ?", ws) ?? fail(404, "workspace_not_found");
@@ -1079,8 +1488,8 @@ export class DirectoryOrgs {
       this.#db.run("UPDATE workspaces SET org = ?, team_id = ?, allow_guests_override = ? WHERE id = ? AND org IS NULL", id, team?.id ?? null, guests.length > 0 && row.guests_policy === "by_workspace" ? 1 : null, ws);
       for (const m of members) {
         if (people.has(m.sub)) {
-          this.#db.run("INSERT INTO org_workspace_access (id, org, workspace, principal_type, principal_id, role, granted_by, reason, created_at) VALUES (?, ?, ?, 'user', ?, ?, ?, 'adopted', ?)",
-            `a_${ulid()}`, id, ws, m.sub, m.role === "owner" || m.role === "admin" ? "admin" : "member", sub, now);
+          this.#db.run("INSERT INTO org_role_bindings (id, org, principal_type, principal_id, role_id, scope_type, scope_id, granted_by, reason, created_at) VALUES (?, ?, 'user', ?, ?, 'workspace', ?, ?, 'adopted', ?)",
+            `b_${ulid()}`, id, m.sub, m.role === "owner" || m.role === "admin" ? "ws_admin" : "ws_member", ws, sub, now);
           continue;
         }
         this.#db.run("UPDATE members SET source = 'guest', role = 'member' WHERE workspace = ? AND sub = ?", ws, m.sub);
@@ -1099,115 +1508,91 @@ export class DirectoryOrgs {
     // (its members see it in the org, and its stations hear their workspace is the org's)
     this.#host.changed(ws, true, lowered, null, "all");
     this.#pushPolicy(id);
-    this.#told(id, "overview", "workspaces", "stations", "members", "access");
+    this.#told(id, "overview", "workspaces", "stations", "members", "access", "bindings");
     await this.#host.delivered();
     return { workspace: ws, adopted: true, guests };
   }
 
-  // ── who is let into its workspaces ──────────────────────────────────
+  // ── who is let into its workspaces (`/access`, as consoles from before RFD v4 read it) ──
 
   #ruleView(r: Row): OrgAccessRuleView {
     return {
-      id: r.id as string, workspace: r.workspace as string, principal_type: r.principal_type as "user" | "team", principal_id: r.principal_id as string,
-      role: r.role as "admin" | "member", granted_by: r.granted_by as string, reason: r.reason as string, created_at: r.created_at as number, expires_at: (r.expires_at as number | null) ?? null,
+      id: r.id as string, workspace: r.scope_id as string, principal_type: r.principal_type as "user" | "team", principal_id: r.principal_id as string,
+      role: WORKSPACE_ROLES[r.role_id as string] ?? "member", granted_by: r.granted_by as string, reason: r.reason as string, created_at: r.created_at as number, expires_at: (r.expires_at as number | null) ?? null,
     };
   }
 
-  /** A workspace's rules, to those who manage it and the org's readers. */
+  /** Refuses one reading who a workspace lets in but by holding `audit.read` over the org or `workspaces.manage` over it. */
+  #reviews(c: Control, path: unknown): void {
+    if (!can(c, "audit.read", null)) this.#need(c, "workspaces.manage", path);
+  }
+
+  /** A workspace's bindings, to those who manage it and those who read the audit log. */
   accessRules(sub: string, id: string, ws: string): OrgAccessRuleView[] {
     const c = this.#reader(sub, id);
-    const w = this.#workspace(id, ws);
-    if (!c.reader) this.#manages(c, w.team_path);
-    return this.#db.rows("SELECT * FROM org_workspace_access WHERE org = ? AND workspace = ? ORDER BY created_at, id", id, ws).map((r) => this.#ruleView(r));
+    this.#reviews(c, this.#workspace(id, ws).team_path);
+    return this.#db.rows("SELECT * FROM org_role_bindings WHERE org = ? AND scope_type = 'workspace' AND scope_id = ? AND (expires_at IS NULL OR expires_at > ?) ORDER BY created_at, id", id, ws, nowSeconds()).map((r) => this.#ruleView(r));
   }
 
-  /**
-   * A rule letting a person of the org or a team (its people and those under it) into a workspace as its admins or
-   * members, until `expires_at` if given: by one who manages the workspace. One letting themselves in (an owner or
-   * admin stepping in) does it for two hours at most and says why, the workspace's admins told at once.
-   */
+  /** A workspace's binding as a rule (`role` admin or member): `addBinding`'s `ws_admin` or `ws_member`. */
   async addAccess(sub: string, id: string, ws: string, input: Record<string, unknown>): Promise<OrgAccessRuleView> {
-    const c = this.#writer(sub, id);
-    const w = this.#workspace(id, ws);
-    this.#manages(c, w.team_path);
-    const type = principalType(input.principal_type);
-    const principal = type === "team" ? (this.#team(id, input.principal_id).id as string)
-      : (this.#db.one("SELECT sub FROM org_members WHERE org = ? AND sub = ?", id, idOf(input.principal_id))?.sub as string | undefined) ?? fail(404, "member_not_found");
-    const role = input.role === "admin" || input.role === "member" ? input.role : fail(400, "invalid_role");
-    const now = nowSeconds();
-    const expires = input.expires_at === undefined || input.expires_at === null ? null
-      : typeof input.expires_at === "number" && Number.isInteger(input.expires_at) && input.expires_at > now ? input.expires_at : fail(400, "invalid_expires");
-    const reason = reasonOf(input.reason);
-    // (oneself: any account of the caller's email; a team: one it would let the caller in by, or raise them by)
-    const mine = new Set([sub, ...this.#db.byEmail(this.#db.one("SELECT email FROM users WHERE sub = ?", sub)?.email as string | null ?? null)]);
-    const self = type === "user" && mine.has(principal);
-    if (self && (expires === null || expires - now > INTERVENTION_MAX_S)) fail(400, "invalid_expires");
-    if (self && !reason) fail(400, "reason_required");
-    const rule = `a_${ulid()}`;
-    let moved: Moved[] = [];
-    let included = false;
-    this.#db.ctx.storage.transactionSync(() => {
-      const before = type === "team" ? iamTargets(this.#db, id, ws, now) : null;
-      this.#db.run("INSERT INTO org_workspace_access (id, org, workspace, principal_type, principal_id, role, granted_by, reason, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        rule, id, ws, type, principal, role, sub, reason, now, expires);
-      if (before) {
-        const after = iamTargets(this.#db, id, ws, now);
-        included = [...mine].some((m) => after.has(m) && (!before.has(m) || (before.get(m) === "member" && after.get(m) === "admin")));
-      }
-      moved = [this.#project(id, ws, now)];
-      this.#audit(id, sub, self ? "access.intervene" : "access.grant", { kind: "workspace", id: ws, label: w.name as string },
-        { rule, principal_type: type, principal_id: principal, role, expires_at: expires, ...(reason ? { reason } : {}), ...(included ? { self_included: true } : {}) });
-    });
-    this.#announce(moved);
-    if (expires !== null) await this.#host.orgExpiry(expires);
-    if (self || included) {
-      const admins = this.#db.rows("SELECT sub FROM members WHERE workspace = ? AND role IN ('owner', 'admin')", ws).map((r) => r.sub as string).filter((a) => !mine.has(a));
-      this.#host.tell(admins, { type: "org_intervention", org: id, workspace: ws, by: sub, reason, expires_at: expires });
-    }
-    this.#told(id, "access", "workspaces", "members");
-    await this.#host.delivered();
-    return this.#ruleView(this.#db.one("SELECT * FROM org_workspace_access WHERE id = ?", rule)!);
+    const role = input.role === "admin" ? "ws_admin" : input.role === "member" ? "ws_member" : fail(400, "invalid_role");
+    const made = await this.addBinding(sub, id, { ...input, role_id: role, scope_type: "workspace", scope_id: ws });
+    return this.#ruleView(made as unknown as Row);
   }
 
-  /** A rule taken back, by one who manages its workspace. */
-  async removeAccess(sub: string, id: string, ws: string, rule: string): Promise<void> {
-    const c = this.#writer(sub, id);
-    const w = this.#workspace(id, ws);
-    this.#manages(c, w.team_path);
-    const r = this.#db.one("SELECT * FROM org_workspace_access WHERE org = ? AND workspace = ? AND id = ?", id, ws, rule) ?? fail(404, "access_not_found");
-    let moved: Moved[] = [];
-    this.#db.ctx.storage.transactionSync(() => {
-      this.#db.run("DELETE FROM org_workspace_access WHERE id = ?", rule);
-      moved = [this.#project(id, ws)];
-      this.#audit(id, sub, "access.revoke", { kind: "workspace", id: ws, label: w.name as string }, { rule, principal_type: r.principal_type, principal_id: r.principal_id, role: r.role });
-    });
-    this.#announce(moved);
-    this.#told(id, "access", "workspaces", "members");
-    await this.#host.delivered();
+  /** A workspace's binding taken back as a rule. */
+  removeAccess(sub: string, id: string, ws: string, rule: string): Promise<void> {
+    return this.removeBinding(sub, id, rule, { workspace: ws });
   }
 
   /**
-   * The rules that ended by `now` (seconds) taken out (the Directory's alarm): their workspaces' members made what the
-   * rest say, written to each org's log as `access.expired`. When the next one ends (null: none does).
+   * The bindings that ended by `now` (seconds) taken out (the Directory's alarm): their workspaces' members made what the
+   * rest say, written to each org's log as `access.expired`; a control-plane one's end as `binding.expired`, its holders
+   * told. When the next one ends (null: none does).
    */
-  sweepExpiredAccess(now: number): number | null {
-    const ended = this.#db.rows("SELECT * FROM org_workspace_access WHERE expires_at IS NOT NULL AND expires_at <= ? ORDER BY expires_at", now);
+  sweepExpiredBindings(now: number): number | null {
+    const ended = this.#db.rows("SELECT * FROM org_role_bindings WHERE expires_at IS NOT NULL AND expires_at <= ? ORDER BY expires_at", now);
     if (ended.length > 0) {
       let moved: Moved[] = [];
       this.#db.ctx.storage.transactionSync(() => {
         for (const r of ended) {
-          this.#db.run("DELETE FROM org_workspace_access WHERE id = ?", r.id);
-          this.#audit(r.org as string, "system", "access.expired", { kind: "workspace", id: r.workspace as string, label: r.workspace as string },
-            { rule: r.id, principal_type: r.principal_type, principal_id: r.principal_id, role: r.role, expires_at: r.expires_at });
+          this.#db.run("DELETE FROM org_role_bindings WHERE id = ?", r.id);
+          if (r.scope_type === "workspace") {
+            this.#audit(r.org as string, "system", "access.expired", { kind: "workspace", id: r.scope_id as string, label: r.scope_id as string },
+              { rule: r.id, binding: r.id, principal_type: r.principal_type, principal_id: r.principal_id, role: WORKSPACE_ROLES[r.role_id as string], role_id: r.role_id, expires_at: r.expires_at });
+          } else {
+            this.#audit(r.org as string, "system", "binding.expired", { kind: "grant", id: r.id as string, label: `${r.role_id as string}:${r.scope_type as string}` },
+              { binding: r.id, principal_type: r.principal_type, principal_id: r.principal_id, role_id: r.role_id, scope_type: r.scope_type, scope_id: r.scope_id, expires_at: r.expires_at });
+          }
         }
         const byOrg = new Map<string, Set<string>>();
-        for (const r of ended) byOrg.set(r.org as string, (byOrg.get(r.org as string) ?? new Set()).add(r.workspace as string));
+        for (const r of ended) if (r.scope_type === "workspace") byOrg.set(r.org as string, (byOrg.get(r.org as string) ?? new Set()).add(r.scope_id as string));
         moved = [...byOrg].flatMap(([org, wss]) => this.#projectAll(org, wss, now));
       });
       this.#announce(moved);
-      for (const org of new Set(ended.map((r) => r.org as string))) this.#told(org, "access", "workspaces", "members");
+      const orgs = new Map<string, Set<OrgList>>();
+      for (const r of ended) {
+        const lists = orgs.get(r.org as string) ?? new Set<OrgList>(["bindings"]);
+        for (const l of (r.scope_type === "workspace" ? ["access", "workspaces", "members"] : ["grants", "overview"]) as OrgList[]) lists.add(l);
+        orgs.set(r.org as string, lists);
+      }
+      for (const [org, lists] of orgs) this.#told(org, ...lists);
+      // (a control-plane role's people no longer read the lists it gave them: told it went, as the console reads again)
+      for (const org of new Set(ended.filter((r) => r.scope_type !== "workspace").map((r) => r.org as string))) {
+        const control = ended.filter((r) => r.org === org && r.scope_type !== "workspace");
+        const teams = control.filter((r) => r.principal_type === "team").map((r) => r.principal_id as string);
+        const subs = new Set(control.filter((r) => r.principal_type === "user").map((r) => r.principal_id as string));
+        // (a team's: the active people of its subtree, in one read)
+        if (teams.length > 0) {
+          for (const r of this.#db.rows(`SELECT DISTINCT tm.sub FROM org_teams g JOIN org_teams t ON t.org = g.org AND ${UNDER("t", "g")}
+            JOIN org_team_members tm ON tm.org = g.org AND tm.team_id = t.id JOIN org_members om ON om.org = g.org AND om.sub = tm.sub AND om.status = 'active'
+            WHERE g.org = ? AND g.id IN (SELECT value FROM json_each(?))`, org, json(teams))) subs.add(r.sub as string);
+        }
+        if (subs.size > 0) this.#host.tell([...subs], { type: "org", id: org, lists: ["overview"] });
+      }
     }
-    return (this.#db.one("SELECT MIN(expires_at) AS at FROM org_workspace_access WHERE expires_at IS NOT NULL")?.at as number | null) ?? null;
+    return (this.#db.one("SELECT MIN(expires_at) AS at FROM org_role_bindings WHERE expires_at IS NOT NULL")?.at as number | null) ?? null;
   }
 
   /**
@@ -1238,23 +1623,25 @@ export class DirectoryOrgs {
   }
 
   /**
-   * Who is let in where, as it is now (`GET /v1/orgs/:org/access`): a workspace's members by its rules, each with the
-   * rules letting them in, the teams between each rule's and theirs, and when the last ends; its guests apart. A pool:
-   * the workspaces it serves and its stations. In a few reads whatever their number.
+   * Who is let in where, as it is now (`GET /v1/orgs/:org/access`): a workspace's members by its bindings, each with
+   * the bindings letting them in, the teams between each binding's and theirs, and when the last ends; its guests
+   * apart. A pool: the workspaces it serves and its stations. In a few reads whatever their number. To who reads the
+   * audit log, or manages the workspace (the pool).
    */
   accessReview(sub: string, id: string, query: { workspace?: string | null; pool?: string | null }): OrgAccessReview | { pool: string; workspaces: OrgPoolView["workspaces"]; stations: string[] } {
     const c = this.#reader(sub, id);
     if (query.pool) {
       const p = this.#pool(id, query.pool);
-      if (!c.reader) this.#manages(c, p.team_path);
+      if (!can(c, "audit.read", null)) this.#need(c, "infra.manage", p.team_path);
       const view = this.#poolViews(id, p.id as string)[0]!;
       return { pool: view.id, workspaces: view.workspaces, stations: view.stations };
     }
     const ws = query.workspace ?? fail(400, "invalid_request");
     const w = this.#workspace(id, ws);
-    if (!c.reader) this.#manages(c, w.team_path);
+    this.#reviews(c, w.team_path);
     const now = nowSeconds();
-    const rules = this.#db.rows("SELECT * FROM org_workspace_access WHERE org = ? AND workspace = ? AND (expires_at IS NULL OR expires_at > ?) ORDER BY created_at, id", id, ws, now);
+    const rules = this.#db.rows(`SELECT *, CASE role_id WHEN 'ws_admin' THEN 'admin' ELSE 'member' END AS role FROM org_role_bindings
+      WHERE org = ? AND scope_type = 'workspace' AND scope_id = ? AND (expires_at IS NULL OR expires_at > ?) ORDER BY created_at, id`, id, ws, now);
     const teams = new Map(this.#db.rows("SELECT id, path, name, depth FROM org_teams WHERE org = ?", id).map((t) => [t.id as string, t]));
     const memberships = this.#db.rows(`SELECT tm.sub, tm.team_id FROM org_team_members tm JOIN org_members om ON om.org = tm.org AND om.sub = tm.sub AND om.status = 'active' WHERE tm.org = ?`, id);
     const active = new Set(this.#db.rows("SELECT sub FROM org_members WHERE org = ? AND status = 'active'", id).map((r) => r.sub as string));
@@ -1316,12 +1703,13 @@ export class DirectoryOrgs {
     return v === "sandboxed" || v === "shared_os" ? v : fail(400, "invalid_request");
   }
 
-  /** A compute pool made (under `team_id`, whose admins manage it), by one who manages that team (none: an org-wide admin). */
+  /** A compute pool made (under `team_id`, whose managers manage it), by who holds `infra.manage` over that team (none:
+   * the org). */
   createPool(sub: string, id: string, input: Record<string, unknown>): OrgPoolView {
     const c = this.#writer(sub, id);
     const name = cleanName(input.name) ?? fail(400, "invalid_name");
     const team = input.team_id === undefined || input.team_id === null ? null : this.#team(id, input.team_id);
-    this.#manages(c, team?.path ?? null);
+    this.#need(c, "infra.manage", team?.path ?? null);
     const isolation = input.isolation_mode === undefined ? "shared_os" : this.#isolation(input.isolation_mode);
     const description = typeof input.description === "string" ? input.description.trim().slice(0, REASON_MAX) : "";
     if (this.#db.one("SELECT 1 AS x FROM org_pools WHERE org = ? AND name = ?", id, name)) fail(409, "name_taken");
@@ -1334,15 +1722,16 @@ export class DirectoryOrgs {
     return this.#poolViews(id, pool)[0]!;
   }
 
-  /** A pool renamed, moved to another team or told how it isolates (a pool injecting a vault's secrets stays sandboxed). */
+  /** A pool renamed, moved to another team or told how it isolates (a pool injecting a vault's secrets stays sandboxed),
+   * by who holds `infra.manage` over it (and over the team it moves to). */
   async updatePool(sub: string, id: string, pool: string, input: Record<string, unknown>): Promise<OrgPoolView> {
     const c = this.#writer(sub, id);
     const p = this.#pool(id, pool);
-    this.#manages(c, p.team_path);
+    this.#need(c, "infra.manage", p.team_path);
     const name = input.name === undefined ? undefined : cleanName(input.name) ?? fail(400, "invalid_name");
     const description = input.description === undefined ? undefined : typeof input.description === "string" ? input.description.trim().slice(0, REASON_MAX) : fail(400, "invalid_request");
     const team = input.team_id === undefined ? undefined : input.team_id === null ? null : this.#team(id, input.team_id);
-    if (team !== undefined) this.#manages(c, team?.path ?? null);
+    if (team !== undefined) this.#need(c, "infra.manage", team?.path ?? null);
     const isolation = input.isolation_mode === undefined ? undefined : this.#isolation(input.isolation_mode);
     if (name === undefined && description === undefined && team === undefined && isolation === undefined) fail(400, "invalid_request");
     if (isolation === "shared_os" && this.#db.one("SELECT 1 AS x FROM org_pool_workspaces WHERE org = ? AND pool_id = ? AND allow_vault_inject = 1", id, pool)) fail(409, "shared_pool_no_vault");
@@ -1359,11 +1748,11 @@ export class DirectoryOrgs {
     return this.#poolViews(id, pool)[0]!;
   }
 
-  /** A pool with no station in it deleted, its workspaces no longer served by it. */
+  /** A pool with no station in it deleted, its workspaces no longer served by it, by who holds `infra.manage` over it. */
   async deletePool(sub: string, id: string, pool: string): Promise<void> {
     const c = this.#writer(sub, id);
     const p = this.#pool(id, pool);
-    this.#manages(c, p.team_path);
+    this.#need(c, "infra.manage", p.team_path);
     if (this.#db.one("SELECT 1 AS x FROM org_stations WHERE org = ? AND pool_id = ?", id, pool)) fail(409, "pool_has_stations");
     this.#db.ctx.storage.transactionSync(() => {
       this.#db.run("DELETE FROM org_pool_workspaces WHERE org = ? AND pool_id = ?", id, pool);
@@ -1376,16 +1765,18 @@ export class DirectoryOrgs {
   }
 
   /**
-   * A pool serving a workspace one way (or how, `allow_vault_inject`), or no longer (`on` false): by one who manages
-   * both, so no one hangs a pool of theirs into a workspace not theirs, nor a workspace's into a pool not theirs. A pool
-   * sharing one OS among its workspaces injects no vault's secrets (`shared_pool_no_vault`).
+   * A pool serving a workspace one way (or how, `allow_vault_inject`), or no longer (`on` false): by who holds
+   * `infra.manage` over the pool and `workspaces.manage` over the workspace, so no one hangs a pool of theirs into a
+   * workspace not theirs, nor a workspace's into a pool not theirs. A pool sharing one OS among its workspaces injects no
+   * vault's secrets (`shared_pool_no_vault`). Its pool's managers are trusted by the workspace from then on with what it
+   * sends the pool (RFD v4.1 §1.1): they put nodes into it.
    */
   async bindPool(sub: string, id: string, pool: string, ws: string, input: Record<string, unknown> | null): Promise<OrgPoolView> {
     const c = this.#writer(sub, id);
     const p = this.#pool(id, pool);
     const w = this.#workspace(id, ws);
-    this.#manages(c, p.team_path);
-    this.#manages(c, w.team_path);
+    this.#need(c, "infra.manage", p.team_path);
+    this.#need(c, "workspaces.manage", w.team_path);
     const vault = input === null ? 0 : input.allow_vault_inject === undefined ? 0 : asFlag(input.allow_vault_inject);
     if (vault === 1 && p.isolation_mode !== "sandboxed") fail(409, "shared_pool_no_vault");
     if (input === null && !this.#db.one("SELECT 1 AS x FROM org_pool_workspaces WHERE org = ? AND pool_id = ? AND workspace = ?", id, pool, ws)) fail(404, "binding_not_found");
@@ -1470,11 +1861,21 @@ export class DirectoryOrgs {
       }));
   }
 
-  /** Refuses one who does not manage a station of the org where it serves (an agent station's workspace, a node's pool;
-   * an agent station serving none, org-wide admins'). */
+  /**
+   * Refuses one who may not put a station where `at` says, nor take it from there (RFD v4.1 §1.1, P0-3): into or out of
+   * a pool, who holds `infra.manage` over it; an agent station into or out of a workspace, who holds
+   * `workspaces.manage` over it (its agents run as the workspace's, so its infrastructure's people never place one); an
+   * agent station of none (the org's inventory), who holds either over the org.
+   */
+  #mayPlace(c: Control, at: { workspace: string | null; pool: string | null }): void {
+    if (at.pool !== null) this.#need(c, "infra.manage", this.#pool(c.org, at.pool).team_path);
+    else if (at.workspace !== null) this.#need(c, "workspaces.manage", this.#workspace(c.org, at.workspace).team_path);
+    else if (!can(c, "infra.manage", null) && !can(c, "workspaces.manage", null)) fail(403, "forbidden");
+  }
+
+  /** Refuses one who may not change a station of the org where it serves (`#mayPlace`). */
   #managesStation(c: Control, s: Row): void {
-    if (s.mode === "compute") this.#manages(c, this.#pool(c.org, s.pool_id).team_path);
-    else this.#manages(c, s.workspace_id === null ? null : this.#workspace(c.org, s.workspace_id as string).team_path);
+    this.#mayPlace(c, s.mode === "compute" ? { workspace: null, pool: s.pool_id as string } : { workspace: (s.workspace_id as string | null) ?? null, pool: null });
   }
 
   /**
@@ -1489,10 +1890,9 @@ export class DirectoryOrgs {
     if (input.workspace !== undefined && s.mode !== "agent") fail(409, "compute_station_pool_managed");
     if (input.pool !== undefined && s.mode !== "compute") fail(409, "agent_station_single_workspace");
     const ws = input.workspace === undefined ? undefined : input.workspace === null ? null : idOf(input.workspace);
-    if (ws) this.#manages(c, this.#workspace(id, ws).team_path);
-    if (ws === null) this.#manages(c, null);
+    if (ws !== undefined) this.#mayPlace(c, { workspace: ws, pool: null });
     const pool = input.pool === undefined ? undefined : this.#pool(id, input.pool);
-    if (pool) this.#manages(c, pool.team_path);
+    if (pool) this.#mayPlace(c, { workspace: null, pool: pool.id as string });
     if (name === undefined && ws === undefined && pool === undefined) fail(400, "invalid_request");
     const before = (s.workspace_id as string | null) ?? null;
     if (ws && ws !== before && ((this.#db.one("SELECT COUNT(*) AS n FROM station_members WHERE workspace = ? AND rig IS NULL", ws)!.n as number) >= this.#host.stationCap(ws))) fail(429, "too_many_stations");
@@ -1555,12 +1955,6 @@ export class DirectoryOrgs {
     const ws = input.workspace === undefined || input.workspace === null ? null : idOf(input.workspace);
     if (ws !== null) this.#workspace(id, ws);
     return { mode, workspace: ws, pool: null };
-  }
-
-  /** Refuses one who may not put a station where `target` says (`createOrgEnrollment`, `createOrgProvisionKey`). */
-  #mayPlace(c: Control, target: { workspace: string | null; pool: string | null }): void {
-    if (target.pool !== null) this.#manages(c, this.#pool(c.org, target.pool).team_path);
-    else this.#manages(c, target.workspace === null ? null : this.#workspace(c.org, target.workspace).team_path);
   }
 
   /**

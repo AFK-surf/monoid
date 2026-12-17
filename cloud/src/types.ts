@@ -90,7 +90,7 @@ export type AccountEvent =
   | { type: "org_intervention"; org: string; workspace: string; by: string; reason: string; expires_at: number | null };
 
 /** What an org's console lists (AccountEvent `org`). */
-export type OrgList = "overview" | "teams" | "members" | "grants" | "workspaces" | "access" | "pools" | "stations" | "audit";
+export type OrgList = "overview" | "teams" | "members" | "grants" | "roles" | "bindings" | "workspaces" | "access" | "pools" | "stations" | "audit";
 
 /** The operator's console's lists (AccountEvent `admin`). */
 export type AdminList = "users" | "workspaces" | "invite-codes" | "feedback" | "audit" | "keys" | "hub" | "hub/load" | "client-metrics" | "orgs";
@@ -357,8 +357,13 @@ export interface InviteCodeView {
 
 // ── enterprise orgs (directory/orgs.ts, directory/org-iam.ts) ───────────────
 
-/** A role of an org's control plane: none of them lets anyone into a workspace of it (RFD v3.1 §3.1). */
+/** A role of an org's control plane as consoles from before RFD v4 read it (`/grants`, `roles`): an owner, an admin of
+ * any kind, an auditor. None of them lets anyone into a workspace of it. */
 export type OrgControlRole = "owner" | "admin" | "auditor";
+/** A permission of an org's control plane (RFD v4.1 §1.1, directory/org-iam.ts `PERM_SCOPES`). */
+export type OrgPerm = "org.settings.write" | "audit.read" | "roles.manage" | "bindings.manage" | "people.manage" | "workspaces.manage" | "infra.manage";
+/** What the caller may do in an org: over the whole org, and over each team's subtree a binding names (by team id). */
+export interface OrgPermissions { owner: boolean; org: OrgPerm[]; teams: Record<string, OrgPerm[]> }
 export type OrgStatus = "active" | "suspended";
 /** An org's say on guests or external sharing: none, each workspace's own (its override), or all. */
 export type OrgPolicyMode = "deny" | "by_workspace" | "allow";
@@ -386,6 +391,8 @@ export interface OrgView extends OrgPolicy {
   created_at: number;
   /** The caller's own control roles (absent for the operator's console). */
   roles?: OrgControlRole[];
+  /** What the caller may do (absent for the operator's console). */
+  my_permissions?: OrgPermissions;
 }
 
 /** An org as one of its members lists it: their control roles in it (none for a member alone). */
@@ -402,6 +409,33 @@ export interface OrgGrantView {
   scope_id: string;
   granted_by: string;
   created_at: number;
+}
+
+/** A role of an org: a built-in one (`builtin`), or one it made of control-plane permissions. */
+export interface OrgRoleView {
+  id: string;
+  name: string;
+  description: string;
+  kind: "control" | "workspace";
+  builtin: boolean;
+  scope_kinds: ("org" | "team" | "workspace")[];
+  permissions: OrgPerm[];
+  created_by: string | null;
+  created_at: number | null;
+}
+
+/** A role given to a person or a team over the org, a team's subtree or one workspace (`ws_admin`, `ws_member`). */
+export interface OrgBindingView {
+  id: string;
+  principal_type: "user" | "team";
+  principal_id: string;
+  role_id: string;
+  scope_type: "org" | "team" | "workspace";
+  scope_id: string;
+  granted_by: string;
+  reason: string;
+  created_at: number;
+  expires_at: number | null;
 }
 
 export interface OrgAccessRuleView {
@@ -447,8 +481,10 @@ export interface OrgMemberView {
   added_at: number;
   /** The teams they are of (an email waiting, the teams it joins as it first signs in). */
   teams: string[];
-  /** The control role an email waiting takes up as it first signs in. */
+  /** The control role an email waiting takes up as it first signs in (`initial_role_id` as before RFD v4). */
   control_role?: OrgControlRole;
+  /** The role an email waiting is bound to as it first signs in: an owner's alone, the operator's to give. */
+  initial_role_id?: "owner";
   /** The org's workspaces they are in, and how. */
   workspaces: { id: string; role: Role }[];
 }

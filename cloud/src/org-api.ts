@@ -71,6 +71,21 @@ export async function orgApi(request: Request, env: Env, url: URL, claims: Claim
     if (target && action === "members" && more && (method === "PUT" || method === "DELETE")) return directory(() => dir.setTeamMember(sub, org, target, more, method === "PUT"));
   }
 
+  // Its roles (the built-in ones and its own) and who is bound to which, over what (RFD v4.1).
+  if (kind === "roles") {
+    if (!target && method === "GET") return directory(async () => ({ roles: await readDirectory(env, (d) => d.orgRoles(sub, org)) }));
+    if (!target && method === "POST") return directory(() => dir.createRole(sub, org, input));
+    if (target && !action && method === "PATCH") return directory(() => dir.updateRole(sub, org, target, input));
+    if (target && !action && method === "DELETE") return directory(() => dir.deleteRole(sub, org, target));
+  }
+
+  if (kind === "bindings") {
+    if (!target && method === "GET") return directory(async () => ({ bindings: await readDirectory(env, (d) => d.orgBindings(sub, org)) }));
+    if (!target && method === "POST") return directory(() => dir.addBinding(sub, org, input));
+    if (target && !action && method === "DELETE") return directory(() => dir.removeBinding(sub, org, target));
+  }
+
+  // (as consoles from before RFD v4 ask: the control-plane bindings as grants, a workspace's as its access rules)
   if (kind === "grants") {
     if (!target && method === "GET") return directory(async () => ({ grants: await readDirectory(env, (d) => d.orgGrants(sub, org)) }));
     if (!target && method === "POST") return directory(() => dir.addGrant(sub, org, input));

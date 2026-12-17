@@ -300,6 +300,15 @@ export class Directory extends ProductionDirectory {
   sqlRows(query: string, ...bindings: SqlStorageValue[]): Record<string, SqlStorageValue>[] {
     return this.ctx.storage.sql.exec<Record<string, SqlStorageValue>>(query, ...bindings).toArray();
   }
+  /** What SQLite says refusing a statement of a test's own (null: it ran), as its checks refuse what may not be kept. */
+  sqlRefusal(query: string, ...bindings: SqlStorageValue[]): string | null {
+    try {
+      this.ctx.storage.sql.exec(query, ...bindings).toArray();
+      return null;
+    } catch (error) {
+      return String(error);
+    }
+  }
   /** The rows `call` (one of this object's own, by name) took of SQLite. */
   rowsOf(call: string, ...args: unknown[]): number | string {
     const before = rowsRead.n;
@@ -393,7 +402,7 @@ export class Directory extends ProductionDirectory {
     const db = new DirectoryDb(this.ctx, this.env);
     const sql = this.ctx.storage.sql;
     sql.exec("DELETE FROM migrations WHERE name = 'org-iam-v31'");
-    for (const table of ["org_enrollments", "org_provision_keys", "org_stations", "org_pool_workspaces", "org_pools", "org_workspace_access", "org_control_grants", "org_team_members", "org_teams", "org_invited", "org_members", "orgs"]) sql.exec(`DROP TABLE IF EXISTS ${table}`);
+    for (const table of ["org_enrollments", "org_provision_keys", "org_stations", "org_pool_workspaces", "org_pools", "org_role_bindings", "org_roles", "org_team_members", "org_teams", "org_invited", "org_members", "orgs"]) sql.exec(`DROP TABLE IF EXISTS ${table}`);
     sql.exec("CREATE TABLE orgs (id TEXT PRIMARY KEY, name TEXT NOT NULL, allow_guests INTEGER NOT NULL DEFAULT 0)");
     sql.exec("CREATE TABLE org_added (org TEXT NOT NULL, email TEXT NOT NULL, role TEXT NOT NULL)");
     sql.exec("CREATE TABLE org_stations (station TEXT PRIMARY KEY, org TEXT NOT NULL, isolated INTEGER NOT NULL DEFAULT 0)");
@@ -417,6 +426,64 @@ export class Directory extends ProductionDirectory {
       oneway: db.rows("SELECT station FROM station_members WHERE access = 'oneway'").length,
       runs: db.rows("SELECT name FROM migrations WHERE name = 'org-iam-v31'").length,
       columns: db.rows("PRAGMA table_info(orgs)").map((r) => r.name),
+    };
+  }
+  /**
+   * An org as RFD v3.1 kept it put back (its control grants, a team's owner grant among them, its workspace access rules,
+   * two rules saying the same thing, an owner invited by `control_role`; no role bindings yet), then the startup
+   * migration run twice: what it leaves (directory/schema.ts `migrateOrgRbac`).
+   */
+  migrateRbacFromV31(o: { org: string; owner: string; admin: string; auditor: string; teamAdmin: string; team: string; child: string; ws: string; member: string; invited: string }) {
+    const db = new DirectoryDb(this.ctx, this.env);
+    const sql = this.ctx.storage.sql;
+    sql.exec("DELETE FROM migrations WHERE name = 'org-rbac-v4'");
+    sql.exec("DROP TABLE IF EXISTS org_role_bindings; DROP TABLE IF EXISTS org_roles; DELETE FROM org_invited;");
+    sql.exec("ALTER TABLE org_invited DROP COLUMN initial_role_id");
+    sql.exec("ALTER TABLE org_invited ADD COLUMN control_role TEXT CHECK (control_role IS NULL OR control_role IN ('owner', 'admin', 'auditor'))");
+    sql.exec(`CREATE TABLE org_control_grants (
+      id TEXT PRIMARY KEY, org TEXT NOT NULL REFERENCES orgs(id),
+      principal_type TEXT NOT NULL CHECK (principal_type IN ('user', 'team')), principal_id TEXT NOT NULL,
+      role TEXT NOT NULL CHECK (role IN ('owner', 'admin', 'auditor')),
+      scope_type TEXT NOT NULL CHECK (scope_type IN ('org', 'team')), scope_id TEXT NOT NULL,
+      granted_by TEXT NOT NULL, created_at INTEGER NOT NULL,
+      CHECK ((role IN ('owner', 'auditor') AND scope_type = 'org') OR role = 'admin'),
+      CHECK ((scope_type = 'org' AND scope_id = org) OR scope_type = 'team'))`);
+    sql.exec(`CREATE TABLE org_workspace_access (
+      id TEXT PRIMARY KEY, org TEXT NOT NULL REFERENCES orgs(id), workspace TEXT NOT NULL,
+      principal_type TEXT NOT NULL CHECK (principal_type IN ('user', 'team')), principal_id TEXT NOT NULL,
+      role TEXT NOT NULL CHECK (role IN ('admin', 'member')),
+      granted_by TEXT NOT NULL, reason TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL, expires_at INTEGER)`);
+    const grant = (id: string, type: string, principal: string, role: string, scope: string, scopeId: string) =>
+      sql.exec("INSERT INTO org_control_grants VALUES (?, ?, ?, ?, ?, ?, ?, 'seed', 1)", id, o.org, type, principal, role, scope, scopeId);
+    grant("g_owner", "user", o.owner, "owner", "org", o.org);
+    grant("g_admin", "user", o.admin, "admin", "org", o.org);
+    grant("g_team_admin", "user", o.teamAdmin, "admin", "team", o.team);
+    grant("g_auditor", "user", o.auditor, "auditor", "org", o.org);
+    grant("g_team_owner", "team", o.team, "owner", "org", o.org);
+    grant("g_team_org_admin", "team", o.child, "admin", "org", o.org);
+    const rule = (id: string, type: string, principal: string, role: string, reason: string, expires: number | null) =>
+      sql.exec("INSERT INTO org_workspace_access VALUES (?, ?, ?, ?, ?, ?, 'seed', ?, 1, ?)", id, o.org, o.ws, type, principal, role, reason, expires);
+    rule("a_team", "team", o.team, "member", "", null);
+    rule("a_admin_short", "user", o.member, "admin", "incident", nowSeconds() + 600);
+    rule("a_admin_for_good", "user", o.member, "admin", "", null);
+    rule("a_until", "user", o.admin, "admin", "deploy", nowSeconds() + 900);
+    sql.exec("INSERT INTO org_invited (org, email, initial_teams_json, control_role, added_by, added_at) VALUES (?, ?, '[]', 'owner', 'operator', 1)", o.org, o.invited);
+    const start = () => initSchema(db, {
+      freePlan: () => this.migrateFreePlan(),
+      stationMembers: () => this.migrateStationMembers(),
+      stationCapFloor: () => this.migrateStationCapFloor(),
+    });
+    start();
+    // (a second start changes nothing)
+    const once = db.rows("SELECT * FROM org_role_bindings ORDER BY id");
+    start();
+    return {
+      once,
+      bindings: db.rows("SELECT id, principal_type, principal_id, role_id, scope_type, scope_id, reason, expires_at FROM org_role_bindings ORDER BY id"),
+      tables: db.rows("SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('org_control_grants', 'org_workspace_access', 'org_roles', 'org_role_bindings') ORDER BY name").map((r) => r.name),
+      invited: db.rows("SELECT email, initial_role_id FROM org_invited"),
+      invitedColumns: db.rows("PRAGMA table_info(org_invited)").map((r) => r.name),
+      runs: db.rows("SELECT name FROM migrations WHERE name = 'org-rbac-v4'").length,
     };
   }
   /** A member left while the Directory still kept their unused rig enrollment tokens. */
