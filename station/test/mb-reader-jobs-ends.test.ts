@@ -13,11 +13,12 @@ import { Readers } from "../src/read/pool.ts";
 import { JOB_NOTICES_BATCH, PUSH_NOTICES_LIMIT, readJobsEnds } from "../src/store/job-ends.ts";
 import { Store } from "../src/store/store.ts";
 import { REFERENCE, readersOf } from "./reference.ts";
+import { readerSkip } from "./prereq.ts";
 
 const mb = pionBinary();
 const pion = pionBinary();
 
-test("the readers read the jobs' ends as the store does, from job_ends once it holds every job and from jobs before", { skip: mb === null ? "the reader is not built here" : false }, async () => {
+test("the readers read the jobs' ends as the store does, from job_ends once it holds every job and from jobs before", { skip: readerSkip(mb, "the reader is not built here") }, async () => {
   const data = mkdtempSync(join(tmpdir(), "mb-reader-jobs-ends-"));
   const store = Store.open(join(data, "stillfail.db"), join(data, "archive"));
   const T = 1_795_580_000_000;

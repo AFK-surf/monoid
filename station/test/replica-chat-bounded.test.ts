@@ -14,11 +14,12 @@ import { Store } from "../src/store/store.ts";
 import { InlineRunner } from "./reference/replica-work.ts";
 import { HOME, ORIGIN, chat, dataDir } from "./replica-fakes.ts";
 import { pinnedPion } from "./pion-pinned.ts";
+import { readerSkip } from "./prereq.ts";
 
 const binary = pionBinary();
 /// The readings go through the station's own lookup of its reader (no binary given), as a station reads.
 const chosen = undefined;
-const skip = binary === null ? "stillfail-pion is not built here (pion/station/scripts/build.sh)" : false;
+const skip = readerSkip(binary, "stillfail-pion is not built here (pion/station/scripts/build.sh)");
 // (a run given a Pion reader that is not there fails rather than skips: pion-pinned.ts)
 if (binary === null && pinnedPion() !== undefined) throw new Error(`STILLFAIL_PION_READER=${pinnedPion()} given but not there`);
 

@@ -27,6 +27,7 @@ import { READS_PENDING } from "../src/read/pool.ts";
 import { changed } from "../src/api/routes/changed.ts";
 import { Store, newMessage, LAST_KNOWN } from "../src/store/store.ts";
 import { readersOf } from "./reference.ts";
+import { missing } from "./prereq.ts";
 
 const GOLDEN = fileURLToPath(new URL("./fixtures/reader-serve/golden.json", import.meta.url));
 const PIPE_END = 0xfffffffe;
@@ -381,7 +382,7 @@ const BASE_HEADERS = {
 test("`--serve` as its golden answers: framing, viewer gating, local reads, batch, Refused pending, zstd, marks, say, relay, wall clock, and write-lock contention", async (t) => {
   const pionBin = resolvePion();
   if (!pionBin) {
-    t.skip("stillfail-pion not given here (native.ts run pion-reader)");
+    missing(t, "stillfail-pion not given here (native.ts run pion-reader)");
     return;
   }
 
@@ -1030,7 +1031,7 @@ async function servedChat(t: TestContext, binary: string, viewer = BASE_VIEWER) 
 
 test("served chat commits its ordered deliveries before Node wakes actors under a second writer", async (t) => {
   const binary = resolvePion();
-  if (!binary) return t.skip("requires the station reader");
+  if (!binary) return missing(t, "requires the station reader");
   const { thread, store, post, calls, joinSession } = await servedChat(t, binary);
   const db = store.db;
   joinSession(thread, "s2", 2);
@@ -1080,7 +1081,7 @@ test("served chat commits its ordered deliveries before Node wakes actors under 
 
 test("served chat checks the workspace again at commit and skips missing and departed recipients", async (t) => {
   const binary = resolvePion();
-  if (!binary) return t.skip("requires the station reader");
+  if (!binary) return missing(t, "requires the station reader");
   const { thread, store, post, calls, joinSession } = await servedChat(t, binary, { ...BASE_VIEWER, home: false });
   const db = store.db;
   db.exec("UPDATE sessions SET ws = 'ws' WHERE key = 's2'");
@@ -1103,7 +1104,7 @@ test("served chat checks the workspace again at commit and skips missing and dep
 
 test("served chat rolls back the message, deliveries, activity, card and read together and releases the key", async (t) => {
   const binary = resolvePion();
-  if (!binary) return t.skip("requires the station reader");
+  if (!binary) return missing(t, "requires the station reader");
   const { cardThread: id, cardN, store, post, calls, joinSession } = await servedChat(t, binary);
   joinSession(id, "s2");
   joinSession(id, "s3");
@@ -1137,7 +1138,7 @@ test("served chat rolls back the message, deliveries, activity, card and read to
 
 test("served chat fails cleanly without orphan rows or crashing when another SQLite connection holds BEGIN IMMEDIATE", async (t) => {
   const binary = resolvePion();
-  if (!binary) return t.skip("requires the station reader");
+  if (!binary) return missing(t, "requires the station reader");
   const { thread, store, other, post, calls, joinSession } = await servedChat(t, binary);
   joinSession(thread, "s2");
   const db = store.db;
@@ -1170,7 +1171,7 @@ test("served chat fails cleanly without orphan rows or crashing when another SQL
 
 test("served chat never queues commands as prompts or wakes a later member", async (t) => {
   const binary = resolvePion();
-  if (!binary) return t.skip("requires the station reader");
+  if (!binary) return missing(t, "requires the station reader");
   const { thread, store, post, calls, joinSession } = await servedChat(t, binary);
   const db = store.db;
   const changed = await post(thread, "empty", { text: "first" }, { claimed: () => { joinSession(thread, "elsewhere"); } });
@@ -1209,7 +1210,7 @@ test("served chat never queues commands as prompts or wakes a later member", asy
 
 test("served chat sends commands once to a held actor and keeps only ordinary messages pending", async (t) => {
   const binary = resolvePion();
-  if (!binary) return t.skip("requires the station reader");
+  if (!binary) return missing(t, "requires the station reader");
   const { hub, thread, store, post, calls, joinSession } = await servedChat(t, binary);
   joinSession(thread, "s2");
   await hub.holdChat("s2", "moving");
@@ -1234,7 +1235,7 @@ test("served chat sends commands once to a held actor and keeps only ordinary me
 
 test("served chat refuses a new claim in a quiet workspace before the reader writes", async (t) => {
   const binary = resolvePion();
-  if (!binary) return t.skip("requires the station reader");
+  if (!binary) return missing(t, "requires the station reader");
   const { hub, thread, store, post, calls, joinSession } = await servedChat(t, binary);
   joinSession(thread, "s2");
   await hub.quiet("ws");
@@ -1252,7 +1253,7 @@ test("served chat refuses a new claim in a quiet workspace before the reader wri
 for (const [text, action] of [["wait here", null], ["-stop", "stop"], ["-compact", "compact true"], ["-clear", "clear true"]] as const) {
   test(`served chat goes quiet after the claim for ${action ?? "an ordinary message"}`, async (t) => {
     const binary = resolvePion();
-    if (!binary) return t.skip("requires the station reader");
+    if (!binary) return missing(t, "requires the station reader");
     const { hub, thread, store, post, calls, joinSession } = await servedChat(t, binary);
     joinSession(thread, "s2");
     const reply = await post(thread, "moving", { text }, {
@@ -1278,7 +1279,7 @@ for (const [text, action] of [["wait here", null], ["-stop", "stop"], ["-compact
 
 test("served chat warns without identifying the recipient when a command loses its target", async (t) => {
   const binary = resolvePion();
-  if (!binary) return t.skip("requires the station reader");
+  if (!binary) return missing(t, "requires the station reader");
   const { hub, thread, store, post, calls, joinSession } = await servedChat(t, binary);
   joinSession(thread, "s2");
   await hub.holdChat("s2", "moving");
@@ -1300,7 +1301,7 @@ test("served chat warns without identifying the recipient when a command loses i
 
 test("served chat tolerates an actor whose kick returns undefined synchronously", async (t) => {
   const binary = resolvePion();
-  if (!binary) return t.skip("requires the station reader");
+  if (!binary) return missing(t, "requires the station reader");
   const { hub, thread, store, post, joinSession } = await servedChat(t, binary);
   joinSession(thread, "s2");
   const syncCalls: string[] = [];
@@ -1323,7 +1324,7 @@ test("served chat tolerates an actor whose kick returns undefined synchronously"
 
 test("served chat leaves delivery to an older Node that answers a claim with only a timestamp", async (t) => {
   const binary = resolvePion();
-  if (!binary) return t.skip("requires the station reader");
+  if (!binary) return missing(t, "requires the station reader");
   const { dir, admin, thread, store, calls, joinSession } = await servedChat(t, binary);
   joinSession(thread, "s2");
   const srv = new RawServeHarness(binary, dir, join(dir, "legacy.sock"));
@@ -1355,7 +1356,7 @@ test("served chat leaves delivery to an older Node that answers a claim with onl
 test("Real Served integration: spawns the station's stillfail-pion --serve (verified via MbProcess.live()) and answers requests, over the mesh front too", async (t) => {
   const pionBin = resolvePion();
   if (!pionBin) {
-    t.skip("stillfail-pion not given here (native.ts run pion-reader)");
+    missing(t, "stillfail-pion not given here (native.ts run pion-reader)");
     return;
   }
 
@@ -1514,7 +1515,7 @@ test("Real Served integration: spawns the station's stillfail-pion --serve (veri
 test("a refusal the reader and the Node routes both give (POST /changed/<list>: too large, no held) has the same body on both paths", async (t) => {
   const pionBin = resolvePion();
   if (!pionBin) {
-    t.skip("stillfail-pion not given here (native.ts run pion-reader)");
+    missing(t, "stillfail-pion not given here (native.ts run pion-reader)");
     return;
   }
   const root = mkdtempSync(join(tmpdir(), "w7g-serve-same-"));

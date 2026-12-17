@@ -5,6 +5,10 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
 import {
+  changesPionCode,
+  codeOf,
+  type Contents,
+  isPionStationCode,
   isPionStationSource,
   judge,
   nodeOnlyReasonsInMessage,
@@ -12,6 +16,13 @@ import {
   reasonRefused,
   requiresPionSync,
 } from "../scripts/station-pion-sync.ts";
+
+// Each path's code changed, unless the test says what it was and is.
+const changedCode: Contents = () => ({ before: "", after: "pub let v = 1\n" });
+const withContents = (m: Record<string, [string, string]>): Contents => (p) => {
+  const [before, after] = m[p] ?? ["", "pub let v = 1\n"];
+  return { before, after };
+};
 
 const SCRIPT = resolve(import.meta.dirname, "..", "scripts", "station-pion-sync.ts");
 
@@ -190,31 +201,63 @@ test("nodeOnlyReasonsInMessage enforces strict case-sensitive trailer block pars
 });
 
 test("judge allows synced changes, exempt paths, and explicit trailers; refuses drift and vague reasons", () => {
-  assert.equal(judge(["station/src/vault/store.ts"], ["feat(vault): add join"]).ok, false);
-  assert.equal(judge(["station/src/vault/store.ts", "pion/station-main/AGENTS.md"], ["feat(vault): add join"]).ok, false);
-  assert.equal(judge(["station/src/vault/store.ts", "pion/station-host/host_vault/src/vault.pion"], ["feat(vault): add join"]).ok, true);
+  assert.equal(judge(["station/src/vault/store.ts"], ["feat(vault): add join"], changedCode).ok, false);
+  assert.equal(judge(["station/src/vault/store.ts", "pion/station-main/AGENTS.md"], ["feat(vault): add join"], changedCode).ok, false);
+  assert.equal(judge(["station/src/vault/store.ts", "pion/station-host/host_vault/src/vault.pion"], ["feat(vault): add join"], changedCode).ok, true);
   assert.equal(
-    judge(["station/src/vault/store.ts", "pion/station-main/packages/station_vault/src/vault.pion"], ["feat(vault): add join"]).ok,
+    judge(["station/src/vault/store.ts", "pion/station-main/packages/station_vault/src/vault.pion"], ["feat(vault): add join"], changedCode).ok,
     true,
   );
-  assert.equal(judge(["station/src/read/pool.ts", "station/src/ops/heap.ts"], ["perf(station): reader pool"]).ok, true);
+  assert.equal(judge(["station/src/read/pool.ts", "station/src/ops/heap.ts"], ["perf(station): reader pool"], changedCode).ok, true);
 
-  const vague = judge(["station/src/api/events.ts"], ["perf(station): events\n\nNode-Station-Only: later we will port this"]);
+  const vague = judge(["station/src/api/events.ts"], ["perf(station): events\n\nNode-Station-Only: later we will port this"], changedCode);
   assert.equal(vague.ok, false);
   assert.equal(vague.refusedReasons.length, 1);
 
-  const short = judge(["station/src/api/events.ts"], ["fix(station): node\n\nNode-Station-Only: node fix"]);
+  const short = judge(["station/src/api/events.ts"], ["fix(station): node\n\nNode-Station-Only: node fix"], changedCode);
   assert.equal(short.ok, false);
   assert.equal(short.refusedReasons.length, 1);
 
   const valid = judge(
     ["station/src/api/events.ts"],
-    ["fix(station): work around Node 22 EventEmitter leak\n\nNode-Station-Only: Node 22 EventEmitter listener cap workaround, no Pion equivalent"],
-  );
+    ["fix(station): work around Node 22 EventEmitter leak\n\nNode-Station-Only: Node 22 EventEmitter listener cap workaround, no Pion equivalent"], changedCode);
   assert.equal(valid.ok, true);
   assert.match(valid.exemptedBy ?? "", /EventEmitter/);
   assert.equal(reasonRefused("Node 22 timer unref fix"), undefined);
   assert.equal(reasonRefused("Node-only V8 heap snapshot API with no Pion equivalent"), undefined);
+});
+
+test("only Pion station code that changed syncs: not a test's, not a comment or whitespace alone", () => {
+  const ts = "station/src/vault/store.ts";
+  const src = "pion/station-main/packages/station_vault/src/vault.pion";
+  const msg = ["feat(vault): add join"];
+  assert.equal(isPionStationCode(src), true);
+  assert.equal(isPionStationCode("pion/station-main/packages/station_vault/src/vault_test.pion"), false);
+  assert.equal(isPionStationCode("pion/station/packages/sqlite_ffi/native/station_sqlite_test.c"), false);
+  assert.equal(isPionStationCode("pion/station-host/tests/e2e/fixture.pion"), false);
+  assert.equal(isPionStationCode("pion/station-host/host_sessions/testdata/x.pion"), false);
+
+  // only a test changed
+  assert.equal(judge([ts, "pion/station-main/packages/station_vault/src/vault_test.pion"], msg, changedCode).ok, false);
+  assert.equal(judge([ts, "pion/station/packages/sqlite_ffi/native/station_sqlite_test.c"], msg, changedCode).ok, false);
+  // only a comment, or whitespace
+  const code = "pub fn v() -> Int {\n  1 // one\n}\n";
+  const comment = withContents({ [src]: [code, "/// what v is\npub fn v() -> Int {\n  1 // just one\n}\n"] });
+  assert.equal(judge([ts, src], msg, comment).ok, false);
+  const block = withContents({ ["pion/station-host/host_vault/native/v.c"]: ["int v(void) { return 1; }\n", "/* v:\n * one */\nint v(void) {\n    return 1;\n}\n\n"] });
+  assert.equal(judge([ts, "pion/station-host/host_vault/native/v.c"], msg, block).ok, false);
+  // code that changed, beside a comment
+  const real = withContents({ [src]: [code, "// two now\npub fn v() -> Int {\n  2 // one\n}\n"] });
+  assert.equal(judge([ts, src], msg, real).ok, true);
+  // a string that says // is code, not a comment
+  assert.equal(changesPionCode(src, withContents({ [src]: ['let u = "a"\n', 'let u = "a // b"\n'] })), true);
+  assert.equal(codeOf('let u = "x // y" // z\n\n  /* w */ let t = 1'), 'let u = "x // y" let t = 1');
+  // a new file of code
+  assert.equal(judge([ts, src], msg, withContents({ [src]: ["", "pub let v = 1\n"] })).ok, true);
+  // Node-Station-Only still exempts
+  const exempt = judge([ts, src], ["fix(station): Node quirk\n\nNode-Station-Only: Node 24 socket API quirk with no Pion counterpart"], comment);
+  assert.equal(exempt.ok, true);
+  assert.match(exempt.exemptedBy ?? "", /Node 24/);
 });
 
 test("CLI enforces PR-level semantics across multi-commit PRs, amend, merge from origin/main, renames, and deletions", () => {

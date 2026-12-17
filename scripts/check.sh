@@ -375,7 +375,17 @@ if part ts; then
   fi
   # The agents' rules name only what is there (AGENTS.md: These files are kept true): any change may move what one names.
   step "AGENTS.md paths and sizes" node scripts/agents-paths.ts
+  if [ $tests_ran = 0 ] && touches '^scripts/agents-paths\.ts$|^test/agents-paths\.test\.ts$'; then
+    step "AGENTS.md check's own test" node --test test/agents-paths.test.ts
+  fi
   step "the retired MoonBit app's name only where scripts/legacy-names.allow keeps it" node scripts/legacy-names.ts
+  # The tests wait on nothing real (AGENTS.md): what waits on the wall in them only falls (scripts/test-sleeps.ts).
+  if touches '^(station/test|test|e2e)/|^pion/(.+/)?tests/|^client/shell/src/tests\.rs$|^scripts/(test-sleeps\.(ts|allow\.json)|side\.sh)$'; then
+    step "the tests' real waits only fall (scripts/test-sleeps.allow.json)" node scripts/test-sleeps.ts
+  fi
+  if [ $tests_ran = 0 ] && touches '^scripts/test-sleeps\.ts$|^test/test-sleeps\.test\.ts$'; then
+    step "the tests' real waits check's own test" node --test test/test-sleeps.test.ts
+  fi
   if [ $tests_ran = 0 ] && touches '^(scripts/legacy-names\.(ts|allow)|test/legacy-names\.test\.ts)$'; then
     step "the retired name's guard test" node --test test/legacy-names.test.ts
   fi
@@ -633,14 +643,15 @@ if part ts; then
     step "small panels on one ground" sh -c '! git grep -n "\.\.\.surface(" -- "web/src/*.css.ts" "web/ui/*.css.ts" ":!web/ui/src/styles/controls.css.ts" ":!web/src/SystemBubbles.css.ts" ":!web/src/Switcher.css.ts" ":!web/src/ChatRef.css.ts"'
   fi
   # (Its own condition: inside the web pages' block it ran only when a change touched web/src or web/ui.)
-  if touches '^(station/src|cloud/src)/'; then
+  if touches '^(station/src|cloud/src)/|^scripts/timers\.ts$'; then
     # No polling between still.fail's own parts (AGENTS.md): what a change adds to the station or the cloud sets
     # no timer that reads something of another part again; that part tells (an event, a stream). A timer that must be
-    # says on its line which it is with "timer:" (a heartbeat, a sample of this machine, a retry after a failure, a
-    # timeout or deadline, a debounce, an outside system that tells nothing). (`.every(` with a time: a list's is not one.)
-    added 'station/src/*.ts' 'cloud/src/*.ts' | grep -nE '\.every\(([A-Z0-9]|this\.timing)|setInterval\(|Schedule\.(spaced|fixed|exponential)|Effect\.repeat\(|Effect\.forever\(' \
-      | grep -v 'timer:' > "$tmp/timers" || true
+    # says on its line which it is with "timer:" (scripts/timers.ts says what a timer is).
+    added 'station/src/*.ts' 'cloud/src/*.ts' | node scripts/timers.ts > "$tmp/timers" || true
     step "no polling between still.fail's parts (in what this adds)" sh -c "! grep . '$tmp/timers'"
+  fi
+  if [ $tests_ran = 0 ] && touches '^scripts/timers\.ts$|^test/timers\.test\.ts$'; then
+    step "timers check's own test" node --test test/timers.test.ts
   fi
   # The station's main thread waits on nothing (station/AGENTS.md): what a change adds there calls no synchronous file
   # call, process or compression of node's (fs, child_process, zlib) unless its line says why with "sync:". What runs on
@@ -736,12 +747,14 @@ if part ts; then
     prep root deps .
     step "words checks' own tests" after root node --test test/station-words.test.ts test/i18n-words.test.ts
   fi
-  # No way into a station from outside (AGENTS.md): every socket a station listens on is this machine's own, and says
-  # so on its line (127.0.0.1; the fd the launcher holds, a Unix socket's path); the mesh's endpoint is bound by
-  # mesh/native.ts. No tunnel in the station or the cloud. (A `.listen(` given a function is an event's, not a socket's.)
-  if touches '^(station/src|station/native|cloud/src)/'; then
-    step "stations listen on this machine only" sh -c '! git grep -nE "\.listen\((\{|[^()=>]*,)|TcpListener::bind|UdpSocket::bind" -- station/src station/native cloud/src ":!*/tests/*" ":!*.test.*" | grep -vE "127\.0\.0\.1|\bfd\b|\bpath\b"'
-    step "no tunnel into a station" sh -c '! git grep -niE "tailcat|ngrok|cloudflared|localtunnel|trycloudflare|tailscale (funnel|serve)" -- station/src station/native cloud/src'
+  # No way into a station from outside (AGENTS.md): every socket a station listens on is this machine's own, read from
+  # each listening call's arguments (scripts/check-listeners.ts says which); the mesh's endpoint is bound by
+  # mesh/native.ts. No tunnel in the station or the cloud.
+  if touches '^(station/src|station/native|cloud/src)/|^scripts/check-listeners\.ts$'; then
+    step "stations listen on this machine only, and name no tunnel" node scripts/check-listeners.ts
+  fi
+  if [ $tests_ran = 0 ] && touches '^scripts/check-listeners\.ts$|^test/check-listeners\.test\.ts$'; then
+    step "listeners guard test" node --test test/check-listeners.test.ts
   fi
   # The mesh's base (station/AGENTS.md, Its shape): its wire and door, and what they stand on, serve another program
   # without the station's business, so none of them imports a file outside their own set, a type's either, nor says

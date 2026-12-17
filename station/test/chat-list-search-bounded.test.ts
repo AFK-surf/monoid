@@ -14,6 +14,7 @@ import { type ChatListFilter, type RecentChatList, searchChats, searchScan, ANY_
   SEARCH_SCAN_LIST, SEARCH_SCAN_LIST_DIRECT, SEARCH_SCAN_LIST_KEYS, SEARCH_SCAN_LIST_WIDE } from "../src/store/chat-list.ts";
 import { MERGED } from "../src/store/schema.ts";
 import { Store } from "../src/store/store.ts";
+import { readerSkip } from "./prereq.ts";
 
 const binary = pionBinary();
 
@@ -245,7 +246,7 @@ test("empty-query and filtered searchChatList skip merged scans on excluded rows
 
 for (const reader of [false, true]) {
   test(`empty search counts every match but reads details only on the page (reader ${reader})`,
-    { skip: reader && !binary ? "the reader is not built here" : false }, async () => {
+    { skip: reader ? readerSkip(binary, "the reader is not built here") : false }, async () => {
     const data = mkdtempSync(join(tmpdir(), "chat-page-"));
     const store = Store.open(join(data, "stillfail.db"), join(data, "archive"));
     const db = store.db;
@@ -332,7 +333,7 @@ test("nonstandard page arguments keep the original search and its coercions", ()
 });
 
 for (const reader of [false, true]) test(`chat filters agree with the original predicates (reader ${reader})`,
-  { skip: reader && !binary ? "the reader is not built here" : false }, async () => {
+  { skip: reader ? readerSkip(binary, "the reader is not built here") : false }, async () => {
   const data = mkdtempSync(join(tmpdir(), "chat-filters-"));
   const store = Store.open(join(data, "stillfail.db"), join(data, "archive"));
   const db = store.db;

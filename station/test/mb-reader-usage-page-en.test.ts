@@ -2,6 +2,7 @@
 import { test } from "node:test";
 import { pionBinary } from "../src/read/mb-reader.ts";
 import { compareUsagePage } from "./mb-reader-usage-page-fixture.ts";
+import { readerSkip } from "./prereq.ts";
 
-const skip = pionBinary() === null ? "the reader is not built here" : false;
+const skip = readerSkip(pionBinary(), "the reader is not built here");
 test("the reader reads the usage page as the worker does, its contexts kept (en, remoteFrom)", { skip }, () => compareUsagePage(true, "b"));

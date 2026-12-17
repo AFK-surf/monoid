@@ -23,10 +23,11 @@ import { HOME, ORIGIN, OTHER, attach, chat, dataDir, station } from "./replica-f
 import { testClock } from "./hub-fakes.ts";
 
 import { withoutCpuMs } from "./builder-cpu.ts";
+import { readerSkip } from "./prereq.ts";
 
 export type Json = any;
 export const binary = pionBinary();
-export const skip = binary === null ? "stillfail-pion is not built here (pion/station/scripts/build.sh)" : false;
+export const skip = readerSkip(binary, "stillfail-pion is not built here (pion/station/scripts/build.sh)");
 export const places = { home: HOME, workspaces: [{ workspace: HOME, name: "laptop" }, { workspace: OTHER, name: "laptop there" }] };
 export const NOW = 1_700_000_000_000;
 /// The programs started, ended after the tests whatever came of them (one a failed assertion left running would keep

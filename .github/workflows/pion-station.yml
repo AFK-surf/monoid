@@ -1093,7 +1093,21 @@ jobs:
           mkdir -p "$STAGE"
           BIN_PION="$STAGE/stillfail-pion-linux-x64"
 
-          ZIG_LOCAL_CACHE_DIR="$RUNNER_TEMP/zig-local" bash pion/station/scripts/build.sh linux-x64 "$BIN_PION"
+          # pipeline.yml's natives job builds this same binary (the same build.sh, target, pinned pionc and shell-station
+          # key: scripts/native.ts `pion-reader`; byte for byte, its SHA-256 the same) and main's publishes it by its
+          # key, mostly before this step: on main, and on a dispatch whose key main published, it is taken from there (a
+          # download, never a build). Not there yet, and on a PR or in the queue (where the pipeline only stages it for
+          # its own run, and a lookup that misses costs seconds), it is built here as before.
+          fetched=""
+          if [ "$GITHUB_REF" = refs/heads/main ] || [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            fetched="$(node scripts/native.ts fetch pion-reader linux-x64)" || fetched=""
+          fi
+          if [ -n "$fetched" ] && [ -x "$fetched/stillfail-pion" ]; then
+            cp "$fetched/stillfail-pion" "$BIN_PION"
+            echo "stillfail-pion: pion-reader:linux-x64 $(node scripts/native.ts key pion-reader linux-x64) as published"
+          else
+            ZIG_LOCAL_CACHE_DIR="$RUNNER_TEMP/zig-local" bash pion/station/scripts/build.sh linux-x64 "$BIN_PION"
+          fi
           ls -lh "$BIN_PION"
           ldd "$BIN_PION"
 

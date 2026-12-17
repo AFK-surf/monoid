@@ -2,6 +2,9 @@
 // (`pion/station-host/`, on the packages of `pion/station-main/` and `pion/station/`).
 // Every behavioral change to `station/src/*.ts` (outside legacy reader shims, V8-only heap monitoring, pure 100%
 // renames, deletions, and tests) must ship its matching `.pion`/`.c`/`.h` change in one of them in the same PR.
+// Only a change to what the Pion station runs counts as that: a source that is not a test's (`_test.pion`,
+// `*_test.*`, a `tests/`, `test/` or `testdata/` directory) whose code, read without its comments and with each run
+// of whitespace made one space, is not what it was. A test, a comment or a re-indent alone syncs nothing.
 //
 // Strictly Node-runtime-only fixes (V8, Node API, emergency rollback, or pure Node-test-harness hooks) may opt out
 // with an explicit, auditable trailer in the commit message's trailer block:
@@ -63,6 +66,49 @@ export function requiresPionSync(path: string): boolean {
 
 export function isPionStationSource(path: string): boolean {
   return PION_STATION_SOURCE.test(path);
+}
+
+const PION_TEST = /(^|\/)(tests?|testdata)\/|_test\.[^/]*$/;
+
+/** A Pion station source the station runs: not a test's. */
+export function isPionStationCode(path: string): boolean {
+  return isPionStationSource(path) && !PION_TEST.test(path);
+}
+
+/** A `.pion`/`.c`/`.h` text's code: comments (`//`, `/* *\/`) gone, strings kept whole, each line's whitespace made
+ *  one space (a line broken anew too). */
+export function codeOf(text: string): string {
+  let out = "";
+  let i = 0;
+  while (i < text.length) {
+    const c = text[i]!;
+    if (c === "/" && text[i + 1] === "/") {
+      while (i < text.length && text[i] !== "\n") i++;
+    } else if (c === "/" && text[i + 1] === "*") {
+      const end = text.indexOf("*/", i + 2);
+      i = end < 0 ? text.length : end + 2;
+      out += " ";
+    } else if (c === '"' || c === "'") {
+      let j = i + 1;
+      while (j < text.length && text[j] !== c && text[j] !== "\n") j += text[j] === "\\" ? 2 : 1;
+      out += text.slice(i, j + 1);
+      i = j + 1;
+    } else {
+      out += c;
+      i++;
+    }
+  }
+  return out.replace(/\s+/g, " ").trim();
+}
+
+/** What a changed path was and is now (`before` "" for a file added). */
+export type Contents = (path: string) => { before: string; after: string };
+
+/** Whether `path` is Pion station code whose code changed, comments and whitespace aside. */
+export function changesPionCode(path: string, contents: Contents): boolean {
+  if (!isPionStationCode(path)) return false;
+  const { before, after } = contents(path);
+  return codeOf(before) !== codeOf(after);
 }
 
 function nodeOnlyInFinalParagraph(lines: readonly string[]): string[] {
@@ -190,7 +236,7 @@ export interface SyncVerdict {
   ok: boolean;
   /** station/src files that require a matching Pion station change. */
   requiring: string[];
-  /** Whether Pion station source files were also modified. */
+  /** Whether Pion station code (not a test's, not only its comments or whitespace) was also changed. */
   hasPionSync: boolean;
   /** Valid Node-Station-Only exemption reason, if used. */
   exemptedBy?: string;
@@ -198,9 +244,9 @@ export interface SyncVerdict {
   refusedReasons: string[];
 }
 
-export function judge(changedNonDeleted: readonly string[], messages: readonly string[]): SyncVerdict {
+export function judge(changedNonDeleted: readonly string[], messages: readonly string[], contents: Contents): SyncVerdict {
   const requiring = changedNonDeleted.filter(requiresPionSync);
-  const hasPionSync = changedNonDeleted.some(isPionStationSource);
+  const hasPionSync = requiring.length > 0 && changedNonDeleted.some((p) => changesPionCode(p, contents));
   if (requiring.length === 0 || hasPionSync) {
     return { ok: true, requiring, hasPionSync, refusedReasons: [] };
   }
@@ -302,14 +348,17 @@ if (import.meta.main) {
       ? ["diff", "--cached", "--name-status", "--diff-filter=ACMR", "-M", "-z", base]
       : ["diff", "--name-status", "--diff-filter=ACMR", "-M", "-z", base, head];
   const changed = parseChangedPaths(git(diffArgs));
-  const verdict = judge(changed, messages);
+  // What a path was at the base, and is at the head (the index's for a commit being made); a path the base lacks was "".
+  const blob = (rev: string, path: string) => gitMaybe(["show", `${rev}:${path}`]) ?? "";
+  const contents: Contents = (path) => ({ before: blob(base, path), after: blob(head === "index" ? "" : head, path) });
+  const verdict = judge(changed, messages, contents);
   if (verdict.ok) {
     if (verdict.exemptedBy) {
       console.error(`station pion sync: exempted via Node-Station-Only (${verdict.exemptedBy})`);
     }
     process.exit(0);
   }
-  console.error(`station/src/ changed without a matching Pion station source update:
+  console.error(`station/src/ changed without a matching Pion station code change (a test, a comment or whitespace alone is none):
 ${verdict.requiring.map((f) => `  ${f}`).join("\n")}
 ${verdict.refusedReasons.map((r) => `  ! ${r}\n`).join("")}
 The station is actively cutting over to pure Pion (pion/station-host/, on pion/station-main/'s packages). Do not land unilateral features or fixes in station/src/: implement the matching change in pion/station-host/,
