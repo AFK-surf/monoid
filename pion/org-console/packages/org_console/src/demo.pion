@@ -15,13 +15,17 @@ fn sample(page : String, dark : Bool, send~ : (String) -> Unit = fn(_) { () }) -
   a.org = "org_8f3a0000000000000000002c9e"
   a.orgs = [json(obj([("id", q(a.org)), ("name", q("Acme Robotics"))])), json(obj([("id", q("org_next")), ("name", q("Studio North"))]))]
   a.me = json("{\"sub\":\"lin\",\"email\":\"lin@example.com\",\"name\":\"Lin Qiao\"}")
+  a.personal_spaces = [
+    json("{\"id\":\"ws_personal_lab\",\"name\":\"Personal lab\",\"role\":\"owner\",\"members\":2,\"stations\":1}"),
+    json("{\"id\":\"ws_sandbox_notes\",\"name\":\"Sandbox notes\",\"role\":\"owner\",\"members\":1,\"stations\":0}"),
+  ]
   a.page = page
   a.auth_afk = true
   a.auth_afk_name = "AFK"
   a.auth_other = true
   a.auth_password = false
   if page == "loginFallback" { a.page = "login"; a.auth_afk = false; a.auth_other = true; a.auth_password = false }
-  a.info = json("{\"name\":\"Acme Robotics\",\"role\":" + q(if page=="readPolicy" {"admin"}else{"owner"}) + ",\"used\":{\"seats\":9,\"workspaces\":6,\"stations\":6},\"max\":{\"seats\":25,\"workspaces\":12,\"stations\":20},\"multi_workspace_warnings\":1,\"allow_member_create_ws\":true,\"allow_external_xshare\":false,\"allow_byod_station\":false,\"allow_guests\":true,\"hub_default\":true}")
+  a.info = json("{\"name\":\"Acme Robotics\",\"role\":" + q(if page=="readPolicy" {"admin"}else{"owner"}) + ",\"used\":{\"seats\":9,\"workspaces\":6,\"stations\":6,\"rigs\":3},\"max\":{\"seats\":25,\"workspaces\":12,\"stations\":20,\"rigs\":10},\"multi_workspace_warnings\":1,\"allow_member_create_ws\":true,\"allow_external_xshare\":false,\"allow_byod_station\":false,\"allow_guests\":true,\"hub_default\":true}")
   let teams = [("ws1","Design studio"),("ws2","Engineering"),("ws3","Research"),("ws4","Operations"),("ws5","Field testing"),("ws6","Customer care")]
   let owners = ["lin","chen","alex","jun","kai","sam"]
   let counts = [4, 3, 2, 1, 1, 1]
@@ -46,7 +50,7 @@ fn sample(page : String, dark : Bool, send~ : (String) -> Unit = fn(_) { () }) -
   let names = ["acme-build-02","acme-lab-03","acme-ops-01","acme-field-04","acme-care-01"]
   for i in 0..<5 {
     let oneway = i == 0 || i == 3
-    let binding = obj([("workspace", q(teams[i + 1].0)), ("workspace_name", q(teams[i + 1].1)), ("access", q(if oneway { "oneway" } else { "full" })), ("caps", if oneway { "[\"tasks\",\"forward\"]" } else { "[]" })])
+    let binding = obj([("workspace", q(teams[i + 1].0)), ("workspace_name", q(teams[i + 1].1)), ("access", q(if oneway { "oneway" } else { "full" }))])
     let seen = if i == 4 { "null" } else if i == 2 { (now - 86400 * 3).to_string() } else { (now - 60 - i * 300).to_string() }
     a.stations.push(json(obj([("id", q("st_acme_000" + i.to_string())), ("name", q(names[i])), ("org_capable", (i != 3).to_string()), ("version", q(if i < 3 { "1.0.2" } else { "1.0.1" })), ("last_seen", seen), ("isolated", (i == 1).to_string()), ("bindings", "[" + binding + "]")])))
   }
@@ -58,7 +62,7 @@ fn sample(page : String, dark : Bool, send~ : (String) -> Unit = fn(_) { () }) -
   let targets = ["acme-dev-01","Engineering","kai@example.com","acme-lab-03","Engineering fleet","Research","chen@example.com","Field testing"]
   for i in 0..<events.length() {
     let detail = match i {
-      0 => obj([("bindings", "[" + obj([("workspace", q("ws1")), ("access", q("oneway")), ("caps", "[\"tasks\",\"forward\"]")]) + "," + obj([("workspace", q("ws2")), ("access", q("full"))]) + "]")])
+      0 => obj([("bindings", "[" + obj([("workspace", q("ws1")), ("access", q("oneway"))]) + "," + obj([("workspace", q("ws2")), ("access", q("full"))]) + "]")])
       5 => obj([("name", q("Research")), ("hub_enabled", "true")])
       6 => obj([("role", q("admin")), ("was", q("member"))])
       _ => "{}"
@@ -98,22 +102,22 @@ fn stage(a : App, page : String) -> Unit {
     "station_detail" | "oneway" => {
       a.page = "stations"
       open_station(a, a.stations[0])
-      change_binding(a, "ws1", "oneway", ["tasks", "forward"])
+      change_binding(a, "ws1", "oneway")
     }
     "members_drawer" | "memberDetail" => { a.page = "members"; inspect(a, a.members[2]) }
     "audit_drawer" | "eventDetail" => { a.page = "audit"; a.range = "7d"; inspect(a, a.events[0]) }
     "offboard" => { a.page = "members"; open_dialog(a, "offboard", a.members[1]) }
     "assign" => { a.page = "members"; inspect(a, a.members[1]); open_dialog(a, "assign", a.members[1]) }
-    "pendingStations" | "keys" => { a.page = "stations"; a.tab = page }
-    "keyDetail" => { a.page = "stations"; a.tab = "keys"; inspect(a, a.keys[2]) }
+    "keyDetail" => { a.page = "settings"; a.edit.set("Acme Robotics"); inspect(a, a.keys[2]) }
     "arrange" => { a.page = "workspaces"; open_space(a, a.spaces[1]); open_dialog(a, "arrange", a.spaces[1]) }
     "readPolicy" => { a.page = "settings"; a.edit.set("Acme Robotics") }
     "settings" => a.edit.set("Acme Robotics")
     "enroll" => { a.page = "stations"; open_dialog(a, "enroll", a.info) }
+    "adopt" => { a.page = "workspaces"; open_dialog(a, "adopt", a.info); a.fields[0].set("ws_personal_lab") }
     _ => ()
   }
 }
 
 pub fn binding_script() -> String {
-  "wait 500\ntap =查看风险\nwait 700\ntap =acme-dev-01\nwait 650\ntap =单向授权\nwait 800\ntap TCP 端口转发\nwait 800\ntap 我已了解共用此机的风险\nwait 900\ntap =重置修改\nwait 600\nexit"
+  "wait 500\ntap =查看风险\nwait 700\ntap =acme-dev-01\nwait 650\ntap =单向使用\nwait 800\ntap 我已了解共用此机的风险\nwait 900\ntap =重置修改\nwait 600\nexit"
 }

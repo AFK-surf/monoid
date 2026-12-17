@@ -4,8 +4,9 @@ import "comma_ui"
 import "codec"
 import "view"
 
+// (the list a page shows: settings' is its enrollment keys)
 fn section(a : App) -> String {
-  if a.tab!="" {a.tab} else if a.page=="overview" || a.page=="audit" {"events"} else {a.page}
+  if a.page=="overview" || a.page=="audit" {"events"} else if a.page=="settings" {"keys"} else {a.page}
 }
 
 fn records(a : App) -> Array[codec::Json] {
@@ -14,24 +15,15 @@ fn records(a : App) -> Array[codec::Json] {
     "workspaces"=>a.spaces
     "members"=>a.members
     "stations"=>a.stations
-    "pendingStations"=>a.unclaimed
     "keys"=>a.keys
     _=>a.events
   }
 }
 
-fn select_tab(a : App,key : String) -> Unit {
-  if a.busy {return}
-  reset_view(a)
-  a.warnings=false
-  a.tab=key
-  draw(a)
-}
-
 fn workspace(n : view::View,a : App,layer : comma_ui::Layer) -> Unit {
   n.pick(fn(){
     let _=a.redraw.get()
-    ((a.subview,a.sub_id,a.sub_tab,a.tab),(a.spaces.length(),a.members.length(),str(current_space(a),"name"),current_station(a).stringify()),(a.tight,a.events.length()))
+    ((a.subview,a.sub_id,a.sub_tab),(a.spaces.length(),a.members.length(),str(current_space(a),"name"),current_station(a).stringify()),(a.tight,a.events.length()))
   },fn(top,_){top.rigid();topbar(top,a,layer)})
   n.pick(fn(){
     let _=a.redraw.get()
@@ -56,7 +48,7 @@ fn workspace(n : view::View,a : App,layer : comma_ui::Layer) -> Unit {
       // Editing a dialog or an inline field must not recreate the page beneath it.
       main.pick(fn(){
         let _=a.redraw.get()
-        (((a.page,a.subview,a.sub_id,a.sub_tab),(a.tab,a.warnings,a.role_filter,a.status_filter)),((a.range,a.search.text(),a.filters_open),(a.detail,a.record.stringify())),(a.seq,a.busy && records(a).length()==0,a.error,records(a).length()))
+        (((a.page,a.subview,a.sub_id,a.sub_tab),(a.warnings,a.role_filter,a.status_filter)),((a.range,a.search.text(),a.filters_open),(a.detail,a.record.stringify())),(a.seq,a.busy && records(a).length()==0,a.error,records(a).length()))
       },fn(p,_){
         p.rigid()
         // (Back or Escape on a detail page, with no drawer or dialog above it, returns to the list)
@@ -91,7 +83,7 @@ fn page_body(p : view::View,a : App,layer : comma_ui::Layer) -> Unit {
     ("members",_) => members_page(p,a,layer)
     ("stations","station") => station_page(p,a,layer)
     ("stations",_) => stations_page(p,a,layer)
-    ("settings",_) => settings_page(p,a)
+    ("settings",_) => settings_page(p,a,layer)
     _ => audit_page(p,a,layer)
   }
 }

@@ -250,6 +250,8 @@ export function bridge(page = globalThis) {
     if(epoch!==generation) return;
     if (r.status===401 && current?.access_token===sent) save(null);
     if(r.ok && format) {
+      // (the cloud cuts an export at its limit and says so: the console tells the person)
+      const truncated=r.headers?.get?.("x-truncated")==="true";
       const blob=await r.blob();
       if(epoch!==generation) return;
       const a=page.document.createElement("a");
@@ -257,7 +259,7 @@ export function bridge(page = globalThis) {
       a.download="audit."+format;
       a.click();
       setTimeout(()=>URL.revokeObjectURL(a.href),1000);
-      return {status:r.status,data:{}};
+      return {status:r.status,data:truncated?{truncated:true}:{}};
     }
     const raw=await r.text();
     let data = {};

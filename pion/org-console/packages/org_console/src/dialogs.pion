@@ -47,6 +47,33 @@ fn segments(n : view::View, a : App, title : String, keys : Array[String], label
   n.reacts(fn() { let _ = updates.get(); index() }, fn(i) { selected.set(i) }, at_start=false)
 }
 
+// One of the person's own workspaces in the adoption dialog: chosen, it fills the ID field beneath (which still takes
+// any ID typed).
+fn personal_option(n : view::View, a : App, w : codec::Json) -> Unit {
+  let c = page_colors()
+  let id = str(w, "id")
+  let name = str(w, "name")
+  // (`/v1/me` counts a workspace's members and stations, never lists them)
+  let count = fn(key : String) { let n = str(w, key); if n == "" { "0" } else { n } }
+  let counts = tr(a, "spaceCounts").replace("{m}", count("members")).replace("{s}", count("stations"))
+  compact(n, fn(row) {
+    let pick = fn() { if !a.busy { a.fields[0].set(id); draw(a) } }
+    let selected = signals::signal(false)
+    let busy = signals::signal(a.busy)
+    row.reacts(fn() { let _ = a.form_tick.get(); (a.fields[0].text().trim() == id, a.busy) }, fn(state) {
+      selected.set(state.0)
+      busy.set(state.1)
+    })
+    let radio = comma_ui::radio_node(row, fn() { selected.get() }, pick, fn() { name }, disabled=fn() { busy.get() })
+    radio.fill().row(true).lines_up(view::Along::Middle).gap(8.0).min_height(if a.narrow { 44.0 } else { 40.0 })
+    radio.box(fn(label) {
+      label.fill().min_width(0.0).gap(2.0)
+      text(label, name, c.text_primary)
+      text(label, counts, c.text_tertiary, role=small_type)
+    })
+  })
+}
+
 fn inventory_option(n : view::View, a : App, id : String, name : String) -> Unit {
   compact(n, fn(row) {
     let pick = fn() { if !a.busy { a.option = id; draw(a) } }
@@ -91,6 +118,14 @@ fn form(n : view::View, a : App) -> Unit {
       if key == "join" { text(n,tr(a,"notify"),c.text_tertiary) }
       if key == "adopt" || key == "create" { text(n,tr(a,"managed"),c.text_tertiary) }
       let field = match key { "join" => "reason", "adopt" => "wsId", "enroll" => "stationName", _ => "name" }
+      if key == "adopt" && a.personal_spaces.length() > 0 {
+        text(n,tr(a,"adoptPick"),c.text_primary,weight=500)
+        n.box(fn(list){
+          list.rigid().gap(6.0)
+          for w in a.personal_spaces { personal_option(list, a, w) }
+        })
+        text(n,tr(a,"adoptById"),c.text_tertiary)
+      }
       entry(n,a,a.fields[0],tr(a,field))
       if key == "newKey" {
         entry(n,a,a.fields[1],tr(a,"days"))
@@ -153,7 +188,6 @@ fn choices(n : view::View, a : App) -> Unit {
           mono(slot, a, command)
           if command != "" { copy_button(slot, a, command, tr(a, "copy")) }
         })
-        text(n,tr(a,"pionEngineHint"),c.text_secondary)
       }
     }
     "assign" => {

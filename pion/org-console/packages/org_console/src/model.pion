@@ -52,7 +52,6 @@ let policies : Array[String] = ["allow_member_create_ws", "allow_guests", "allow
 let roles : Array[String] = ["owner", "admin", "auditor", "member"]
 
 struct App {
-  mut tab : String
   mut detail : String
   mut record : codec::Json
   mut search : ui::Field
@@ -111,6 +110,8 @@ struct App {
   mut auth_password : Bool
   // Who is signed in (`GET /v1/me`'s `user`), for the sidebar's identity.
   mut me : codec::Json
+  // The signed-in person's own workspaces outside any organization, the ones adoption may take (`GET /v1/me`'s).
+  mut personal_spaces : Array[codec::Json]
   // A page's own detail view (`ws` or `station`) and what it shows, and that view's own tab.
   mut subview : String
   mut sub_id : String
@@ -122,14 +123,13 @@ struct App {
   mut draft : Array[codec::Json]
   mut draft_base : Array[codec::Json]
   mut draft_ok : Bool
-  // A page's inline edit (an organization, workspace or station name, a station's isolation) and the drawer's role.
+  // A page's inline edit (an organization, workspace or station name) and the drawer's role.
   mut edit : ui::Field
-  mut edit_flag : Bool
   mut role_draft : String
 }
 
 fn app(send : (String) -> Unit) -> App {
-  App::{tab:"",detail:"",record:json("{}"),search:ui::Field::new(),role_filter:"",filters_open:false,dialog_generation:0,send, scroll: view::Scroll::new(), product: "", writing: false, feedback: "", copy_id: 0, unclaimed: [], mode: "suspend", option: "", redraw: signals::signal(0), form_tick: signals::signal(0), seq: 0, lang: "en", dark: false, reduce: false, narrow: false, tight: false, demo_mode: false, reload_pending: false, changed: "", animate: false, busy: false, error: "", page: "loading", org: "", orgs: [], info: json("{}"), spaces: [], members: [], stations: [], keys: [], recent: [], events: [], cursor: "", applied_filters: [], audit_action: "", filter: inputs(), warnings: false, dialog: "", item: json("{}"), checked: false, role: "member", fields: inputs(), selected: [], pending: fn(_) { () }, auth_afk: false, auth_afk_name: "AFK", auth_other: true, auth_password: false, me: json("{}"), subview: "", sub_id: "", sub_tab: "", status_filter: "", range: "", draft: [], draft_base: [], draft_ok: false, edit: ui::Field::new(), edit_flag: false, role_draft: ""}
+  App::{detail:"",record:json("{}"),search:ui::Field::new(),role_filter:"",filters_open:false,dialog_generation:0,send, scroll: view::Scroll::new(), product: "", writing: false, feedback: "", copy_id: 0, unclaimed: [], mode: "suspend", option: "", redraw: signals::signal(0), form_tick: signals::signal(0), seq: 0, lang: "en", dark: false, reduce: false, narrow: false, tight: false, demo_mode: false, reload_pending: false, changed: "", animate: false, busy: false, error: "", page: "loading", org: "", orgs: [], info: json("{}"), spaces: [], members: [], stations: [], keys: [], recent: [], events: [], cursor: "", applied_filters: [], audit_action: "", filter: inputs(), warnings: false, dialog: "", item: json("{}"), checked: false, role: "member", fields: inputs(), selected: [], pending: fn(_) { () }, auth_afk: false, auth_afk_name: "AFK", auth_other: true, auth_password: false, me: json("{}"), personal_spaces: [], subview: "", sub_id: "", sub_tab: "", status_filter: "", range: "", draft: [], draft_base: [], draft_ok: false, edit: ui::Field::new(), role_draft: ""}
 }
 
 fn inputs() -> Array[ui::Field] {
@@ -236,7 +236,6 @@ fn leave_detail(a : App) -> Unit {
   a.draft_base = []
   a.draft_ok = false
   a.edit = ui::Field::new()
-  a.edit_flag = false
 }
 
 fn receive(a : App, raw : String) -> Unit {
@@ -317,7 +316,7 @@ fn receive(a : App, raw : String) -> Unit {
 // The lists a view reads: settings read the organization's own, a workspace's detail its members and stations too.
 fn watched(a : App) -> Array[String] {
   match a.page {
-    "settings" => ["overview"]
+    "settings" => ["overview", "stations"]
     "workspaces" => if a.subview == "ws" { ["workspaces", "members", "stations"] } else { ["workspaces"] }
     p => [p]
   }
@@ -406,6 +405,9 @@ fn audit(a : App, more : Bool, format : String) -> Unit {
       if !more { a.applied_filters = filters.copy(); a.events = page }
       else { for e in page { a.events.push(e) } }
       a.cursor = str(data, "next_cursor")
+    } else if str(data, "truncated") == "true" {
+      // (a file cut at the export's limit says so, and how to have the rest)
+      a.feedback = tr(a, "exportTruncated")
     }
   })
 }
@@ -456,20 +458,25 @@ fn load_page(a : App) -> Unit {
     "stations" => api(a, "/stations", fn(v) {
       a.stations = rows(v, "stations"); refresh_record(a, "stations")
       a.unclaimed = rows(v, "unclaimed")
-      refresh_record(a, "pendingStations")
       // (a station removed elsewhere closes its page at once)
       if a.subview == "station" && find(a.stations, "id", a.sub_id) is None { leave_detail(a) }
       api(a, "/workspaces", fn(w) {
         a.spaces = rows(w, "workspaces")
         // (after the workspaces: comparing drafts follows their order)
         sync_draft(a)
-        api(a, "/provision-keys", fn(k) { a.keys = rows(k, "keys"); refresh_record(a, "keys") })
       })
     })
     "audit" => audit(a, false, "")
-    "settings" => api(a, "", fn(v) { a.info = v })
+    "settings" => api(a, "", fn(v) { a.info = v; key_reads(a) })
     _ => ()
   }
+}
+
+// Settings' enrollment keys, for those who manage them.
+fn key_reads(a : App) -> Unit {
+  let role = str(a.info, "role")
+  if role != "owner" && role != "admin" { a.keys = []; return }
+  api(a, "/provision-keys", fn(k) { a.keys = rows(k, "keys"); refresh_record(a, "keys") })
 }
 
 // The overview's activity, then (for those who manage stations) the stations its alerts count.
@@ -516,7 +523,7 @@ fn choose(a : App, id : String, tab : String) -> Unit {
     if a.page == "overview" {
       route(a)
       overview_reads(a, id)
-    } else if a.page == "settings" { a.edit.set(str(v, "name")); route(a) } else { load_page(a) }
+    } else if a.page == "settings" { a.edit.set(str(v, "name")); route(a); key_reads(a) } else { load_page(a) }
   })
 }
 
@@ -525,6 +532,10 @@ fn signed(a : App) -> Unit {
   a.page = "loading"
   ask(a, "api", [("path", q("/v1/me"))], fn(me) {
     a.me = get(me, "user")
+    a.personal_spaces = []
+    for w in rows(me, "workspaces") {
+      if str(w, "role") == "owner" && str(get(w, "org"), "id") == "" { a.personal_spaces.push(w) }
+    }
     ask(a, "api", [("path", q("/v1/orgs"))], fn(v) {
       a.orgs = []
       let mut id = ""

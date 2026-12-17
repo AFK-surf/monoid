@@ -20,40 +20,43 @@ fn shared_count(a : App) -> Int {
   amount(a.info,"multi_workspace_warnings").to_int()
 }
 
-// One line of the attention bar, the whole line its link.
-fn alert_line(n : view::View,a : App,words : String,link : String,press : () -> Unit) -> Unit {
+// One attention bar, the whole bar its link: amber for a risk, neutral for work waiting.
+fn alert_line(n : view::View,a : App,words : String,link : String,press : () -> Unit,risk~ : Bool = true) -> Unit {
   let c=page_colors()
+  let accent=if risk {c.utility_warning_700} else {c.text_secondary}
   n.box(fn(r){
-    r.rigid()
+    r.rigid().radius(comma_tokens::radius_md).clip().edge((0.5,if risk {comma_ui::alpha(c.fg_warning_primary,0.32)} else {c.border_primary}))
     let b=comma_ui::plain_button_node(r,fn(){link},fn(){ if !a.writing {press()} },fn(line){
       // (its glyphs and link on the first line of its words, however many they take)
       let lead=if a.narrow {0.0} else {2.0}
       line.row(true).lines_up(view::Along::Start).gap(8.0).min_height(if a.narrow {44.0} else {40.0}).padding((12.0,if a.narrow {14.0} else {10.0},12.0,if a.narrow {14.0} else {10.0}))
-      comma_ui::icon_node(line,comma_icons::outlined_exclamation_triangle,16.0,fn(){c.fg_warning_primary}).margin((0.0,lead,0.0,0.0)) |> ignore
+      comma_ui::icon_node(line,if risk {comma_icons::outlined_exclamation_triangle} else {comma_icons::outlined_circle_info},16.0,fn(){if risk {c.fg_warning_primary} else {c.text_tertiary}}).margin((0.0,lead,0.0,0.0)) |> ignore
       line.box(fn(l){l.fill().min_width(0.0);text(l,words,c.text_primary,role=if a.narrow {small_type} else {body_type})})
-      line.box(fn(k){k.margin((0.0,lead,0.0,0.0));text(k,link,c.utility_warning_700,role=small_type,weight=500)})
-      comma_ui::icon_node(line,comma_icons::outlined_chevron_right_small,16.0,fn(){c.utility_warning_700}).margin((0.0,lead,0.0,0.0)) |> ignore
+      line.box(fn(k){k.margin((0.0,lead,0.0,0.0));text(k,link,accent,role=small_type,weight=500)})
+      comma_ui::icon_node(line,comma_icons::outlined_chevron_right_small,16.0,fn(){accent}).margin((0.0,lead,0.0,0.0)) |> ignore
     },disabled=fn(){a.writing},hover_ground=false)
-    // (pointed, the amber deepens: no grey laid on it)
-    r.ground(fn(){if !a.writing && (hovering(b) || b.pressed()) {comma_ui::alpha(c.fg_warning_primary,0.13)} else {0L}})
+    // (pointed, the amber deepens, the grey darkens: no other grey laid on it)
+    r.ground(fn(){
+      let on=!a.writing && (hovering(b) || b.pressed())
+      if risk {comma_ui::alpha(c.fg_warning_primary,if on {0.13} else {0.07})} else if on {c.bg_secondary_hover} else {c.bg_secondary}
+    })
   })
 }
 
-// Stations waiting to be claimed and hosts several workspaces share, each with its way there; nothing when neither.
+// Stations waiting to be claimed (work waiting) and hosts several workspaces share (a risk), each its own bar with its
+// way there; nothing when neither.
 fn alerts(n : view::View,a : App) -> Unit {
   if str(a.info,"role")=="auditor" {return}
-  let c=page_colors()
   let unclaimed=a.unclaimed.length()
   let shared=shared_count(a)
   if unclaimed==0 && shared==0 {return}
-  n.box(fn(bar){
-    bar.rigid().radius(comma_tokens::radius_md).clip().ground(comma_ui::alpha(c.fg_warning_primary,0.07)).edge((0.5,comma_ui::alpha(c.fg_warning_primary,0.32)))
-    if unclaimed>0 {
-      alert_line(bar,a,tr(a,"claimCount").replace("{n}",unclaimed.to_string()),tr(a,"reviewClaim"),fn(){ go(a,"stations"); a.tab="pendingStations"; draw(a) })
-    }
-    if unclaimed>0 && shared>0 {bar.box(fn(d){d.rigid().height(0.5).ground(comma_ui::alpha(c.fg_warning_primary,0.24))})}
+  n.box(fn(bars){
+    bars.rigid().gap(8.0)
     if shared>0 {
-      alert_line(bar,a,tr(a,"riskCount").replace("{n}",shared.to_string()),tr(a,"reviewRisk"),fn(){ go(a,"stations",warnings=true) })
+      alert_line(bars,a,tr(a,"riskCount").replace("{n}",shared.to_string()),tr(a,"reviewRisk"),fn(){ go(a,"stations",warnings=true) })
+    }
+    if unclaimed>0 {
+      alert_line(bars,a,tr(a,"claimCount").replace("{n}",unclaimed.to_string()),tr(a,"reviewClaim"),fn(){ go(a,"stations") },risk=false)
     }
   })
 }
@@ -118,6 +121,7 @@ fn setup(n : view::View,a : App) -> Unit {
 fn quota_note(a : App,k : String) -> String {
   match k {
     "seats" => tr(a,"seatNote")
+    "rigs" => ""
     "workspaces" => {
       let left=amount(get(a.info,"max"),k)-used_of(a,k)
       tr(a,"spaceNote").replace("{n}",(if left<0.0 {0} else {left.to_int()}).to_string())
@@ -131,46 +135,57 @@ fn quota_note(a : App,k : String) -> String {
   }
 }
 
-fn quotas(n : view::View,a : App) -> Unit {
+fn quotas(n : view::View,a : App) -> Unit { quota_strip(n,a,["seats","workspaces","stations"],true) }
+
+// The quotas as one block of figures side by side, each its title, used of its limit and a thin bar (`linked`: each
+// leads to its list); four on a phone go two by two.
+fn quota_strip(n : view::View,a : App,keys : Array[String],linked : Bool) -> Unit {
   let c=page_colors()
-  panel(n,a,fn(strip){
-    strip.row(true)
-    let keys=["seats","workspaces","stations"]
-    for i in 0..<keys.length() {
-      let k=keys[i]
-      if i>0 {comma_ui::divider_node(strip,vertical=true)}
-      let body=fn(cell : view::View) -> Unit {
-        cell.fill().gap(8.0).pad_xy(if a.narrow {12.0} else {20.0},16.0).min_width(0.0)
-        let used=get(a.info,"used")
-        let cap=get(a.info,"max")
-        cell.box(fn(title){
-          title.row(true).lines_up(view::Along::Middle).gap(4.0)
-          title.box(fn(l){l.fill().min_width(0.0);single(l,tr(a,"quota."+k),c.text_tertiary,small=true)})
-          if str(a.info,"role")!="auditor" && !a.narrow {comma_ui::icon_node(title,comma_icons::outlined_chevron_right_small,16.0,fn(){c.text_tertiary}) |> ignore}
-        })
-        cell.box(fn(fig){
-          fig.row(true).lines_up(view::Along::End).gap(4.0)
-          text(fig,str(used,k),c.text_primary,role=figure_type,weight=500)
-          fig.box(fn(m){m.margin((0.0,0.0,0.0,2.0));text(m,"/ "+str(cap,k),c.text_tertiary)})
-        })
-        cell.box(fn(track){
-          track.height(3.0).ground(c.bg_tertiary).radius(1.5).clip()
-          if amount(cap,k)>0.0 {
-            let ratio=amount(used,k)/amount(cap,k)
-            track.box(fn(fill){
-              fill.height(3.0).width_share(if ratio>1.0 {1.0}else{ratio}).ground(if ratio>=0.9 {c.fg_warning_primary} else {c.text_secondary}).radius(1.5)
-              // (one of fifty still shows)
-              if amount(used,k)>0.0 {fill.min_width(4.0)}
-            })
-          }
-        })
-        let note=quota_note(a,k)
-        if note!="" && !a.narrow {text(cell,note,c.text_tertiary,role=small_type)}
-      }
-      if str(a.info,"role")=="auditor" {strip.box(body)} else {
-        let b=comma_ui::plain_button_node(strip,fn(){tr(a,k)+" "+str(get(a.info,"used"),k)},fn(){go(a,if k=="seats" {"members"}else{k})},body,disabled=fn(){a.writing},hover_ground=false)
-        b.fill().min_width(0.0).ground(fn(){if !a.writing && (hovering(b) || b.pressed()) {c.bg_secondary_hover} else {0L}})
-      }
+  let cell_of=fn(strip : view::View,k : String) -> Unit {
+    let body=fn(cell : view::View) -> Unit {
+      cell.fill().gap(8.0).pad_xy(if a.narrow {12.0} else {20.0},16.0).min_width(0.0)
+      let used=get(a.info,"used")
+      let cap=get(a.info,"max")
+      single(cell,tr(a,"quota."+k),c.text_tertiary,small=true)
+      cell.box(fn(fig){
+        fig.row(true).lines_up(view::Along::End).gap(4.0)
+        text(fig,str(used,k),c.text_primary,role=figure_type,weight=500)
+        fig.box(fn(m){m.margin((0.0,0.0,0.0,2.0));text(m,"/ "+str(cap,k),c.text_tertiary)})
+      })
+      cell.box(fn(track){
+        track.height(3.0).ground(c.bg_tertiary).radius(1.5).clip()
+        if amount(cap,k)>0.0 {
+          let ratio=amount(used,k)/amount(cap,k)
+          track.box(fn(fill){
+            fill.height(3.0).width_share(if ratio>1.0 {1.0}else{ratio}).ground(if ratio>=0.9 {c.fg_warning_primary} else {c.text_secondary}).radius(1.5)
+            // (one of fifty still shows)
+            if amount(used,k)>0.0 {fill.min_width(4.0)}
+          })
+        }
+      })
+      let note=if linked {quota_note(a,k)} else {""}
+      if note!="" && !a.narrow {text(cell,note,c.text_tertiary,role=small_type)}
+    }
+    if !linked || str(a.info,"role")=="auditor" {strip.box(body)} else {
+      // (the whole figure is its link: pointed, it lightens; no arrow off in its corner)
+      let b=comma_ui::plain_button_node(strip,fn(){tr(a,k)+" "+str(get(a.info,"used"),k)},fn(){go(a,if k=="seats" {"members"}else{k})},body,disabled=fn(){a.writing},hover_ground=false)
+      b.fill().min_width(0.0).ground(fn(){if !a.writing && (hovering(b) || b.pressed()) {c.bg_secondary_hover} else {0L}})
+    }
+  }
+  panel(n,a,fn(block){
+    let per=if a.narrow && keys.length()==4 {2} else {keys.length()}
+    let mut i=0
+    while i<keys.length() {
+      if i>0 {comma_ui::divider_node(block)}
+      let first=i
+      block.box(fn(strip){
+        strip.row(true).rigid()
+        for j in first..<(first+per) {
+          if j>first {comma_ui::divider_node(strip,vertical=true)}
+          cell_of(strip,keys[j])
+        }
+      })
+      i+=per
     }
   }) |> ignore
 }

@@ -83,16 +83,10 @@ fn space_page(p : view::View,a : App,layer : comma_ui::Layer) -> Unit {
   let (w,px,py)=page_width(a)
   frame(p,a,w,(px,py),fn(col){
     col.gap(24.0)
-    meta_line(col,a,fn(r){
-      meta(r,"ID",fn(v){copyable(v,a,id)})
-      meta(r,tr(a,"owner"),fn(v){single(v,summary(rows(ws,"owners"),"email"),c.text_primary)})
-      meta(r,tr(a,"hub"),fn(v){
-        let on=str(ws,"hub_enabled")=="true"
-        dot(v,if on {c.fg_success_primary} else {c.fg_quaternary})
-        text(v,tr(a,if on {"on"} else {"off"}),c.text_primary)
-      })
-      meta(r,tr(a,"members"),fn(v){text(v,str(ws,"members"),c.text_primary)})
-      meta(r,tr(a,"stations"),fn(v){text(v,str(ws,"stations"),c.text_primary)})
+    let hub=str(ws,"hub_enabled")=="true"
+    hero(col,a,str(ws,"name"),fn(r){status_pill(r,hub,tr(a,if hub {"hubOn"} else {"hubOff"}))},fn(r){
+      fact(r,"ID",fn(v){copyable(v,a,id)})
+      fact(r,tr(a,"owner"),fn(v){single(v,summary(rows(ws,"owners"),"email"),c.text_primary)})
     })
     let people=space_members(a,id)
     let hosts=space_stations(a,id)
@@ -102,7 +96,16 @@ fn space_page(p : view::View,a : App,layer : comma_ui::Layer) -> Unit {
       let n=match k {"members"=>people.length(),"stations"=>hosts.length(),_=>-1}
       labels.push(tr(a,if k=="stations" {"boundStations"} else if k=="settings" {"spaceSettings"} else {k})+(if n>0 {" "+n.to_string()} else {""}))
     }
-    col.box(fn(t){t.rigid();segments(t,a,tr(a,"workspace"),keys,labels,fn(){if a.sub_tab=="" {"members"} else {a.sub_tab}},fn(k){a.sub_tab=k;draw(a)})})
+    // (the tabs, and the open tab's own action at the column's right edge)
+    col.box(fn(bar){
+      bar.rigid().gap(12.0)
+      if !a.narrow {bar.row(true).lines_up(view::Along::Middle)}
+      bar.box(fn(t){t.rigid();segments(t,a,tr(a,"workspace"),keys,labels,fn(){if a.sub_tab=="" {"members"} else {a.sub_tab}},fn(k){a.sub_tab=k;draw(a)})})
+      if !a.narrow {gap(bar)}
+      if str(a.info,"role")!="auditor" && (a.sub_tab=="" || a.sub_tab=="members") {
+        command(bar,a,tr(a,"add"),fn(){ if !a.busy { open_dialog(a,"arrange",ws) } },primary=true,leading=comma_icons::outlined_plus_small)
+      }
+    })
     match a.sub_tab {
       "stations" => space_hosts(col,a,hosts)
       "settings" => space_settings(col,a,ws)
@@ -138,7 +141,7 @@ fn space_people(n : view::View,a : App,ws : codec::Json,people : Array[(codec::J
         comma_ui::badge_node(r,fn(){tr(a,role)},kind=comma_ui::BadgeKind::BadgeModern,size=comma_ui::BadgeSize::BadgeSm) |> ignore
         if str(a.info,"role")!="auditor" && str(m,"sub")!="" {
           let item=json(obj([("id",q(str(ws,"id"))),("name",q(str(ws,"name"))),("email",q(str(m,"email"))),("sub",q(str(m,"sub")))]))
-          command(r,a,tr(a,"remove"),fn(){ if !a.busy {open_dialog(a,"remove",item)} },quiet=true,trailing=true)
+          command(r,a,tr(a,"remove"),fn(){ if !a.busy {open_dialog(a,"remove",item)} },risk=true,trailing=true)
         }
       })
     }
@@ -170,11 +173,6 @@ fn space_hosts(n : view::View,a : App,hosts : Array[(codec::Json,codec::Json)]) 
             if !a.narrow {mono_cell(t,str(s,"version"))}
           })
           if warned(s) {comma_ui::icon_node(r,comma_icons::outlined_exclamation_triangle,16.0,fn(){c.fg_warning_primary}) |> ignore}
-          if !a.narrow && str(b,"access")=="oneway" {
-            let caps : Array[String]=[]
-            for cap in caps_of(b) {caps.push(tr(a,"cap."+cap))}
-            single(r,caps.join(" / "),c.text_tertiary,small=true)
-          }
           comma_ui::badge_node(r,fn(){tr(a,str(b,"access"))},kind=comma_ui::BadgeKind::BadgeModern,size=comma_ui::BadgeSize::BadgeSm) |> ignore
           comma_ui::icon_node(r,comma_icons::outlined_chevron_right_small,16.0,fn(){c.text_tertiary}) |> ignore
         },disabled=fn(){a.writing},hover_ground=false)

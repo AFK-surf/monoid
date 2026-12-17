@@ -46,8 +46,8 @@ test "a station's own page holds its access matrix and asks consent again after 
   t.run_shown(400.0)
   if a.subview != "station" || a.sub_id != "afc348000000000000005cef" || a.detail != "" { panic("station page did not open") }
   if !t.find("Design studio").is_some() || access_ok(a) { panic("matrix or an unchanged draft") }
-  t.click(view::Role::Button,label=tr(a,"saveAccess"))
-  if a.writing { panic("saved an unchanged draft") }
+  // (unchanged, nothing to save is offered)
+  if t.query(view::Role::Button,label=tr(a,"saveAccess")).is_some() || t.query(view::Role::Button,label=tr(a,"resetDraft")).is_some() { panic("save offered for an unchanged draft") }
   t.all(view::Role::Radio,label=tr(a,"oneway"))[0] |> ignore
   let one = t.all(view::Role::Radio,label=tr(a,"oneway"))[0].rect
   t.tap(one.0 + one.2 / 2.0, one.1 + one.3 / 2.0)
@@ -56,12 +56,10 @@ test "a station's own page holds its access matrix and asks consent again after 
   t.click(view::Role::Checkbox, label=tr(a, "accept"))
   t.frame(ms=250.0)
   if !access_ok(a) || t.get(view::Role::Button,label=tr(a,"saveAccess")).disabled { panic("consent ignored") }
-  change_binding(a, "ws2", "oneway", ["tasks"])
+  change_binding(a, "ws2", "oneway")
   if access_ok(a) { panic("stale consent") }
-  a.draft_ok = true
-  change_binding(a, "ws2", "oneway", [])
-  a.draft_ok = true
-  if access_ok(a) { panic("missing caps") }
+  // (one-way is one choice: no capability to tick under it)
+  if t.query(view::Role::Checkbox, label="Remote tasks and files").is_some() { panic("capabilities under one-way") }
   t.run_shown(250.0)
   t.click(view::Role::Button,label=tr(a,"resetDraft"))
   t.run_shown(250.0)
@@ -121,7 +119,7 @@ test "film follows the actual Chinese binding controls and resets without a writ
   let logs = t.drive(binding_script(), each=fn(_) {
     if a.draft_ok && a.subview == "station" {
       for b in a.draft {
-        if str(b, "access") == "oneway" && has(caps_of(b), "forward") { seen = true }
+        if str(b, "access") == "oneway" { seen = true }
       }
     }
   })
@@ -141,7 +139,7 @@ test "organization role and access models remain separate" {
   a.stations = [json("{\"id\":\"station\",\"bindings\":[{\"access\":\"full\",\"workspace\":\"ws1\"}]}")]
   a.page = "stations"
   open_station(a, a.stations[0])
-  change_binding(a, "ws2", "oneway", ["tasks", "devices"])
+  change_binding(a, "ws2", "oneway")
   save_access(a)
   if sent.length() != 0 { panic("shared without consent") }
   a.draft_ok = true
@@ -149,7 +147,9 @@ test "organization role and access models remain separate" {
   let cmd = json(sent[0])
   let bindings = rows(get(cmd, "body"), "bindings")
   if str(cmd, "method") != "PUT" || str(cmd, "path") != "/v1/orgs/org_demo/stations/station/bindings" { panic("binding path") }
-  if str(bindings[0], "access") != "full" || str(bindings[1], "access") != "oneway" || caps_of(bindings[1]).length() != 2 { panic("invalid binding body") }
+  if str(bindings[0], "access") != "full" || str(bindings[1], "access") != "oneway" { panic("invalid binding body") }
+  // (each grant only its workspace and access: no capabilities, nothing the list brought along)
+  for b in bindings { if b.stringify() != obj([("workspace", q(str(b, "workspace"))), ("access", q(str(b, "access")))]) { panic("extra fields " + b.stringify()) } }
 }
 
 test "adoption previews risks before sending a write" {
@@ -386,7 +386,6 @@ test "one-time command picker displays and copies all four distinct values" {
   a.info=json("{\"role\":\"admin\"}")
   open_dialog(a,"once",json("{\"install\":\"mac-linux-example\",\"installWindows\":\"windows-example\",\"installDocker\":\"docker-example\",\"command\":\"cli-example\"}"))
   let t=ui::Tester::tree(fn(root){ render(root,a) },w=1440.0,h=900.0)
-  if !t.find(tr(a,"pionEngineHint")).is_some() { panic("missing Pion engine instructions") }
   t.assert_corners(label="once")
   for pair in [(tr(a,"install"),"mac-linux-example"),("Windows PowerShell","windows-example"),(tr(a,"installDocker"),"docker-example"),("CLI","cli-example")] {
     t.click(view::Role::Radio,label=pair.0)
@@ -403,7 +402,6 @@ test "unclaimed inventory opens claim, isolation excludes sharing, external name
   let a=sample("stations",false)
   a.unclaimed=[json("{\"id\":\"station\",\"name\":\"Acme spare\"}")]
   let t=ui::Tester::tree(fn(root){render(root,a)},w=1440.0,h=900.0)
-  t.click(view::Role::Radio,label=tr(a,"pendingStations")+" 1")
   t.run_shown(300.0)
   t.click(view::Role::Button,label=tr(a,"claim"))
   t.frame(ms=250.0)
@@ -514,7 +512,7 @@ test "360px login, password, station list and organization menu fit the viewport
   }
 }
 
-test "binding segments and capabilities keep keyboard focus and reject busy changes" {
+test "binding segments keep keyboard focus and reject busy changes" {
   let a = sample("stations", false)
   open_station(a, a.stations[0])
   let t = ui::Tester::tree(fn(root) { render(root, a) }, w=1440.0, h=900.0, keyboard=true)
@@ -530,15 +528,6 @@ test "binding segments and capabilities keep keyboard focus and reject busy chan
   t.run_shown(300.0)
   let moved = t.all(view::Role::Radio, label=tr(a, "oneway"))[0]
   if !moved.focused || moved.id != one.id || str(binding(a, "ws1"), "access") != "oneway" { panic("radio focus " + t.semantics_dump()) }
-  t.tab()
-  t.frame(ms=16.0)
-  let task = t.get(view::Role::Checkbox, label=tr(a, "tasks"))
-  t.key(ui::key_space)
-  t.run_shown(300.0)
-  let toggled = t.get(view::Role::Checkbox, label=tr(a, "tasks"))
-  if !toggled.focused || toggled.id != task.id || has(caps_of(binding(a, "ws1")), "tasks") { panic("checkbox focus " + t.semantics_dump()) }
-  t.tab(back=true)
-  t.frame(ms=16.0)
   a.busy = true
   draw(a)
   t.frame(ms=16.0)
@@ -697,19 +686,17 @@ test "overview and failed audit refresh cannot mix rows with an older cursor" {
   if a.recent.length()!=0 {panic("previous organization activity")}
 }
 
-test "mobile one way controls show the complete capability scope" {
+test "one-way use on a phone is one of three choices, with nothing to tick beneath" {
   let a=sample("stations",false)
   a.lang="zh"
   open_station(a,a.stations[0])
-  change_binding(a,"ws1","oneway",["tasks","forward"])
+  change_binding(a,"ws1","oneway")
   let t=ui::Tester::tree(fn(root){render(root,a)},w=390.0,h=844.0)
   t.run_shown(350.0)
-  t.assert_ui_craft(label="mobile capabilities")
-  for key in ["tasks","devices","forward"] {
-    t.get(view::Role::Checkbox,label=tr(a,key),checked=if key=="devices" {view::Check::Off}else{view::Check::On}) |> ignore
-  }
-  t.click(view::Role::Checkbox,label=tr(a,"devices"))
-  if !has(caps_of(binding(a,"ws1")),"devices") {panic("device scope")}
+  t.assert_ui_craft(label="mobile one-way")
+  if t.all(view::Role::Radio,label=tr(a,"oneway"))[0].check != Some(view::Check::On) {panic("one-way not chosen")}
+  // (the only box on the page is the shared host's consent)
+  for b in t.all(view::Role::Checkbox) { if b.label != tr(a,"accept") {panic("a box beside one-way: "+b.label)} }
   t.dispose()
 }
 
@@ -814,9 +801,8 @@ test "refresh keeps the inspected record by stable identity and drops missing re
   }
 }
 
-test "only valid keys can be revoked and expiration is visible in the list" {
-  let a=sample("stations",false)
-  a.tab="keys"
+test "only valid keys can be revoked and expiration is visible in settings' list" {
+  let a=sample("settings",false)
   let t=ui::Tester::tree(fn(root){render(root,a)},w=1440.0,h=900.0)
   t.run_shown(250.0)
   if !has(actions_for(a,"keys",a.keys[0]),"revoke") {panic("cannot revoke valid key")}
@@ -835,25 +821,6 @@ test "quota buttons lead to the associated list" {
     if a.page!=(if key=="seats" {"members"}else{key}) {panic("quota destination")}
     t.dispose()
   }
-}
-
-test "one way capabilities stack and explain missing permissions" {
-  let a=sample("stations",false)
-  open_station(a,a.stations[0])
-  change_binding(a,"ws1","oneway",[])
-  let t=ui::Tester::tree(fn(root){render(root,a)},w=390.0,h=844.0)
-  t.run_shown(300.0)
-  let mut bottom=0.0
-  for key in ["tasks","devices","forward"] {
-    let box=t.get(view::Role::Checkbox,label=tr(a,key)).rect
-    if box.1<bottom+3.5 || box.3<44.0 {panic("capability geometry")}
-    bottom=box.1+box.3
-  }
-  if !t.find(tr(a,"needCap")).is_some() || access_ok(a) {panic("missing explanation")}
-  t.click(view::Role::Checkbox,label=tr(a,"tasks"))
-  t.run_shown(300.0)
-  if t.find(tr(a,"needCap")).is_some() {panic("stale explanation")}
-  t.dispose()
 }
 
 test "toolbar frame matches the role selector and the workspace link is hittable" {
@@ -889,11 +856,12 @@ test "settings show and copy the entire organization identifier" {
 test "policy ownership and enrollment instructions explain the next step" {
   for width in [390.0,1440.0] {
     for page in ["readPolicy","settings","arrange","enroll","none"] {
-      let t=ui::Tester::tree(fn(root){demo(root,page,false,lang="zh")},w=width,h=844.0)
+      // (a phone's 390×844 and the desktop's 1440×900 every other page is held to)
+      let t=ui::Tester::tree(fn(root){demo(root,page,false,lang="zh")},w=width,h=if width<400.0 {844.0} else {900.0})
       t.run_shown(300.0)
       let hint=match page {"readPolicy"=>"readPolicy","settings"=>"effective","arrange"=>"arrangeHint","enroll"=>"bindingScope",_=>"noOrgHint"}
       if !t.find(word("zh",hint)).is_some(){panic(page)}
-      t.assert_ui_craft(label=page)
+      t.assert_ui_craft(label=page+" "+width.to_string())
       t.dispose()
     }
   }
@@ -997,8 +965,12 @@ test "a save broadcast during a read coalesces into one silent reload and settin
   notify("overview")
   if !a.reload_pending { panic("lost policy change during read") }
   reply("{\"role\":\"owner\"}")
+  // (settings read the organization, then its enrollment keys: never the audit)
+  if !a.busy || str(json(sent[sent.length()-1]),"path") != "/v1/orgs/org/provision-keys" { panic("settings reload read " + str(json(sent[sent.length()-1]),"path")) }
+  reply("{\"keys\":[]}")
   if !a.busy || str(json(sent[sent.length()-1]),"path") != "/v1/orgs/org" { panic("settings reload read audit") }
   reply("{\"role\":\"owner\",\"allow_guests\":true}")
+  reply("{\"keys\":[]}")
   t.frame(ms=250.0)
   if a.busy || a.changed != "" || str(a.info,"allow_guests") != "true" || t.find(tr(a,"newEvents")).is_some() { panic("unexpected audit prompt") }
   t.dispose()
@@ -1190,7 +1162,7 @@ test "the overview's attention bar leads to unclaimed and shared stations" {
   t.run_shown(300.0)
   t.click(view::Role::Button, label=tr(a, "reviewClaim"))
   t.run_shown(300.0)
-  if a.page != "stations" || section(a) != "pendingStations" { panic("claim link") }
+  if a.page != "stations" || a.subview != "" { panic("claim link") }
   t.dispose()
   let b = sample("overview", false)
   let u = ui::Tester::tree(fn(root) { render(root, b) }, w=1440.0, h=900.0)
@@ -1389,7 +1361,7 @@ test "an event's changes are laid out as properties above the raw record" {
   stage(a, "audit_drawer")
   let t = ui::Tester::tree(fn(root) { render(root, a) }, w=1440.0, h=900.0)
   t.run_shown(400.0)
-  if !t.find("bindings").is_some() || !t.find("ws1 oneway (tasks, forward)\nws2 full").is_some() || !t.find("org.station.bindings_set").is_some() { panic("structured detail " + t.semantics_dump()) }
+  if !t.find("bindings").is_some() || !t.find("ws1 oneway\nws2 full").is_some() || !t.find("org.station.bindings_set").is_some() { panic("structured detail " + t.semantics_dump()) }
   let b = sample("audit", false)
   let detail = json(obj([("detail", q("{\"role\":\"admin\",\"was\":\"member\",\"hub\":true}"))]))
   let fields = pairs(detail_object(detail))
@@ -1443,7 +1415,9 @@ test "the sidebar shows each role its pages, with counts and the stations' alert
   let d = app(fn(s) { sent.push(s) })
   choose(d, "org", "settings")
   receive(d, obj([("id", d.seq.to_string()), ("status", "200"), ("data", obj([("role", q("admin")), ("name", q("Acme"))]))]))
-  if d.page != "settings" || d.edit.text() != "Acme" || d.busy { panic("admin settings") }
+  if d.page != "settings" || d.edit.text() != "Acme" || str(json(sent[sent.length() - 1]), "path") != "/v1/orgs/org/provision-keys" { panic("admin settings") }
+  receive(d, obj([("id", d.seq.to_string()), ("status", "200"), ("data", "{\"keys\":[]}")]))
+  if d.busy { panic("admin settings read") }
 }
 
 test "signing in keeps who is signed in for the identity card" {
@@ -1454,16 +1428,22 @@ test "signing in keeps who is signed in for the identity card" {
   if str(a.me, "email") != "lin@example.com" || me_name(a) != "lin" { panic("me " + a.me.stringify()) }
 }
 
-test "station settings save the name and isolation together, and a release leaves the page" {
+test "station settings save the name alone, and a release leaves the page" {
   let sent : Array[String] = []
   let a = sample("stations", false, send=fn(s) { sent.push(s) })
   a.org = "org"
   open_station(a, a.stations[0])
-  if station_changed(a) { panic("unchanged") }
-  a.edit_flag = true
-  save_station(a)
+  let t = ui::Tester::tree(fn(root) { render(root, a) }, w=1440.0, h=900.0)
+  t.run_shown(300.0)
+  // (one line: the name and its save, nothing beneath)
+  if !t.get(view::Role::Button, label=tr(a, "save")).disabled { panic("unchanged name savable") }
+  a.edit.set("acme-dev-02")
+  draw(a)
+  t.run_shown(300.0)
+  t.click(view::Role::Button, label=tr(a, "save"))
+  t.dispose()
   let body = get(json(sent[sent.length() - 1]), "body")
-  if str(body, "isolated") != "true" || str(body, "name") != "acme-dev-01" { panic("station body") }
+  if body.stringify() != "{\"name\":\"acme-dev-02\"}" { panic("station body " + body.stringify()) }
   receive(a, obj([("id", a.seq.to_string()), ("status", "200"), ("data", "{}")]))
   a.busy = false
   open_dialog(a, "release", current_station(a))
@@ -1487,7 +1467,7 @@ test "a saved station access becomes the page's base, and a remote change waits 
   let t = ui::Tester::tree(fn(root){ render(root,a) },w=1440.0,h=900.0)
   open_station(a, a.stations[0])
   t.run_shown(250.0)
-  change_binding(a, "ws1", "full", [])
+  change_binding(a, "ws1", "full")
   if !access_ok(a) { panic("draft not savable") }
   // (a change elsewhere while the draft is unsaved only offers a reload)
   receive(a,obj([("op",q("orgEvent")),("org",q("org")),("lists","[\"stations\"]")]))
@@ -1500,7 +1480,7 @@ test "a saved station access becomes the page's base, and a remote change waits 
   reply("{\"keys\":[]}")
   t.run_shown(250.0)
   if a.busy || dirty(a) || str(binding(a,"ws1"),"access") != "full" || a.draft_base.length() != 1 { panic("saved access not the base") }
-  if !t.get(view::Role::Button,label=tr(a,"saveAccess")).disabled || !t.get(view::Role::Button,label=tr(a,"resetDraft")).disabled { panic("save or reset still enabled") }
+  if t.query(view::Role::Button,label=tr(a,"saveAccess")).is_some() || t.query(view::Role::Button,label=tr(a,"resetDraft")).is_some() { panic("save or reset still offered") }
   // (an unedited draft follows what the server now says)
   receive(a,obj([("op",q("orgEvent")),("org",q("org")),("lists","[\"stations\"]")]))
   if !a.busy { panic("clean page not reloaded") }
@@ -1632,4 +1612,210 @@ test "the emergency join is offered only to whom it would raise, never in a work
     t.run_shown(300.0)
   }
   t.dispose()
+}
+
+test "adoption offers the person's own workspaces to pick, takes a typed ID too, and lets an adopted one go" {
+  let sent : Array[String] = []
+  let a = sample("workspaces", false, send=fn(raw) { sent.push(raw) })
+  a.lang = "zh"
+  let t = ui::Tester::tree(fn(root) { render(root, a) }, w=1440.0, h=900.0)
+  open_dialog(a, "adopt", a.info)
+  t.run_shown(400.0)
+  if t.find(tr(a, "adoptPick")) is None || t.find("2 位成员，1 台工作站") is None || t.find("1 位成员，0 台工作站") is None { panic("personal list " + t.semantics_dump()) }
+  t.click(view::Role::Radio, label="Personal lab")
+  t.run_shown(250.0)
+  if a.fields[0].text() != "ws_personal_lab" || !allowed(a) { panic("pick did not fill the ID") }
+  submit(a)
+  let dry = json(sent[sent.length() - 1])
+  if str(get(dry, "body"), "workspace") != "ws_personal_lab" || str(get(dry, "body"), "dry_run") != "true" { panic("preview body " + dry.stringify()) }
+  let reply = fn(data : String) { receive(a, obj([("id", a.seq.to_string()), ("status", "200"), ("data", data)])) }
+  reply("{\"workspace\":\"ws_personal_lab\",\"guests\":[],\"shared_stations\":[]}")
+  if a.dialog != "adoptConfirm" { panic("no confirmation") }
+  a.checked = true
+  submit(a)
+  if str(get(json(sent[sent.length() - 1]), "body"), "workspace") != "ws_personal_lab" { panic("adopt body") }
+  reply("{}")
+  if a.personal_spaces.length() != 1 || str(a.personal_spaces[0], "id") != "ws_sandbox_notes" { panic("adopted workspace still offered") }
+  // (an ID typed by hand, of a workspace not listed, still goes)
+  reply("{\"workspaces\":[]}")
+  open_dialog(a, "adopt", a.info)
+  a.fields[0].set("ws_elsewhere")
+  submit(a)
+  if str(get(json(sent[sent.length() - 1]), "body"), "workspace") != "ws_elsewhere" { panic("typed ID") }
+  t.dispose()
+}
+
+test "settings show personal rigs only where the cloud gives their limit" {
+  let a = sample("settings", false)
+  a.lang = "zh"
+  let t = ui::Tester::tree(fn(root) { render(root, a) }, w=1440.0, h=900.0)
+  t.run_shown(300.0)
+  if t.find(tr(a, "quota.rigs")) is None || t.find("/ 10") is None { panic("rigs figure") }
+  t.dispose()
+  let b = sample("settings", false)
+  b.info = json("{\"name\":\"Acme Robotics\",\"role\":\"owner\",\"used\":{\"seats\":1,\"workspaces\":0,\"stations\":0},\"max\":{\"seats\":25,\"workspaces\":12,\"stations\":20}}")
+  let tb = ui::Tester::tree(fn(root) { render(root, b) }, w=1440.0, h=900.0)
+  tb.run_shown(300.0)
+  if tb.find(tr(b, "quota.rigs")) is Some(_) { panic("rigs without a limit") }
+  tb.dispose()
+}
+
+test "an export cut at the cloud's limit tells how to have the rest" {
+  let sent : Array[String] = []
+  let a = app(fn(raw) { sent.push(raw) })
+  a.org = "org"
+  a.page = "audit"
+  a.info = json("{\"role\":\"owner\"}")
+  a.events = [json("{\"id\":\"e1\"}")]
+  let reply = fn(data : String) { receive(a, obj([("id", a.seq.to_string()), ("status", "200"), ("data", data)])) }
+  audit(a, false, "csv")
+  reply("{}")
+  if a.feedback != "" { panic("whole export said cut") }
+  audit(a, false, "csv")
+  reply("{\"truncated\":true}")
+  if a.feedback != tr(a, "exportTruncated") || a.events.length() != 1 { panic("cut export not told") }
+}
+
+test "the person's own workspaces come from /v1/me: owned, outside any organization" {
+  let sent : Array[String] = []
+  let a = app(fn(raw) { sent.push(raw) })
+  signed(a)
+  let me = "{\"user\":{\"sub\":\"lin\"},\"workspaces\":[" +
+  "{\"id\":\"w1\",\"name\":\"Mine\",\"role\":\"owner\",\"members\":2,\"stations\":1}," +
+  "{\"id\":\"w2\",\"name\":\"Theirs\",\"role\":\"member\",\"members\":5,\"stations\":2}," +
+  "{\"id\":\"w3\",\"name\":\"Adopted\",\"role\":\"owner\",\"members\":3,\"stations\":0,\"org\":{\"id\":\"org\",\"name\":\"Acme\"}}]}"
+  receive(a, obj([("id", a.seq.to_string()), ("status", "200"), ("data", me)]))
+  if a.personal_spaces.length() != 1 || str(a.personal_spaces[0], "id") != "w1" || str(a.personal_spaces[0], "members") != "2" { panic("personal " + a.personal_spaces.length().to_string()) }
+}
+
+test "every page's content starts under the top bar's title, and a detail page's actions sit by its content" {
+  let lefts=[("overview","recent"),("workspaces","workspace"),("members","email"),("stations","station"),("audit","action"),("settings","general")]
+  for pair in lefts {
+    let a=sample(pair.0,false)
+    let t=ui::Tester::tree(fn(root){render(root,a)},w=1440.0,h=900.0)
+    t.run_shown(300.0)
+    let mut title=-999.0
+    let mut body=9999.0
+    for w in t.words() {
+      if w.1<150.0 {continue}
+      if w.0==tr(a,pair.0) && w.2<52.0 {title=w.1}
+      if w.0==tr(a,pair.1) && w.2>60.0 && w.1<body {body=w.1}
+    }
+    if (body-title).abs()>1.0 {panic(pair.0+" content at "+body.to_string()+", title at "+title.to_string())}
+    t.dispose()
+  }
+  // A workspace's page: its name heads its content, and Add sits by the tabs at the column's right edge, not in the bar.
+  let a=sample("workspace_detail",false)
+  stage(a,"workspace_detail")
+  let t=ui::Tester::tree(fn(root){render(root,a)},w=1440.0,h=900.0)
+  t.run_shown(300.0)
+  let mut crumb=-999.0
+  for b in t.all(view::Role::Button,label=tr(a,"workspaces")) { if b.rect.0>150.0 && b.rect.1<52.0 { crumb=b.rect.0+8.0 } }
+  let add=t.get(view::Role::Button,label=tr(a,"add")).rect
+  if add.1<60.0 {panic("Add left in the top bar")}
+  if (add.0+add.2-(crumb+944.0)).abs()>1.0 {panic("Add off the column's edge "+(add.0+add.2).to_string())}
+  let tabs=t.get(view::Role::RadioGroup,label=tr(a,"workspace")).rect
+  if (add.1+add.3/2.0-(tabs.1+tabs.3/2.0)).abs()>1.0 {panic("Add not beside the tabs")}
+  a.sub_tab="settings"
+  draw(a)
+  t.run_shown(300.0)
+  if t.query(view::Role::Button,label=tr(a,"add")).is_some() {panic("Add on the settings tab")}
+  t.dispose()
+}
+
+test "a station's changed access closes its own card with what saving takes" {
+  let a=sample("stations",false)
+  let t=ui::Tester::tree(fn(root){render(root,a)},w=1440.0,h=900.0)
+  open_station(a,a.stations[0])
+  t.run_shown(300.0)
+  if t.find(tr(a,"unsavedAccess")).is_some() || t.query(view::Role::Button,label=tr(a,"saveAccess")).is_some() {panic("an unchanged draft offers saving")}
+  if t.find(tr(a,"stationOnline")) is None {panic("state capsule")}
+  change_binding(a,"ws1","oneway")
+  t.run_shown(300.0)
+  if t.query(view::Role::Checkbox,label="Remote tasks and files").is_some() {panic("capabilities under one-way")}
+  let save=t.get(view::Role::Button,label=tr(a,"saveAccess")).rect
+  let settings=t.find(tr(a,"stationSettings")).unwrap_or((0.0,0.0))
+  if t.find(tr(a,"unsavedAccess")) is None || save.1+save.3>settings.1 {panic("save bar outside the access card")}
+  t.dispose()
+}
+
+test "isolation is spoken of only on a host several workspaces share, beneath its access" {
+  let sent : Array[String] = []
+  let a = sample("stations", false, send=fn(s) { sent.push(s) })
+  a.lang = "zh"
+  a.org = "org"
+  let t = ui::Tester::tree(fn(root) { render(root, a) }, w=1440.0, h=900.0)
+  // (shared and unmarked: the risk, and a quiet way to say it is isolated)
+  open_station(a, a.stations[0])
+  t.run_shown(300.0)
+  if t.find(tr(a, "risk")) is None || t.find(tr(a, "isolatedNote")).is_some() { panic("shared host risk") }
+  t.click(view::Role::Button, label=tr(a, "markIsolated"))
+  let body = get(json(sent[sent.length() - 1]), "body")
+  if str(json(sent[sent.length() - 1]), "method") != "PATCH" || body.stringify() != "{\"isolated\":true}" { panic("mark body " + body.stringify()) }
+  receive(a, obj([("id", a.seq.to_string()), ("status", "200"), ("data", "{}")]))
+  a.busy = false
+  // (marked: one grey line and the way back)
+  let marked = json(obj([("id", q("st_marked")), ("name", q("marked")), ("org_capable", "true"), ("isolated", "true"), ("bindings", "[{\"workspace\":\"ws1\",\"access\":\"full\"},{\"workspace\":\"ws2\",\"access\":\"full\"}]")]))
+  let single_bound = json(obj([("id", q("st_single")), ("name", q("single")), ("org_capable", "true"), ("isolated", "true"), ("bindings", "[{\"workspace\":\"ws1\",\"access\":\"full\"}]")]))
+  a.stations.push(marked)
+  a.stations.push(single_bound)
+  back_to_list(a)
+  open_station(a, marked)
+  t.run_shown(300.0)
+  if t.find(tr(a, "isolatedNote")) is None || t.find(tr(a, "risk")).is_some() { panic("marked host") }
+  t.click(view::Role::Button, label=tr(a, "undoIsolation"))
+  if get(json(sent[sent.length() - 1]), "body").stringify() != "{\"isolated\":false}" { panic("unmark body") }
+  receive(a, obj([("id", a.seq.to_string()), ("status", "200"), ("data", "{}")]))
+  a.busy = false
+  // (one workspace: nothing of isolation at all, marked or not)
+  back_to_list(a)
+  open_station(a, single_bound)
+  t.run_shown(300.0)
+  if t.find(tr(a, "isolatedNote")).is_some() || t.query(view::Role::Button, label=tr(a, "markIsolated")).is_some() || t.query(view::Role::Switch).is_some() { panic("isolation on a single-workspace host") }
+  t.dispose()
+}
+
+test "the stations page is one list, the organization's unmanaged stations above it only when there are some" {
+  let a = sample("stations", false)
+  a.lang = "zh"
+  let t = ui::Tester::tree(fn(root) { render(root, a) }, w=1440.0, h=900.0)
+  t.run_shown(300.0)
+  if t.query(view::Role::RadioGroup, label=tr(a, "stations")).is_some() { panic("sub tabs remain") }
+  let head = t.find(tr(a, "unclaimed") + " " + a.unclaimed.length().to_string()).unwrap_or((0.0, 9999.0))
+  let first = t.find(str(a.stations[0], "name")).unwrap_or((0.0, 0.0))
+  if head.1 > first.1 || t.find(tr(a, "pendingHint")) is None { panic("unmanaged block above the list") }
+  t.click(view::Role::Button, label=tr(a, "claim"))
+  if a.dialog != "claim" { panic("claim from the block") }
+  close(a)
+  t.dispose()
+  let b = sample("stations", false)
+  b.unclaimed = []
+  let u = ui::Tester::tree(fn(root) { render(root, b) }, w=1440.0, h=900.0)
+  u.run_shown(300.0)
+  if u.find(tr(b, "pendingHint")).is_some() { panic("empty block shown") }
+  u.dispose()
+  // (the overview's bar leads straight there)
+  let o = sample("overview", false)
+  let v = ui::Tester::tree(fn(root) { render(root, o) }, w=1440.0, h=900.0)
+  v.run_shown(300.0)
+  v.click(view::Role::Button, label=tr(o, "reviewClaim"))
+  if o.page != "stations" || o.subview != "" { panic("claim bar destination") }
+  v.dispose()
+}
+
+test "settings hold the enrollment keys, and members' own devices only where they are in use or allowed" {
+  let a = sample("settings", false)
+  a.lang = "zh"
+  let t = ui::Tester::tree(fn(root) { render(root, a) }, w=1440.0, h=900.0)
+  t.run_shown(300.0)
+  if t.find(tr(a, "keys")) is None || t.query(view::Role::Button, label=tr(a, "newKey")) is None { panic("keys block") }
+  if t.find(str(a.keys[0], "name")) is None { panic("keys listed") }
+  if t.find(tr(a, "quota.rigs")) is None { panic("rigs in use shown") }
+  t.dispose()
+  let b = sample("settings", false)
+  b.info = json("{\"name\":\"Acme\",\"role\":\"owner\",\"allow_byod_station\":false,\"used\":{\"seats\":1,\"workspaces\":0,\"stations\":0,\"rigs\":0},\"max\":{\"seats\":25,\"workspaces\":12,\"stations\":20,\"rigs\":10}}")
+  let u = ui::Tester::tree(fn(root) { render(root, b) }, w=1440.0, h=900.0)
+  u.run_shown(300.0)
+  if u.find(tr(b, "quota.rigs")).is_some() { panic("unused, disallowed rigs shown") }
+  u.dispose()
 }

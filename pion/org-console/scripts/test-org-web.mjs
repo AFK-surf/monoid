@@ -240,6 +240,7 @@ const browser={
     }
     if(auth==="Bearer fixture-access")return Response.json({},{status:401});
     assert.equal(auth,"Bearer fresh");
+    if(url.includes("action=everything"))return new Response("{}\n",{headers:{"x-truncated":"true"}});
     if(url.startsWith("/v1/orgs/error/"))return Response.json({error:"fixture"},{status:Number(url.split("/").pop())});
     return Response.json({});
   }
@@ -253,9 +254,11 @@ for(const status of [403,409,429]){
   assert.deepEqual(await dispatch({op:"api",path:"/v1/orgs/error/"+status}),{status,data:{error:"fixture"}});
 }
 for(const format of ["csv","jsonl"]){
-  await dispatch({op:"api",path:"/v1/orgs/org_demo/audit",format});
+  assert.deepEqual(await dispatch({op:"api",path:"/v1/orgs/org_demo/audit",format}),{status:200,data:{}});
   assert.equal(download,"audit."+format);
 }
+// (an export cut at the cloud's limit says so)
+assert.deepEqual(await dispatch({op:"api",path:"/v1/orgs/org_demo/audit/export",query:{action:"everything"},format:"csv"}),{status:200,data:{truncated:true}});
 const ways={afk:true,afk_name:"Example AFK",other:true,password:false};
 assert.deepEqual(await dispatch({op:"logout"}),{status:200,data:{auth:ways}});
 assert.deepEqual(await dispatch(me),{status:401,data:{auth:ways}});

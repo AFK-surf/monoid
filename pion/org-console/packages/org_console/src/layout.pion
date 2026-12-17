@@ -12,6 +12,7 @@ import "view"
 
 let body_type : comma_tokens::TypeRole = comma_tokens::TypeRole::{size:14.0,line:20.0,tracking:0.0}
 let heading_type : comma_tokens::TypeRole = comma_tokens::TypeRole::{size:16.0,line:24.0,tracking:0.0}
+let title_type : comma_tokens::TypeRole = comma_tokens::TypeRole::{size:20.0,line:28.0,tracking:0.0}
 let small_type : comma_tokens::TypeRole = comma_tokens::TypeRole::{size:12.0,line:16.0,tracking:0.0}
 let figure_type : comma_tokens::TypeRole = comma_tokens::TypeRole::{size:22.0,line:28.0,tracking:0.0}
 
@@ -138,15 +139,52 @@ fn heading(n : view::View, s : String) -> Unit {
   text(n,s,page_colors().text_primary,role=heading_type,weight=500)
 }
 
+// A detail page's head: its name large with its state beside it, and one line of its facts beneath.
+fn hero(n : view::View, a : App, title : String, status : (view::View) -> Unit, facts : (view::View) -> Unit) -> Unit {
+  let c = page_colors()
+  n.box(fn(h){
+    h.rigid().gap(8.0)
+    h.box(fn(r){
+      r.rigid().row(true).lines_up(view::Along::Middle).gap(10.0).wrap_on(line_gap=6.0)
+      r.box(fn(t){t.min_width(0.0);text(t,title,c.text_primary,role=title_type,weight=500)})
+      status(r)
+    })
+    h.box(fn(r){
+      r.rigid().row(true).lines_up(view::Along::Middle).gap(if a.narrow {12.0} else {20.0}).wrap_on(line_gap=6.0)
+      facts(r)
+    })
+  })
+}
+
+// One of a head's facts: its name quiet, its value beside it.
+fn fact(n : view::View, label : String, body : (view::View) -> Unit) -> Unit {
+  n.box(fn(f){
+    f.rigid().row(true).lines_up(view::Along::Middle).gap(6.0).min_height(24.0)
+    text(f,label,page_colors().text_tertiary,role=small_type)
+    body(f)
+  })
+}
+
+// A state on its own, as a capsule: a dot of its colour and its word.
+fn status_pill(n : view::View, on : Bool, label : String) -> Unit {
+  let c = page_colors()
+  n.box(fn(p){
+    p.rigid().row(true).lines_up(view::Along::Middle).gap(6.0).pad_xy(8.0,0.0).height(22.0).radius(11.0).ground(c.bg_secondary).edge((0.5,c.border_primary))
+    dot(p,if on {c.fg_success_primary} else {c.fg_quaternary})
+    text(p,label,c.text_secondary,role=small_type,weight=500)
+  })
+}
+
 // (a 6pt dot of a real state: online or active green, at risk or waiting amber, stopped red, else grey)
 fn dot(n : view::View, ink : Int64) -> Unit {
   n.box(fn(d){ d.width(6.0).height(6.0).radius(3.0).rigid().ground(ink) })
 }
 
-// The readable column a page sits in, centred on the surface: `width` at most, its padding the page's.
+// The readable column a page sits in, from the surface's leading edge (under the top bar's title): `width` at most,
+// its padding the page's; a wide window's spare room falls to the right.
 fn frame(n : view::View, a : App, width : Double, pad : (Double, Double), body : (view::View) -> Unit) -> Unit {
   n.box(fn(row){
-    row.row(true).rigid().lies_along(view::Lies::Middle)
+    row.row(true).rigid().lies_along(view::Lies::Start)
     row.box(fn(col){
       col.fill().min_width(0.0).max_width(width)
       if a.narrow { col.pad_xy(16.0, 16.0) } else { col.pad_xy(pad.0, pad.1) }

@@ -1,14 +1,15 @@
-// Organization settings: its name, ID and quotas, and the security policies (owners change them, admins read them).
+// Organization settings: its name and ID, its quotas, the security policies (owners change them, admins read them) and
+// the enrollment keys.
 import "comma_ui"
 import "comma_icons"
 import "view"
 
-fn settings_page(p : view::View,a : App) -> Unit {
+fn settings_page(p : view::View,a : App,layer : comma_ui::Layer) -> Unit {
   let c=page_colors()
   let owner=str(a.info,"role")=="owner"
   let (w,px,py)=page_width(a)
   frame(p,a,w,(px,py),fn(col){
-    col.gap(32.0)
+    col.gap(28.0)
     col.box(fn(sec){
       sec.rigid().gap(12.0)
       text(sec,tr(a,"general"),c.text_primary,weight=500)
@@ -22,13 +23,16 @@ fn settings_page(p : view::View,a : App) -> Unit {
           mono_cell(k,a.org)
           comma_ui::icon_button_node(k,comma_icons::outlined_square_behind_square_6,fn(){tr(a,"copyOrg")},fn(){copy_value(a,a.org)},size=if a.narrow {comma_ui::Size::Lg} else {comma_ui::Size::Xs}) |> ignore
         })
-        for k in ["seats","workspaces","stations"] {
-          comma_ui::divider_node(box)
-          setting_row(box,a,tr(a,"quota."+k),"",fn(v){
-            text(v,str(get(a.info,"used"),k)+" / "+str(get(a.info,"max"),k),c.text_secondary)
-          })
-        }
       }) |> ignore
+    })
+    // The quotas as one strip of figures, read in one glance: members' own machines only where the cloud gives their
+    // limit and the organization lets them in or has some.
+    col.box(fn(sec){
+      sec.rigid().gap(12.0)
+      text(sec,tr(a,"quota"),c.text_primary,weight=500)
+      let rigs=str(get(a.info,"max"),"rigs")!="" && (str(a.info,"allow_byod_station")=="true" || amount(get(a.info,"used"),"rigs")>0.0)
+      let kinds=if rigs {["seats","workspaces","stations","rigs"]} else {["seats","workspaces","stations"]}
+      quota_strip(sec,a,kinds,false)
     })
     col.box(fn(sec){
       sec.rigid().gap(12.0)
@@ -49,6 +53,24 @@ fn settings_page(p : view::View,a : App) -> Unit {
           })
         }
       }) |> ignore
+    })
+    // Enrollment keys: what enrolls many stations at once, made and revoked here.
+    col.box(fn(sec){
+      sec.rigid().gap(12.0)
+      compact(sec,fn(h){
+        h.gap(12.0)
+        h.box(fn(t){
+          t.fill().min_width(0.0).gap(2.0)
+          text(t,tr(a,"keys"),c.text_primary,weight=500)
+          text(t,tr(a,"keyUse"),c.text_tertiary,role=small_type)
+        })
+        command(h,a,tr(a,"newKey"),fn(){ if !a.busy {open_dialog(a,"newKey",a.info)} },leading=comma_icons::outlined_plus_small)
+      })
+      if a.keys.length()==0 {
+        if a.busy {loading_line(sec,a)} else {
+          panel(sec,a,fn(box){box.box(fn(e){e.pad_xy(20.0,16.0).gap(2.0);text(e,tr(a,"noKeys"),c.text_primary);text(e,tr(a,"noKeysHint"),c.text_tertiary,role=small_type)})}) |> ignore
+        }
+      } else {table(sec,a,layer,a.keys)}
     })
   })
 }

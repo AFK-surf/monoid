@@ -32,7 +32,13 @@ fn write_chain(a : App, steps : Array[(String, String, String)]) -> Unit {
       return
     }
     let change = a.dialog
+    let adopted = if change == "adoptConfirm" { str(a.item, "workspace") } else { "" }
     close(a)
+    if adopted != "" {
+      let left : Array[codec::Json] = []
+      for w in a.personal_spaces { if str(w, "id") != adopted { left.push(w) } }
+      a.personal_spaces = left
+    }
     if str(data, "key") != "" || str(data, "install") != "" {
       open_dialog(a, "once", data)
     } else {
@@ -58,45 +64,26 @@ fn binding(a : App, id : String) -> codec::Json {
   json("{}")
 }
 
-fn caps_of(b : codec::Json) -> Array[String] {
-  let out : Array[String] = []
-  for cap in rows(b, "caps") {
-    match cap {
-      codec::Json::String(s) => out.push(s)
-      _ => ()
-    }
-  }
-  out
-}
-
 // Changes one workspace's access in the station's draft; any change asks the shared-host consent again.
-fn change_binding(a : App, id : String, access : String, caps : Array[String]) -> Unit {
+fn change_binding(a : App, id : String, access : String) -> Unit {
   let out : Array[codec::Json] = []
   for b in a.draft { if str(b, "workspace") != id { out.push(b) } }
-  if access != "" {
-    let pairs = [("workspace", q(id)), ("access", q(access))]
-    if access == "oneway" {
-      let names : Array[String] = []
-      for cap in caps { names.push(q(cap)) }
-      pairs.push(("caps", "[" + names.join(",") + "]"))
-    }
-    out.push(json(obj(pairs)))
-  }
+  if access != "" { out.push(json(obj([("workspace", q(id)), ("access", q(access))]))) }
   a.draft = out
   a.draft_ok = false
   draw(a)
 }
 
-// (a draft said in the workspaces' order, each with its access and capabilities, to compare two of them)
+// (a draft said in the workspaces' order, each with its access, to compare two of them)
 fn access_key(a : App, list : Array[codec::Json]) -> String {
   let parts : Array[String] = []
   let seen : Array[String] = []
   for w in a.spaces {
     let id = str(w, "id")
     seen.push(id)
-    for b in list { if str(b, "workspace") == id { parts.push(id + ":" + str(b, "access") + ":" + caps_of(b).join("+")) } }
+    for b in list { if str(b, "workspace") == id { parts.push(id + ":" + str(b, "access")) } }
   }
-  for b in list { if !has(seen, str(b, "workspace")) { parts.push(b.stringify()) } }
+  for b in list { if !has(seen, str(b, "workspace")) { parts.push(str(b, "workspace") + ":" + str(b, "access")) } }
   parts.join("|")
 }
 
@@ -143,20 +130,17 @@ fn shared(a : App) -> Bool { shared_of(current_station(a), a.draft) }
 
 fn dirty(a : App) -> Bool { !same_access(a, a.draft, a.draft_base) }
 
-// Whether the station's access may be saved: something changed, every one-way grant has a capability, and a shared
-// host's risk has been accepted.
+// Whether the station's access may be saved: something changed, and a shared host's risk has been accepted.
 fn access_ok(a : App) -> Bool {
   if a.busy || str(a.info, "role") == "auditor" || !dirty(a) { return false }
-  for b in a.draft {
-    if str(b, "access") == "oneway" && caps_of(b).length() == 0 { return false }
-  }
   !shared(a) || a.draft_ok
 }
 
 fn save_access(a : App) -> Unit {
   if !access_ok(a) { return }
   let entries : Array[String] = []
-  for b in a.draft { entries.push(b.stringify()) }
+  // (each grant as the cloud takes it: the workspace and its access, nothing the list read brought along)
+  for b in a.draft { entries.push(obj([("workspace", q(str(b, "workspace"))), ("access", q(str(b, "access")))])) }
   write(a, "PUT", "/stations/" + a.sub_id + "/bindings", obj([("bindings", "[" + entries.join(",") + "]")]))
 }
 

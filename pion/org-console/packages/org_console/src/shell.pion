@@ -225,7 +225,6 @@ fn reset_view(a : App) -> Unit {
   a.search=ui::Field::new()
   a.role_filter=""
   a.status_filter=""
-  a.tab=""
   a.filters_open=false
   a.scroll.put(0.0)
 }
@@ -347,8 +346,9 @@ pub fn mount(root : view::View, send : (String) -> Unit) -> Unit {
 
 // (the readable width and side padding of the page's column: the top bar lines up with it)
 fn page_width(a : App) -> (Double, Double, Double) {
-  if a.subview != "" || a.page == "overview" { (1000.0, 32.0, 24.0) }
-  else if a.page == "settings" { (720.0, 32.0, 28.0) }
+  // (every page's column starts 28pt in, where the top bar's title does: one left edge down the surface)
+  if a.subview != "" || a.page == "overview" { (1000.0, 28.0, 24.0) }
+  else if a.page == "settings" { (760.0, 28.0, 28.0) }
   else { (1160.0, 28.0, 16.0) }
 }
 
@@ -381,9 +381,7 @@ fn topbar(n : view::View, a : App, layer : comma_ui::Layer) -> Unit {
       if a.subview == "ws" {
         crumb(r,a,str(current_space(a),"name"))
       } else if a.subview == "station" {
-        let s = current_station(a)
-        crumb(r,a,str(s,"name"))
-        if str(s,"isolated")=="true" && !a.narrow { comma_ui::badge_node(r,fn(){tr(a,"isolatedTag")},kind=comma_ui::BadgeKind::BadgeModern,size=comma_ui::BadgeSize::BadgeSm) |> ignore }
+        crumb(r,a,str(current_station(a),"name"))
       } else {
         heading(r,tr(a,a.page))
         if a.page=="members" || a.page=="workspaces" {
@@ -400,10 +398,8 @@ fn topbar(n : view::View, a : App, layer : comma_ui::Layer) -> Unit {
 fn page_actions(r : view::View, a : App, layer : comma_ui::Layer) -> Unit {
   let writer = str(a.info,"role") != "auditor"
   match (a.page, a.subview) {
-    ("workspaces", "ws") => if writer {
-      let ws = current_space(a)
-      if a.sub_tab == "" || a.sub_tab == "members" { command(r,a,tr(a,"add"),fn(){ if !a.busy { open_dialog(a,"arrange",ws) } },primary=true,leading=comma_icons::outlined_plus_small) }
-    }
+    // (a workspace's own actions sit by its tabs, where the eye already is)
+    ("workspaces", "ws") => ()
     ("workspaces", _) => {
       if !a.tight { search_box(r,a,layer) }
       if writer {
@@ -419,11 +415,8 @@ fn page_actions(r : view::View, a : App, layer : comma_ui::Layer) -> Unit {
       if writer { command(r,a,tr(a,"add"),fn(){ if !a.busy { open_dialog(a,"add",a.info) } },primary=true,leading?=plus(a)) }
     }
     ("stations", "") => {
-      if !a.tight && section(a) != "keys" { search_box(r,a,layer) }
-      if writer {
-        let key = if section(a)=="keys" {"newKey"} else {"enroll"}
-        command(r,a,tr(a,key),fn(){ if !a.busy { open_dialog(a,key,a.info) } },primary=true,leading?=plus(a))
-      }
+      if !a.tight { search_box(r,a,layer) }
+      if writer { command(r,a,tr(a,"enroll"),fn(){ if !a.busy { open_dialog(a,"enroll",a.info) } },primary=true,leading?=plus(a)) }
     }
     ("audit", _) => {
       let opened=signals::signal(false)

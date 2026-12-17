@@ -1,5 +1,5 @@
-// Stations: the fleet (connected, waiting to be claimed, provisioning keys), and a station's own page with its access
-// across the organization's workspaces as a matrix.
+// Stations: the organization's fleet, the stations its workspaces use that it does not hold yet above it, and a
+// station's own page with its access to each of the organization's workspaces.
 import "comma_tokens"
 import "comma_ui"
 import "comma_icons"
@@ -8,41 +8,54 @@ import "ui"
 import "view"
 
 fn stations_page(p : view::View,a : App,layer : comma_ui::Layer) -> Unit {
-  let c=page_colors()
   let (w,px,py)=page_width(a)
   frame(p,a,w,(px,py),fn(col){
-    col.gap(12.0)
-    let kind=section(a)
-    let keys=["stations","pendingStations","keys"]
-    let labels : Array[String]=[]
-    for key in keys {
-      let count=match key {"stations"=>a.stations.length(),"pendingStations"=>a.unclaimed.length(),_=>a.keys.length()}
-      let label=if a.narrow && key=="keys" {tr(a,"shortKeys")}else{tr(a,if key=="stations" {"connected"} else {key})}
-      labels.push(label+(if count>0 {" "+count.to_string()}else{""}))
-    }
-    compact(col,fn(r){
-      r.gap(12.0)
-      r.box(fn(t){if a.narrow {t.fill()};segments(t,a,tr(a,"stations"),keys,labels,fn(){kind},fn(key){select_tab(a,key)},stretch=a.narrow)})
-      if a.unclaimed.length()>0 && kind!="pendingStations" && !a.narrow {
-        compact(r,fn(n){n.gap(6.0);dot(n,c.fg_warning_primary);text(n,tr(a,"claimCount").replace("{n}",a.unclaimed.length().to_string()),c.text_tertiary,role=small_type)})
-      }
-    })
-    if a.tight && kind!="keys" {compact(col,fn(r){search_box(r,a,layer)})}
-    if kind=="stations" {risk_bar(col,a)}
-    if kind=="pendingStations" && a.unclaimed.length()>0 {text(col,tr(a,"pendingHint"),c.text_tertiary)}
+    col.gap(16.0)
+    if a.tight {compact(col,fn(r){search_box(r,a,layer)})}
+    unclaimed_block(col,a)
+    risk_bar(col,a)
     let data=shown(a)
     if data.length()==0 {
       if a.busy {loading_line(col,a)}
       else if searched(a)!="" || a.warnings {empty_state(col,a,comma_icons::outlined_magnifying_glass,tr(a,"noMatch"),"",fn(r){command(r,a,tr(a,"clearFilters"),fn(){a.search.set("");a.warnings=false;draw(a)})})}
       else {
         let writer=str(a.info,"role")!="auditor"
-        match kind {
-          "pendingStations" => empty_state(col,a,comma_icons::outlined_circle_check,tr(a,"noUnclaimed"),tr(a,"noUnclaimedHint"),fn(_){()})
-          "keys" => empty_state(col,a,comma_icons::outlined_key_2,tr(a,"noKeys"),tr(a,"noKeysHint"),fn(r){if writer {command(r,a,tr(a,"newKey"),fn(){ if !a.busy {open_dialog(a,"newKey",a.info)} },primary=true)}})
-          _ => empty_state(col,a,comma_icons::outlined_devices,tr(a,"noStations"),tr(a,"noStationsHint"),fn(r){if writer {command(r,a,tr(a,"enroll"),fn(){ if !a.busy {open_dialog(a,"enroll",a.info)} },primary=true)}})
-        }
+        empty_state(col,a,comma_icons::outlined_devices,tr(a,"noStations"),tr(a,"noStationsHint"),fn(r){if writer {command(r,a,tr(a,"enroll"),fn(){ if !a.busy {open_dialog(a,"enroll",a.info)} },primary=true)}})
       }
     } else {table(col,a,layer,data)}
+  })
+}
+
+// Stations the organization's workspaces already use but the organization does not manage yet, each with the
+// workspaces it serves and the way to bring it under the organization; nothing at all when there are none.
+fn unclaimed_block(n : view::View,a : App) -> Unit {
+  if a.unclaimed.length()==0 {return}
+  let c=page_colors()
+  let writer=str(a.info,"role")!="auditor"
+  n.box(fn(sec){
+    sec.rigid().gap(8.0)
+    sec.box(fn(h){
+      h.rigid().gap(2.0)
+      text(h,tr(a,"unclaimed")+" "+a.unclaimed.length().to_string(),c.text_primary,weight=500)
+      text(h,tr(a,"pendingHint"),c.text_tertiary,role=small_type)
+    })
+    panel(sec,a,fn(box){
+      for i in 0..<a.unclaimed.length() {
+        let x=a.unclaimed[i]
+        if i>0 {comma_ui::divider_node(box)}
+        compact(box,fn(r){
+          r.pad_xy(20.0,10.0).min_height(if a.narrow {60.0} else {52.0}).gap(12.0)
+          r.box(fn(t){
+            t.fill().min_width(0.0).gap(2.0)
+            single(t,title_of(a,"stations",x),c.text_primary,strong=true)
+            let spaces : Array[String]=[]
+            for w in rows(x,"workspaces") {spaces.push(str(w,"name"))}
+            single(t,spaces.join(", "),c.text_tertiary,small=true)
+          })
+          if writer {command(r,a,tr(a,"claim"),fn(){ if !a.busy {open_dialog(a,"claim",x)} })}
+        })
+      }
+    }) |> ignore
   })
 }
 
@@ -52,10 +65,7 @@ fn risk_bar(n : view::View,a : App) -> Unit {
   let mut flagged=0
   for s in a.stations {if warned(s){flagged+=1}}
   if flagged==0 {return}
-  n.box(fn(bar){
-    bar.rigid().radius(comma_tokens::radius_md).clip().ground(comma_ui::alpha(c.fg_warning_primary,0.07)).edge((0.5,comma_ui::alpha(c.fg_warning_primary,0.32)))
-    alert_line(bar,a,tr(a,"riskCount").replace("{n}",flagged.to_string()),tr(a,if a.warnings {"all"} else {"warningOnly"}),fn(){a.detail="";a.warnings=!a.warnings;draw(a)})
-  })
+  alert_line(n,a,tr(a,"riskCount").replace("{n}",flagged.to_string()),tr(a,if a.warnings {"all"} else {"warningOnly"}),fn(){a.detail="";a.warnings=!a.warnings;draw(a)})
 }
 
 fn open_station(a : App,x : codec::Json) -> Unit {
@@ -68,7 +78,6 @@ fn open_station(a : App,x : codec::Json) -> Unit {
   a.draft_ok=false
   a.edit=ui::Field::new()
   a.edit.set(str(x,"name"))
-  a.edit_flag=str(x,"isolated")=="true"
   a.scroll.put(0.0)
   draw(a)
 }
@@ -82,14 +91,12 @@ fn station_page(p : view::View,a : App,layer : comma_ui::Layer) -> Unit {
   let (w,px,py)=page_width(a)
   frame(p,a,w,(px,py),fn(col){
     col.gap(24.0)
-    meta_line(col,a,fn(r){
-      meta(r,tr(a,"stationId"),fn(v){copyable(v,a,id)})
-      meta(r,tr(a,"ver"),fn(v){mono_cell(v,str(s,"version"))})
-      meta(r,tr(a,"activity"),fn(v){
-        dot(v,if online(s) {c.fg_success_primary} else {c.fg_quaternary})
-        text(v,timestamp(s,"last_seen"),c.text_primary)
-      })
-      meta(r,tr(a,"engine"),fn(v){text(v,if capable {"Pion"} else {tr(a,"engineOld")},c.text_primary)})
+    hero(col,a,str(s,"name"),fn(r){
+      status_pill(r,online(s),tr(a,if online(s) {"stationOnline"} else {"stationOffline"}))
+    },fn(r){
+      fact(r,tr(a,"stationId"),fn(v){copyable(v,a,id)})
+      fact(r,tr(a,"ver"),fn(v){mono_cell(v,str(s,"version"))})
+      fact(r,tr(a,"activity"),fn(v){text(v,timestamp(s,"last_seen"),c.text_primary)})
     })
     if !capable {caution(col,tr(a,"upgrade"))}
     // The station's access across the organization's workspaces.
@@ -110,20 +117,30 @@ fn station_page(p : view::View,a : App,layer : comma_ui::Layer) -> Unit {
           comma_ui::divider_node(box)
           box.box(fn(e){e.pad_xy(20.0,12.0);text(e,tr(a,"externalNote").replace("{n}",external_count(s).to_string()),c.text_tertiary,role=small_type)})
         }
+        // Changed, the card closes on what saving it takes: the shared host's risk and its consent, then reset and save.
+        if writer {
+          box.show(fn(){let _=a.redraw.get();dirty(a)},fn(foot){
+            foot.rigid()
+            comma_ui::divider_node(foot)
+            foot.box(fn(f){
+              f.rigid().gap(12.0).pad_xy(20.0,16.0).ground(c.bg_secondary)
+              f.show(fn(){let _=a.redraw.get();shared(a)},fn(group){
+                group.rigid().gap(8.0)
+                caution(group,tr(a,"risk"))
+                option_row(group,a,tr(a,"accept"),fn(){a.draft_ok},fn(){a.draft_ok=!a.draft_ok;draw(a)})
+              })
+              f.box(fn(bar){
+                bar.rigid().row(true).lines_up(view::Along::Middle).gap(8.0)
+                bar.box(fn(t){t.fill().min_width(0.0);text(t,tr(a,"unsavedAccess"),c.text_secondary,role=small_type)})
+                comma_ui::button_node(bar,fn(){tr(a,"resetDraft")},fn(){ if !a.busy {a.draft=a.draft_base.copy();a.draft_ok=false;draw(a)} },hierarchy=comma_ui::Hierarchy::TertiaryGray,size=comma_ui::Size::Xs,height=if a.narrow {44.0} else {32.0},
+                  disabled=fn(){let _=a.redraw.get();a.busy}) |> ignore
+                ink_button(bar,a,fn(){tr(a,"saveAccess")},fn(){save_access(a)},disabled=fn(){let _=a.redraw.get();!access_ok(a)},height=if a.narrow {44.0} else {32.0}) |> ignore
+              })
+            })
+          })
+        }
       }) |> ignore
-      if writer {
-        sec.show(fn(){let _=a.redraw.get();shared(a)},fn(group){
-          group.rigid().gap(8.0)
-          caution(group,tr(a,"risk"))
-          option_row(group,a,tr(a,"accept"),fn(){a.draft_ok},fn(){a.draft_ok=!a.draft_ok;draw(a)})
-        })
-        sec.box(fn(bar){
-          bar.rigid().row(true).lines_up(view::Along::Middle).lies_along(view::Lies::End).gap(8.0)
-          comma_ui::button_node(bar,fn(){tr(a,"resetDraft")},fn(){ if !a.busy {a.draft=a.draft_base.copy();a.draft_ok=false;draw(a)} },hierarchy=comma_ui::Hierarchy::TertiaryGray,size=comma_ui::Size::Xs,height=if a.narrow {44.0} else {32.0},
-            disabled=fn(){let _=a.redraw.get();a.busy || !dirty(a)}) |> ignore
-          ink_button(bar,a,fn(){tr(a,"saveAccess")},fn(){save_access(a)},disabled=fn(){let _=a.redraw.get();!access_ok(a)},height=if a.narrow {44.0} else {32.0}) |> ignore
-        })
-      }
+      if writer {isolation_note(sec,a,s)}
     })
     if writer {
       col.box(fn(form){
@@ -132,18 +149,9 @@ fn station_page(p : view::View,a : App,layer : comma_ui::Layer) -> Unit {
           sec.rigid().gap(12.0)
           sec.box(fn(h){h.rigid();text(h,tr(a,"stationSettings"),c.text_primary,weight=500)})
           panel(sec,a,fn(box){
+            // (its name, saved in place as the organization's and a workspace's are)
             setting_row(box,a,tr(a,"stationName"),"",fn(k){
-              k.box(fn(f){f.width(if a.narrow {200.0} else {240.0});toolbar_field(comma_ui::input_node(f,a.edit,label=tr(a,"stationName"),placeholder=tr(a,"stationName"),size=comma_ui::ControlSize::ControlSm,edited=fn(_){draw(a)},disabled=fn(){let _=a.redraw.get();a.writing}),a.narrow)})
-            })
-            comma_ui::divider_node(box)
-            setting_row(box,a,tr(a,"isolated"),tr(a,"isolationNote"),fn(k){
-              comma_ui::toggle_node(k,fn(){let _=a.redraw.get();a.edit_flag},fn(v){ if !a.busy {a.edit_flag=v;draw(a)} },fn(){tr(a,"isolated")},disabled=fn(){let _=a.redraw.get();a.busy},under=fn(){surface_ground(a)}) |> ignore
-            })
-            comma_ui::divider_node(box)
-            box.box(fn(f){
-              f.rigid().row(true).lies_along(view::Lies::End).pad_xy(20.0,12.0)
-              comma_ui::button_node(f,fn(){tr(a,"saveSettings")},fn(){save_station(a)},hierarchy=comma_ui::Hierarchy::SecondaryGray,size=comma_ui::Size::Xs,height=if a.narrow {44.0} else {32.0},
-                disabled=fn(){let _=a.redraw.get();!station_changed(a)}) |> ignore
+              live_save(k,a,fn(){str(current_station(a),"name")},fn(v){write(a,"PATCH","/stations/"+a.sub_id,obj([("name",q(v))]))})
             })
           }) |> ignore
         })
@@ -154,24 +162,41 @@ fn station_page(p : view::View,a : App,layer : comma_ui::Layer) -> Unit {
   })
 }
 
-fn station_changed(a : App) -> Bool {
-  let s=current_station(a)
-  let name=a.edit.text().trim()
-  !a.busy && name!="" && (name!=str(s,"name") || a.edit_flag!=(str(s,"isolated")=="true"))
+// Isolation is said only where it matters, on a host several workspaces share (as saved): unmarked, the shared risk
+// beneath the access card with a quiet way to mark it isolated; marked, one grey line with the way back.
+fn isolation_note(n : view::View,a : App,s : codec::Json) -> Unit {
+  let c=page_colors()
+  let mark=fn(on : Bool) { if !a.busy {write(a,"PATCH","/stations/"+a.sub_id,obj([("isolated",on.to_string())]))} }
+  n.show(fn(){let _=a.redraw.get();!dirty(a) && a.draft_base.length()+external_count(s)>1},fn(note){
+    note.rigid()
+    if str(s,"isolated")=="true" {
+      compact(note,fn(r){
+        r.gap(8.0)
+        r.box(fn(t){t.fill().min_width(0.0);text(t,tr(a,"isolatedNote"),c.text_tertiary,role=small_type)})
+        command(r,a,tr(a,"undoIsolation"),fn(){mark(false)},quiet=true,trailing=true)
+      })
+    } else {
+      note.box(fn(bar){
+        bar.rigid().gap(8.0).radius(comma_tokens::radius_md).ground(comma_ui::alpha(c.fg_warning_primary,0.10)).pad_xy(comma_tokens::space_lg,8.0)
+        if !a.narrow {bar.row(true).lines_up(view::Along::Middle)}
+        bar.box(fn(w){
+          w.fill().min_width(0.0).row(true).lines_up(view::Along::Start).gap(8.0)
+          comma_ui::icon_node(w,comma_icons::outlined_exclamation_triangle,16.0,fn(){c.fg_warning_primary}).margin((0.0,2.0,0.0,0.0)) |> ignore
+          w.box(fn(t){t.fill().min_width(0.0);text(t,tr(a,"risk"),c.utility_warning_700)})
+        })
+        command(bar,a,tr(a,"markIsolated"),fn(){mark(true)},quiet=true)
+      })
+    }
+  })
 }
 
-fn save_station(a : App) -> Unit {
-  if !station_changed(a) {return}
-  write(a,"PATCH","/stations/"+a.sub_id,obj([("name",q(a.edit.text().trim())),("isolated",a.edit_flag.to_string())]))
-}
-
-// One workspace's access to the station: none, full or one-way, and one-way's capabilities beneath it.
+// One workspace's access to the station: none, full or one-way use, one choice on one line.
 fn matrix_row(n : view::View,a : App,w : codec::Json,capable : Bool,writer : Bool) -> Unit {
   let c=page_colors()
   let id=str(w,"id")
   let access=fn(){str(binding(a,id),"access")}
   n.box(fn(item){
-    item.rigid().pad_xy(20.0,12.0).gap(8.0)
+    item.rigid().pad_xy(20.0,12.0)
     line(item,a,fn(row){
       row.gap(if a.narrow {8.0} else {16.0})
       row.box(fn(name){if !a.narrow {name.fill()};name.min_width(0.0);text(name,str(w,"name"),c.text_primary,weight=500)})
@@ -180,21 +205,9 @@ fn matrix_row(n : view::View,a : App,w : codec::Json,capable : Bool,writer : Boo
         let labels : Array[String]=[]
         for mode in modes {labels.push(tr(a,if mode=="" {"unbound"} else {mode}))}
         row.box(fn(t){t.rigid();if a.narrow {t.fill()};segments(t,a,str(w,"name"),modes,labels,access,fn(mode){
-          if mode!="oneway" || capable {change_binding(a,id,mode,["tasks"])}
+          if mode!="oneway" || capable {change_binding(a,id,mode)}
         },stretch=a.narrow)})
       } else {text(row,tr(a,if access()=="" {"unbound"} else {access()}),c.text_secondary)}
-    })
-    item.show(fn(){let _=a.redraw.get();access()=="oneway"},fn(group){
-      if a.narrow {group.gap(4.0)} else {group.row(true).lines_up(view::Along::Middle).gap(16.0).wrap_on(line_gap=4.0).lies_along(view::Lies::End)}
-      for key in ["tasks","devices","forward"] {
-        option_row(group,a,tr(a,key),fn(){has(caps_of(binding(a,id)),key)},fn(){
-          if writer {change_binding(a,id,"oneway",toggle(caps_of(binding(a,id)),key))}
-        })
-      }
-    })
-    item.show(fn(){let _=a.redraw.get();access()=="oneway" && caps_of(binding(a,id)).length()==0},fn(hint){
-      hint.row(true).lies_along(if a.narrow {view::Lies::Start} else {view::Lies::End})
-      text(hint,tr(a,"needCap"),c.text_error_primary,role=small_type)
     })
   })
 }
