@@ -52,6 +52,23 @@ test "another's station that only runs tasks: read only, said open, and who make
 }
 
 ///|
+test "an organization's compute node: one way, its pool named, no permissions of its own to tick" {
+  for case in page_cases {
+    let (w, platform) = case
+    let at = "\{dmath::format_double_shortest(w)} platform \{platform}"
+    let t = setting_tester(.Station("ws1/cc33"), w, platform=platform, mode="settings-station-tasks-org")
+    if !(t.find("render-01") is Some(_)) { panic("name: " + at) }
+    if !(t.find("组织单向授权") is Some(_)) { panic("one way: " + at) }
+    if !(t.find("渲染池") is Some(_)) { panic("its pool: " + at) }
+    for gone in ["远程任务与文件", "谁可以使用", "改为完整 station"] {
+      if !(t.find(gone) is Option::None) { panic(gone + ": " + at) }
+    }
+    let faults = t.audit()
+    if !(faults.is_empty()) { panic("audit at " + at + ": " + faults.join(" | ")) }
+  }
+}
+
+///|
 test "its person takes a grant back, answers a request and turns 免批准 on" {
   for case in page_cases {
     let (w, platform) = case

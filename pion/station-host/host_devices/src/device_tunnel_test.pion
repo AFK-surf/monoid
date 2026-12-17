@@ -69,33 +69,83 @@ test "SQLite device routing treats incomplete rig owner metadata as task-only" {
   debug_assert(sqlite_role_in("{}", "home").is_err(), "missing workspace information fails closed")
 }
 
-test "organization device access requires a current binding and devices permission" {
-  let doc = fn(cap : String) -> String {
-    "{\"station\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"org\":{\"managed\":true,\"workspaces\":[\"ws\"]},\"joined\":[{\"workspace\":\"ws\",\"access\":\"oneway\",\"caps\":[\"" + cap + "\"]}]}"
+test "organization device access requires a current one-way binding on a station that is no agent station" {
+  let doc = fn(mode : String, vault : String) -> String {
+    "{\"station\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"org\":{\"managed\":true," + mode + "\"workspaces\":[\"ws\"]},\"joined\":[{\"workspace\":\"ws\",\"access\":\"oneway\"" + vault + "}]}"
   }
-  debug_assert(sqlite_role_in(doc("devices"), "ws") is Ok(false), "use workspace attachments")
-  for cap in ["tasks", "forward", "invalid"] { debug_assert(sqlite_role_in(doc(cap), "ws") is Err(_), cap) }
-  debug_assert(sqlite_role_in(doc("devices"), "removed") is Err(_), "removed")
+  for mode in ["", "\"mode\":\"compute\","] {
+    debug_assert(sqlite_role_in(doc(mode, ""), "ws") is Ok(false), "use workspace attachments")
+    debug_assert(sqlite_role_in(doc(mode, ",\"vault_allow\":true"), "ws") is Ok(false), "with secrets")
+    debug_assert(sqlite_role_in(doc(mode, ",\"vault_allow\":\"yes\""), "ws") is Err(_), "malformed secrets permission")
+    debug_assert(sqlite_role_in(doc(mode, ""), "removed") is Err(_), "removed")
+  }
+  for mode in ["\"mode\":\"agent\",", "\"mode\":\"later\","] { debug_assert(sqlite_role_in(doc(mode, ""), "ws") is Err(_), mode) }
+  let parse = fn(raw : String) -> base_codec::Json { match base_codec::json_parse(raw) { base_codec::JsonParseResult::Ok(v) => v; _ => panic("json") } }
+  let binding = fn(mode : String, vault : String) -> Result[Option[Bool], String] {
+    let cloud = parse(doc(mode, vault))
+    let row = match base_codec::json_get(cloud, "joined") { Some(Arr(xs)) => xs[0]; _ => panic("row") }
+    org_device_binding(cloud, row, false)
+  }
+  debug_assert(binding("\"mode\":\"compute\",", "") is Ok(Some(false)), "no secrets by default")
+  debug_assert(binding("\"mode\":\"compute\",", ",\"vault_allow\":true") is Ok(Some(true)), "secrets allowed")
+  debug_assert(binding("\"mode\":\"agent\",", ",\"vault_allow\":true") == Err("agent station cannot serve oneway"), "agent station")
+  // What a mode does not let a station serve is never taken for a whole workspace (state.pion `org_admits`).
+  let frame = fn(mode : String) -> String {
+    "{\"station\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"org\":{\"id\":\"o\",\"managed\":true," + mode + "\"workspaces\":[\"home\",\"second\",\"full\"]},\"workspace\":\"home\",\"joined\":[{\"workspace\":\"second\"},{\"workspace\":\"full\",\"access\":\"full\"}]}"
+  }
+  for ws in ["home", "second", "full"] {
+    debug_assert(sqlite_role_in(frame("\"mode\":\"compute\","), ws) is Err(_), "a compute node serves no full workspace: " + ws)
+    debug_assert(sqlite_role_in(frame("\"mode\":\"later\","), ws) is Err(_), "an unknown mode serves nothing: " + ws)
+    debug_assert((sqlite_role_in(frame("\"mode\":\"agent\","), ws) is Ok(false)) == (ws == "home"), "an agent station serves its home alone: " + ws)
+    debug_assert(sqlite_role_in(frame(""), ws) is Ok(false), "no mode, as before: " + ws)
+  }
+  let parsed = parse(frame("\"mode\":\"agent\","))
+  debug_assert(org_device_binding(parsed, parsed, true) is Ok(None), "agent home")
+  let second = match base_codec::json_get(parsed, "joined") { Some(Arr(xs)) => xs[0]; _ => panic("row") }
+  debug_assert(org_device_binding(parsed, second, false) == Err("agent station serves only its home workspace"), "agent second")
+  let compute = parse(frame("\"mode\":\"compute\","))
+  debug_assert(org_device_binding(compute, compute, true) == Err("compute node cannot serve full workspace"), "compute home")
 }
 
-test "organization describes and opens only full workspaces in the owning organization" {
+test "a compute node describes and opens only what is attached to it, never a consuming workspace's devices" {
+  let store = device_test_ok(DevicesStore::open(":memory:", "home"))
+  let rigs : Map[String, RigState] = Map::new()
+  device_test_ok(store.db.exec("INSERT INTO devices (id,ws,body) VALUES ('built','org:o1','{\"kind\":\"tcp\",\"target\":\"192.168.0.9:8080\"}'),('local','','{\"kind\":\"tcp\",\"target\":\"192.168.0.3:80\"}'),('private','other','{\"kind\":\"tcp\",\"target\":\"192.168.0.1:22\"}'),('stale','consumer','{\"kind\":\"tcp\",\"target\":\"192.168.0.2:88\"}'),('foreign','org:o2','{\"kind\":\"tcp\",\"target\":\"192.168.0.4:80\"}')"))
+  let doc = fn(mode : String) -> String {
+    "{\"station\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"org\":{\"id\":\"o1\",\"managed\":true,\"mode\":\"" + mode + "\",\"workspaces\":[\"consumer\",\"other\"]},\"workspace\":\"consumer\",\"access\":\"oneway\",\"joined\":[{\"workspace\":\"other\",\"access\":\"oneway\",\"vault_allow\":true}]}"
+  }
+  let find = fn(mode : String, ws : String, id : String) -> Result[Option[DeviceEndpoint], RigTunnelError] {
+    resolve_device_tunnel(store, rigs, ws, "station", id, fn() -> Result[DeviceScope, RigTunnelError] { device_scope_in(doc(mode), ws) })
+  }
+  for ws in ["consumer", "other"] {
+    let desc = store.org_description_in(doc("compute"), ws).unwrap_or("")
+    debug_assert(desc.contains("built") && desc.contains("local") && !desc.contains("private") && !desc.contains("stale") && !desc.contains("foreign"), desc)
+    debug_assert(desc.contains("\"open\":true") && desc.contains("\"vault_allow\":" + (if ws == "other" { "true" } else { "false" })) && !desc.contains("caps"), desc)
+    debug_assert(device_test_ok(find("compute", ws, "built")) is Some(Tcp("192.168.0.9", 8080)), "the node's own")
+    debug_assert(device_test_ok(find("compute", ws, "local")) is Some(Tcp("192.168.0.3", 80)), "the node's own, in no scope")
+    for id in ["private", "stale", "foreign"] { debug_assert(device_test_error(find("compute", ws, id)).status == 404, id) }
+  }
+  device_test_ok(store.db.exec("UPDATE devices SET body = '{\"kind\":\"airplay\",\"target\":\"screen\"}' WHERE id = 'built'"))
+  debug_assert(device_test_ok(find("compute", "consumer", "built")) is Some(Airplay("org:o1", "screen")), "AirPlay pairing scope")
+  device_test_ok(store.db.exec("UPDATE devices SET body = '{\"kind\":\"android_tv\",\"target\":\"TV\"}' WHERE id = 'built'"))
+  debug_assert(device_test_ok(find("compute", "consumer", "built")) is Some(AndroidTv("org:o1", "TV", _)), "TV pairing scope")
+  for mode in ["agent", "later"] {
+    debug_assert(device_test_error(find(mode, "consumer", "built")).status == 403 && store.org_description_in(doc(mode), "consumer").is_none(), mode + " serves no one-way workspace")
+  }
+  store.close()
+}
+
+test "an organization frame without a mode opens the organization's full workspaces' devices as before" {
   let store = device_test_ok(DevicesStore::open(":memory:", "home"))
   let rigs : Map[String, RigState] = Map::new()
   device_test_ok(store.db.exec("INSERT INTO devices (id,ws,body) VALUES ('built','home','{\"kind\":\"tcp\",\"target\":\"192.168.0.9:8080\"}'),('private','other','{\"kind\":\"tcp\",\"target\":\"192.168.0.1:22\"}'),('stale','consumer','{\"kind\":\"tcp\",\"target\":\"192.168.0.2:88\"}')"))
-  let doc = fn(cap : String) -> String {
-    "{\"station\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"org\":{\"managed\":true,\"workspaces\":[\"home\",\"consumer\"]},\"workspace\":\"home\",\"joined\":[{\"workspace\":\"other\"},{\"workspace\":\"consumer\",\"access\":\"oneway\",\"caps\":[\"" + cap + "\"]}]}"
+  let doc = "{\"station\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"org\":{\"managed\":true,\"workspaces\":[\"home\",\"consumer\"]},\"workspace\":\"home\",\"joined\":[{\"workspace\":\"other\"},{\"workspace\":\"consumer\",\"access\":\"oneway\"}]}"
+  let find = fn(id : String) -> Result[Option[DeviceEndpoint], RigTunnelError] {
+    resolve_device_tunnel(store, rigs, "consumer", "station", id, fn() -> Result[DeviceScope, RigTunnelError] { device_scope_in(doc, "consumer") })
   }
-  let find = fn(cap : String, id : String) -> Result[Option[DeviceEndpoint], RigTunnelError] {
-    resolve_device_tunnel(store, rigs, "consumer", "station", id, fn() -> Result[DeviceScope, RigTunnelError] { device_scope_in(doc(cap), "consumer") })
-  }
-  let desc = store.org_description_in(doc("devices"), "consumer").unwrap_or("")
+  let desc = store.org_description_in(doc, "consumer").unwrap_or("")
   debug_assert(desc.contains("built") && !desc.contains("private") && !desc.contains("stale"), desc)
-  debug_assert(device_test_ok(find("devices", "built")) is Some(Tcp("192.168.0.9", 8080)), "home attachment")
-  for id in ["private", "stale"] { debug_assert(device_test_error(find("devices", id)).status == 404, id) }
-  device_test_ok(store.db.exec("UPDATE devices SET body = '{\"kind\":\"airplay\",\"target\":\"screen\"}' WHERE id = 'built'"))
-  debug_assert(device_test_ok(find("devices", "built")) is Some(Airplay("home", "screen")), "AirPlay pairing workspace")
-  device_test_ok(store.db.exec("UPDATE devices SET body = '{\"kind\":\"android_tv\",\"target\":\"TV\"}' WHERE id = 'built'"))
-  debug_assert(device_test_ok(find("devices", "built")) is Some(AndroidTv("home", "TV", _)), "TV pairing workspace")
-  debug_assert(device_test_error(find("tasks", "built")).status == 403 && !store.org_description_in(doc("tasks"), "consumer").unwrap_or("").contains("built"), "revoked")
+  debug_assert(device_test_ok(find("built")) is Some(Tcp("192.168.0.9", 8080)), "home attachment")
+  for id in ["private", "stale"] { debug_assert(device_test_error(find(id)).status == 404, id) }
   store.close()
 }
