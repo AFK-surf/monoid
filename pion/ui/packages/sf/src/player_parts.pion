@@ -1,4 +1,5 @@
 import "collections"
+import "comma_tokens"
 import "dmath"
 import "motion"
 import "player"
@@ -764,7 +765,7 @@ fn media_pane_ink() -> MediaInk {
 /// Under the keys' row: as much less than phone_keys_in as the row is taller than its keys (phone_keys_row), the keys
 /// in the foot corners concentric with them where they were.
 fn phone_controls_foot() -> Double {
-  if comma_look_now() { 8.0 } else { phone_keys_in - (phone_row_h() - phone_key_side) / 2.0 }
+  if comma_look_now() { comma_tokens::space_md } else { phone_keys_in - (phone_row_h() - phone_key_side) / 2.0 }
 }
 
 ///|
@@ -808,7 +809,7 @@ fn phone_top_bar_h(v : view::View, has_title : Bool, has_which : Bool) -> Double
   let th = ui::tree_theme()
   let title = if has_title { node_sp(v, th.text_size(.Ui).1) } else { 0.0 }
   let which = if has_which { node_sp(v, th.text_size(.Meta).1) } else { 0.0 }
-  dmax(if comma_look_now() { 48.0 } else { phone_top_pill_h }, title + which + 2.0 * player_pill_pad_y)
+  dmax(if comma_look_now() { comma_tokens::space_6xl } else { phone_top_pill_h }, title + which + 2.0 * player_pill_pad_y)
 }
 
 ///|
@@ -868,7 +869,7 @@ fn desk_cue_over(width : Double, embedded : Bool) -> Double {
 /// Over a phone's controls: 112 off the foot, and as much more as the controls are taller where their
 /// timeline and keys' row are a press's room (phone_timeline_h, phone_row_h, phone_controls_foot).
 fn phone_cue_over() -> Double {
-  if comma_look_now() { return 8.0 + 4.0 + 44.0 + 20.0 + 44.0 + 4.0 + 8.0 }
+  if comma_look_now() { return comma_tokens::space_md + comma_tokens::space_xs + 44.0 + comma_tokens::space_2xl + 44.0 + comma_tokens::space_xs + comma_tokens::space_md }
   phone_cue_least + (phone_timeline_h() - phone_timeline_least) + (phone_row_h() - phone_key_side) / 2.0
 }
 

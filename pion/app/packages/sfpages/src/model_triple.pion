@@ -1917,7 +1917,7 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
               Some(e) => pick_effort(e.0)
               Option::None => ()
             }
-          }, loc="src/sfpages/model_triple.pion@stillfail")
+          }, unset=fn() { sf::t("web-main.model.defaultEffort") }, loc="src/sfpages/model_triple.pion@stillfail")
           |> ignore
         }, loc="src/sfpages/model_triple.pion@stillfail")
       } else {

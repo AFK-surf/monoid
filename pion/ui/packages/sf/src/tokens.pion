@@ -3308,7 +3308,9 @@ pub fn control_corner_live(fallback : () -> Double) -> Double {
 }
 
 ///|
-fn card_fill_by(comma_made : Bool) -> () -> Int64 {
+/// A card's ground as made in Comma's look (`comma_made`): Comma's raised ground while that look lasts, else the
+/// theme's card.
+pub fn card_fill_by(comma_made : Bool) -> () -> Int64 {
   fn() { if comma_made && comma_look() { theme().p.raised } else { ui::tree_theme().color(ui::Color::Card) } }
 }
 
