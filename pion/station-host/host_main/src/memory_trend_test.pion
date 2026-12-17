@@ -18,7 +18,7 @@ fn mt_append(path : String, text : String) -> Bool {
 }
 
 fn mt_alloc(pages : Int64, chunk : Int64 = 65536L) -> os::AllocatorStats {
-  os::AllocatorStats::{ slab_mapped_pages: pages, slab_chunk_bytes: chunk, slab_shared_partial_pages: 0L, slab_shared_remote_lists: 0L, med_cached_bytes: 0L, tls_thread_count: 3L, trim_epoch: 9L, slab_advised_bytes: pages * 1024L, slab_live_bytes: pages * 32768L, slab_live_objects: pages * 512L, med_live_bytes: pages * 2048L, large_live_bytes: pages * 8192L, large_cached_bytes: 1064960L }
+  os::AllocatorStats::{ slab_mapped_pages: pages, slab_chunk_bytes: chunk, slab_shared_partial_pages: 0L, slab_shared_remote_lists: 0L, med_cached_bytes: 0L, tls_thread_count: 3L, trim_epoch: 9L, slab_advised_bytes: pages * 1024L, slab_live_bytes: pages * 32768L, slab_live_objects: pages * 512L, med_live_bytes: pages * 2048L, large_live_bytes: pages * 8192L, large_cached_bytes: 1064960L, trim_pending_threads: 2L }
 }
 
 fn mt_sample(pid : Int, boot : Int64, ts : Int64, version : String, vm : Int64, anon : Int64, phys : Int64 = 0L) -> TrendSample {
@@ -54,7 +54,7 @@ test "memory trend: both byte limits leave 15% for growth with full-width number
     alloc: os::AllocatorStats::{
       slab_mapped_pages: n, slab_chunk_bytes: n, slab_shared_partial_pages: n, slab_shared_remote_lists: n,
       med_cached_bytes: n, tls_thread_count: n, trim_epoch: n, slab_advised_bytes: n, slab_live_bytes: n,
-      slab_live_objects: n, med_live_bytes: n, large_live_bytes: n, large_cached_bytes: n,
+      slab_live_objects: n, med_live_bytes: n, large_live_bytes: n, large_cached_bytes: n, trim_pending_threads: n,
     },
     pressure: "critical", sqlite_used: n, sqlite_highwater: n, sqlite_conns: n,
     c_heap: host_shim::MallocStats::{ ok: true, arena: n, used: n, free: n, mmap: n },
@@ -73,10 +73,10 @@ test "memory trend: a line says each field, appends across processes, and is cut
     Ok(j) => {
       let keys : Array[String] = []
       match j { Obj(fs) => { for f in fs { keys.push(f.0) } }; _ => () }
-      debug_assert(keys.join(",") == "tsMs,pid,bootMs,uptimeMs,version,commit,rssBytes,vmDataBytes,rssAnonBytes,physFootprintBytes,threads,openFds,slabMappedPages,slabChunkBytes,slabSharedPartialPages,slabSharedRemoteLists,medCachedBytes,tlsThreadCount,trimEpoch,slabAdvisedBytes,slabLiveBytes,slabLiveObjects,medLiveBytes,largeLiveBytes,largeCachedBytes,pressure,sqliteBytes,sqliteHighwaterBytes,sqliteConns,cHeapArenaBytes,cHeapUsedBytes,cHeapFreeBytes,cHeapMmapBytes,turnsActive,runnersWarm,jobsInMemory", "fields: " + keys.join(","))
+      debug_assert(keys.join(",") == "tsMs,pid,bootMs,uptimeMs,version,commit,rssBytes,vmDataBytes,rssAnonBytes,physFootprintBytes,threads,openFds,slabMappedPages,slabChunkBytes,slabSharedPartialPages,slabSharedRemoteLists,medCachedBytes,tlsThreadCount,trimEpoch,slabAdvisedBytes,slabLiveBytes,slabLiveObjects,medLiveBytes,largeLiveBytes,largeCachedBytes,trimPendingThreads,pressure,sqliteBytes,sqliteHighwaterBytes,sqliteConns,cHeapArenaBytes,cHeapUsedBytes,cHeapFreeBytes,cHeapMmapBytes,turnsActive,runnersWarm,jobsInMemory", "fields: " + keys.join(","))
       debug_assert(mt_num(j, ["uptimeMs"]) == 60000.0 && mt_num(j, ["slabMappedPages"]) == 256.0 && mt_num(j, ["trimEpoch"]) == 9.0 && mt_num(j, ["physFootprintBytes"]) == 3145728.0, "values")
       debug_assert(mt_num(j, ["slabAdvisedBytes"]) == 262144.0 && mt_num(j, ["slabLiveBytes"]) == 8388608.0 && mt_num(j, ["slabLiveObjects"]) == 131072.0, "the slabs' advised and live part")
-      debug_assert(mt_num(j, ["medLiveBytes"]) == 524288.0 && mt_num(j, ["largeLiveBytes"]) == 2097152.0 && mt_num(j, ["largeCachedBytes"]) == 1064960.0, "the medium and large blocks' part")
+      debug_assert(mt_num(j, ["medLiveBytes"]) == 524288.0 && mt_num(j, ["largeLiveBytes"]) == 2097152.0 && mt_num(j, ["largeCachedBytes"]) == 1064960.0 && mt_num(j, ["trimPendingThreads"]) == 2.0, "the medium and large blocks' part")
       debug_assert(mt_num(j, ["sqliteBytes"]) == 3145728.0 && mt_num(j, ["sqliteHighwaterBytes"]) == 4194304.0 && mt_num(j, ["sqliteConns"]) == 7.0, "SQLite's part")
       debug_assert(mt_num(j, ["cHeapArenaBytes"]) == 268435456.0 && mt_num(j, ["cHeapUsedBytes"]) == 201326592.0 && mt_num(j, ["cHeapFreeBytes"]) == 67108864.0 && mt_num(j, ["cHeapMmapBytes"]) == 8388608.0, "the C heap's part")
       debug_assert(mt_num(j, ["turnsActive"]) == 3.0 && mt_num(j, ["runnersWarm"]) == 5.0 && mt_num(j, ["jobsInMemory"]) == 2.0, "the load it came with")
