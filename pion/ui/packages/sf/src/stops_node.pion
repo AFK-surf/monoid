@@ -43,7 +43,6 @@ pub fn stops_node(parent : view::View, labels : () -> Array[String], chosen : ()
     }
     shown.set(state.shown)
   }
-  signals::untracked(fn() { told(chosen()) })
   // (a level it has not, past its end: nothing to pick)
   let pick_it = fn(i : Int) {
     let had = signals::untracked(fn() { labels().length() })
@@ -74,6 +73,11 @@ pub fn stops_node(parent : view::View, labels : () -> Array[String], chosen : ()
       shown.set(state.shown)
     }
   }
+  // (as it is made, with what its state kept from a node of it before: a pick of a level it has no more let go)
+  signals::untracked(fn() {
+    told(chosen())
+    fit(labels().length())
+  })
   if comma_look_set.untracked() {
     // (Comma's: its slider stepping from level to level, a dot for each (`stops`), the level it is at said at its end in a room
     // as wide as the widest level's name, so the slider never moves as the name changes; made again as the number of
