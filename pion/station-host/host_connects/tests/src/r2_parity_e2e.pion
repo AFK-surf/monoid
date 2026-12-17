@@ -143,11 +143,13 @@ fn test_cold_shutdown_live_actor_e2e(w : World, base : String) -> Result[Unit, S
     let fail_release : Channel[Bool] = Channel::new(1)
     spawn(s, fn() -> Unit {
       let maint = host_sessions::session_maintenance_for_box(w, data, req_box)
-      let _ = (maint.with_idle)("chat:cs2", 100L, fn() -> Result[Unit, String] {
+      let db = match sql_db::Db::attach(data + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+      let _ = (maint.with_idle)(db, "chat:cs2", 100L, fn() -> Result[Unit, String] {
         let _ = fail_started.send(true)
         let _ = fail_release.recv_timeout(5000L)
         Err("archive failed")
       })
+      db.close()
     })
     if fail_started.recv_timeout(5000L) != Ok(Some(true)) {
       err_msg = Some("failing archive did not start"); host_runtime::cancel(stop); return
@@ -171,13 +173,15 @@ fn test_cold_shutdown_live_actor_e2e(w : World, base : String) -> Result[Unit, S
     let arch_done : Channel[Bool] = Channel::new(1)
     spawn(s, fn() -> Unit {
       let maint = host_sessions::session_maintenance_for_box(w, data, req_box)
-      let _ = (maint.with_idle)("chat:cs3", 100L, fn() -> Result[Unit, String] {
+      let db = match sql_db::Db::attach(data + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+      let _ = (maint.with_idle)(db, "chat:cs3", 100L, fn() -> Result[Unit, String] {
         let _ = arch_started.send(true)
         let _ = arch_release.recv_timeout(5000L)
         let _ = station_sys::write_file_mode(ws3 + "/shutdown-archive", "archive".to_bytes(), 384, false)
         let _ = arch_done.send(true)
         Ok(())
       })
+      db.close()
     })
     if arch_started.recv_timeout(5000L) != Ok(Some(true)) {
       err_msg = Some("shutdown archive did not start"); host_runtime::cancel(stop); return

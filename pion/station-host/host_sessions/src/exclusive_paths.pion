@@ -1,0 +1,129 @@
+import "base_codec"
+import "host_runtime"
+import "sql_db"
+import "station_sys"
+
+// Only raw database values survive a check. A symlink can change without a database write.
+struct SessionPathsCache {
+  mut connection : Int64
+  mut data_version : Int64
+  mut total_changes : Int64
+  mut rows : Array[(String, String, String)]
+  mut ws_by_key : Map[String, String]
+}
+
+fn SessionPathsCache::new() -> SessionPathsCache {
+  { connection: -1L, data_version: -1L, total_changes: -1L, rows: [], ws_by_key: Map::new() }
+}
+
+fn same_room_with_slash(path : String, ws : String, ws_slash : String) -> Bool {
+  if path == "" { return false }
+  if path == ws { return true }
+  let real = station_sys::realpath(path).unwrap_or(path)
+  real == ws || real.starts_with(ws_slash) || (real.length() < ws.length() && ws.starts_with(real + "/"))
+}
+
+fn same_room(path : String, ws : String) -> Bool {
+  same_room_with_slash(path, ws, ws + "/")
+}
+
+let SESSION_PATHS_PAGE : String = "SELECT rowid,key,workspace,cwd FROM sessions WHERE rowid>=?1 ORDER BY rowid LIMIT 256"
+
+fn first_session_path(seen : Map[String, Bool], path : String) -> Bool {
+  if path == "" || seen.contains(path) { return false }
+  seen.set(path, true)
+  true
+}
+
+fn exclusive_paths(
+  db : sql_db::Db, key : String, stop : Option[host_runtime::CancelToken] = None, archive_room : Option[String] = None,
+) -> Bool {
+  exclusive_paths_cached(db, key, stop=stop, archive_room=archive_room)
+}
+
+fn exclusive_paths_cached(
+  db : sql_db::Db, key : String, stop : Option[host_runtime::CancelToken] = None,
+  archive_room : Option[String] = None, cache : Option[SessionPathsCache] = None,
+) -> Bool {
+  let cancelled = fn() -> Bool { match stop { Some(t) => host_runtime::cancelled(t); None => false } }
+  if cancelled() { return false }
+  let auto = db.autocommit()
+  let keep = if auto { cache } else { None }
+  // Take the first version before even the lookup of this session.
+  let dv = if auto { match db.data_version() { Ok(v) => v; Err(_) => return false } } else { -1L }
+  let tc = db.total_changes()
+  let hit = match keep {
+    Some(c) if c.connection == db.handle_id() && c.data_version == dv && c.total_changes == tc => Some(c)
+    _ => None
+  }
+  let own = match hit {
+    Some(c) => match c.ws_by_key.get(key) { Some(p) => p; None => return false }
+    None => match db.first("SELECT workspace FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
+      Ok(Some(row)) => text_column(row, "workspace")
+      _ => return false
+    }
+  }
+  let ws = match station_sys::realpath(own) { Some(p) => p; None => return false }
+  if let Some(room) = archive_room {
+    if archive_path_name(ws) != room + "/workspace" { return false }
+  }
+  let slash = ws + "/"
+  let size = match keep { Some(c) => c.rows.length(); None => 0 }
+  let workspaces : Map[String, Bool] = Map::with_capacity(size)
+  // Only an archived workspace can be absent. Its cwd must still resolve.
+  let cwds = if archive_room.is_some() { Map::new() } else { workspaces }
+  let conflict = fn(path : String, seen : Map[String, Bool], workspace : Bool) -> Bool {
+    if !first_session_path(seen, path) { return false }
+    match archive_room {
+      Some(room) => archive_conflict(path, room, missing_workspace=workspace)
+      None => same_room_with_slash(path, ws, slash)
+    }
+  }
+  let safe = fn(row : (String, String, String)) -> Bool {
+    !cancelled() && (row.0 == key || (
+      !conflict(row.1, workspaces, true) &&
+      ((archive_room.is_none() && row.1 == row.2) || !conflict(row.2, cwds, false))
+    ))
+  }
+  if let Some(c) = hit {
+    for row in c.rows { if !safe(row) { return false } }
+    return !cancelled()
+  }
+  let rows : Array[(String, String, String)] = []
+  let next : Map[String, String] = Map::with_capacity(size)
+  let mut next_rowid = -9223372036854775807L - 1L
+  while true {
+    if cancelled() { return false }
+    // Release the SQLite snapshot before resolving paths on disk.
+    let page : Array[(String, String, String)] = []
+    let mut last_rowid = next_rowid
+    let paged = db.each_row(SESSION_PATHS_PAGE, [sql_db::int64_to_json(next_rowid)], fn(cur : sql_db::RowCursor) -> Unit {
+      page.push((cur.str(1), cur.str(2), cur.str(3)))
+      last_rowid = cur.raw_i64(0)
+    })
+    if paged is Err(_) { return false }
+    for row in page {
+      if !safe(row) { return false }
+      if keep.is_some() {
+        rows.push(row)
+        next.set(row.0, row.1)
+      }
+    }
+    if page.length() < 256 || last_rowid == 9223372036854775807L { break }
+    next_rowid = last_rowid + 1L
+  }
+  if cancelled() { return false }
+  // A write between pages can add a shared path behind the cursor.
+  if auto {
+    if !db.autocommit() || db.total_changes() != tc { return false }
+    match db.data_version() { Ok(v) if v == dv => (); _ => return false }
+    if let Some(c) = keep {
+      c.rows = rows
+      c.ws_by_key = next
+      c.connection = db.handle_id()
+      c.data_version = dv
+      c.total_changes = tc
+    }
+  }
+  true
+}

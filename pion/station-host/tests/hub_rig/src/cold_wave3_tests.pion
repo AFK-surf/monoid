@@ -581,8 +581,8 @@ fn suite_wave3_cold_hub(w : World) -> Unit {
     let cadence = host_upkeep::ArchiveCadence::new(1700000000000L)
     let mut archived_calls = 0
     let owner = host_upkeep::SessionMaintenance::{
-      with_idle: fn(_k : String, _at : Int64, f : () -> Result[Unit, String]) -> Result[Bool, String] { f()?; Ok(true) },
-      with_archived: fn(_k : String, _at : Int64, f : () -> Result[Unit, String]) -> Result[Bool, String] { archived_calls += 1; f()?; Ok(true) },
+      with_idle: fn(_db : sql_db::Db, _k : String, _at : Int64, f : () -> Result[Unit, String]) -> Result[Bool, String] { f()?; Ok(true) },
+      with_archived: fn(_db : sql_db::Db, _k : String, _at : Int64, f : () -> Result[Unit, String]) -> Result[Bool, String] { archived_calls += 1; f()?; Ok(true) },
       pack_history: fn(_k : String, _t : host_runtime::CancelToken) -> Result[Unit, String] { Ok(()) },
     }
     let packed1 = match cadence.pack_unfinished_archived(w, stop, db, dir, -1L, owner) {
@@ -661,8 +661,8 @@ fn suite_wave3_cold_hub(w : World) -> Unit {
     )
     let swept : Array[String] = []
     let idle_owner = host_upkeep::SessionMaintenance::{
-      with_idle: fn(k : String, _at : Int64, f : () -> Result[Unit, String]) -> Result[Bool, String] { swept.push(k); f()?; Ok(true) },
-      with_archived: fn(_k : String, _at : Int64, f : () -> Result[Unit, String]) -> Result[Bool, String] { f()?; Ok(true) },
+      with_idle: fn(_db : sql_db::Db, k : String, _at : Int64, f : () -> Result[Unit, String]) -> Result[Bool, String] { swept.push(k); f()?; Ok(true) },
+      with_archived: fn(_db : sql_db::Db, _k : String, _at : Int64, f : () -> Result[Unit, String]) -> Result[Bool, String] { f()?; Ok(true) },
       pack_history: fn(_k : String, _t : host_runtime::CancelToken) -> Result[Unit, String] { Ok(()) },
     }
     let state_lock = Mutex::new(0)
