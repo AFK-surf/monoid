@@ -209,11 +209,11 @@ function runGit(dir: string, args: string[], timeoutMs: number, background: bool
       for (const name of Object.keys(env)) {
         if (name.toUpperCase().startsWith("GIT_")) delete env[name];
       }
-      env.LC_ALL = "C";
       env.GIT_DISCOVERY_ACROSS_FILESYSTEM = "1";
     } else {
       env.GIT_CEILING_DIRECTORIES = dirname(absolute(dir));
     }
+    env.LC_ALL = "C";
     env.GIT_NO_LAZY_FETCH = "1";
     env.GIT_TERMINAL_PROMPT = "0";
     env.GIT_SSH_COMMAND = "ssh -oBatchMode=yes -oStrictHostKeyChecking=accept-new";

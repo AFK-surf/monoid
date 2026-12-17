@@ -517,6 +517,30 @@ describe("shared clone packs", () => {
     return repo;
   }
 
+  test("repo git uses C diagnostics and disables lazy fetch through the environment", async () => {
+    const repo = makeTemp("sf-repo-git-env-");
+    git(repo, ["init", "-q"]);
+    const done = await runRepoGit(repo, ["-c", 'alias.show-env=!echo "$LC_ALL/$GIT_NO_LAZY_FETCH"', "show-env"]);
+    assert.equal(done.ok, true, done.stderr);
+    assert.equal(done.stdout.trim(), "C/1");
+  });
+
+  test("a pack failure other than option rejection keeps the packs without retry", async () => {
+    const repo = oldGitFixture("whole");
+    const before = packNames(repo);
+    const calls: string[][] = [];
+    const done = await rollUpPacks(repo, async (_dir, args) => {
+      calls.push(args);
+      return { ok: false, stdout: "", stderr: "fatal: out of memory" };
+    }, 60_000);
+    assert.equal(done.ok, false);
+    assert.equal(done.stderr, "fatal: out of memory");
+    assert.equal(calls.length, 1);
+    assert.ok(calls[0]!.includes("pack-objects") && calls[0]!.includes("--stdin-packs"));
+    assert.deepEqual(packNames(repo), before);
+    assert.ok(before.every((base) => existsSync(join(packDirOf(repo), base + ".idx"))));
+  });
+
   function oldGit(failGroup = 0) {
     let probes = 0;
     let groups = 0;

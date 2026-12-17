@@ -368,3 +368,21 @@ test "old git rejects stdin-packs once across both groups" {
   let (ok, err) = roll_up_packs(fs, "/demo", git, 60000L)
   expect(ok && calls[0] == 1 && calls[1] == 2, "two groups, one probe: " + err)
 }
+
+test "a pack failure other than option rejection keeps the packs without retry" {
+  let mem = MemFs::new(1L)
+  let fs = mem.to_port()
+  rgf_packs(mem, "/demo", 2, 1L)
+  let calls : Array[Array[String]] = []
+  let git = fn(_dir : String, args : Array[String], _timeout : Int64, _bg : Bool, _input : String) -> (Bool, String) {
+    calls.push(args)
+    (false, "fatal: out of memory")
+  }
+  let (ok, err) = roll_up_packs(fs, "/demo", git, 60000L)
+  expect(!ok && err == "fatal: out of memory", "keep the original error")
+  expect(calls.length() == 1 && calls[0].contains("pack-objects") && calls[0].contains("--stdin-packs"), "one attempt")
+  for base in ["pack-1000", "pack-1001"] {
+    let path = "/demo/.git/objects/pack/" + base
+    expect((fs.stat)(path + ".pack").is_some() && (fs.stat)(path + ".idx").is_some(), "keep " + base)
+  }
+}
