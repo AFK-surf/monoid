@@ -483,6 +483,58 @@ fn ClientCore::search_picker_chat_matches(
 fn ClientCore::search_chat_matches(
   self : ClientCore, ws : String, briefs : Array[views::StationBrief], words : Array[String], limit : Int, project : Option[String] = None,
 ) -> sql::SqlResult[Array[store::SearchChatHit]] {
+  let indexed = match self.search_indexed_matches(ws, briefs, words, limit, project=project) {
+    sql::SqlResult::Ok(rows) => rows
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+  }
+  if limit <= 0 || indexed.length() < limit { return sql::SqlResult::Ok(indexed) }
+  let frec = self.refs_frecency_in(ws)
+  if frec.length() == 0 { return sql::SqlResult::Ok(indexed) }
+  // The projection takes its own page before the station merge. Rank a copy here, never the index cache.
+  let now = self.choose_now()
+  let names : Map[String, String] = Map::new()
+  for b in briefs { names.set(b.address, b.name) }
+  let seen : Map[String, Bool] = Map::new()
+  let ranked : Array[(SearchOrder, store::SearchChatHit)] = []
+  let add = fn(r : store::SearchChatHit, recovered : Bool) -> Unit {
+    if seen.get(r.station + "\u{1}" + r.id).is_some() { return }
+    let doc = search_decode(r.json)
+    let rank = views::listed_search_score(doc, names.get(r.station).unwrap_or(""), words, self.lang)
+    if recovered && (rank <= 0 || !search_in_project(doc, project) || present::cj_true(doc, "pending")) { return }
+    let boost = search_chat_frecency(frec, r.station, r.id, doc, now) + words::search_activity_bonus(r.last_active, now)
+    ranked.push((SearchOrder::{ rank, archived: r.archived != 0, local: true, boost, active_at: r.last_active }, r))
+    seen.set(r.station + "\u{1}" + r.id, true)
+    let sess = search_text(doc, "session")
+    if sess != "" { seen.set(r.station + "\u{1}" + sess, true) }
+  }
+  for r in indexed { add(r, false) }
+  let candidates : Array[(Int, String, String)] = []
+  for id in frec.keys() {
+    if seen.get(id).is_some() { continue }
+    let pair = id.split("\u{1}")
+    if pair.length() != 2 || names.get(pair[0]).is_none() { continue }
+    let (count, last) = match frec.get(id) { Some(value) => value; None => continue }
+    candidates.push((words::frecency_score(count, last, now), pair[0], pair[1]))
+  }
+  let top = views::js_sort(candidates, fn(a, b) { b.0 - a.0 })
+  for i in 0..<top.length() {
+    if i >= 8 { break }
+    match store::search_chat_target(self.db, top[i].1, top[i].2) {
+      Some(r) => add(r, true)
+      None => ()
+    }
+  }
+  let out : Array[store::SearchChatHit] = []
+  for pair in views::js_sort(ranked, fn(a, b) { search_compare(a.0, b.0) }) {
+    if out.length() >= limit { break }
+    out.push(pair.1)
+  }
+  sql::SqlResult::Ok(out)
+}
+
+fn ClientCore::search_indexed_matches(
+  self : ClientCore, ws : String, briefs : Array[views::StationBrief], words : Array[String], limit : Int, project : Option[String] = None,
+) -> sql::SqlResult[Array[store::SearchChatHit]] {
   let indexed = match self.search_literal_chats(ws, briefs, words, limit, project=project) {
     sql::SqlResult::Ok(rows) => rows
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)

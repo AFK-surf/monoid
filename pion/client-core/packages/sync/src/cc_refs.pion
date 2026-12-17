@@ -428,23 +428,52 @@ pub fn ClientCore::refs_opened_in(self : ClientCore, ws : String) -> Array[(Stri
   rev
 }
 
-/// `refs.ts` `opened(data, station, key)`: record `key` as the latest opened chat in `station`'s workspace,
-/// keeping the latest `OPENED_KEPT` (50) and skipping write when already last.
-pub fn ClientCore::refs_opened(self : ClientCore, station : String, key : String) -> Unit {
-  if station.length() == 0 || key.length() == 0 || key.starts_with("new:") || !self.can_read_station(station) {
-    return
-  }
-  let ws = self.membership.station_workspace(station, fallback_ws=self.workspace)
-  if ws.length() == 0 || !self.can_read_workspace(ws) {
-    return
-  }
-  let all = opened_record(self.db, ws)
-  if all.length() > 0 {
-    let last = all[all.length() - 1]
-    if last.0 == station && last.1 == key {
-      return
+let FRECENCY_KEPT : Int = 100
+let FRECENCY_DEDUP_MS : Int64 = 60000L
+let FRECENCY_MAX_COUNT : Int = 10000
+
+/// Account-local and read-only to callers, including when no preference was saved.
+fn ClientCore::refs_frecency_in(self : ClientCore, ws : String) -> Map[String, (Int, Int64)] {
+  if ws.length() == 0 || !self.can_read_workspace(ws) { return Map::new() }
+  let cache = self.station_searches
+  match cache.frecency_db {
+    Some(db) if physical_equal(db, self.db) => ()
+    _ => {
+      cache.frecency_db = Some(self.db)
+      cache.frecency_loaded.clear()
+      cache.frecency.clear()
     }
   }
+  if cache.frecency_loaded.get(ws) == Some(true) {
+    return cache.frecency.get(ws).unwrap_or(Map::new())
+  }
+  let out : Map[String, (Int, Int64)] = Map::new()
+  match store::get_workspace_pref(self.db, ws, "frecency") {
+    sql::SqlResult::Ok(Some(raw)) => match base_codec::json_parse(raw) {
+      base_codec::JsonParseResult::Ok(base_codec::Json::Arr(rows)) => { for row in rows {
+        let fields = match row { base_codec::Json::Arr(a) if a.length() == 4 => a; _ => continue }
+        match (fields[0], fields[1], fields[2], fields[3]) {
+          (base_codec::Json::Str(st), base_codec::Json::Str(k), base_codec::Json::Num(n, _), base_codec::Json::Num(t, _)) => {
+            if st != "" && k != "" && n > 0.0 && n <= FRECENCY_MAX_COUNT.to_double() && n.to_int().to_double() == n &&
+            t >= 0.0 && t <= 9007199254740991.0 && t.to_int64().to_double() == t {
+              out.set(st + "\u{1}" + k, (n.to_int(), t.to_int64()))
+            }
+          }
+          _ => ()
+        }
+        if out.length() >= FRECENCY_KEPT { break }
+      } }
+      _ => ()
+    }
+    sql::SqlResult::Err(_) => return out
+    _ => ()
+  }
+  cache.frecency.set(ws, out)
+  cache.frecency_loaded.set(ws, true)
+  out
+}
+
+fn opened_json(all : Array[(String, String)], station : String, key : String) -> String {
   let kept : Array[(String, String)] = []
   for i in 0..<all.length() {
     if !(all[i].0 == station && all[i].1 == key) {
@@ -457,14 +486,63 @@ pub fn ClientCore::refs_opened(self : ClientCore, station : String, key : String
   for i in start..<kept.length() {
     arr.push(base_codec::json_arr([base_codec::json_str(kept[i].0), base_codec::json_str(kept[i].1)]))
   }
-  let raw = base_codec::json_stringify(base_codec::json_arr(arr))
-  // (where the page was only: committed with the account's deferred transaction, never a commit of its own)
+  base_codec::json_stringify(base_codec::json_arr(arr))
+}
+
+fn frecency_json(records : Map[String, (Int, Int64)]) -> String {
+  let rows : Array[base_codec::Json] = []
+  for id in records.keys() {
+    let pair = id.split("\u{1}")
+    let (n, t) = match records.get(id) { Some(v) => v; None => continue }
+    rows.push(base_codec::json_arr([base_codec::json_str(pair[0]), base_codec::json_str(pair[1]), base_codec::json_int(n), base_codec::json_int64(t)]))
+  }
+  base_codec::json_stringify(base_codec::json_arr(rows))
+}
+
+/// The recent list and search weights share one deferred write. Only a list change refreshes pickers.
+pub fn ClientCore::refs_opened(self : ClientCore, station : String, key : String) -> Unit {
+  if station.length() == 0 || key.length() == 0 || key.starts_with("new:") || !self.can_read_station(station) {
+    return
+  }
+  let ws = self.membership.station_workspace(station, fallback_ws=self.workspace)
+  if ws.length() == 0 || !self.can_read_workspace(ws) {
+    return
+  }
+  let all = opened_record(self.db, ws)
+  let opened_changed = all.is_empty() || all[all.length() - 1] != (station, key)
+  let records = self.refs_frecency_in(ws)
+  let id = station + "\u{1}" + key
+  let now = { let t = self.choose_now(); if t < 0L { 0L } else { t } }
+  let (count, last) = records.get(id).unwrap_or((0, 0L))
+  let diff = if now >= last { now - last } else { last - now }
+  let frecency_changed = count == 0 || diff >= FRECENCY_DEDUP_MS
+  if !opened_changed && !frecency_changed { return }
+  let next : Map[String, (Int, Int64)] = Map::new()
+  if frecency_changed {
+    let mut oldest = ""
+    let mut oldest_ms = 0L
+    for k in records.keys() {
+      let entry = match records.get(k) { Some(v) => v; None => continue }
+      if oldest == "" || entry.1 < oldest_ms { oldest = k; oldest_ms = entry.1 }
+      next.set(k, entry)
+    }
+    next.set(id, (if count < FRECENCY_MAX_COUNT { count + 1 } else { count }, now))
+    if next.length() > FRECENCY_KEPT { next.remove(oldest) }
+  }
   let before_write = self.db.write_generation()
   let saved = self.cache_step_in_soon_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
-    store::put_workspace_pref_in_burst(b, ws, "opened", raw)
+    if opened_changed {
+      match store::put_workspace_pref_in_burst(b, ws, "opened", opened_json(all, station, key)) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        _ => ()
+      }
+    }
+    if frecency_changed { store::put_workspace_pref_in_burst(b, ws, "frecency", frecency_json(next)) } else { sql::SqlResult::Ok(()) }
   })
   if saved is sql::SqlResult::Ok(_) {
     self.advance_group_write(before_write)
+    if frecency_changed { self.station_searches.frecency.set(ws, next) }
+    if !opened_changed { return }
     self.device_touch("chatSearch")
     self.push_subs_where(fn(t : protocol::Topic) -> Bool {
       if t.name != "chatSearch" {

@@ -54,6 +54,9 @@ struct StationSearches {
   /// Workspace records parsed (`workspace_kept`): each one's revision, and what the gates count.
   pub mut workspace_parses : Int64
   mut workspace_docs_held : Int
+  mut frecency_db : Option[sql::Sql]
+  frecency_loaded : Map[String, Bool]
+  frecency : Map[String, Map[String, (Int, Int64)]]
   mut observed_db : Option[sql::Sql]
   mut next : Int64
   /// What the core knows of `chat_find` (`cc_chat_find.pion`): the `chat` table's generation and the key it was last
@@ -111,6 +114,7 @@ fn StationSearches::new(wake : () -> Unit) -> StationSearches {
     workspace_docs: Map::new(),
     workspace_parses: 0L,
     workspace_docs_held: 0,
+    frecency_db: None, frecency_loaded: Map::new(), frecency: Map::new(),
     observed_db: None, next: 0L, find_checked: -1L, find_one: -1L, find_key: "", find_left: false,
     find_filled: false, find_gen: 0L, find_log: [], find_kept: Map::new(), find_kept_order: [], find_owed: false,
     find_walks: Map::new(), find_asker: None, find_partial: false, find_defer: false, find_parts_walked: 0, said_turns: 0,
@@ -158,6 +162,9 @@ fn StationSearches::clear(self : StationSearches) -> Unit {
   self.readers.clear()
   self.local.clear()
   self.ready.clear()
+  self.frecency_db = None
+  self.frecency_loaded.clear()
+  self.frecency.clear()
   self.observed_db = None
   self.find_checked = -1L
   self.find_one = -1L
@@ -476,6 +483,8 @@ pub fn ClientCore::search_station_changed(self : ClientCore, station : String) -
 }
 
 fn ClientCore::search_drop_workspace(self : ClientCore, ws : String) -> Unit {
+  self.station_searches.frecency_loaded.remove(ws)
+  self.station_searches.frecency.remove(ws)
   for key in self.station_searches.local.keys() {
     match self.station_searches.local.get(key) {
       Some(local) if local.workspace == ws || local.workspace.length() == 0 => self.station_searches.local.remove(key)

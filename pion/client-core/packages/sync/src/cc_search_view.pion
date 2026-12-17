@@ -229,6 +229,42 @@ fn search_title_excerpt(row : base_codec::Json, source : String, words : Array[S
   search_fields(row, [("foundText", base_codec::json_str(found)), ("foundMarks", present::excerpt_marks_json(marks))])
 }
 
+struct SearchOrder {
+  rank : Int
+  archived : Bool
+  local : Bool
+  boost : Int
+  active_at : Int64
+}
+
+fn search_compare(a : SearchOrder, b : SearchOrder) -> Int {
+  if a.rank != b.rank { return b.rank - a.rank }
+  if a.archived != b.archived { return if a.archived { 1 } else { -1 } }
+  if a.rank == 0 && a.local != b.local { return if a.local { -1 } else { 1 } }
+  if a.boost != b.boost { return b.boost - a.boost }
+  if a.active_at > b.active_at { -1 } else if a.active_at < b.active_at { 1 } else { 0 }
+}
+
+fn search_chat_frecency(
+  frec : Map[String, (Int, Int64)], station : String, id : String, row : base_codec::Json, now_ms : Int64,
+) -> Int {
+  let mut best = 0
+  let check_key = fn(key : String) -> Unit {
+    if key == "" { return }
+    match frec.get(station + "\u{1}" + key) {
+      Some((count, last)) => {
+        let score = words::frecency_score(count, last, now_ms)
+        if score > best { best = score }
+      }
+      None => ()
+    }
+  }
+  check_key(id)
+  check_key(search_text(row, "session"))
+  for agent in present::cj_arr(row, "agents") { check_key(search_text(agent, "key")) }
+  best
+}
+
 fn search_ranked_rows(rows : Array[base_codec::Json], words : Array[String], tie : (base_codec::Json, base_codec::Json, Int) -> Int) -> Array[base_codec::Json] {
   let scores : Array[(Int, base_codec::Json)] = []
   for row in rows { scores.push((search_title_rank(row, words), row)) }
@@ -440,25 +476,47 @@ fn ClientCore::merge_search(
       _ => ()
     }
   }
-  let ranked = search_ranked_rows(items, words, fn(a, b, ta) {
-    let aa = present::cj_true(a, "archived")
-    let ab = present::cj_true(b, "archived")
-    if aa != ab {
-      return if aa { 1 } else { -1 }
-    }
-    if ta == 0 {
-      let la = local_chats.get(search_chat_key(a)).is_some()
-      let lb = local_chats.get(search_chat_key(b)).is_some()
-      if la != lb {
-        return if la { -1 } else { 1 }
+  let frec = if items.length() > 1 { self.refs_frecency_in(self.search_scope(topic)) } else { Map::new() }
+  let has_frec = frec.length() > 0
+  let now_ms = if has_frec { self.choose_now() } else { 0L }
+  let scores : Array[(SearchOrder, base_codec::Json)] = []
+  for row in items {
+    let local_time = local_chats.get(search_chat_key(row))
+    let at = local_time.unwrap_or(search_n(row, "lastActiveAt").to_int64())
+    let boost = if has_frec {
+      search_chat_frecency(frec, search_text(row, "station"), search_text(row, "id"), row, now_ms) + words::search_activity_bonus(at, now_ms)
+    } else { 0 }
+    scores.push((SearchOrder::{ rank: search_title_rank(row, words), archived: present::cj_true(row, "archived"), local: local_time.is_some(), boost, active_at: at }, row))
+  }
+  let ranked : Array[base_codec::Json] = []
+  for pair in views::js_sort(scores, fn(a, b) { search_compare(a.0, b.0) }) { ranked.push(pair.1) }
+  let sorted = views::js_sort(messages, fn(a : base_codec::Json, b : base_codec::Json) -> Int { search_latest(a, b, "createdAt") })
+  let recent : Array[base_codec::Json] = if kind.is_some() { search_take(sorted, limit) } else { [] }
+  let extra_counts : Array[Int] = []
+  let mut collapsed_more = false
+  if kind.is_none() {
+    let positions : Map[String, Int] = Map::new()
+    for m in sorted {
+      let th = search_n(m, "thread").to_int()
+      let st = search_text(m, "station")
+      let key = if th > 0 { chat_thread_key(st, th) } else { st + "\u{1}c:" + search_text(present::cj_at(m, "chat"), "id") }
+      match positions.get(key) {
+        Some(i) => { extra_counts[i] = extra_counts[i] + 1; collapsed_more = true }
+        None => if recent.length() < limit {
+          positions.set(key, recent.length())
+          recent.push(m)
+          extra_counts.push(0)
+        } else { collapsed_more = true }
       }
     }
-    let x = local_chats.get(search_chat_key(a)).unwrap_or(search_n(a, "lastActiveAt").to_int64())
-    let y = local_chats.get(search_chat_key(b)).unwrap_or(search_n(b, "lastActiveAt").to_int64())
-    if x > y { -1 } else if x < y { 1 } else { 0 }
-  })
-  let recent = search_take(views::js_sort(messages, fn(a : base_codec::Json, b : base_codec::Json) -> Int { search_latest(a, b, "createdAt") }), limit)
+  }
   if remote.length() > 0 { self.search_station_messages(recent, remote, briefs, words, ctx, active) }
+  // Hydration replaces the entire message, so add the local count last.
+  for i in 0..<extra_counts.length() {
+    if extra_counts[i] > 0 { recent[i] = present::cj_with(recent[i], "moreInChat", base_codec::json_num(extra_counts[i].to_double())) }
+  }
+  let source_more = present::cj_true(local, "messagesMore") || more.get("message").is_some()
+  let messages_more = if kind.is_none() { recent.length() > 0 && (collapsed_more || source_more) } else { messages.length() > 0 && (messages.length() > limit || source_more) }
   // (with `elsewhere`, the viewer's other workspaces' chats among this one's, as the `@` menu has them: `search.ts`
   // `outside`)
   let ranked = if topic_text(topic, "station") == "" && search_wants(kind, "chat") && search_found_elsewhere(topic, words) {
@@ -493,7 +551,7 @@ fn ClientCore::merge_search(
     ("chatsMore", base_codec::json_bool(ranked.length() > 0 && (ranked.length() > chat_limit || present::cj_true(local, "chatsMore") || more.get("chat").is_some()))),
     ("words", present::cj_at(local, "words")),
     ("messages", base_codec::json_arr(recent)),
-    ("messagesMore", base_codec::json_bool(messages.length() > 0 && (messages.length() > limit || present::cj_true(local, "messagesMore") || more.get("message").is_some()))),
+    ("messagesMore", base_codec::json_bool(messages_more)),
     ("groups", base_codec::json_arr(group_views)),
     ("wait", wait),
   ]

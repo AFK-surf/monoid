@@ -33,6 +33,7 @@ pub struct FoundMessage {
   pub station : String
   pub seq : Double
   pub chat : ChatItem
+  pub more_in_chat : Int
   pub by : String
   pub text : String
   pub marks : Array[(Int, Int)]
@@ -144,6 +145,7 @@ pub fn search_view(v : codec::Json) -> SearchView {
           Option::None => chat_item(codec::Json::Object(collections::ordered_map_new()))
         },
         by: settings::text(o, "by"),
+        more_in_chat: count(o, "moreInChat"),
         text: settings::text(o, "text"),
         marks: marks_of(o, "marks"),
         ago: settings::text(settings::field(settings::field(o, "time"), "createdAt"), "ago"),

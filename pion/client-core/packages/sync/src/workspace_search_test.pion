@@ -162,7 +162,18 @@ test "workspace search restores deferred message reads on reopen and keeps resul
     ss_must(kept.length() == 0 || (kept.contains("deploy studio") && !kept.contains("\"messages\":[]")), topic + " keeps what it found while it walks again: " + kept)
     ss_walk(core, rt)
     let changed = ws_search_pushed(core, 2)
-    ss_must(changed.contains("deploy studio") && changed.contains("deploy later"), topic + " updates the messages without an empty result: " + changed)
+    if topic == "chatSearch" {
+      ss_must(changed.contains("deploy studio") && changed.contains("deploy later"), topic + " updates the messages without an empty result: " + changed)
+    } else {
+      let view = swc_value(changed)
+      let hits = present::cj_arr(view, "messages")
+      ss_must(hits.length() == 1 && changed.contains("deploy later") && search_n(hits[0], "moreInChat") == 1.0 && present::cj_true(view, "messagesMore"), "latest message and count: " + changed)
+      let _ = dp_sub(core, 3, "search", params + ",\"kind\":\"message\"")
+      ss_walk(core, rt)
+      let expanded = ws_search_pushed(core, 3)
+      ss_must(expanded.contains("deploy studio") && expanded.contains("deploy later") && !expanded.contains("moreInChat"), "both messages: " + expanded)
+      ss_unsub(core, 3)
+    }
     ss_unsub(core, 2)
     let _ = db.said.pop()
   }

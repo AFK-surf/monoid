@@ -363,3 +363,18 @@ pub fn cmd_is_strong(words : Array[String], label : String, id : String, folded_
   }
   false
 }
+
+/// Recent opens break ties within one search relevance tier.
+pub fn frecency_score(count : Int, last_ms : Int64, now_ms : Int64) -> Int {
+  if count <= 0 { return 0 }
+  let eff = if count > 20 { 20 } else { count }
+  let age = if now_ms > last_ms { now_ms - last_ms } else { 0L }
+  let weight = if age <= 14400000L { 100 } else if age <= 86400000L { 70 } else if age <= 604800000L { 40 } else if age <= 2592000000L { 20 } else { 10 }
+  eff * weight
+}
+
+pub fn search_activity_bonus(last_active_ms : Int64, now_ms : Int64) -> Int {
+  if last_active_ms <= 0L { return 0 }
+  let age = if now_ms > last_active_ms { now_ms - last_active_ms } else { 0L }
+  if age <= 3600000L { 60 } else if age <= 86400000L { 30 } else if age <= 604800000L { 10 } else { 0 }
+}

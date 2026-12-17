@@ -1867,3 +1867,31 @@ test "finder ranked pinyin, split terms and file initials" {
   let _ = finder_ranked("swp")
   finder_marked("switcher.pion", "swp")
 }
+
+test "finder search collapse opens the full message list from More" {
+  new_run()
+  let base = sffixture::fixture("home")
+  let src = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    if name != "search" { return (base.topic_read)(name, params) }
+    let expanded = settings::text(Some(codec::Json::Object(params)), "kind") == "message"
+    let messages : Array[String] = []
+    for n in 0..<(if expanded { 4 } else { 1 }) {
+      messages.push("{\"chat\":{\"session\":\"room\",\"title\":\"项目\"},\"station\":\"ws1/st1\",\"seq\":" + (4 - n).to_string() + ",\"text\":\"进展记录" + n.to_string() + "\"" + (if expanded { "" } else { ",\"moreInChat\":3" }) + "}")
+    }
+    let value = match codec::parse_json("{\"messages\":[" + messages.join(",") + "],\"messagesMore\":" + (if expanded { "false" } else { "true" }) + "}") { Ok(v) => v, Err(_) => panic("search fixture") }
+    sfbase::Topic::{ value: Some(value), version: 1, error: None }
+  } }
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=900.0, platform=0)
+  t.draw()
+  t.key(ui::key_of_char('k'), mods=ui::mod_cmd)
+  t.run_for(ui::move_most_ms)
+  t.type_text("进展")
+  t.run_for(ui::move_most_ms)
+  if t.find("另有 3 条") is None || t.find("进展记录3") is Some(_) { panic("collapsed message count") }
+  t.tap_text("查看更多")
+  t.run_for(ui::move_most_ms)
+  if t.find("另有 3 条") is Some(_) { panic("count on expanded row") }
+  for n in 0..<4 {
+    if t.find("进展记录" + n.to_string()) is None { panic("missing expanded message") }
+  }
+}
