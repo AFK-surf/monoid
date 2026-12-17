@@ -291,7 +291,7 @@ fn test_wave15_slack_subscription_reconcile_e2e(w : World, base : String) -> Res
 
   let now_ms = clock_now_ms(w)
   let cfg_no_tok = "{\"connects\":[{\"id\":\"cl-w15\",\"kind\":\"slack\",\"createdBy\":{\"id\":\"owner@example.com\",\"name\":\"Owner\"},\"slack\":{\"appToken\":\"xapp-test\",\"botToken\":\"xoxb-test\",\"appId\":\"A1\",\"team\":{\"id\":\"T1\",\"name\":\"Acme\"}}}]}"
-  let _ = station_sys::write_file_atomic(dir + "/config.json", cfg_no_tok.to_bytes())
+  if !station_sys::write_file_atomic(dir + "/config.json", cfg_no_tok.to_bytes()) { return Err("write initial config") }
 
   let export_ev : Channel[Int] = Channel::new(0)
   let connected_ev : Channel[Bool] = Channel::new(0)
@@ -314,37 +314,41 @@ fn test_wave15_slack_subscription_reconcile_e2e(w : World, base : String) -> Res
   scope(w, fn(s : Scope) -> Unit {
     let ws_port = match w15_start_hello_ws(w, s, connected_ev, stop) { Ok(p) => p; Err(e) => { err_opt = Some(e); return } }
     st_mu.with_lock(fn(st0) { st0.ws_port = ws_port })
-    let slack_port = match w15_start_sub_fake_slack(w, s, st_mu, stop) { Ok(p) => p; Err(e) => { err_opt = Some(e); return } }
+    let cleanup = fn() -> Unit {
+      host_runtime::cancel(stop)
+      host_sessions::wake()
+    }
+    let slack_port = match w15_start_sub_fake_slack(w, s, st_mu, stop) { Ok(p) => p; Err(e) => { err_opt = Some(e); cleanup(); return } }
     let _ = setenv("STILLFAIL_SLACK_API".as_cstr(), ("http://127.0.0.1:" + slack_port.to_string()).as_cstr(), 1)
 
     let admin_res : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(16)
-    let admin_box = match admin_res { Ok(b) => b; Err(e) => { err_opt = Some(e); return } }
+    let admin_box = match admin_res { Ok(b) => b; Err(e) => { err_opt = Some(e); cleanup(); return } }
     let events_res : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(16)
-    let events_box = match events_res { Ok(b) => b; Err(e) => { err_opt = Some(e); admin_box.release(w); return } }
+    let events_box = match events_res { Ok(b) => b; Err(e) => { err_opt = Some(e); admin_box.release(w); cleanup(); return } }
     let sess_res : Result[host_runtime::Mailbox[host_sessions::Request], String] = host_runtime::Mailbox::new(64)
-    let sess_box = match sess_res { Ok(b) => b; Err(e) => { err_opt = Some(e); admin_box.release(w); events_box.release(w); return } }
+    let sess_box = match sess_res { Ok(b) => b; Err(e) => { err_opt = Some(e); admin_box.release(w); events_box.release(w); cleanup(); return } }
     let sess_ready : Channel[Bool] = Channel::new(1)
     spawn(s, fn() -> Unit {
       let _ = host_sessions::run(w, dir, "", 0, admin_box, events_box, sess_box, sess_ready, stop)
     })
-    let _ = sess_ready.recv_timeout(5000L)
+    if let Err(e) = await_slack_hooks(sess_ready, sess_box) { err_opt = Some(e); cleanup(); return }
 
-    let _ = host_connects::with_connects(w, dir, "", fn(h : host_connects::ConnectsHandle) -> Unit {
+    let result = host_connects::with_connects(w, dir, "", fn(h : host_connects::ConnectsHandle) -> Unit {
       let inbound : Channel[host_connects::ConnectInboundEvent] = Channel::new(32)
       let on_change : Channel[Bool] = Channel::new(32)
       let ctl = host_connects::ConnectsCtlQueue::new()
       host_connects::start_live_connects(w, s, dir, h, taken_by_actor(s, inbound, stop), on_change, stop, ctl)
 
-      let do_reconcile = fn() -> Unit {
-        let done : Channel[Bool] = Channel::new(1)
-        let _ = ctl.send(host_connects::ConnectsCtl::ReloadSync(done))
-        let _ = done.recv_timeout(5000L)
-      }
-
       let fail_sub = fn(msg : String) -> Unit {
         err_opt = Some(msg)
-        host_runtime::cancel(stop)
+        cleanup()
         ctl.close()
+      }
+      let do_reconcile = fn(phase : String) -> Bool {
+        let done : Channel[Bool] = Channel::new(1)
+        if !ctl.send(host_connects::ConnectsCtl::ReloadSync(done)) { fail_sub(phase + " reload rejected"); return false }
+        if done.recv_timeout(5000L) != Ok(Some(true)) { fail_sub(phase + " reload failed"); return false }
+        true
       }
 
       // Wait until the Slack Socket Mode worker has connected and registered connected state.
@@ -364,21 +368,21 @@ fn test_wave15_slack_subscription_reconcile_e2e(w : World, base : String) -> Res
       if !is_conn { fail_sub("Slack connect overview did not become connected: " + h.overviews_json()); return }
 
       // Phase 1: no config token -> reconcile does zero exports.
-      do_reconcile()
+      if !do_reconcile("phase 1") { return }
       let e1 = st_mu.with_lock(fn(st1) { st1.exports })
       if e1 != 0 { fail_sub("phase 1 expected 0 exports without token, got " + e1.to_string()); return }
 
       // Phase 2: other user's token -> reconcile ignores it (zero exports).
       let cfg_other = "{\"connects\":[{\"id\":\"cl-w15\",\"kind\":\"slack\",\"createdBy\":{\"id\":\"owner@example.com\",\"name\":\"Owner\"},\"slack\":{\"appToken\":\"xapp-test\",\"botToken\":\"xoxb-test\",\"appId\":\"A1\",\"team\":{\"id\":\"T1\",\"name\":\"Acme\"}}}],\"slackConfigTokens\":[{\"by\":\"other@example.com\",\"teamId\":\"T1\",\"accessToken\":\"tok-other\",\"refreshToken\":\"ref-other\",\"expiresAt\":" + (now_ms + 3600000L).to_string() + "}]}"
-      let _ = station_sys::write_file_atomic(dir + "/config.json", cfg_other.to_bytes())
-      do_reconcile()
+      if !station_sys::write_file_atomic(dir + "/config.json", cfg_other.to_bytes()) { fail_sub("write other config"); return }
+      if !do_reconcile("phase 2") { return }
       let e2 = st_mu.with_lock(fn(st2) { st2.exports })
       if e2 != 0 { fail_sub("phase 2 expected 0 exports for other user's token, got " + e2.to_string()); return }
 
       // Phase 3: owner's token added -> reconcile triggers attempt 1 (transient failure -> exports == 1, updates == 0).
       let cfg_owner = "{\"connects\":[{\"id\":\"cl-w15\",\"kind\":\"slack\",\"createdBy\":{\"id\":\"owner@example.com\",\"name\":\"Owner\"},\"slack\":{\"appToken\":\"xapp-test\",\"botToken\":\"xoxb-test\",\"appId\":\"A1\",\"team\":{\"id\":\"T1\",\"name\":\"Acme\"}}}],\"slackConfigTokens\":[{\"by\":\"other@example.com\",\"teamId\":\"T1\",\"accessToken\":\"tok-other\",\"refreshToken\":\"ref-other\",\"expiresAt\":" + (now_ms + 3600000L).to_string() + "},{\"by\":\"owner@example.com\",\"teamId\":\"T1\",\"accessToken\":\"tok-owner\",\"refreshToken\":\"ref-owner\",\"expiresAt\":" + (now_ms + 3600000L).to_string() + "}]}"
-      let _ = station_sys::write_file_atomic(dir + "/config.json", cfg_owner.to_bytes())
-      do_reconcile()
+      if !station_sys::write_file_atomic(dir + "/config.json", cfg_owner.to_bytes()) { fail_sub("write owner config"); return }
+      if !do_reconcile("phase 3") { return }
       if export_ev.recv_timeout(5000L) != Ok(Some(1)) {
         fail_sub("phase 3 expected export_ev=1 after owner token reconcile")
         return
@@ -398,15 +402,15 @@ fn test_wave15_slack_subscription_reconcile_e2e(w : World, base : String) -> Res
       }
 
       // Phase 5: reconciling again must NOT export or write manifest again (exports stays 2, updates stays 1).
-      do_reconcile()
+      if !do_reconcile("phase 5") { return }
       let (e5, u5) = st_mu.with_lock(fn(st5) { (st5.exports, st5.updates) })
       if e5 != 2 || u5 != 1 { err_opt = Some("phase 5 expected exports=2 updates=1 after reconcile, got " + e5.to_string() + "/" + u5.to_string()) }
-      host_runtime::cancel(stop)
+      cleanup()
       ctl.close()
     })
-    host_runtime::cancel(stop)
-    let _ = unsetenv("STILLFAIL_SLACK_API".as_cstr())
+    if let Err(e) = result { err_opt = Some(e); cleanup() }
   })
+  let _ = unsetenv("STILLFAIL_SLACK_API".as_cstr())
   match err_opt { Some(e) => Err(e); None => Ok(()) }
 }
 
