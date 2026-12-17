@@ -3814,8 +3814,12 @@ jobs:
         run: |
           echo "JOB_END=$(( JOB_BEGAN + 295 ))" >> "$GITHUB_ENV"
           left=$(( JOB_BEGAN + 295 - $(date +%s) ))
-          if (( left >= 130 )); then echo "apk=true" >> "$GITHUB_OUTPUT"; fi
+          if (( left >= 45 )); then echo "apk=true" >> "$GITHUB_OUTPUT"; fi
           if (( left >= 70 )); then echo "save=true" >> "$GITHUB_OUTPUT"; fi
+      # Keep m2/aar/flat/dex/delta. Both builds used strip here, but each commit adds another ~45 MB stripped .so.
+      - if: steps.budget.outputs.apk == 'true' && steps.sdk.outputs.apk-hit != 'true'
+        continue-on-error: true
+        run: rm -rf ~/.cache/stillfail-apk/strip
       - if: steps.budget.outputs.apk == 'true' && steps.sdk.outputs.apk-hit != 'true'
         uses: actions/cache/save@v6
         continue-on-error: true

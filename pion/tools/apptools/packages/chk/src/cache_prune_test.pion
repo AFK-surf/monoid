@@ -65,6 +65,9 @@ struct Count {
 
 test "a rolling cache's kind" {
   let k = fn(key : String, want : String) { cache_prune_must(kind_str(kind_of(key)) == want, key + ": " + kind_str(kind_of(key))) }
+  let apk_hash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+  k("android-apk-linux-x64-v1-" + apk_hash, "Some(android-apk-linux-x64-v1)")
+  k("android-apk-linux-x64-v2-" + apk_hash, "Some(android-apk-linux-x64-v2)")
   k("mbui-apk-09b758a048c406bf0db415ad3709264632d1cb5b", "Some(mbui-apk)")
   k("mbui-linux-store-lto-app-00b78fb4840fdc3e", "Some(mbui-linux-store-lto-app)")
   // A Mac runner image changes its compiler launcher. Each launcher's store must retain its own newest cache.
