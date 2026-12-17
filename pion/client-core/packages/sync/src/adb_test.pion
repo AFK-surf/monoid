@@ -934,3 +934,28 @@ test "adb: a grant of a station the Hub carries asked for or given reads every s
   let _ = rt.run_ready()
   ad_must(reads() == before + 1, "the same again: no read")
 }
+
+test "adb: a grant kept on the device read only after a Hub-carried stream opened reads that station then" {
+  let rt = effect::Runtime::new()
+  let st = LwStation::new(rt)
+  let kept = AdKept::new()
+  let station = ad_station()
+  kept.kv.set(ADB_GRANTS_KEY, "{\"" + station + "\":{\"sub\":\"u-alice\",\"grants\":[" + base_codec::json_stringify(ad_grant("k1", station + "/c1", "pending", 1, [])) + "]}}")
+  kept.hold = true
+  let (core, _) = ad_core(rt, "adb-late-kept", lw_seed(221), st, kept)
+  core.set_station_way_reader(station, fn() -> Option[(Option[String], Option[String])] { Some((Some("hub"), Some("hub.example"))) })
+  core.station_stream_opened(station)
+  let _ = rt.run_ready()
+  let asks = fn() -> Int {
+    let mut n = 0
+    for s in st.seen {
+      if s.starts_with("POST /adb ") { n += 1 }
+    }
+    n
+  }
+  ad_must(asks() == 0, "nothing kept read yet, nothing wants it: no read")
+  kept.release()
+  let _ = rt.run_ready()
+  ad_must(asks() == 1, "the kept request live: its station read now: " + st.seen.join(" | "))
+  core.stop()
+}

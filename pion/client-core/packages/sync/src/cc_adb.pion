@@ -427,6 +427,10 @@ fn ClientCore::adb_hydrate(self : ClientCore, st : String, sub : String, list : 
       }
     }
     self.adb.buckets.set(st, AdbBucket::{ sub, gen: self.adb_gen_of(st), grants })
+    // (a live grant kept of a station whose stream opening left it unread: read now, `cc_adb_open.pion`)
+    if self.adb_grant_live(st) {
+      self.adb_read_one_deferred(st)
+    }
   }
 }
 
@@ -1146,6 +1150,8 @@ fn ClientCore::adb_grants_read(self : ClientCore, st : String, cap : Option[(Str
     }
   }
   self.adb.buckets.set(st, AdbBucket::{ sub: c.0, gen: c.1, grants })
+  // (read: no longer waiting on a stream opening, `cc_adb_open.pion`)
+  self.adb.deferred.remove(st)
   // (a change heard while the read was out is newer than what it brought)
   let since = self.adb.told_since(read, st)
   for i in 0..<since.length() {
@@ -1302,6 +1308,11 @@ fn ClientCore::adb_account_cleared(self : ClientCore) -> Unit {
 
 /// A workspace let go of: its stations' grants with it (kept on the device as they were, its account's no more).
 fn ClientCore::adb_workspace_dropped(self : ClientCore, ws : String) -> Unit {
+  for st in self.adb.deferred.keys() {
+    if adb_ws_of(st) == Some(ws) {
+      self.adb.deferred.remove(st)
+    }
+  }
   let stations = self.adb.buckets.keys()
   let mut dropped = false
   for i in 0..<stations.length() {

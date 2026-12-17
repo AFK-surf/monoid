@@ -327,11 +327,40 @@ fn dd_dials(w : PrWorld) -> Array[String] {
   out
 }
 
+/// A lend host as every app's runtime installs one (`wire_adb_lending`): nothing lent through it here.
+fn dd_lend_host() -> AdbLendHost {
+  AdbLendHost::{
+    transport: fn(_st : String, _may : () -> Bool) -> Option[StationTransport] { None },
+    start: fn(_c : ClientCore, _st : String, _l : String, _p : base_codec::Json, _s : effect::EffectScope, _m : () -> Bool, _show : (base_codec::Json) -> Unit) -> ((effect::Exit[AdbOfferEnd]) -> Unit) -> Unit {
+      fn(_k : (effect::Exit[AdbOfferEnd]) -> Unit) -> Unit { () }
+    },
+  }
+}
+
+/// Requests either station still holds unanswered.
+fn dd_held(w : PrWorld) -> Int {
+  let mut n = 0
+  for s in [w.s1, w.s2] {
+    for h in s.held {
+      if h.0 != "answered" {
+        n += 1
+      }
+    }
+  }
+  n
+}
+
+fn dd_wire(core : ClientCore, text : String) -> Unit {
+  let _ = core.handle_wire(text)
+  let _ = core.rt.run_ready()
+}
+
 test "dial discipline 9: streams opening on an unlocked workspace's stations the Hub carries dial no P2P link" {
   let w = pr_world("dd-open", lw_seed(911), true)
-  let way = ["hub"]
-  dd_hub(w, way)
-  w.core.device_kind = "web"
+  dd_hub(w, ["hub"])
+  // (a desktop app: its runtime installs a lend host as every app's does, then says what it is)
+  w.core.set_adb_lend_host(dd_lend_host())
+  dd_wire(w.core, "{\"id\":1,\"call\":\"client.device\",\"params\":{\"app\":\"desktop\"}}")
   let a1 = LW_WS + "/" + LW_ST
   let a2 = LW_WS + "/" + LW_ST2
   // (the account known, both stations reached, each stream going on again three times: an empty station, nothing shown)
@@ -345,10 +374,32 @@ test "dial discipline 9: streams opening on an unlocked workspace's stations the
   dd_must(dd_dials(w).length() == 0, "no P2P dial: " + dd_dials(w).join("|"))
   dd_must(dd_count(w, "POST /adb") == 0, "no grants asked: " + w.s1.seen.join("|"))
   dd_must(dd_count(w, "GET /lock/person") == 0, "no lock of the person's asked")
-  // (the phone sharing page shown: both stations' grants read now, each once)
-  w.core.topic_shown(protocol::Topic::{ name: "adbShare", params: [] })
+  dd_must(dd_held(w) == 0, "nothing left waiting")
+  // (the phone sharing page subscribed: both stations' grants read now, each once)
+  dd_wire(w.core, "{\"id\":2,\"subscribe\":{\"topic\":\"adbShare\"}}")
   dd_settle(w)
   dd_must(w.s1.count("POST /adb") == 1 && w.s2.count("POST /adb") == 1, "read as the page shows them: " + w.s1.seen.join("|"))
+  // (a read that failed, 404 as from a station before grants: still noted, read again as the page shows again)
+  dd_wire(w.core, "{\"id\":2,\"unsubscribe\":true}")
+  // (the page let go of: streams going on read nothing more)
+  w.core.station_stream_opened(a1, resumed=true)
+  w.core.station_stream_opened(a2, resumed=true)
+  dd_settle(w)
+  dd_must(dd_count(w, "POST /adb") == 2, "the page gone: nothing read as streams go on: " + w.s1.seen.join("|"))
+  // (with the page shown, a stream opening reads its station at once)
+  dd_wire(w.core, "{\"id\":3,\"subscribe\":{\"topic\":\"adbShare\"}}")
+  dd_settle(w)
+  let shown = dd_count(w, "POST /adb")
+  w.s1.routes.set("POST /adb", (200, "{\"grants\":[],\"signs\":true}"))
+  w.core.station_stream_opened(a1, resumed=true)
+  dd_settle(w)
+  dd_must(w.s1.count("POST /adb") >= 2 && dd_count(w, "POST /adb") > shown, "read at once while shown")
+  dd_wire(w.core, "{\"id\":3,\"unsubscribe\":true}")
+  let read = dd_count(w, "POST /adb")
+  w.core.station_stream_opened(a1, resumed=true)
+  dd_settle(w)
+  dd_must(dd_count(w, "POST /adb") == read && dd_dials(w).length() == dd_count(w, "POST /adb"), "a station read and the page gone: no dial as it goes on")
+  dd_must(dd_held(w) == 0, "nothing left waiting at the end")
   w.core.stop()
 }
 
@@ -365,18 +416,20 @@ test "dial discipline 10: a station reached on P2P, or a phone that may lend, re
   // (an Android phone, Hub carried: it lends by its grants, so it reads them at once)
   let p = pr_world("dd-open-phone", lw_seed(913), true)
   dd_hub(p, ["hub"])
-  p.core.device_app = "android"
+  p.core.set_adb_lend_host(dd_lend_host())
+  dd_wire(p.core, "{\"id\":1,\"call\":\"client.device\",\"params\":{\"app\":\"android\"}}")
   p.core.station_stream_opened(LW_WS + "/" + LW_ST)
   dd_settle(p)
   dd_must(p.s1.count("POST /adb") == 1, "a phone reads its grants: " + p.s1.seen.join("|"))
   p.core.stop()
-  // (a phone that said what it is only after the stream opened: the grants left unread read then)
+  // (a phone whose lend host came and that said what it is only after the stream opened: read then, once)
   let q = pr_world("dd-open-phone-late", lw_seed(914), true)
   dd_hub(q, ["hub"])
+  q.core.set_adb_lend_host(dd_lend_host())
   q.core.station_stream_opened(LW_WS + "/" + LW_ST)
   dd_settle(q)
-  dd_must(q.s1.count("POST /adb") == 0, "nothing yet")
-  let _ = lw_call(q.core, 1, "client.device", "{\"app\":\"android\"}")
+  dd_must(q.s1.count("POST /adb") == 0, "the lend host alone reads nothing")
+  dd_wire(q.core, "{\"id\":1,\"call\":\"client.device\",\"params\":{\"app\":\"android\"}}")
   dd_settle(q)
   dd_must(q.s1.count("POST /adb") == 1, "read once the phone said it may lend: " + q.s1.seen.join("|"))
   q.core.stop()
