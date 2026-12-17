@@ -1,8 +1,9 @@
 // A station test that skips for want of the reader (`stillfail-pion`) or another native part skips through
 // station/test/prereq.ts (`readerSkip`, `missing`), which fails it in CI and skips it, naming what is missing, on a
 // person's machine (station/AGENTS.md, Tests). A skip written by hand on such a condition shows green in CI for what never
-// ran: this finds each. Read by TypeScript's parser: a test's `skip:` option (a name is read through the consts of its
-// file, `const skip = binary === null && "…"`) and each `t.skip(…)` under an `if`, whose condition names the reader
+// ran: this finds each. Read by TypeScript's parser: a test's `skip:` option, its options written at the call or a const
+// they name (`const opts = { skip }`; options not read there, a parameter's or spread, fail), a name in it read through
+// the nearest const of the name (`const skip = binary === null && "…"`) and each `t.skip(…)` under an `if`, whose condition names the reader
 // (`pionBinary(`, `pinnedPion(`, `nativeReaderBinary`, a reader's or binary's name compared with null or undefined).
 // A platform's skip (`process.platform === "win32"`) is no missing part and passes; a part only another workflow gives
 // (the full Pion station, the readops harness) skips through `givenElsewhere`, never the reader; a test run only on
@@ -12,7 +13,7 @@ import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
-import type { Expression, Identifier, Node } from "typescript";
+import type { CallExpression, Expression, Identifier, Node, ObjectLiteralExpression } from "typescript";
 
 type Ts = typeof import("typescript");
 let tsLoaded: Ts | undefined;
@@ -61,9 +62,48 @@ export function readerSkips(file: string, raw: string): Hit[] {
     if (/\/\/\s*opt-in:\s*\S/.test(raw.split("\n")[line] ?? "")) return;
     if (READER.test(m) && !HELPER.test(m) && !(ELSEWHERE.test(m) && !THE_READER.test(m))) hits.push({ file, line: sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1, text: `${what}: ${n.getText(sf).replace(/\s+/g, " ").slice(0, 120)}` });
   };
+  const unread = (n: Node, why: string) =>
+    hits.push({ file, line: sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1, text: `${why}: ${n.getText(sf).replace(/\s+/g, " ").slice(0, 120)}` });
+  /// A test's options: each `skip` read (and a spread of others, which may hold one, refused).
+  const options = (obj: ObjectLiteralExpression) => {
+    for (const p of obj.properties) {
+      if (ts.isPropertyAssignment(p) && p.name.getText(sf) === "skip") say(p.initializer, "skip");
+      else if (ts.isShorthandPropertyAssignment(p) && p.name.text === "skip") say(p.name, "skip");
+      else if (ts.isSpreadAssignment(p)) unread(p, "options spread, whose skip is not read here");
+    }
+  };
+  const TEST = /^(test|it|describe|suite)$/;
+  const isTestCall = (c: CallExpression) => {
+    const e = c.expression;
+    if (ts.isIdentifier(e)) return TEST.test(e.text);
+    return ts.isPropertyAccessExpression(e) && ts.isIdentifier(e.expression) && TEST.test(e.expression.text) && /^(only|skip|todo)$/.test(e.name.text);
+  };
+  /// What a name means where it is read: an object of options, a function, or neither known.
+  const meant = (id: Identifier): "fn" | ObjectLiteralExpression | undefined => {
+    for (let p: Node | undefined = id.parent; p; p = p.parent) {
+      if (ts.isFunctionLike(p) && p.parameters.some((q) => ts.isIdentifier(q.name) && q.name.text === id.text)) return undefined;
+      if (!(ts.isBlock(p) || ts.isSourceFile(p) || ts.isModuleBlock(p))) continue;
+      for (const st of p.statements) if (ts.isFunctionDeclaration(st) && st.name?.text === id.text) return "fn";
+    }
+    let init: Expression | undefined = constOf(id);
+    while (init && (ts.isParenthesizedExpression(init) || ts.isAsExpression(init) || ts.isSatisfiesExpression(init))) init = init.expression;
+    if (!init) return undefined;
+    if (ts.isArrowFunction(init) || ts.isFunctionExpression(init)) return "fn";
+    if (ts.isObjectLiteralExpression(init)) return init;
+    return undefined;
+  };
   const visit = (n: Node): void => {
-    // `{ skip: … }` or `{ skip }` given to a call (test, it, describe, suite)
-    if (ts.isObjectLiteralExpression(n) && n.parent && ts.isCallExpression(n.parent)) {
+    if (ts.isCallExpression(n) && isTestCall(n)) {
+      // test(name, options, fn): the options, written there or a const of the file by name; a name not read is refused
+      const opts = n.arguments.length >= 3 ? n.arguments[1] : n.arguments.length === 2 ? n.arguments[1] : undefined;
+      if (opts && ts.isObjectLiteralExpression(opts)) options(opts);
+      else if (opts && ts.isIdentifier(opts)) {
+        const m = meant(opts);
+        if (m && m !== "fn") options(m);
+        else if (m === undefined && n.arguments.length >= 3) unread(opts, "options not read here");
+      } else if (opts && n.arguments.length >= 3 && !ts.isArrowFunction(opts) && !ts.isFunctionExpression(opts)) unread(opts, "options not read here");
+    } else if (ts.isObjectLiteralExpression(n) && n.parent && ts.isCallExpression(n.parent) && !isTestCall(n.parent)) {
+      // `{ skip: … }` given to another call (a helper that makes a test)
       for (const p of n.properties) {
         if (ts.isPropertyAssignment(p) && p.name.getText(sf) === "skip") say(p.initializer, "skip");
         else if (ts.isShorthandPropertyAssignment(p) && p.name.text === "skip") say(p.name, "skip");

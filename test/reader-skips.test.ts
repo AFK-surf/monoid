@@ -33,3 +33,15 @@ test("passed: through prereq.ts, a platform's skip, a part given elsewhere, a te
   assert.equal(n('test("a", (t) => {\n  const p = process.env.X;\n  if (!ok(p)) t.skip("not asked");\n});\nfunction f() { const p = pionBinary(); }'), 0);
   assert.equal(n('test("a", (t) => {\n  const p = pionBinary();\n  if (!ok(p)) t.skip("no reader");\n});'), 1);
 });
+
+test("a test's options by name: read through the const it names, refused where they cannot be read", () => {
+  assert.equal(n('const opts = { skip: !pinnedPion() };\ntest("x", opts, f);'), 1);
+  assert.equal(n('const binary = pionBinary();\nconst opts = { skip: binary === null && "no reader", timeout: 5 };\nit("x", opts, () => {});'), 1);
+  assert.equal(n('const opts = { skip: readerSkip(pinnedPion(), "no reader") };\ntest("x", opts, f);'), 0);
+  assert.equal(n('const opts = { timeout: 5_000 };\ntest("x", opts, f);'), 0);
+  // options the file does not hold, or a spread of them: not read, refused
+  assert.equal(n('function each(opts: TestOptions) {\n  test("x", opts, f);\n}'), 1);
+  assert.equal(n('test("x", { ...base, timeout: 5 }, f);'), 1);
+  // a test's function in the place of options is none
+  assert.equal(n('test("x", async () => {});\nconst f = () => {};\ntest("y", f);'), 0);
+});
