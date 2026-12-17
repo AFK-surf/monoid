@@ -42,10 +42,33 @@ fn roster(col : view::View,a : App,layer : comma_ui::Layer) -> Unit {
   let keys=["","active","pending","suspended"]
   let labels : Array[String]=[]
   for k in keys {labels.push(tr(a,if k=="" {"all"} else {k})+" "+status_count(a,k).to_string())}
-  col.box(fn(t){t.rigid();segments(t,a,tr(a,"status"),keys,labels,fn(){a.status_filter},fn(k){a.status_filter=k;a.detail="";a.scroll.put(0.0);draw(a)},stretch=a.narrow)})
+  // (a department's own way to take in people already in the organization, quiet beside the state filter: the page's
+  // one primary action stays the invitation)
+  let adds=a.team_filter!="" && writer(a) && manages_team(a,a.team_filter)
+  let add_here=fn(){ if !a.busy {open_dialog(a,"teamAddMembers",team(a,a.team_filter))} }
+  // (a department of no one offers its adding in its empty state alone, never twice)
+  let empty_dept=!a.busy && a.team_filter!="" && status_count(a,"")==0 && searched(a)==""
+  let bar_add=adds && !empty_dept
+  col.box(fn(t){
+    // (a row on a wide screen alone: on a narrow one the states stretch across it)
+    t.rigid()
+    if !a.narrow {t.row(true).lines_up(view::Along::Middle).gap(12.0)}
+    segments(t,a,tr(a,"status"),keys,labels,fn(){a.status_filter},fn(k){a.status_filter=k;a.detail="";a.scroll.put(0.0);draw(a)},stretch=a.narrow)
+    if bar_add && !a.narrow {gap(t);command(t,a,tr(a,"addMembers"),add_here,leading=comma_icons::outlined_plus_small)}
+  })
+  if bar_add && a.narrow {col.box(fn(t){t.rigid().row(true);command(t,a,tr(a,"addMembers"),add_here,leading=comma_icons::outlined_plus_small)})}
   let data=shown(a)
   if data.length()==0 {
     if a.busy {loading_line(col,a)}
+    // (a department with no one in it yet, whatever the state filter: never a filter to clear, but the ways to fill it)
+    else if empty_dept {
+      empty_state(col,a,comma_icons::outlined_people_group_2,tr(a,"noTeamMembers"),if adds {tr(a,"noTeamMembersHint")} else {""},fn(r){
+        if !adds {return}
+        let some=team_candidates(a,a.team_filter).length()>0
+        if some {command(r,a,tr(a,"addMembers"),add_here,primary=true)}
+        command(r,a,tr(a,"invite"),fn(){ if !a.busy {open_dialog(a,"add",a.info)} },primary=!some)
+      })
+    }
     else if a.members.length()>0 {
       empty_state(col,a,comma_icons::outlined_magnifying_glass,tr(a,"noMatch"),"",fn(r){command(r,a,tr(a,"clearFilters"),fn(){a.search.set("");a.team_filter="";a.status_filter="";draw(a)})})
     } else {
@@ -124,7 +147,8 @@ fn team_menu(n : view::View,a : App,layer : comma_ui::Layer,t : codec::Json) -> 
     let id=str(t,"id")
     let movable=team_movable(a,t)
     [
-      comma_ui::menu_item(tr(a,"teamSub"),fn(){open_dialog(a,"teamNew",json(obj([("parent",q(id))])))},disabled=depth_of(t)>=10),
+      comma_ui::menu_item(tr(a,"addMembers"),fn(){open_dialog(a,"teamAddMembers",t)}),
+      comma_ui::menu_item(tr(a,"teamSub"),fn(){open_dialog(a,"teamNew",json(obj([("parent",q(id))])))},divided=true,disabled=depth_of(t)>=10),
       comma_ui::menu_item(tr(a,"teamEdit"),fn(){open_dialog(a,"teamEdit",t)}),
       comma_ui::menu_item(tr(a,"teamMove"),fn(){open_dialog(a,"teamMove",t)},disabled=!movable),
       comma_ui::menu_item(tr(a,"teamDelete"),fn(){open_dialog(a,"teamDelete",t)},danger=true,divided=true,disabled=!movable),
@@ -226,4 +250,15 @@ fn joinable(a : App,x : codec::Json) -> Bool {
   let mine=words_of(x,"teams")
   for t in managed_teams(a) { if !has(mine,str(t,"id")) {return true} }
   false
+}
+
+// Who can be put into a team from those already in the organization: the active, not of it themselves yet (the caller
+// too, who may be the organization's only one).
+fn team_candidates(a : App,id : String) -> Array[codec::Json] {
+  let out : Array[codec::Json]=[]
+  for m in a.members {
+    if member_status(m)!="active" || str(m,"sub")=="" || has(words_of(m,"teams"),id) {continue}
+    out.push(m)
+  }
+  out
 }

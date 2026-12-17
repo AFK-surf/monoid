@@ -388,6 +388,8 @@ fn open_dialog(a : App, kind : String, item : codec::Json) -> Unit {
     "teamEdit" => a.fields[0].set(str(item, "name"))
     "teamMove" => a.option = str(item, "parent_id")
     "create" => a.option = a.team_filter
+    // (an invitation from a department's roster goes into it, where the caller manages it)
+    "add" => if a.team_filter != "" && manages_team(a, a.team_filter) { a.selected = [a.team_filter] }
     "poolNew" => a.mode = "sandboxed"
     "agentPick" => a.option = ""
     "stationMove" => a.option = str(item, "pool_id")

@@ -165,6 +165,8 @@ fn row_menu(n : view::View,a : App,layer : comma_ui::Layer,x : codec::Json,name 
   comma_ui::menu_node(layer,button,open,fn(){
     let items : Array[comma_ui::MenuRow]=[]
     if kind!="workspaces" && kind!="pools" { items.push(comma_ui::menu_item(tr(a,"details"),fn(){inspect(a,x)})) }
+    // (a member's departments, changed from their row by whoever manages one: an admin of teams too)
+    if kind=="members" { for pair in team_moves(a,x) { items.push(comma_ui::menu_item(tr(a,pair.0),fn(){if !a.busy {open_dialog(a,if pair.0=="teamJoin" {"teamJoin"} else {"teamLeave"},pair.1)}})) } }
     // (one line before the first risky action alone: never two in a row)
     let mut parted=false
     for key in actions_for(a,kind,x) {
@@ -175,6 +177,20 @@ fn row_menu(n : view::View,a : App,layer : comma_ui::Layer,x : codec::Json,name 
     }
     items
   },along=view::Along::End,width=212.0)
+}
+
+// What a member's row offers of their departments: another to join, and leaving the one the roster is narrowed to
+// (`teamLeave`'s item, as the drawer makes it).
+fn team_moves(a : App,x : codec::Json) -> Array[(String,codec::Json)] {
+  let out : Array[(String,codec::Json)]=[]
+  let sub=str(x,"sub")
+  if !writer(a) || sub=="" {return out}
+  if member_status(x)=="active" && joinable(a,x) {out.push(("teamJoin",x))}
+  let t=a.team_filter
+  if t!="" && has(words_of(x,"teams"),t) && manages_team(a,t) {
+    out.push(("teamLeaveHere",json(obj([("sub",q(sub)),("email",q(str(x,"email"))),("team",q(t)),("name",q(team_name(a,t)))]))))
+  }
+  out
 }
 
 fn columns(a : App) -> Array[Col] {
