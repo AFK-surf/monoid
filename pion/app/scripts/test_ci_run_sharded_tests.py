@@ -53,6 +53,10 @@ REPO_ROOT = os.path.abspath(os.path.join(SCRIPT_DIR, "..", "..", ".."))
 RUNNER = os.path.join(SCRIPT_DIR, "ci_run_sharded_tests.py")
 
 
+sys.path.insert(0, SCRIPT_DIR)
+import ci_run_sharded_tests as runner_mod
+
+
 def run_runner(args: list[str], env: dict[str, str]) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [sys.executable, RUNNER] + args,
@@ -306,8 +310,6 @@ def main() -> int:
         print("PASS 8/10: wasm32-only file before native test preserves exact index via [targets]+pionc's test list (exit 1)")
 
         # 9) Known-fail and heavy tests are isolated into 1-test chunks so normal passing batches never re-run
-        sys.path.insert(0, SCRIPT_DIR)
-        import ci_run_sharded_tests as runner_mod
         sample_tests = [(i, "f.pion", f"t{i}") for i in range(6)]
         weighted_chunks = runner_mod.build_chunks(
             sample_tests, 4, {"t1": {"expected_lines": ["x"]}, "t4": {"expected_lines": ["y"]}}
@@ -367,8 +369,8 @@ def main() -> int:
         )
         hs, tw, fw = runner_mod.load_weights(w_file)
         items = [(i, "a.pion", f"t{i}") for i in range(6)]
-        s1 = runner_mod.partition_tests(items, 1, 2, tw, fw)
-        s2 = runner_mod.partition_tests(items, 2, 2, tw, fw)
+        s1 = runner_mod.partition_tests(items, frozenset({1}), 2, tw, fw)
+        s2 = runner_mod.partition_tests(items, frozenset({2}), 2, tw, fw)
         union_ids = sorted(x[0] for x in s1 + s2)
         if union_ids != list(range(6)) or len(s1) + len(s2) != 6:
             sys.stderr.write(f"CASE 11 FAILED: LPT partition lost/duplicated tests: s1={s1}, s2={s2}\n")
@@ -746,9 +748,31 @@ def main() -> int:
 
 
 class ShardedRunnerTests(unittest.TestCase):
+    def test_replay_shard_union(self) -> None:
+        items = runner_mod.discover_tests(os.path.join(REPO_ROOT, "pion/app/packages/sfreplay_flows"))
+        self.assertTrue(items)
+        _, tests, files = runner_mod.load_weights(os.path.join(SCRIPT_DIR, "replay-flows-weights.json"))
+        for weights in ((tests, files), ({}, {})):
+            def select(spec):
+                shards, count = runner_mod.parse_shard_spec(spec)
+                return runner_mod.partition_tests(items, shards, count, *weights)
+
+            for total, spec in ((3, "1,2/3"), (4, "1,2,3/4")):
+                with self.subTest(spec=spec, weighted=bool(weights[0] or weights[1])):
+                    combined, rest = select(spec), select(f"{total}/{total}")
+                    singles = [item for i in range(1, total) for item in select(f"{i}/{total}")]
+                    self.assertCountEqual(combined, singles)
+                    self.assertTrue(set(combined).isdisjoint(rest))
+                    self.assertCountEqual(combined + rest, select("1/1"))
+
+    def test_invalid_shard_specs(self) -> None:
+        for spec in ("1,1/3", "0,1/3", "1,4/3", ",2/3", "1,/3", "1,,2/3", "1/0"):
+            with self.subTest(spec=spec), self.assertRaises(ValueError):
+                runner_mod.parse_shard_spec(spec)
+
     def test_runner(self) -> None:
         self.assertEqual(main(), 0)
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    unittest.main()

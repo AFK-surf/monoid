@@ -350,18 +350,18 @@ def test_weight(fn: str, name: str, tests_w: dict[str, float], files_w: dict[str
 
 def partition_tests(
     selected: list[tuple[int, str, str]],
-    k: int,
+    shards: frozenset[int],
     n: int,
     tests_w: dict[str, float],
     files_w: dict[str, float],
 ) -> list[tuple[int, str, str]]:
-    """Partition `selected` into shard `k/n`.
+    """Select the requested buckets from the same partition of all tests.
     When weights are provided and `n > 1`, uses deterministic Longest-Processing-Time-first (LPT)
     greedy bin-packing (tie-breaking by original position) so every test lands in exactly one shard."""
     if n == 1:
         return list(selected)
     if not tests_w and not files_w:
-        return [item for i, item in enumerate(selected) if (i % n) == (k - 1)]
+        return [item for i, item in enumerate(selected) if i % n + 1 in shards]
     weighted = [
         (test_weight(fn, name, tests_w, files_w), pos, (idx, fn, name))
         for pos, (idx, fn, name) in enumerate(selected)
@@ -373,7 +373,7 @@ def partition_tests(
         target = min(range(n), key=lambda s: (loads[s], s))
         buckets[target].append(item)
         loads[target] += w
-    return buckets[k - 1]
+    return [item for i, bucket in enumerate(buckets, 1) if i in shards for item in bucket]
 
 
 def sha256_file(path: str) -> str:
@@ -489,14 +489,16 @@ def build_chunks(
     return chunks
 
 
-def parse_shard_spec(raw: str) -> tuple[int, int]:
+def parse_shard_spec(raw: str) -> tuple[frozenset[int], int]:
     parts = raw.split("/")
     if len(parts) != 2:
         raise ValueError(f"invalid shard {raw!r}")
-    k, n = int(parts[0]), int(parts[1])
-    if not (1 <= k <= n):
+    ids = [int(k) for k in parts[0].split(",")]
+    shards = frozenset(ids)
+    n = int(parts[1])
+    if len(shards) != len(ids) or not all(1 <= k <= n for k in shards):
         raise ValueError(f"invalid shard {raw!r}")
-    return k, n
+    return shards, n
 
 
 def select_tests(
@@ -573,7 +575,7 @@ def select_tests(
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("pkg_dir")
-    ap.add_argument("--shard", required=True, help="1-indexed k/N (e.g. 1/4)")
+    ap.add_argument("--shard", required=True, help="1-indexed shard(s), e.g. 1/4 or 1,2/3")
     ap.add_argument("--include-file", action="append", default=[])
     ap.add_argument("--include-file-substr", action="append", default=[])
     ap.add_argument("--exclude-file-substr", action="append", default=[])
@@ -687,15 +689,15 @@ def main() -> int:
             return 2
 
     try:
-        k, n = parse_shard_spec(args.shard)
+        shards, n = parse_shard_spec(args.shard)
     except ValueError as e:
         sys.stderr.write(f"FAIL: {e}\n")
         return 2
 
-    mk, mn = 1, 1
+    motion_spec = args.motion_shard or "1/1"
     if args.motion_fps is not None:
         try:
-            mk, mn = parse_shard_spec(args.motion_shard or "1/1")
+            motion_shards, mn = parse_shard_spec(motion_spec)
         except ValueError as e:
             sys.stderr.write(f"FAIL: invalid --motion-shard: {e}\n")
             return 2
@@ -731,16 +733,16 @@ def main() -> int:
         )
         return 2
 
-    shard_tests = partition_tests(selected, k, n, tests_w, files_w)
+    shard_tests = partition_tests(selected, shards, n, tests_w, files_w)
     print(
-        f"Shard {k}/{n} for {args.pkg_dir}: {len(shard_tests)}/{len(selected)} tests "
+        f"Shard {args.shard} for {args.pkg_dir}: {len(shard_tests)}/{len(selected)} tests "
         f"(total pkg tests={len(all_tests)}, jobs={args.jobs}, chunk={args.chunk_size}, known_fails={len(known_fails)})",
         flush=True,
     )
     if not shard_tests:
         if args.allow_empty_shard:
             return 0
-        sys.stderr.write(f"FAIL: shard {k}/{n} selected 0 tests (only {len(selected)} selected tests total)\n")
+        sys.stderr.write(f"FAIL: shard {args.shard} selected 0 tests (only {len(selected)} selected tests total)\n")
         return 2
 
     motion_shard_tests: list[tuple[int, str, str]] = []
@@ -765,15 +767,15 @@ def main() -> int:
                 f"for {args.pkg_dir}: {stale_motion_known}\n"
             )
             return 2
-        motion_shard_tests = partition_tests(motion_selected, mk, mn, m_tests_w, m_files_w)
+        motion_shard_tests = partition_tests(motion_selected, motion_shards, mn, m_tests_w, m_files_w)
         print(
-            f"Motion shard {mk}/{mn} for {args.pkg_dir}: {len(motion_shard_tests)}/{len(motion_selected)} tests "
+            f"Motion shard {motion_spec} for {args.pkg_dir}: {len(motion_shard_tests)}/{len(motion_selected)} tests "
             f"(fps={','.join(str(x) for x in motion_fps_passes)}, jobs={args.jobs}, chunk={motion_chunk_size}, known_fails={len(motion_known_fails)})",
             flush=True,
         )
         if not motion_shard_tests and not args.allow_empty_shard:
             sys.stderr.write(
-                f"FAIL: motion shard {mk}/{mn} selected 0 tests (only {len(motion_selected)} selected motion tests total)\n"
+                f"FAIL: motion shard {motion_spec} selected 0 tests (only {len(motion_selected)} selected motion tests total)\n"
             )
             return 2
 
@@ -883,7 +885,7 @@ def main() -> int:
                 fps_scale = (float(fps) / normal_fps_sum) if (fps is not None and normal_fps_sum > 0.0) else 1.0
             else:
                 fps_scale = (float(fps) / 60.0) if fps is not None else 1.0
-            passes.append((f"{k}/{n}", fps_tag, testbin, e, weighted_chunks, known_fails_at(known_fails, fps), fps_scale))
+            passes.append((args.shard, fps_tag, testbin, e, weighted_chunks, known_fails_at(known_fails, fps), fps_scale))
 
         for mfps in motion_fps_passes:
             if not motion_weighted_chunks:
@@ -897,7 +899,7 @@ def main() -> int:
                 m_scale = float(mfps) / 60.0
             else:
                 m_scale = (float(mfps) / 60.0) * 2.0
-            passes.append((f"{mk}/{mn}", f" [motion {mfps}fps]", testbin, e, motion_weighted_chunks, known_fails_at(motion_known_fails, mfps), m_scale))
+            passes.append((motion_spec, f" [motion {mfps}fps]", testbin, e, motion_weighted_chunks, known_fails_at(motion_known_fails, mfps), m_scale))
 
         work_items: list[tuple[float, int, int, list[tuple[int, str]]]] = []
         for pass_idx, (_, _, _, _, p_chunks, _, p_scale) in enumerate(passes):
@@ -974,7 +976,7 @@ def main() -> int:
                 any_failed = True
     if len(passes) > 1:
         print(
-            f"Shard {k}/{n} all {len(passes)} passes done in {time.monotonic() - t_all:.1f}s",
+            f"Shard {args.shard} all {len(passes)} passes done in {time.monotonic() - t_all:.1f}s",
             flush=True,
         )
     return 1 if any_failed else 0
