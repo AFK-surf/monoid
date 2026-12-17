@@ -21,9 +21,13 @@ fn MovingOut::includes_session(self : MovingOut, key : String) -> Bool {
   found
 }
 
+fn station_moving_here(owner : TurnOwner, key : String) -> Bool {
+  match owner.moves { Some(h) => h.shown.includes_session(key); None => false }
+}
+
 fn moving_here(owner : TurnOwner, key : String) -> Bool {
   if owner.failover.handoff_in_flight.contains(key) { return true }
-  match owner.moves { Some(h) => h.shown.includes_session(key); None => false }
+  station_moving_here(owner, key)
 }
 
 fn session_action(method : String, action : String) -> Bool {
@@ -101,7 +105,9 @@ fn admit_member_write(db : sql_db::Db, owner : TurnOwner, raw : host_mesh::Membe
     keys.push(key)
     // After gone, before show, the source can still see the session. This
     // record survives a restart. After show, unseen supplies the real moved.
-    if gone || moving_here(owner,key) {
+    // Zero-file handoff only blocks member writes once Fence 2 commits `handed_over` (`gone`),
+    // so probing/staging on single-station or unreachable-peer workspaces never false-409s writes.
+    if gone || station_moving_here(owner,key) {
       let r = coded(409,"This chat is moving to another station. Try again when the move is complete.","station.refused.chat.moving")
       ask.answer(r.status,"application/json",r.body,no_cache=true)
       return None

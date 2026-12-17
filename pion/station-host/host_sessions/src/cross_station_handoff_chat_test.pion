@@ -201,10 +201,13 @@ test "cross_station_handoff_chat: moving_here blocks concurrent writes and mayHa
   let owner_a = csh_chat_owner(dir_a)
   let key = "chat:c-fence"
   let tid_a = csh_chat_seed_native(db_a, dir_a, key, "ws-1", 3)
-  // Fence 1: `handoff_in_flight` makes `moving_here` return true (causing `admit_member_write` -> 409 moving).
-  debug_assert(!moving_here(owner_a, key), "not moving initially")
+  // Fence 1: `handoff_in_flight` makes `moving_here` true (blocking concurrent turns/duplicate handoffs),
+  // while `station_moving_here` stays false during probing/staging so member writes are not false-409'd
+  // before Fence 2 commits `handed_over` (which sets `gone=true` in `admit_member_write`).
+  debug_assert(!moving_here(owner_a, key) && !station_moving_here(owner_a, key), "not moving initially")
   owner_a.failover.handoff_in_flight.set(key, 42L)
   debug_assert(moving_here(owner_a, key), "moving_here true while handoff_in_flight")
+  debug_assert(!station_moving_here(owner_a, key), "station_moving_here false during probing/staging")
   debug_assert(handoff_check_native_chat_eligibility(db_a, owner_a, dir_a, key, "ws-1").is_err(), "eligibility rejects moving session")
   let _ = owner_a.failover.handoff_in_flight.remove(key)
 

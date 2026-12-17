@@ -398,9 +398,17 @@ fn run_native_chat_handoff_job(w : World, job : NativeChatHandoffJob, sched_cach
   } else {
     let q = host_mesh::ReplyQueue::new(1)
     let _ = plane.roster_to(Some(job.ws), host_mesh::Reply::{ queue: q, token: 0L, wake: 0L })
-    let roster_j = match q.recv_timeout(2000L) {
-      Ok(Some(r)) => match r.result { Ok(a) => a.json(); Err(_) => base_codec::json_null() }
-      _ => base_codec::json_null()
+    let mut roster_j = base_codec::json_null()
+    for _ in 0..<40 {
+      if host_runtime::cancelled(job.stop) { break }
+      match q.recv_timeout(50L) {
+        Ok(Some(r)) => {
+          roster_j = match r.result { Ok(a) => a.json(); Err(_) => base_codec::json_null() }
+          break
+        }
+        Ok(None) => continue
+        Err(_) => break
+      }
     }
     let cands : Array[(String, String)] = []
     for st in values(prop(roster_j, "stations")) {
