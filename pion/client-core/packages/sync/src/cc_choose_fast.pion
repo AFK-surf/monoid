@@ -14,8 +14,6 @@ struct ChooseOvIndex {
   fast_said : Map[String, Bool]
   /// The ids of profiles that run fast (`fast: true`).
   fast_on : Map[String, Bool]
-  /// `modelSpeeds` of the overview.
-  speeds : Bool
   /// Each subscription's id: the keys of the models its reported lists name.
   uf_listed : Map[String, Map[String, Bool]]
   /// Each subscription's id one of which reports no list (the default list holds for it).
@@ -30,7 +28,6 @@ fn choose_ov_index(overview : base_codec::Json) -> ChooseOvIndex {
     by_id: Map::new(),
     fast_said: Map::new(),
     fast_on: Map::new(),
-    speeds: present::cj_true(overview, "modelSpeeds"),
     uf_listed: Map::new(),
     uf_default: Map::new(),
     uf_default_of: Map::new(),
@@ -56,7 +53,7 @@ fn choose_ov_index(overview : base_codec::Json) -> ChooseOvIndex {
       }
       None => ()
     }
-    if !ix.speeds || cj_string(present::cj_at(p, "access"), "kind") != Some("subscription") {
+    if cj_string(present::cj_at(p, "access"), "kind") != Some("subscription") {
       continue
     }
     match present::cj_get(present::cj_at(p, "check"), "codexUltrafastModels") {
@@ -122,7 +119,6 @@ fn ChooseOvIndex::uf_default_for(self : ChooseOvIndex, m : String) -> Bool {
   }
   let one = base_codec::json_obj([("id", base_codec::json_str("p"))])
   let ov = base_codec::json_obj([
-    ("modelSpeeds", base_codec::json_bool(true)),
     ("profiles", base_codec::json_arr([present::cj_with(one, "access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))]))])),
   ])
   let b = present::offers_ultrafast(ov, Some(m), [one])
@@ -132,7 +128,7 @@ fn ChooseOvIndex::uf_default_for(self : ChooseOvIndex, m : String) -> Bool {
 
 /// `present::offers_ultrafast(overview, model, accounts, allowed)` of the overview indexed.
 fn ChooseOvIndex::uf_offers(self : ChooseOvIndex, model : Option[String], accounts : Array[base_codec::Json], allowed : Option[Array[String]] = None) -> Bool {
-  if !self.speeds || accounts.length() == 0 || model.is_none() {
+  if accounts.length() == 0 || model.is_none() {
     return false
   }
   let allowed_set : Option[Map[String, Bool]] = match allowed {
@@ -158,7 +154,7 @@ fn ChooseOvIndex::uf_offers(self : ChooseOvIndex, model : Option[String], accoun
 
 /// Ultrafast for model `id` among `candidates` as the accounts `asked` pick them (`ultrafastOfferedFor`).
 fn ChooseOvIndex::uf_offered_for(self : ChooseOvIndex, candidates : Array[base_codec::Json], id : String, asked : Array[String], multi : Bool) -> Bool {
-  if candidates.length() == 0 || !self.speeds {
+  if candidates.length() == 0 {
     return false
   }
   let (sp, sps, _) = present::resolve_accounts(candidates, asked, multi)

@@ -34,7 +34,7 @@ fn rb_reference(overview : base_codec::Json, pm : base_codec::Json, ws : String,
   }
   let rt = cj_text(pm, "runtime")
   let runtimes = ch_strings(cj_arr(entry, "runtimes"))
-  if cj_true(pm, "tui") && ((rt.is_some() && rt != Some("claude")) || !ch_has(runtimes, "claude") || !cj_true(overview, "claudeTui")) {
+  if cj_true(pm, "tui") && ((rt.is_some() && rt != Some("claude")) || !ch_has(runtimes, "claude")) {
     return false
   }
   if cj_string(pm, "speed") == Some("ultrafast") {
@@ -137,8 +137,6 @@ test "station_runs_bound answers as the whole list did: spellings, keys, ACP, De
   let no_speeds = cj_with(ov, "modelSpeeds", base_codec::json_bool(false))
   rb_must(!rb_same(no_speeds, rbj("{\"model\":\"gpt-6-sol\",\"speed\":\"ultrafast\"}"), "w1", true, "en", "no speeds"), "no speeds")
   // (no terminal on a station that does not run it)
-  let no_tui = cj_with(ov, "claudeTui", base_codec::json_bool(false))
-  rb_must(!rb_same(no_tui, rbj("{\"model\":\"claude-sonnet-5-5\",\"tui\":true}"), "w1", true, "en", "no tui"), "no tui")
 }
 
 test "station_runs_bound: an ACP-only model beside the same model on a runtime of its own is found as the list orders them" {

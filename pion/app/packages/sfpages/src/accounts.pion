@@ -1426,7 +1426,7 @@ fn profile_sign_in_node(b : view::View, core : settings::Core, address : String,
         }, loc="src/sfpages/accounts.pion@stillfail")
         login_steps_node(q, core, job, provider, fn() { settings::is_doing(core, ["profile.loginCode"], on) }, fn(code, sent, refused) {
           login_code_sent(core, "profile.loginCode", settings::obj([("station", settings::str(address)), ("id", settings::str(id)), ("code", settings::str(code))]), sent, refused)
-        }, open.copied, runtime=fn() { settings::text(p(), "runtime") }, kind=fn() { settings::text(p(), "signInKind") }, in_station=(fn() { settings::text(s(), "name") }, fn() { settings::is_doing(core, ["profile.loginBrowser"], on) }, fn(what) {
+        }, open.copied, kind=fn() { settings::text(p(), "signInKind") }, in_station=(fn() { settings::text(s(), "name") }, fn() { settings::is_doing(core, ["profile.loginBrowser"], on) }, fn(what) {
           settings::act(core, what, "profile.loginBrowser", params(), then=fn(v) { (core.open_screen)(address, settings::text(Some(v), "screen")) })
         }))
         sf::card_foot_node(q, fn(f) {
@@ -1558,17 +1558,17 @@ fn login_code_sent(core : settings::Core, name : String, params : codec::Json, s
 /// What the person does in the browser for a sign-in under way (LoginSteps), in node `v`, as its `job` says it now: the
 /// link and the code to paste back (Claude, Devin), the code to enter on the page that opens (DeviceCode: Codex, Grok,
 /// OpenCode, Kimi, Copilot, Kiro, Cursor's page alone: copied as it is opened, `copied` saying so); while it is checked
-/// or added, said so. Its words follow its `kind` (sign_in_kind). `send`: a code pasted back sent, then `sent` (its
+/// or added, said so. Its words follow its `kind`. `send`: a code pasted back sent, then `sent` (its
 /// field emptied), or `refused` with why (said under the field, the code kept in it to be mended, till it is edited);
 /// `sending` while it is. Where its job says the station has a browser of its own (`browser`), the same page there
 /// (`in_station`: the station's name, whether it is being opened, and what opens it given what it is called) is a button
 /// beside the page's button; copying the link stays in the ⋯ after them.
-pub fn login_steps_node(v : view::View, core : settings::Core, job : () -> Option[codec::Json], provider : () -> String, sending : () -> Bool, send : (String, () -> Unit, (String) -> Unit) -> Unit, copied : signals::Signal[Bool], runtime? : () -> String, kind? : () -> String, lead? : () -> String, in_station? : (() -> String, () -> Bool, (String) -> Unit)) -> Unit {
-  let runtime = match runtime { Some(v2) => v2, None => fn() { "" } }
+pub fn login_steps_node(v : view::View, core : settings::Core, job : () -> Option[codec::Json], provider : () -> String, sending : () -> Bool, send : (String, () -> Unit, (String) -> Unit) -> Unit, copied : signals::Signal[Bool], kind? : () -> String, lead? : () -> String, in_station? : (() -> String, () -> Bool, (String) -> Unit)) -> Unit {
   let kind = match kind { Some(v2) => v2, None => fn() { "" } }
   let lead = match lead { Some(v2) => v2, None => fn() { "" } }
 
-  let sign_in = fn() { sign_in_kind(kind(), provider(), runtime()) }
+  // (its `kind` as the core says it, `signInKind` or `FlowSignIn.kind`; empty: none known, the steps' words naming no one)
+  let sign_in = kind
   let state = fn() { settings::text(job(), "state") }
   let url = fn() { settings::text(job(), "url") }
   // (1 a code to paste back, 2 a device's code, 6 a Google Cloud project to give (a company's Google account with no
@@ -1738,31 +1738,6 @@ pub fn login_steps_node(v : view::View, core : settings::Core, job : () -> Optio
       _ => waiting(q, fn() { sf::t("web-pages.profiles.generatingLink", args=[("provider", provider())]) })
     }
   }, loc="src/sfpages/accounts.pion@stillfail")
-}
-
-///|
-/// Which steps' words a sign-in takes: its `kind` as the core says it (`signInKind`, `FlowSignIn.kind`), else, from a
-/// core of before it, worked out from whom it goes to (`provider`) and its runtime (Kiro's and Copilot's by runtime:
-/// their accounts sign in with Google or GitHub). Empty: none known, the steps' words naming no one. (A compat shim for
-/// older cores: drop all but `kind` 7 days after the core that sends `signInKind` and `FlowSignIn.kind` ships.)
-fn sign_in_kind(kind : String, provider : String, runtime : String) -> String {
-  if kind != "" {
-    return kind
-  }
-  match (runtime, provider) {
-    ("kiro", _) | (_, "Kiro") => "kiro"
-    ("copilot", _) => "copilot"
-    (_, "Claude") => "claude"
-    (_, "ChatGPT") => "chatgpt"
-    (_, "Grok") => "grok"
-    (_, "Cursor") => "cursor"
-    (_, "Devin") => "devin"
-    (_, "Google") => "google"
-    (_, "Google Colab") => "colab"
-    (_, "OpenCode") => "opencode"
-    (_, "Kimi") => "kimi"
-    _ => ""
-  }
 }
 
 ///|

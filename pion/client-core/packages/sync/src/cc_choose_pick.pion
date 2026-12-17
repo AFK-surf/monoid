@@ -167,7 +167,7 @@ fn ClientCore::choose_now_of(self : ClientCore, station : String, o : present::C
         let saved = self.choose.adding.get(station + "\u{1}preset")
         return match saved {
           Some(s) => {
-            let r = present::resolve_choice(options, s, lang, subsets=present::cj_true(ov, "accountSubsets"))
+            let r = present::resolve_choice(options, s, lang, subsets=true)
             Ok(Some(ChooseNow::{ options, value: present::picked_value(r), current: base_codec::Json::Null, fixed: false, quiet: true, runnable: 0 }))
           }
           None => {
@@ -181,7 +181,7 @@ fn ClientCore::choose_now_of(self : ClientCore, station : String, o : present::C
         Some(x) => x
         None => base_codec::json_obj([])
       }
-      let r = present::resolve_choice(options, asked, lang, subsets=present::cj_true(ov, "accountSubsets"))
+      let r = present::resolve_choice(options, asked, lang, subsets=true)
       Ok(Some(ChooseNow::{ options, value: present::picked_value(r), current: base_codec::Json::Null, fixed: false, quiet: false, runnable: 0 }))
     }
     present::ChooseOf::Connect(_, _) | present::ChooseOf::ConnectTier(_, _, _) => {
@@ -210,16 +210,7 @@ fn ClientCore::choose_now_of(self : ClientCore, station : String, o : present::C
       // (a tier of its automatic run: that tier's run, else its own)
       let tiered = if tier == "" { base_codec::Json::Null } else { present::cj_at(present::cj_at(present::cj_at(own, "auto"), "tiers"), tier) }
       let bind = if present::cj_none(tiered) { own } else { tiered }
-      // (a station from before keeps a connect on the runtime it was made with)
-      let switchable = present::cj_true(ov, "connectRuntimeChange")
-      let all = self.choose_models_of(station, ov, choose_scope_of(station), None)
-      let options : Array[base_codec::Json] = []
-      let bind_rt = cj_string(bind, "runtime")
-      for i in 0..<all.length() {
-        if switchable || present::runs_on(Some(all[i]), bind_rt) {
-          options.push(all[i])
-        }
-      }
+      let options = self.choose_models_of(station, ov, choose_scope_of(station), None)
       let b_profiles = present::norm_profiles(present::cj_get(bind, "profiles"))
       let b_profile = match b_profiles {
         Some(ps) => if ps.length() == 1 { Some(ps[0]) } else { present::cj_text(bind, "profile") }
@@ -236,7 +227,7 @@ fn ClientCore::choose_now_of(self : ClientCore, station : String, o : present::C
         _ => ()
       }
       let v = present::normalize_tiered_value(options, base_codec::json_obj(value), lang)
-      Ok(Some(ChooseNow::{ options, value: v, current: base_codec::Json::Null, fixed: !switchable, quiet: false, runnable: 0 }))
+      Ok(Some(ChooseNow::{ options, value: v, current: base_codec::Json::Null, fixed: false, quiet: false, runnable: 0 }))
     }
     present::ChooseOf::Session(key) => {
       if !self.station_read_open(station) {
@@ -267,10 +258,9 @@ fn ClientCore::choose_now_of(self : ClientCore, station : String, o : present::C
         present::session_pick_accounts(value, s)
       }
       let current = if present::cj_is_obj(account) { account } else { base_codec::Json::Null }
-      let switchable = present::cj_true(ov, "sessionRuntimeChange")
-      let list = if switchable { self.choose_station_options(station, ov) } else { present::session_choices(ov, s, agent_now, lang) }
+      let list = self.choose_station_options(station, ov)
       let v = present::normalize_tiered_value(list, base_codec::json_obj(value), lang)
-      Ok(Some(ChooseNow::{ options: list, value: v, current, fixed: !switchable, quiet: false, runnable }))
+      Ok(Some(ChooseNow::{ options: list, value: v, current, fixed: false, quiet: false, runnable }))
     }
   }
 }

@@ -256,9 +256,6 @@ pub fn DevicesService::handle_phone_control(
     Some(Str(s)) => s
     _ => ""
   }
-  if op == "lasts" {
-    return PhoneControlReply::{ status: 200, body: "{\"lasts\":\"chat\"}" }
-  }
   if op == "pair" {
     let typed = match base_codec::json_get(ask, "code") { Some(Str(s)) => s; _ => "" }
     let code = filter_digits(typed)

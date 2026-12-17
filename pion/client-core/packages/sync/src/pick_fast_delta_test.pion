@@ -44,10 +44,9 @@ fn pfd_old_now(core : ClientCore, station : String, key : String) -> Option[Choo
   }
   let current = if present::cj_is_obj(present::cj_at(agent, "account")) { present::cj_at(agent, "account") } else { base_codec::Json::Null }
   let ov = core.choose_model_overview_or_null(station)
-  let switchable = present::cj_true(ov, "sessionRuntimeChange")
-  let list = if switchable { core.choose_station_options(station, ov) } else { present::cj_arr(agent, "choices") }
+  let list = core.choose_station_options(station, ov)
   let v = present::normalize_tiered_value(list, base_codec::json_obj(value), lang)
-  Some(ChooseNow::{ options: list, value: v, current, fixed: !switchable, quiet: false, runnable: present::cj_arr(agent, "profiles").length() })
+  Some(ChooseNow::{ options: list, value: v, current, fixed: false, quiet: false, runnable: present::cj_arr(agent, "profiles").length() })
 }
 
 /// What `pick.repick` read of `choose_agent` as it was: the account's id and each runnable line's name.
@@ -101,7 +100,7 @@ fn pfd_session(key : String, runtime : String, model : String, profile : String)
 }
 
 test "a session's control and repick say what every runnable line and its choices said" {
-  for switchable in [true, false] {
+  for switchable in [true] {
     let rt = effect::Runtime::new()
     let core = ch_core(rt, ChStation::new())
     let st = ch_st("st1")

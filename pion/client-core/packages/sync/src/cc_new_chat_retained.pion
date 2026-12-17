@@ -187,7 +187,7 @@ fn ClientCore::new_chat_stamp_of(self : ClientCore, scope_ws : String, addr : St
       let options = self.choose_models_of(addr, raw, scope_ws, Some(joined))
       block.push(base_codec::json_bool(options.length() == 0))
       // (what a chat runs there, as the page's control says it whole: `pick.value`)
-      let r = present::resolve_choice(options, self.choose_choice(scope_ws, id), self.lang, subsets=present::cj_none(raw) || present::cj_true(raw, "accountSubsets"))
+      let r = present::resolve_choice(options, self.choose_choice(scope_ws, id), self.lang, subsets=true)
       block.push(present::picked_value(r))
       // (a preset binding a model this station does not run: its own `problem`)
       match picked {

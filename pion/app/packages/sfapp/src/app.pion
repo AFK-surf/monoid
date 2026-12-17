@@ -789,7 +789,6 @@ struct AppearancePrefsKey {
   accent : String
   ground_tint : String
   glass : String
-  glass_frost : String
   comma_look : Bool
   comma_theme : String
   comma_custom_hue : String
@@ -850,7 +849,6 @@ pub fn app_looks_told(root : view::View, src : sfbase::Source, words_set? : Bool
       accent: settings::pref_from(p, "accent"),
       ground_tint: settings::pref_from(p, "groundTint"),
       glass: settings::pref_from(p, "glass"),
-      glass_frost: settings::pref_from(p, "glassFrost"),
       comma_look: settings::feature_from(p, "commaLook"),
       comma_theme: settings::pref_from(p, "commaTheme"),
       comma_custom_hue: settings::pref_from(p, "commaCustomHue"),
