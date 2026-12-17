@@ -106,6 +106,23 @@ test "a Hub wait that ends with the station still starting asks the Hub again" {
   let _ = h.rt.run_ready()
 }
 
+test "a station still starting after twelve Hub waits is asked after again, as the Hub waits till its own deadline" {
+  let (h, sess) = retry_wake_hub(retry_wake_asleep)
+  let mut sent = retry_wake_asked(h, sess, 91)
+  let mut asks = 1
+  while sent.length() == 1 && asks <= 12 {
+    hub_ws_reply(h, "{\"type\":\"client.wake.err\",\"id\":\"" + sent[0] + "\",\"code\":\"timeout\",\"error\":\"station did not wake in time\"}")
+    sent = retry_wakes_sent(h, "st1")
+    asks += 1
+  }
+  runtime_integration_must(sent.length() == 1 && asks == 13, "asked the Hub again after twelve waits")
+  runtime_integration_must(retry_wake_unanswered(91), "the ask still under way")
+  hub_ws_reply(h, "{\"type\":\"client.wake.ok\",\"id\":\"" + sent[0] + "\",\"status\":\"online\"}")
+  runtime_integration_must(retry_wake_answered(91, "ok"), "the ask answered once the station is up")
+  clear_hub_pool(sess)
+  let _ = h.rt.run_ready()
+}
+
 test "a station not up after the most asks of the Hub fails the ask" {
   let (h, sess) = retry_wake_hub(retry_wake_asleep)
   let mut sent = retry_wake_asked(h, sess, 94)

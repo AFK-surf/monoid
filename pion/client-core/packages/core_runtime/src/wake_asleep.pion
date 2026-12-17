@@ -14,12 +14,13 @@ import "sync"
 // that ends before the station is up (`station_wake_timeout`) leaves its wake going (the Hub published it before it
 // waited, monoid-hub `wait_for_wake`): asked again, the Hub waits on the same station starting.
 
-/// How long a person's ask waits for its station: a macOS station measured up three to five minutes after its wake
-/// (2026-12-17), a Linux one within one.
-let WAKE_ASLEEP_MS : Int64 = 300000L
+/// How long a person's ask waits for its station: as long as the Hub waits on the wake (monoid-hub
+/// `HUB_WAKE_DEADLINE_MS`, 20 min, and its last attempt after it), the Hub saying how it ended. A macOS station
+/// measured up three to five minutes after its wake (2026-12-17), longer when L4ES first adds a node for it.
+let WAKE_ASLEEP_MS : Int64 = 1260000L
 
-/// The most asks of the Hub one person's ask makes.
-let WAKE_ASLEEP_ASKS : Int = 12
+/// The most asks of the Hub one person's ask makes: one per Hub wait (30 s) over `WAKE_ASLEEP_MS`, and a few more.
+let WAKE_ASLEEP_ASKS : Int = 45
 
 /// A person's ask to wake a serverless station not yet answered: the calls that asked (answered together as it ends),
 /// the slot whose Hub pool wakes it, whether that slot's asks are under way.
