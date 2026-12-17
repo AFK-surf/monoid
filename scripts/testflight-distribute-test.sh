@@ -23,6 +23,7 @@ case $url in
     echo '{}' ;;
   */apps/*) echo "{\"data\":{\"type\":\"apps\",\"id\":\"${ANSWER_APP:-$IOS_ASC_APP_ID}\",\"attributes\":{\"bundleId\":\"${ANSWER_BUNDLE:-$IOS_BUNDLE_ID}\"}}}" ;;
   */builds/*/buildBetaDetail*)
+    echo "$*" | grep -o -- '--max-time [0-9]*' >> "$FAKE/detail-limit"
     [ -z "${DETAIL_DOWN:-}" ] || exit 22
     if [ -n "${DETAIL:-}" ]; then printf '%s\n' "$DETAIL"; else
       echo '{"data":{"type":"buildBetaDetails","id":"b1","attributes":{"internalBuildState":"PROCESSING","externalBuildState":"PROCESSING","autoNotifyEnabled":true}}}'
@@ -47,7 +48,10 @@ case $url in
   */relationships/builds)
     cat > /dev/null
     if [ -n "${REFUSE_422:-}" ] && [[ $url = */betaGroups/$REFUSE_422/* ]]; then
-      echo '{"errors":[{"id":"x","status":"422","code":"ENTITY_UNPROCESSABLE","title":"The request entity is not processable.","detail":"Cannot add internal group to a build."}]}'
+      if [ -n "${BODY_422:-}" ]; then printf '%s\n' "$BODY_422"; else
+        echo '{"errors":[{"id":"x","status":"422","code":"ENTITY_UNPROCESSABLE","title":"The request entity is not processable.","detail":"Cannot add internal group to a build."}]}'
+      fi
+      echo 'curl: (22) The requested URL returned error: 422' >&2
       exit 22
     fi
     if [ -e "$FAKE/not-ready" ] && { [ -z "${NOT_READY_ONLY:-}" ] || [[ $url = */betaGroups/$NOT_READY_ONLY/* ]]; }; then
@@ -194,6 +198,18 @@ for again in \
 done
 GROUP_AGAIN_DOWN=1 REFUSE_422=gi refuses VALID true
 expect_posts 'POST betaGroups/gi/relationships/builds'
+# Any other 422, or the guide's words split across errors, is a refusal: the group is not read again.
+for body in \
+  '{"errors":[{"status":"422","code":"ENTITY_UNPROCESSABLE","detail":"Something else."}]}' \
+  '{"errors":[{"status":"422","code":"ENTITY_UNPROCESSABLE.ATTRIBUTE.INVALID","detail":"Cannot add internal group to a build."}]}' \
+  '{"errors":[{"status":"409","code":"ENTITY_UNPROCESSABLE","detail":"Cannot add internal group to a build."}]}' \
+  '{"errors":[{"status":"422","code":"ENTITY_UNPROCESSABLE","detail":"Other."},{"status":"400","code":"X","detail":"Cannot add internal group to a build."}]}' \
+  'Cannot add internal group to a build. "status":"422" "code":"ENTITY_UNPROCESSABLE"'; do
+  BODY_422=$body REFUSE_422=gi refuses VALID true
+  expect_posts 'POST betaGroups/gi/relationships/builds'
+  ! grep -qx 'GET betaGroups/gi' "$FAKE/calls"
+  [ "$(wc -l < "$FAKE/sleeps")" -eq 0 ]
+done
 # A 422 from the external group is a refusal as before: no review is submitted.
 REFUSE_422=ge refuses VALID true
 expect_posts 'POST betaGroups/gi/relationships/builds
@@ -203,6 +219,7 @@ POST betaGroups/ge/relationships/builds'
 NOT_READY=always run VALID true
 [ "$(grep -c 'buildBetaDetail' "$FAKE/calls")" -eq 1 ]
 grep -q 'build b1 buildBetaDetail: internalBuildState=PROCESSING externalBuildState=PROCESSING' "$W/out"
+[ "$(cat "$FAKE/detail-limit")" = '--max-time 5' ]
 grep -q 'internal group gi: build b1 not yet to be added (404)' "$W/out"
 ! grep -q autoNotify "$W/out"
 ! grep -q 'added to' "$W/summary"

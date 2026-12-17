@@ -102,9 +102,10 @@ add_to_group() {
       return 0
     fi
     printf '%s\n' "$said" >&2
-    # §5: a 422 adding to an internal group is success only once the same group is seen to give it every build.
-    if [ "$2" = internal ] && grep -q '"status" *: *"422"' <<< "$said" &&
-      grep -q '"code" *: *"ENTITY_UNPROCESSABLE' <<< "$said"; then
+    # §5: Apple's one 422 refusing a build to an internal group (status, code and detail in the same error; curl's own
+    # lines set aside) is success only once the same group is seen to give it every build. Any other error fails.
+    if [ "$2" = internal ] && grep -v '^curl: ' <<< "$said" | jq -e -s 'any(.[] | objects | .errors[]? | objects;
+      .status == "422" and .code == "ENTITY_UNPROCESSABLE" and .detail == "Cannot add internal group to a build.")' >/dev/null 2>&1; then
       asc_get "betaGroups/$1" > "$T/group-again.json" || fail "internal group $1 could not be read again after Apple's 422"
       jq -e --arg id "$1" '.data.type == "betaGroups" and .data.id == $id and .data.attributes.isInternalGroup == true and .data.attributes.hasAccessToAllBuilds == true' \
         "$T/group-again.json" >/dev/null || fail "Apple refused build $RELEASE_BUILD to internal group $1 (422), which does not distribute it automatically"
@@ -120,12 +121,12 @@ add_to_group() {
     sleep "${ASC_POLL_SECONDS:-30}"
   done
 }
-# Once a run, on the first 404: what Apple says of the build's beta states, read-only and never a step of its own (any
-# failure here only says it is unavailable). A 404 is never taken for the build being added.
+# Once a run, on the first 404: what Apple says of the build's beta states, read-only, bounded to 5 s so it never eats the
+# round's wait, and never a step of its own (any failure here only says it is unavailable). A 404 is never taken for the build being added.
 build_beta_detail() {
   local states
   diagnosed=1
-  states=$(asc_get "builds/$build/buildBetaDetail?fields[buildBetaDetails]=internalBuildState,externalBuildState" 2>/dev/null |
+  states=$(asc_get "builds/$build/buildBetaDetail?fields[buildBetaDetails]=internalBuildState,externalBuildState" 5 2>/dev/null |
     jq -r '[.data.attributes.internalBuildState, .data.attributes.externalBuildState] |
       map(if type == "string" and test("^[A-Z_]{1,64}$") then . else "unavailable" end) | "internalBuildState=\(.[0]) externalBuildState=\(.[1])"' 2>/dev/null) ||
     states='unavailable'
