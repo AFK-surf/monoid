@@ -1474,31 +1474,39 @@ class WorkflowTableTest(unittest.TestCase):
         self.assertEqual(len(ui_motion), 1)
         self.assertIn("if: matrix.shard == '2/2' && (github.ref == 'refs/heads/main'", ui_motion[0])
 
-    def test_warm_run_saves_the_motion_gates_defines(self) -> None:
-        # (a cold `-D` build of sfpages' motion gates leaves too little of 3 minutes to save: the 4-hourly warm run has 5,
-        # and builds every `-D` testbin a push does, or `pack-ci --used-since` would pack those rows out of the slot)
-        block = self.blocks["pion-app-sfpages"]
-        self.assertIn("    timeout-minutes: ${{ github.event_name != 'schedule' && 3 || 5 }}\n", block)
-        self.assertIn('echo "JOB_END=$((now + 295))"', block)
-        self.assertIn('echo "JOB_END=$((now + 175))"', block)
-        self.assertIn("--motion-fps 60,120", block)
+    def test_only_scheduled_motion_cache_warmers_get_five_minutes(self) -> None:
+        for job in ("pion-app-sfpages", "pion-ui-check", "pion-app-replay-flows"):
+            block = self.blocks[job]
+            budget = block.split("id: save-budget", 1)[1].split("      - name: ", 1)[0]
+            self.assertIn('echo "skipped_budget=true" >> "$GITHUB_OUTPUT"', budget.rsplit("\n          else\n", 1)[1])
+            self.assertIn("      - name: CAS save skipped (budget)\n"
+                          "        if: steps.save-budget.outputs.skipped_budget == 'true'\n", block, job)
+            self.assertIn("    timeout-minutes: ${{ github.event_name != 'schedule' && 3 || 5 }}\n", block, job)
+            self.assertIn(
+                'if [ "$GITHUB_EVENT_NAME" = "schedule" ]; then\n'
+                '            echo "JOB_END=$((now + 295))" >> "$GITHUB_ENV"\n'
+                '          else\n'
+                '            echo "JOB_END=$((now + 175))" >> "$GITHUB_ENV"\n'
+                '          fi', block, job)
+        for job in ("pion-app-sfpages", "pion-ui-check"):
+            self.assertIn("--motion-fps 60,120", self.blocks[job], job)
 
-    def test_replay_motion_shards_run_beside_the_jobs_building_their_defines(self) -> None:
-        # (replay-flows runs its 94 alone in 3 minutes on every event, building no `-D`; the motion judge's halves run
-        # after pages-motion's and realsize's saves, on the `-D` objects those built)
+    def test_replay_motion_shards_and_cache_order(self) -> None:
+        pages = self.blocks["pion-app-pages-motion"]
+        self.assertNotIn("ci_run_replay_motion.sh", pages)
+        self.assertIn('if [ "$left" -ge 25 ]; then', pages)
         replay = self.blocks["pion-app-replay-flows"]
-        self.assertIn("    timeout-minutes: 3\n", replay)
-        self.assertIn('echo "JOB_END=$((now + 175))"', replay)
-        self.assertNotIn("ci_run_replay_motion.sh", replay)
-        self.assertNotIn("INVAR_TEST", replay)
+        self.assertIn('if [ "$rem" -ge 25 ]; then', replay)
         self.assertIn("ci_run_sharded_tests.py pion/app/packages/sfreplay_flows \\\n            --shard \"1/1\"", replay)
-        for job, shard in (("pion-app-pages-motion", "1/2"), ("pion-app-realsize", "2/2")):
-            steps = self.blocks[job].split("\n      - ")
-            save = next(i for i, s in enumerate(steps) if "uses: actions/cache/save@" in s)
-            run = next(i for i, s in enumerate(steps) if f"ci_run_replay_motion.sh {shard}\n" in s)
-            self.assertGreater(run, save, job)
-        self.assertIn('if [ "$left" -ge 55 ]; then', self.blocks["pion-app-pages-motion"])
-        for job in ("pion-app-pages-motion", "pion-app-ui-motion"):
+        first = "ci_run_replay_motion.sh 1/2"
+        second = "ci_run_replay_motion.sh 2/2"
+        self.assertEqual(self.text.count(first), 1)
+        self.assertEqual(self.text.count(second), 1)
+        self.assertLess(replay.index("ci_run_sharded_tests.py pion/app/packages/sfreplay_flows"), replay.index(first))
+        self.assertLess(replay.index(first), replay.index("id: save-budget"))
+        realsize = self.blocks["pion-app-realsize"]
+        self.assertLess(realsize.index("uses: actions/cache/save@"), realsize.index(second))
+        for job in ("pion-app-pages-motion", "pion-app-ui-motion", "pion-app-replay-flows"):
             self.assertIn("            pion-ui-cas-realsize-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-\n", self.blocks[job], job)
 
     def test_group_runs_are_the_workflows_jobs_matrices_and_gated_steps(self) -> None:
@@ -3179,6 +3187,17 @@ class MainPushTest(unittest.TestCase):
             {150: _history_jobs()},
         )
         self.assertEqual(got, set(), logs)
+
+        # A passing push that ran out of save time still counts for reuse. Only its cache group needs a warm run.
+        for job, group in (("pion-ui-check", "ui_check"), ("pion-app-sfpages", "ui_suites"),
+                           ("pion-app-replay-flows", "ui_suites")):
+            for status in ("success", "skipped"):
+                jobs = _history_jobs()
+                writer = next(j for j in jobs if j["name"] == job)
+                writer["steps"].append({"name": "CAS save skipped (budget)", "conclusion": status})
+                self.assertTrue(m._cache_group_warmed(group, jobs), job)
+                got, logs = run_sched([self.base(head, id=150, run_number=150, updated_at=fresh_ts)], {150: jobs})
+                self.assertEqual(got, {group} if status == "success" else set(), (job, logs))
 
         # 2. Fresh push at HEAD that SKIPPED all groups (e.g., reused merge_group) does NOT count as warmed -> warm all cache-writing groups!
         got, logs = run_sched(
