@@ -557,3 +557,88 @@ test "math_drawing: a root's index wider than laid out widens the root" {
     panic(base_codec::json_stringify(d))
   }
 }
+
+/// Every outline id `font` draws `cp` with across the faces a TeX wide accent picks of (`texmath`'s successor chain,
+/// `Size4` down to `Main`), the ones `math_drawing` may name for that accent.
+fn mdt_ids_of(cps : Array[Int]) -> Map[String, Bool] {
+  let ids : Map[String, Bool] = Map::new()
+  for cp in cps {
+    for f in ["Size4-Regular", "Size3-Regular", "Size2-Regular", "Size1-Regular", "Main-Regular"] {
+      match md_glyph_of(f, cp) {
+        Some(g) => if g.id.length() > 0 { ids.set(g.id, true) }
+        None => ()
+      }
+    }
+  }
+  if ids.length() == 0 {
+    panic("no glyph of " + cps.length().to_string() + " code points")
+  }
+  ids
+}
+
+/// How many glyphs of `d` are drawn with one of `ids`.
+fn mdt_drawn_of(d : base_codec::Json, ids : Map[String, Bool]) -> Int {
+  let mut n = 0
+  for item in mdt_arr(mdt_field(d, "draw")) {
+    if ids.get(mdt_str(mdt_arr(item)[0])).is_some() {
+      n += 1
+    }
+  }
+  n
+}
+
+/// No run of words `d` says is a command's name or a layout label `texmath` left undrawn, and no backslash drawn as the
+/// font's (a command laid out as its own name, character by character).
+fn mdt_no_source_words(source : String, d : base_codec::Json) -> Unit {
+  if mdt_drawn_of(d, mdt_ids_of([0x5C])) != 0 {
+    panic(source + ": a command drawn as its name " + base_codec::json_stringify(d))
+  }
+  for item in mdt_arr(mdt_field(d, "text")) {
+    let words = mdt_str(mdt_arr(item)[0])
+    if words.contains("\\") || words.contains("text:") || words.contains("undefined") {
+      panic(source + ": source drawn as words " + base_codec::json_stringify(d))
+    }
+  }
+}
+
+test "math_drawing: wide accents, \\dots, stretchy arrows and text accents drawn as the font's glyphs" {
+  math_forget()
+  let hats = mdt_ids_of([0x2C6])
+  let dots = mdt_ids_of([0x2026, 0x22EF])
+  let score = "\\text{Score}(u, i) = \\widehat{\\text{CTR}}^\\alpha \\times \\left( w_t \\cdot f(\\widehat{T}) + w_l \\widehat{p}_{\\text{like}} + w_c \\widehat{p}_{\\text{collect}} + \\dots \\right)"
+  let d = mdt_drawn(score, true)
+  mdt_no_source_words(score, d)
+  // `\widehat{\text{CTR}}`, `\widehat{T}` and both `\widehat{p}`: each a hat of the font.
+  if mdt_drawn_of(d, hats) != 4 || mdt_drawn_of(d, dots) != 1 {
+    panic(score + ": " + base_codec::json_stringify(d))
+  }
+  let inline = "\\widehat{p}_{\\text{like}}, \\widehat{p}_{\\text{collect}}, \\dots"
+  let d = mdt_drawn(inline, false)
+  mdt_no_source_words(inline, d)
+  if mdt_drawn_of(d, hats) != 2 || mdt_drawn_of(d, dots) != 1 {
+    panic(inline + ": " + base_codec::json_stringify(d))
+  }
+  // The dash, the circle and the macron are the font's; the cedilla, which MathJax's TeX font has not, is the one run
+  // of words, its own character.
+  let arrows = "\\overrightarrow{AB} + \\overleftrightarrow{x} + \\underrightarrow{AB} + \\text{a\\textemdash b \\c{C} \\textcircled{a} \\={o}}"
+  let d = mdt_drawn(arrows, false)
+  mdt_no_source_words(arrows, d)
+  let words = mdt_arr(mdt_field(d, "text"))
+  if words.length() != 1 || mdt_str(mdt_arr(words[0])[0]) != "\u{B8}" || mdt_drawn_of(d, mdt_ids_of([0x2014, 0x25EF, 0x2C9])) != 3 {
+    panic(arrows + ": " + base_codec::json_stringify(d))
+  }
+  // Two arrows over, one under: heads of the font (→ and ↔), shafts rules.
+  let heads = mdt_ids_of([0x2192, 0x2194])
+  if mdt_drawn_of(d, heads) < 3 || mdt_count(d, "rects") < 2 {
+    panic(arrows + ": " + base_codec::json_stringify(d))
+  }
+  // A `\not` with nothing after it to negate where `md_fix_nodes` does not reach (a script alone), laid out as
+  // `texmath`'s own solidus (U+E020, KaTeX's), is the font's long solidus (U+0338), never words.
+  for source in ["x_\\not", "\\sqrt\\not"] {
+    let d = mdt_drawn(source, false)
+    mdt_no_source_words(source, d)
+    if mdt_count(d, "text") != 0 || mdt_drawn_of(d, mdt_ids_of([0x338])) != 1 {
+      panic(source + ": " + base_codec::json_stringify(d))
+    }
+  }
+}

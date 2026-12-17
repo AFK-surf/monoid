@@ -547,6 +547,12 @@ fn md_put_words(o : MdOut, words : String, chars : Int, s : Double, x : Double, 
   w
 }
 
+///| The font's code point for one `texmath` lays out: KaTeX's own `\not` solidus (U+E020, of no width, which `texmath`
+/// lays out where `md_fix_nodes` left a `\not`: alone in a script or a root) is MathJax's long solidus (U+0338).
+fn md_font_cp(cp : Int) -> Int {
+  if cp == 0xE020 { 0x338 } else { cp }
+}
+
 ///| `ch` drawn in `font` at scale `s` from `(x, y)`: each character the font has as its glyph, those it has not as
 /// words. Its width drawn.
 fn md_chars(o : MdOut, ch : String, given : String, s : Double, x : Double, y : Double) -> Double {
@@ -557,7 +563,8 @@ fn md_chars(o : MdOut, ch : String, given : String, s : Double, x : Double, y : 
   let mut run = -1
   let mut run_chars = 0
   while i < n {
-    let (cp, next) = md_cp_at(ch, i)
+    let (laid, next) = md_cp_at(ch, i)
+    let cp = md_font_cp(laid)
     match md_glyph_of(font, cp) {
       Some(g) => {
         if run >= 0 {

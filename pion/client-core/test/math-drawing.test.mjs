@@ -38,6 +38,9 @@ const FORMULAS = [
   ["E = mc^2", false],
   ["a \\neq b \\notin C \\not\\subset D, f'' = g'''", false],
   ["\\boldsymbol{y} = \\boldsymbol{X}\\boldsymbol{\\beta} + \\boldsymbol{\\gamma}", false],
+  ["\\text{Score}(u, i) = \\widehat{\\text{CTR}}^\\alpha \\times \\left( w_t \\cdot f(\\widehat{T}) + w_l \\widehat{p}_{\\text{like}} + w_c \\widehat{p}_{\\text{collect}} + \\dots \\right)", true],
+  ["\\widehat{p}_{\\text{like}}, \\widetilde{xyz}, \\widecheck{A}, \\dots", false],
+  ["\\overrightarrow{AB} + \\overleftrightarrow{x} + \\underrightarrow{AB} + \\text{a\\textemdash b \\c{C} \\textcircled{a} \\={o}}", false],
 ];
 
 // The UIs' outline table: a u32 count, the ids sorted, then their offsets (`sf`'s `assets.pion` `math_outline`).
