@@ -569,6 +569,33 @@ fn FakeDb::answer(self : FakeDb, op : String, args : base_codec::Json) -> shell:
       }
       None => ()
     }
+  } else if stmt == SQL_WINDOW_EDIT_MAX {
+    let mut top = 0
+    match self.entries.get(param_str(p, 0) + " " + param_str(p, 1)) {
+      Some(all) => {
+        for e in all {
+          let j = match base_codec::json_parse(e.1) { base_codec::JsonParseResult::Ok(j) => j; _ => base_codec::json_null() }
+          let target = match base_codec::json_get(j, "target") { Some(base_codec::Json::Num(t, _)) => t.to_int(); _ => -1 }
+          if base_codec::json_get(j, "kind") is Some(base_codec::Json::Str("edit")) && target >= param_int(p, 2) && target <= param_int(p, 3) && e.0 > param_int(p, 4) && e.0 <= param_int(p, 5) && e.0 > top { top = e.0 }
+        }
+      }
+      None => ()
+    }
+    rows.push(base_codec::json_arr([base_codec::json_int(top)]))
+  } else if stmt == SQL_WINDOW_AT_DESC {
+    match self.entries.get(param_str(p, 0) + " " + param_str(p, 1)) {
+      Some(all) => {
+        let mut i = all.length() - 1
+        while i >= 0 {
+          let (en, ej) = all[i]
+          if en >= param_int(p, 2) && en <= param_int(p, 3) {
+            rows.push(base_codec::json_arr([base_codec::json_int(en), base_codec::json_str(ej)]))
+          }
+          i -= 1
+        }
+      }
+      None => ()
+    }
   } else if stmt == sql_entry_between_any() {
     // (one entry held after `?` up to `?`)
     match self.entries.get(param_str(p, 0) + " " + param_str(p, 1)) {

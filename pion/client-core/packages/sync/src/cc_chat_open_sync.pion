@@ -458,51 +458,6 @@ pub fn ClientCore::has_waiting_chat_open(self : ClientCore, station : String) ->
   self.chat_open_sync.has_waiting_station(station)
 }
 
-/// O(log N) 1-row PK lookup of the highest locally held `entry` sequence for `(st, th)` (`0` when empty),
-/// never scanning or copying full `0..INT_MAX` entry lists!
-fn ClientCore::held_entry_max_n(self : ClientCore, st : String, th : Int, held : Option[ChatOpenHeld] = None) -> Int {
-  let max_n = match held_entry_max_read(self.db, held, st, th) {
-    sql::SqlResult::Ok(n) => n
-    _ => 0
-  }
-  self.held_entry_max_from(st, th, max_n)
-}
-
-/// `held_entry_max_n` given what `store::log_max_n` read of it (`max_n`), so one opening reads it once.
-fn ClientCore::held_entry_max_from(self : ClientCore, st : String, th : Int, max_n : Int) -> Int {
-  if max_n > 0 {
-    return max_n
-  }
-  match self.db.all("SELECT n, json FROM entry WHERE station = ? AND thread = ? ORDER BY n DESC LIMIT ?", params=[
-    base_codec::json_str(st),
-    base_codec::json_int(th),
-    base_codec::json_int(1),
-  ]) {
-    sql::SqlResult::Ok(rows) if rows.length() > 0 => {
-      let top_n = sql::col_int(rows[0], 0)
-      if top_n > 0 { return top_n }
-    }
-    _ => ()
-  }
-  let win = self.entry_window_numbers(st, th, 0, 2147483647, true)
-  if win.length() > 0 { win[win.length() - 1] } else { 0 }
-}
-
-fn ClientCore::held_entry_min_n(self : ClientCore, st : String, th : Int) -> Int {
-  match self.db.all("SELECT n FROM entry WHERE station = ? AND thread = ? ORDER BY n ASC LIMIT 1", params=[
-    base_codec::json_str(st),
-    base_codec::json_int(th),
-  ]) {
-    sql::SqlResult::Ok(rows) if rows.length() > 0 => {
-      let min_n = sql::col_int(rows[0], 0)
-      if min_n > 0 { return min_n }
-    }
-    _ => ()
-  }
-  let all_nums = self.entry_window_numbers(st, th, 0, 2147483647, true)
-  if all_nums.length() > 0 { all_nums[0] } else { 1 }
-}
-
 fn ClientCore::has_unboosted_catching_epoch(self : ClientCore, st : String, th : Int, slot : ChatOpenSlot) -> Bool {
   match self.history.links.get(st) {
     Some(link) => match link.catching {
@@ -526,6 +481,7 @@ pub fn ClientCore::prepare_chat_open_sync(
   for_sub : Bool,
   read_parent : Option[ChatOpenReadParent] = None,
   held : Option[ChatOpenHeld] = None,
+  window_rows : Int = CHAT_PAGE,
 ) -> Option[protocol::CoreEvent] {
   if !for_sub || !self.has_live_chat_sync(st) {
     return None
@@ -639,6 +595,8 @@ pub fn ClientCore::prepare_chat_open_sync(
     Some(n) if n > 0 && n <= latest => {
       let from = if n > CHAT_PAGE { n - CHAT_PAGE } else { 1 }
       let to = if latest - n < CHAT_PAGE { latest } else { n + CHAT_PAGE - 1 }
+      // (a weighted window reads from `n` only what fills its screen, `cc_chat_open_at.pion`)
+      if weighted && self.open_at_weighted(Some(slot), st, th, (n, window_rows), (from, to, latest, span_max), online, target_at_offset, held) { return None }
       let held_in_win = self.entry_window_numbers(st, th, from, to, false)
       let missing_in_win = held_in_win.length() < (to - from + 1)
       // (those up to `n` of what it holds of the window, ascending: `[from..n]` within `[from..to]`)
