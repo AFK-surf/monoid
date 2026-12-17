@@ -380,8 +380,14 @@ if part ts; then
   fi
   step "the retired MoonBit app's name only where scripts/legacy-names.allow keeps it" node scripts/legacy-names.ts
   # The tests wait on nothing real (AGENTS.md): what waits on the wall in them only falls (scripts/test-sleeps.ts).
-  if touches '^(station/test|test|e2e)/|^pion/(.+/)?tests/|^client/shell/src/tests\.rs$|^scripts/(test-sleeps\.(ts|allow\.json)|side\.sh)$'; then
-    step "the tests' real waits only fall (scripts/test-sleeps.allow.json)" node scripts/test-sleeps.ts
+  if touches '^(station/test|test|e2e)/|^pion/(.+/)?tests/|^client/shell/src/tests\.rs$|^scripts/(test-sleeps\.(ts|allow\.json)|side\.sh|lex\.ts)$'; then
+    # (against the list as it was where the change starts: the commit before, the range's start; `all` has none)
+    case "$mode" in
+      commit) sleeps_base="--base $against" ;;
+      push|full) sleeps_base="--base ${range%%..*}" ;;
+      *) sleeps_base="" ;;
+    esac
+    step "the tests' real waits only fall (scripts/test-sleeps.allow.json)" node scripts/test-sleeps.ts $sleeps_base
   fi
   if [ $tests_ran = 0 ] && touches '^scripts/test-sleeps\.ts$|^test/test-sleeps\.test\.ts$'; then
     step "the tests' real waits check's own test" node --test test/test-sleeps.test.ts
@@ -1048,10 +1054,10 @@ if part ts; then
     step "the base in Pion reads an event stream as the device base does" node scripts/pion-base-sse.ts --check
   fi
   # Stop unilateral drift in station/src while cutting over to pion/station-main (scripts/station-pion-sync.ts).
-  if { [ "$mode" = push ] || [ "$mode" = full ]; } && touches '^station/src/|^scripts/station-pion-sync\.ts$'; then
+  if { [ "$mode" = push ] || [ "$mode" = full ]; } && touches '^station/src/|^scripts/(station-pion-sync|lex)\.ts$'; then
     step "station/src synced with pion/station-main" node scripts/station-pion-sync.ts "$range"
   fi
-  if [ $tests_ran = 0 ] && touches '^scripts/station-pion-sync\.ts$|^test/station-pion-sync\.test\.ts$'; then step "station pion sync guard test" node --test test/station-pion-sync.test.ts; fi
+  if [ $tests_ran = 0 ] && touches '^scripts/(station-pion-sync|lex)\.ts$|^test/station-pion-sync\.test\.ts$'; then step "station pion sync guard test" node --test test/station-pion-sync.test.ts; fi
   # The Node -> Pion parity audit holds its own rules to its fixtures and goldens (pion/station-host/AGENTS.md).
   if { [ "$mode" = push ] || [ "$mode" = full ]; } && touches '^station/(src|test)/|^pion/station-host/|^pion/station-main/packages/|^pion/station/packages/'; then
     step "Node -> Pion parity audit self-test" python3 pion/station-host/scripts/parity_audit.py --self-test
@@ -1106,6 +1112,11 @@ if [ $full = 1 ]; then
     prep station deps station
     step "what is deployed for each file" after station node scripts/plan-covers.ts
     plan_covers_ran=1
+  fi
+  # A station test wanting the reader skips through station/test/prereq.ts, failing in CI (station/AGENTS.md, Tests).
+  if part station && touches '^station/test/|^scripts/reader-skips\.ts$|^test/reader-skips\.test\.ts$'; then
+    step "station tests: the reader's skips through prereq.ts" node scripts/reader-skips.ts
+    if [ $tests_ran = 0 ] && touches '^scripts/reader-skips\.ts$|^test/reader-skips\.test\.ts$'; then step "reader skips guard test" node --test test/reader-skips.test.ts; fi
   fi
   # The station's tests (station/test): every file, or one slice of them (STILLFAIL_STATION_SHARD="<i>/<n>": the
   # files dealt by what each costs, the longest first, each onto the slice with the least: scripts/station-slice.sh). CI runs them in slices on Linux runners of their own (pipeline.yml,

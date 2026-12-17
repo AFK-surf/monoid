@@ -33,3 +33,12 @@ test("what sets no timer passes: a list's every, a word in a name", () => {
 test("each untold line is numbered from 1 among what was added", () => {
   assert.deepEqual(untold(["const a = 1;", "setInterval(f, 1);"]), ["2:setInterval(f, 1);"]);
 });
+
+test("read as code: a space before the arguments is a call, a call in a string or a comment is none", () => {
+  for (const line of ["setTimeout (again, 60_000);", "const id = setInterval\t(look, 5_000);", "yield* Effect.sleep (\"5 seconds\");", "this.ctx.storage.setAlarm (at);", "wall.every (MINUTE, look)"]) {
+    assert.deepEqual(untold([line]), [`1:${line}`], line);
+  }
+  for (const line of ['const help = "call setInterval(f, 1) to poll";', "// setTimeout(again, 1) would poll", "const s = `Schedule.spaced(\"1 minute\")`;", "/* Effect.repeat(look) */ const a = 1;"]) {
+    assert.deepEqual(untold([line]), [], line);
+  }
+});

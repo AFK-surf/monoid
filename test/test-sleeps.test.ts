@@ -7,11 +7,11 @@ test("each way of waiting on the wall is counted, a comment's and a test clock's
   assert.equal(waits("await new Promise((r) => setTimeout(r, 50));"), 1);
   assert.equal(waits("const t = setInterval(f, 10);"), 1);
   assert.equal(waits("await sleep(5);\nawait waitFor(() => ok, 20_000);\nawait until(\"x\", () => ok);"), 3);
-  assert.equal(waits("std::thread::sleep(Duration::from_millis(10));\ntokio::time::sleep(d).await;\nthread::sleep(d);"), 3);
-  assert.equal(waits("let _ = sleep_ms(w, 10)"), 1);
-  assert.equal(waits("usleep(1000); nanosleep(&ts, NULL);"), 2);
-  assert.equal(waits("// await sleep(5) once\n * setTimeout( in a doc\nyield* Effect.sleep(\"1 second\");"), 0);
-  assert.equal(waits("tokio::time::sleep(d).await; // test-clock: the runtime is paused"), 0);
+  assert.equal(waits("std::thread::sleep(Duration::from_millis(10));\ntokio::time::sleep(d).await;\nthread::sleep(d);", "client/shell/src/tests.rs"), 3);
+  assert.equal(waits("let _ = sleep_ms(w, 10)", "pion/x/tests/a.pion"), 1);
+  assert.equal(waits("usleep(1000); nanosleep(&ts, NULL);", "pion/x/tests/a.c"), 2);
+  assert.equal(waits("// await sleep(5) once\n/**\n * setTimeout( in a doc\n */\nyield* Effect.sleep(\"1 second\");"), 0);
+  assert.equal(waits("tokio::time::sleep(d).await; // test-clock: the runtime is paused", "client/shell/src/tests.rs"), 0);
   assert.equal(waits("const asleep = 1; isUntil(x); waitForever;"), 0);
 });
 
@@ -35,8 +35,28 @@ test("the list holds each file at what it has: more, a new file, or less are off
   assert.deepEqual(judge(new Map([["a.ts", 3]]), { "a.ts": 3 }).off, []);
 });
 
-test("the gates' own tests: a string's calls are fixtures there, and counted elsewhere", () => {
-  const body = 'assert.equal(waits("await sleep(5);"), 1);\nawait sleep(1);';
-  assert.equal(waits(body, true), 1);
-  assert.equal(waits(body), 2);
+test("read as code: a call in a string or a comment is none, a space before the arguments is a call", () => {
+  // TypeScript, by its parser
+  assert.equal(waits('assert.equal(waits("await sleep(5);"), 1);\nconst s = `setTimeout(f, 1)`;'), 0);
+  assert.equal(waits("await sleep (5);\nsetTimeout\t(f, 1);\nawait until<string>(look, ok);"), 3);
+  assert.equal(waits("x.sleep(5); Effect.sleep(5); await x.waitFor(ok);"), 1);
+  // Rust, Pion and C, by their tokens
+  assert.equal(waits('let s = "thread::sleep(d)"; // sleep(d)\n/* sleep(d) /* nested */ sleep(d) */\nlet r = r#"sleep(d)"#;', "client/shell/src/tests.rs"), 0);
+  assert.equal(waits("std::thread::sleep (d);\nlet c = 'x'; fn f<'a>(x: &'a str) { tokio::time::sleep(d).await }", "client/shell/src/tests.rs"), 2);
+  assert.equal(waits('let s = "sleep_ms(w, 1)"\nlet _ = sleep_ms (w, 10) // sleep_ms(w, 1)\n#|sleep_ms(w, 1)', "pion/x/tests/a.pion"), 1);
+  assert.equal(waits('printf("usleep(1)"); /* usleep(1) */ usleep (1000);', "pion/x/tests/a.c"), 1);
+});
+
+test("against the list the base held: an allowance raised or a file added fails, one lowered or kept passes", () => {
+  const counts = new Map([["a.ts", 2], ["b.ts", 1], ["c.ts", 1]]);
+  const allow = { "a.ts": 2, "b.ts": 1, "c.ts": 1 };
+  // a change that raised a.ts's waits and its allowance together, and added c.ts with one
+  assert.deepEqual(judge(counts, allow, { "a.ts": 1, "b.ts": 1 }).raised, [
+    { file: "a.ts", allowed: 2, was: 1 },
+    { file: "c.ts", allowed: 1, was: undefined },
+  ]);
+  assert.deepEqual(judge(counts, allow, { "a.ts": 2, "b.ts": 3, "c.ts": 1 }).raised, []);
+  // no base (the list not there yet, or `check.sh all`): the counts against the list alone
+  assert.deepEqual(judge(counts, allow).raised, []);
+  assert.deepEqual(judge(counts, allow).off, []);
 });
