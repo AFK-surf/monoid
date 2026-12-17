@@ -164,3 +164,21 @@ test "folders: paged unclassified confirms a chat moved out of a project" {
 test "folders: paged unclassified confirms a chat unpinned at the top" {
   paged_unclassified_drop(true)
 }
+
+///|
+test "folders: a list's lines registered by key let go with flip_reset, their lifts too" {
+  sfbase::reset()
+  let t = ui::Tester::tree(fn(root) {
+    root.box(fn(line) { flip_line_node(line, fn() { "h/project:board" }, fn() { 0L }) }) |> ignore
+  }, w=200.0, h=100.0, platform=0, loc="src/sfpages/folder_drag_space_test.pion:171@stillfail")
+  t.draw()
+  if !collections::ordered_map_contains_mapkey(fl().lines, "h/project:board") || !collections::ordered_map_contains_mapkey(fl().lifts, "h/project:board") { panic("line not registered") }
+  // (held, it is drawn at 0.4; let go, at 1)
+  fd().folder.set("board")
+  fdrag_lift(fdrag_lifted_alpha)
+  fdrag_lift(1.0)
+  fd().folder.set("")
+  flip_reset()
+  if fl().lines.length() != 0 || fl().lifts.length() != 0 { panic("flip_reset kept \{fl().lines.length()} lines, \{fl().lifts.length()} lifts") }
+  t.dispose()
+}
