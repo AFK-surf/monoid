@@ -169,50 +169,35 @@ fn first_at(t : ui::Tester, words : String) -> (Double, Double) {
 }
 
 ///|
-test "first station on a phone (station_relay 1): 发送到电脑 the capsule, 复制链接 and the command's link under it in that order" {
-  let t = first_page(first_core([], "owner"), 2)
-  let share = tr("android-settings.station.relayShare")
-  let copy = tr("android-settings.station.relayCopy")
-  let by_command = tr("android-settings.station.byCommand")
-  let (sx, sy) = first_at(t, share)
-  let (cx, cy) = first_at(t, copy)
-  let (bx, by) = first_at(t, by_command)
-  if !(sy < cy && cy < by) { panic("the capsule, then 复制链接, then the command's link") }
-  // (each in the middle of the page, as the capsule is: its words a little right of it, after its icon)
-  if (cx - 195.0).abs() > 1.0 || (bx - 195.0).abs() > 1.0 || (sx - 195.0).abs() > 16.0 { panic("the capsule and the links in the middle: \{sx} \{cx} \{bx}") }
-  if t.query(.Button, label=share) is Option::None { panic("发送到电脑 is a button") }
-  // (no field, nor 生成命令, until the command's link is opened)
-  if t.find(tr("android-settings.station.firstName")) is Some(_) { panic("the command's steps stay folded") }
-  if t.find(tr("web-pages.settings.thisMac.add")) is Some(_) { panic("a phone adds no station of its own") }
-  // pressed: the link and who to sign in as, to the share sheet
-  t.tap(sx, sy)
-  t.frame()
-  let shared = t.shared_out()
-  if shared.length() != 1 || !shared[0].0.contains(app_download_url()) || !shared[0].0.contains("lin@example.com") {
-    panic("the share sheet is handed the download link and the account")
+test "first station on a phone offers reuse first when available and keeps the desktop address below the command" {
+  for offered in [false, true] {
+    let t = first_page(first_core([], "owner", offered=offered), 2)
+    let reuse = tr("web-pages.settings.stations.firstExisting")
+    let command = tr("android-settings.station.byCommand")
+    let copy = tr("android-settings.station.copySite")
+    let (x, y) = first_at(t, command)
+    if offered {
+      let (_, first) = first_at(t, reuse)
+      if first >= y { panic("reuse must precede the command") }
+    } else if t.find(reuse) is Some(_) { panic("no station to reuse") }
+    if (x - 195.0).abs() > 1.0 || t.query(.Button, label=command) is None { panic("center the command button") }
+    let (_, tip) = first_at(t, tr("android-settings.station.phoneDesktopTip"))
+    let (cx, cy) = first_at(t, copy)
+    if !(y < tip && tip < cy) || t.find(op_host_of(app_download_url())) is None { panic("missing desktop tip or domain") }
+    if t.find(tr("android-settings.station.relayShare")) is Some(_) || t.find(tr("android-settings.station.relayCopy")) is Some(_) { panic("old share actions") }
+    t.tap(cx, cy)
+    t.frame()
+    if t.clipboard() != app_download_url() { panic("copy the full download address") }
+    let name = tr("android-settings.station.firstName")
+    if t.find(name) is Some(_) { panic("command starts folded") }
+    t.tap_text(command)
+    t.frame()
+    if t.find(name) is None || t.find(tr("android-settings.station.make")) is None { panic("show the name and command action") }
+    t.tap_text(command)
+    t.frame()
+    t.run_for(ui::move_most_ms)
+    if t.find(name) is Some(_) { panic("fold the command again") }
   }
-  // 复制链接: the link alone, copied
-  t.tap(cx, cy)
-  t.frame()
-  if t.clipboard() != app_download_url() { panic("复制链接 copies the download link") }
-  // the command's link opened: the name's field and 生成命令
-  t.tap(bx, by)
-  t.frame()
-  if t.find(tr("android-settings.station.firstName")) is Option::None { panic("opened, the name's field") }
-  if t.find(tr("android-settings.station.make")) is Option::None { panic("opened, 生成命令") }
-}
-
-///|
-test "the phone's capsule with no share sheet copies the link instead; with one, copies nothing" {
-  let copied : Array[Bool] = []
-  relay_send("the words", fn(_) { false }, fn() { copied.push(true) })
-  if copied.length() != 1 { panic("no share sheet: copied") }
-  let handed : Array[String] = []
-  relay_send("the words", fn(w) {
-    handed.push(w)
-    true
-  }, fn() { copied.push(true) })
-  if copied.length() != 1 || handed != ["the words"] { panic("a share sheet: handed the words, nothing copied") }
 }
 
 ///|
@@ -239,13 +224,16 @@ test "first station where there is nothing to relay to (station_relay 0, no stat
 }
 
 ///|
-test "first station on the desktop app: 添加这台 Mac the capsule, then 添加别的电脑 and another workspace's station, both in the middle" {
+test "first station on the desktop pairs the other machine and reuse buttons under the installer" {
   let t = first_page(first_core([], "owner", offered=true), 0)
-  let (ax, ay) = first_at(t, tr("web-pages.settings.thisMac.add"))
-  let (ox, oy) = first_at(t, tr("android-settings.station.addOther"))
-  let (ex, ey) = first_at(t, tr("web-pages.settings.stations.firstExisting"))
-  if !(ay < oy && oy < ey) { panic("添加这台 Mac, then 添加别的电脑, then another workspace's station") }
-  if (ox - 640.0).abs() > 1.0 || (ex - 640.0).abs() > 1.0 || (ax - 640.0).abs() > 16.0 { panic("the capsule and both links in the middle: \{ax} \{ox} \{ex}") }
+  let (_, ay) = first_at(t, tr("web-pages.settings.thisMac.add"))
+  let other = tr("android-settings.station.addOther")
+  let reuse = tr("web-pages.settings.stations.firstExisting")
+  let (ox, oy) = first_at(t, other)
+  let (ex, ey) = first_at(t, reuse)
+  if !(ay < oy && ox < ex && (oy - ey).abs() <= 1.0) { panic("two secondary buttons below the installer") }
+  if t.query(.Button, label=other) is None || t.query(.Button, label=reuse) is None { panic("both alternatives are buttons") }
+  if t.find(add_here_note(false)) is Some(_) { panic("installer explanation belongs in the panel") }
 }
 
 ///|
@@ -265,15 +253,14 @@ test "Station's add: what the viewer may do whatever the stations (place_action)
 }
 
 ///|
-test "first station on a phone: 发送到电脑 gone once the command is made, as 添加这台 Mac is on a computer" {
-  let t = first_page(first_core([], "owner"), 2)
-  let share = tr("android-settings.station.relayShare")
-  if t.find(share) is Option::None { panic("offered first") }
+test "a phone shows only the command and its next steps once generated" {
+  let t = first_page(first_core([], "owner", offered=true), 2)
   adding.made.set(Some(("curl x", "", "", "tok")))
   t.frame()
   t.run_for(ui::move_most_ms)
-  if t.find(share) is Some(_) { panic("the command made: what is left to do is the command's") }
-  if t.find(tr("android-settings.station.relayCopy")) is Some(_) { panic("复制链接 gone with it") }
+  for key in ["android-settings.station.copySite", "android-settings.station.phoneDesktopTip", "android-settings.station.byCommand", "web-pages.settings.stations.firstExisting"] {
+    if t.find(tr(key)) is Some(_) { panic("still shown after command: " + key) }
+  }
   if t.find("curl x") is Option::None { panic("the command shown") }
 }
 

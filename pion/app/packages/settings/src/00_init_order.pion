@@ -631,9 +631,7 @@ fn here_column() -> ui::Style {
 // origin: local_station.mbt:161:1:34:34
 let here_words : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, w=.Full)
 
-// station_add.pion add_this_machine_node: the first station's one way's words in the middle over its capsule, their
-// lines even (no word or two left alone on the last)
-let here_words_even : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, w=.Full, balance=true)
+let download_site_words : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted)
 
 // origin: local_station.mbt:166:1:29:29
 fn here_room() -> ui::Style {
@@ -1042,8 +1040,19 @@ fn first_steps_column() -> ui::Style {
   css_kept("w=Full pt=S2 gap=S3")
 }
 
-// station_add.pion first_station_steps_node: a phone's way in (relay_phone_node), its capsule and link as far apart as
-// the steps' lines
+fn first_desktop_actions() -> ui::Style {
+  css_kept("row w=Full gap=S2 justify=JCenter align=ACenter")
+}
+
+fn first_phone_actions() -> ui::Style {
+  css_kept("w=Full align=ACenter gap=S3")
+}
+
+fn first_site_row() -> ui::Style {
+  css_kept("row w=Full justify=JBetween align=ACenter gap=S2")
+}
+
+// Separate the primary action from the other ways to add a station.
 fn first_relay_column() -> ui::Style {
   css_kept("w=Full gap=S3")
 }
@@ -2224,6 +2233,7 @@ let words_keys : String =
 "android-settings.station.addNote\u{1e}" +
 "android-settings.station.addOther\u{1e}" +
 "android-settings.station.byCommand\u{1e}" +
+"android-settings.station.copySite\u{1e}" +
 "android-settings.station.download\u{1e}" +
 "android-settings.station.emoji\u{1e}" +
 "android-settings.station.emojiClear\u{1e}" +
@@ -2250,6 +2260,7 @@ let words_keys : String =
 "android-settings.station.name\u{1e}" +
 "android-settings.station.nameDefault\u{1e}" +
 "android-settings.station.namePlaceholder\u{1e}" +
+"android-settings.station.phoneDesktopTip\u{1e}" +
 "android-settings.station.pictures\u{1e}" +
 "android-settings.station.protectSkip\u{1e}" +
 "android-settings.station.relayCopy\u{1e}" +
@@ -4749,6 +4760,7 @@ let en_packed : String =
 "A station is a machine running {app}. Name it, then run the generated command in its terminal.\u{1e}" +
 "Add another computer or server\u{1e}" +
 "Add with a command\u{1e}" +
+"Copy URL\u{1e}" +
 "Download {app}\u{1e}" +
 "Icon\u{1e}" +
 "No icon\u{1e}" +
@@ -4758,7 +4770,7 @@ let en_packed : String =
 "set the icon\u{1e}" +
 "Add your first station\u{1e}" +
 "Name this machine\u{1e}" +
-"Agents work on your machines. Start by adding a Mac, Windows or Linux machine.\u{1e}" +
+"Agents run on your computer or server. Connect a machine to get started.\u{1e}" +
 "Agents run on a computer or server. Install the desktop app on your computer and sign in to add it in one click.\u{1e}" +
 "e.g. willow, cedar\u{1e}" +
 "No icons found\u{1e}" +
@@ -4775,6 +4787,7 @@ let en_packed : String =
 "Name\u{1e}" +
 "Leave empty to call it {name}\u{1e}" +
 "e.g. willow, cedar\u{1e}" +
+"Or sign in on the Mac or Windows desktop app to add that computer in one click.\u{1e}" +
 "Picture\u{1e}" +
 "Skip\u{1e}" +
 "Copy download link\u{1e}" +
@@ -7262,6 +7275,7 @@ let ja_packed : String =
 "station は {app} を実行するマシンです。名前を付けて、生成されたコマンドをそのターミナルで実行してください。\u{1e}" +
 "別のコンピューターやサーバーを追加\u{1e}" +
 "コマンドで追加\u{1e}" +
+"URL をコピー\u{1e}" +
 "{app} をダウンロード\u{1e}" +
 "アイコン\u{1e}" +
 "アイコンなし\u{1e}" +
@@ -7271,7 +7285,7 @@ let ja_packed : String =
 "アイコンの設定\u{1e}" +
 "最初の station を追加\u{1e}" +
 "このマシンに名前を付ける\u{1e}" +
-"agent はあなたのマシン上で動作します。まずは Mac、Windows または Linux マシンを 1 台追加しましょう。\u{1e}" +
+"エージェントはお使いのコンピューターやサーバーで動作します。まず 1 台接続して始めましょう。\u{1e}" +
 "agent はパソコンまたはサーバーで動作します。パソコンにデスクトップ版を入れてサインインすると、ワンクリックで追加できます。\u{1e}" +
 "例：willow、cedar\u{1e}" +
 "アイコンが見つかりません\u{1e}" +
@@ -7288,6 +7302,7 @@ let ja_packed : String =
 "名前\u{1e}" +
 "空欄なら {name} という名前になります\u{1e}" +
 "例：willow、cedar\u{1e}" +
+"Mac または Windows のデスクトップアプリにサインインして、ワンクリックで追加することもできます。\u{1e}" +
 "画像\u{1e}" +
 "スキップ\u{1e}" +
 "ダウンロードリンクをコピー\u{1e}" +
@@ -9775,6 +9790,7 @@ let ko_packed : String =
 "station은 {app}을 실행하는 기기입니다. 이름을 정한 뒤 해당 기기의 터미널에서 생성된 명령어를 실행하세요.\u{1e}" +
 "다른 컴퓨터나 서버 추가\u{1e}" +
 "명령어로 추가\u{1e}" +
+"주소 복사\u{1e}" +
 "{app} 다운로드\u{1e}" +
 "아이콘\u{1e}" +
 "아이콘 없음\u{1e}" +
@@ -9784,7 +9800,7 @@ let ko_packed : String =
 "아이콘 설정\u{1e}" +
 "첫 station 추가\u{1e}" +
 "이 기기 이름 지정\u{1e}" +
-"agent는 사용자의 기기에서 실행됩니다. 먼저 Mac, Windows 또는 Linux 기기를 추가하세요.\u{1e}" +
+"에이전트는 컴퓨터나 서버에서 실행됩니다. 먼저 기기 한 대를 연결해 시작하세요.\u{1e}" +
 "agent는 컴퓨터나 서버에서 실행됩니다. 컴퓨터에 데스크톱 앱을 설치하고 로그인하면 한 번에 추가할 수 있습니다.\u{1e}" +
 "예: willow, cedar\u{1e}" +
 "일치하는 아이콘 없음\u{1e}" +
@@ -9801,6 +9817,7 @@ let ko_packed : String =
 "이름\u{1e}" +
 "비워 두면 {name}(으)로 이름이 지정됩니다\u{1e}" +
 "예: willow, cedar\u{1e}" +
+"Mac 또는 Windows 데스크톱 앱에 로그인해 원클릭으로 추가할 수도 있습니다.\u{1e}" +
 "이미지\u{1e}" +
 "건너뛰기\u{1e}" +
 "다운로드 링크 복사\u{1e}" +
@@ -12286,8 +12303,9 @@ let zh_packed : String =
 "直接添加这台电脑：把本机已有的 station 加入这个 workspace，不用到终端里执行命令。\u{1e}" +
 "直接添加这台电脑：在这里下载 station 并加入这个 workspace，不用到终端里执行命令。运行远程任务需安装 Git for Windows（git-scm.com）。\u{1e}" +
 "station 是一台运行 {app} 的机器。为它命名，再到它的终端里执行生成的命令。\u{1e}" +
-"添加别的电脑或服务器\u{1e}" +
+"添加其他电脑或服务器\u{1e}" +
 "用终端命令添加\u{1e}" +
+"复制地址\u{1e}" +
 "下载 {app}\u{1e}" +
 "图标\u{1e}" +
 "不使用图标\u{1e}" +
@@ -12297,7 +12315,7 @@ let zh_packed : String =
 "设置图标\u{1e}" +
 "添加第一台 station\u{1e}" +
 "为此机器命名\u{1e}" +
-"agent 在你的机器上运行。首先添加一台 Mac、Windows 或 Linux 机器。\u{1e}" +
+"agent 运行在你的电脑或服务器上，先接入一台机器即可开始使用。\u{1e}" +
 "agent 运行在电脑或服务器上。在电脑安装桌面版并登录当前账号，即可一键添加。\u{1e}" +
 "例如 willow、cedar\u{1e}" +
 "未找到图标\u{1e}" +
@@ -12314,6 +12332,7 @@ let zh_packed : String =
 "名称\u{1e}" +
 "不填则命名为 {name}\u{1e}" +
 "例如机器名：willow、cedar\u{1e}" +
+"也可以在 Mac 或 Windows 桌面端登录当前账号，一键添加本机。\u{1e}" +
 "图片\u{1e}" +
 "跳过\u{1e}" +
 "复制下载链接\u{1e}" +
@@ -14801,6 +14820,7 @@ let zh_tw_packed : String =
 "station 是一台執行 {app} 的機器。為它命名，再到它的終端機裡執行產生的命令。\u{1e}" +
 "新增其他電腦或伺服器\u{1e}" +
 "用終端機命令新增\u{1e}" +
+"複製網址\u{1e}" +
 "下載 {app}\u{1e}" +
 "圖示\u{1e}" +
 "不使用圖示\u{1e}" +
@@ -14810,7 +14830,7 @@ let zh_tw_packed : String =
 "設定圖示\u{1e}" +
 "新增第一台 station\u{1e}" +
 "為此機器命名\u{1e}" +
-"agent 在你的機器上執行。首先新增一台 Mac、Windows 或 Linux 機器。\u{1e}" +
+"agent 運行在你的電腦或伺服器上，先接入一台機器即可開始使用。\u{1e}" +
 "agent 運行在電腦或伺服器上。在電腦安裝桌面版並登入目前帳號，即可一鍵新增。\u{1e}" +
 "例如 willow、cedar\u{1e}" +
 "找不到圖示\u{1e}" +
@@ -14827,6 +14847,7 @@ let zh_tw_packed : String =
 "名稱\u{1e}" +
 "不填則命名為 {name}\u{1e}" +
 "例如機器名：willow、cedar\u{1e}" +
+"也可以在 Mac 或 Windows 桌面端登入目前帳號，一鍵新增本機。\u{1e}" +
 "圖片\u{1e}" +
 "跳過\u{1e}" +
 "複製下載連結\u{1e}" +
