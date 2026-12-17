@@ -1258,13 +1258,7 @@ fn StationEvents::put_summary_in_burst(
   }
   let shown = j_is_null_or_absent(summary, "archivedAt")
   let old_listed = match existing { Some(r) => r.2; None => 0 }
-  let listed = if shown && list_known {
-    1
-  } else if existing.is_some() && !shown {
-    0
-  } else {
-    old_listed
-  }
+  let listed = if shown && list_known { 1 } else if existing.is_some() && !shown { 0 } else { old_listed }
   let mut ord = match existing { Some(r) => r.0; None => 0.0 }
   if listed == 1 && (existing.is_none() || old_listed != 1) {
     let held_least = match known { Some(k) => k.least; None => self.hot_session_least(b.db, hot) }
@@ -1281,10 +1275,7 @@ fn StationEvents::put_summary_in_burst(
     ord = least - 1.0
   }
   let raw_json = base_codec::json_stringify(summary)
-  let unchanged = match existing {
-    Some(r) => r.1 == raw_json && old_listed == listed
-    None => false
-  }
+  let unchanged = existing is Some(r) && r.1 == raw_json && old_listed == listed
   let last_active = match j_opt_int64(summary, "lastActiveAt") {
     Some(v) => Some(v)
     None => j_opt_int64(summary, "lastActive")
@@ -1310,7 +1301,20 @@ fn StationEvents::put_summary_in_burst(
       sql::SqlParam::Text(raw_json),
     ]) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(_) => store::session_summary_caches_preserved(b.db, before_sess, self.station, [key])
+      sql::SqlResult::Ok(_) => {
+        let owners_unchanged = match existing {
+          Some((_, _, 0)) if listed == 0 => true
+          Some((old_ord, old_raw, 1)) if listed == 1 && old_ord == ord =>
+          match base_codec::json_parse(old_raw) {
+            // SQLite may resolve duplicate or escaped keys differently.
+            base_codec::JsonParseResult::Ok(old) =>
+            j_opt_str(old, "key") == j_opt_str(summary, "key") && j_opt_str(old, "workspace") == j_opt_str(summary, "workspace") && base_codec::json_stringify(old) == old_raw
+            _ => false
+          }
+          _ => false
+        }
+        store::session_summary_caches_preserved(b.db, before_sess, self.station, [key], owners_unchanged)
+      }
     }
     match known {
       Some(k) => {

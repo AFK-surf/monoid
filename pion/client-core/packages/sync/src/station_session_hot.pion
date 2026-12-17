@@ -269,9 +269,10 @@ fn StationEvents::remove_hot_session_in_burst(self : StationEvents, b : sql::Bur
   }
   let gens = hot_session_gens(db)
   let was = hot.rows.get(key)
+  let before_sess = db.table_generation("session")
   match b.run_typed("DELETE FROM session WHERE station = ? AND key = ?", params=[sql::SqlParam::Text(self.station), sql::SqlParam::Text(key)]) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Ok(_) => store::session_listed_owners_preserved(db, before_sess, Some(self.station), true)
   }
   let now = hot_session_gens(db)
   if !hot.at(db, gens) || now.0 != gens.0 + 1L || now.1 != gens.1 || now.2 != gens.2 {
