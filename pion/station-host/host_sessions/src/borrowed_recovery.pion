@@ -120,6 +120,12 @@ fn ProfileDoor::submit_ask_host_limited(
   restricted~ : String = "",
   allow_unrestrict~ : Bool = false,
 ) -> Bool {
+  if !as_check && restricted == "" && host_override == "" {
+    match profile_from_config(None,self.data,id) {
+      Some(p) if local_agy_subscription(p) => return self.submit_quota(id,p,ask)
+      _ => ()
+    }
+  }
   let (ticket, before) = if !as_check { self.tokens.begin_quota(id) } else { (0L, None) }
   let login_gen = self.tokens.login_generation_of(id)
   let host = if host_override != "" { host_override } else { borrowed_host_in_config(self.data, id) }
