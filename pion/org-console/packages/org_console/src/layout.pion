@@ -53,6 +53,9 @@ fn ink_of(dark : Bool, hover : Bool) -> Int64 {
   if dark { if hover { 0xE4E4E7FFL } else { 0xF4F4F5FFL } } else { if hover { 0x2A2C30FFL } else { 0x18191BFFL } }
 }
 
+// (what sits on that ink: a switch's knob, a checkbox's tick)
+fn knob_ink(a : App) -> Int64 { if a.dark { 0x18191BFFL } else { 0xFFFFFFFFL } }
+
 // The one primary action of a view: Comma's lit surface (sheen, insets, press scale, focus ring) in neutral ink.
 fn ink_button(n : view::View, a : App, label : () -> String, press : () -> Unit, disabled~ : () -> Bool = fn() { false }, height~ : Double = 32.0, leading? : comma_icons::Icon) -> view::View {
   let host : signals::Ref[Option[view::View]] = signals::ref_new(None)
@@ -114,9 +117,15 @@ fn option_row(n : view::View, a : App, label : String, on : () -> Bool, press : 
     checked.set(state.0)
     busy.set(state.1)
   }, at_start=false)
-  comma_ui::check_node(n, fn() { checked.get() }, fn(_) { if !a.busy { press() } },
-    fn() { label }, show_label=true, disabled=fn() { busy.get() })
-  .min_height(if a.narrow { 44.0 } else { comma_tokens::space_3xl })
+  let v = comma_ui::check_node(n, fn() { checked.get() }, fn(_) { if !a.busy { press() } },
+    fn() { label }, show_label=true, disabled=fn() { busy.get() },
+    // (checked in the neutral ink of the view's one primary action, never the brand's blue)
+    checked_ground=fn() { ink_of(a.dark, false) }, checked_ink=fn() { knob_ink(a) }, focus_ink=fn() { comma_ui::focus_ink_gray() })
+  v.min_height(if a.narrow { 44.0 } else { comma_tokens::space_3xl })
+  // (its box on the label's first line, however many the label takes: 2pt down to the middle of a 20pt line)
+  v.lines_up(view::Along::Start).pad_xy(0.0, 8.0)
+  let kids = v.kids()
+  if kids.length() > 0 { kids[0].margin((0.0, 2.0, 0.0, 0.0)) }
 }
 
 fn caution(n : view::View, s : String) -> Unit {
@@ -143,10 +152,11 @@ fn dot(n : view::View, ink : Int64) -> Unit {
   n.box(fn(d){ d.width(6.0).height(6.0).radius(3.0).rigid().ground(ink) })
 }
 
-// The readable column a page sits in, centred on the surface: `width` at most, its padding the page's.
+// The readable column a page sits in: `width` at most, its padding the page's.
+// (from the surface's leading edge, as the top bar's title is: one left edge for every page)
 fn frame(n : view::View, a : App, width : Double, pad : (Double, Double), body : (view::View) -> Unit) -> Unit {
   n.box(fn(row){
-    row.row(true).rigid().lies_along(view::Lies::Middle)
+    row.row(true).rigid().lies_along(view::Lies::Start)
     row.box(fn(col){
       col.fill().min_width(0.0).max_width(width)
       if a.narrow { col.pad_xy(16.0, 16.0) } else { col.pad_xy(pad.0, pad.1) }

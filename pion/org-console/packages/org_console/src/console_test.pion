@@ -1,170 +1,14 @@
 import "ui"
 import "view"
 
-test "six pages fit both screens and themes" {
-  for narrow in [false, true] {
-    for dark in [false, true] {
-      for page in pages {
-        let t = ui::Tester::tree(fn(root) { demo(root, page, dark) }, w=if narrow { 390.0 } else { 1440.0 }, h=if narrow { 844.0 } else { 900.0 }, dark=dark)
-        if !t.find(word("en", page)).is_some() { panic("missing " + page) }
-        t.assert_ui_craft(label=page)
-        t.dispose()
-      }
-    }
-  }
-}
-
-test "switching organizations invalidates pending responses" {
-  let a = app(fn(_) { () })
-  choose(a, "org-a", "members")
-  let old = a.seq
-  choose(a, "org-b", "stations")
-  receive(a, obj([("id", old.to_string()), ("status", "200"), ("data", obj([("role", q("owner"))]))]))
-  if !a.busy || a.org != "org-b" || str(a.info, "role") != "" { panic("stale organization response") }
-  receive(a, obj([("id", a.seq.to_string()), ("status", "429"), ("data", "{}")]))
-  if a.busy || a.error == "" { panic("request failed silently") }
-}
-
-test "all policy writes wait for the server and recover from a refusal" {
-  for key in policies {
-    let requests : Array[String] = []
-    let a = app(fn(raw) { requests.push(raw) })
-    a.info = json(obj([("role", q("owner")), (key, "false")]))
-    write(a, "PATCH", "", obj([(key, "true")]))
-    if !a.busy || str(get(json(requests[0]), "body"), key) != "true" { panic(key) }
-    receive(a, obj([("id", a.seq.to_string()), ("status", "403"), ("data", "{}")]))
-    if a.busy || a.error == "" || str(a.info, key) != "false" { panic("rollback " + key) }
-  }
-}
-
-test "a station's own page holds its access matrix and asks consent again after any change" {
-  let a = sample("overview", false)
-  let t = ui::Tester::tree(fn(root) { render(root, a) }, w=1440.0, h=900.0)
-  t.click(view::Role::Button, label="Stations")
-  t.frame(ms=16.0)
-  t.click(view::Role::Button,label="acme-dev-01")
-  t.run_shown(400.0)
-  if a.subview != "station" || a.sub_id != "afc348000000000000005cef" || a.detail != "" { panic("station page did not open") }
-  if !t.find("Design studio").is_some() || access_ok(a) { panic("matrix or an unchanged draft") }
-  t.click(view::Role::Button,label=tr(a,"saveAccess"))
-  if a.writing { panic("saved an unchanged draft") }
-  t.all(view::Role::Radio,label=tr(a,"oneway"))[0] |> ignore
-  let one = t.all(view::Role::Radio,label=tr(a,"oneway"))[0].rect
-  t.tap(one.0 + one.2 / 2.0, one.1 + one.3 / 2.0)
-  t.run_shown(250.0)
-  if str(binding(a,"ws1"),"access") != "oneway" || !shared(a) || access_ok(a) { panic("shared host was accepted") }
-  t.click(view::Role::Checkbox, label=tr(a, "accept"))
-  t.frame(ms=250.0)
-  if !access_ok(a) || t.get(view::Role::Button,label=tr(a,"saveAccess")).disabled { panic("consent ignored") }
-  change_binding(a, "ws2", "oneway", ["tasks"])
-  if access_ok(a) { panic("stale consent") }
-  a.draft_ok = true
-  change_binding(a, "ws2", "oneway", [])
-  a.draft_ok = true
-  if access_ok(a) { panic("missing caps") }
-  t.run_shown(250.0)
-  t.click(view::Role::Button,label=tr(a,"resetDraft"))
-  t.run_shown(250.0)
-  if dirty(a) || str(binding(a,"ws1"),"access") != "full" { panic("reset kept the draft " + t.semantics_dump()) }
-  t.dispose()
-}
-
-test "offboarding requires confirmation and emergency access needs a reason" {
-  let a = sample("members", false)
-  open_dialog(a, "offboard", a.members[1])
-  if allowed(a) { panic("missing offboarding confirmation") }
-  a.checked = true
-  if !allowed(a) { panic("cannot confirm") }
-  open_dialog(a, "join", a.spaces[0])
-  a.fields[0].set("   ")
-  if allowed(a) { panic("blank reason") }
-  a.fields[0].set("Restore service")
-  if !allowed(a) { panic("valid reason") }
-}
-
-test "audit next page and exports carry the filters but only pages carry the cursor" {
-  let sent : Array[String] = []
+fn signing_in(sent : Array[String], afk : Bool, other : Bool, password : Bool) -> App {
   let a = app(fn(s) { sent.push(s) })
-  a.audit_action="org.member.add"
-  audit(a, false, "")
-  receive(a, obj([("id", a.seq.to_string()), ("status", "200"), ("data", obj([("events","[{}]"),("next_cursor", q("42.x"))]))]))
-  a.audit_action="org.member.update"
-  a.filter[2].set("unfinished")
-  audit(a, true, "")
-  if sent.length() != 2 { panic("draft date blocked pagination") }
-  let page = get(json(sent[1]), "query")
-  if str(page, "cursor") != "42.x" || str(page, "action") != "org.member.add" { panic("cursor used draft filters") }
-  // Export with an unfinished date and a different action still in the form.
-  for kind in ["csv", "jsonl"] {
-    audit(a, false, kind)
-    let query = get(json(sent[sent.length() - 1]), "query")
-    if str(query, "cursor") != "" || str(query, "format") != kind || str(query, "action") != "org.member.add" { panic("export selection") }
-  }
-}
-
-test "Chinese proof layouts of every page, detail and modal gate" {
-  for page in ["login", "loginFallback", "overview", "overview_empty", "workspaces", "workspace_detail", "workspace_stations", "workspace_settings", "members", "members_drawer", "offboard", "assign", "arrange", "stations", "station_detail", "pendingStations", "keys", "audit", "audit_drawer", "settings", "readPolicy"] {
-    for narrow in [false, true] {
-      let t = ui::Tester::tree(fn(root) { demo(root, page, false, lang="zh") }, w=if narrow { 390.0 } else { 1440.0 }, h=if narrow { 844.0 } else { 900.0 })
-      t.frame(ms=250.0)
-      t.assert_ui_craft(label=page)
-      t.dispose()
-    }
-  }
-}
-
-test "film follows the actual Chinese binding controls and resets without a write" {
-  let a = sample("overview", false)
-  a.lang = "zh"
-  let t = ui::Tester::tree(fn(root) { render(root, a) }, w=1440.0, h=900.0)
-  let mut seen = false
-  let logs = t.drive(binding_script(), each=fn(_) {
-    if a.draft_ok && a.subview == "station" {
-      for b in a.draft {
-        if str(b, "access") == "oneway" && has(caps_of(b), "forward") { seen = true }
-      }
-    }
-  })
-  if !seen || a.page != "stations" || a.subview != "station" || dirty(a) || a.busy { panic(logs.join("\n")) }
-  t.dispose()
-}
-
-test "organization role and access models remain separate" {
-  let sent : Array[String] = []
-  let a = app(fn(s) { sent.push(s) })
-  a.org = "org_demo"
-  a.info = json("{\"role\":\"auditor\"}")
-  write(a, "PATCH", "", "{}")
-  if sent.length() != 0 { panic("auditor wrote") }
-  a.info = json("{\"role\":\"owner\"}")
-  a.spaces = [json("{\"id\":\"ws1\"}"), json("{\"id\":\"ws2\"}")]
-  a.stations = [json("{\"id\":\"station\",\"bindings\":[{\"access\":\"full\",\"workspace\":\"ws1\"}]}")]
-  a.page = "stations"
-  open_station(a, a.stations[0])
-  change_binding(a, "ws2", "oneway", ["tasks", "devices"])
-  save_access(a)
-  if sent.length() != 0 { panic("shared without consent") }
-  a.draft_ok = true
-  save_access(a)
-  let cmd = json(sent[0])
-  let bindings = rows(get(cmd, "body"), "bindings")
-  if str(cmd, "method") != "PUT" || str(cmd, "path") != "/v1/orgs/org_demo/stations/station/bindings" { panic("binding path") }
-  if str(bindings[0], "access") != "full" || str(bindings[1], "access") != "oneway" || caps_of(bindings[1]).length() != 2 { panic("invalid binding body") }
-}
-
-test "adoption previews risks before sending a write" {
-  let sent : Array[String] = []
-  let a = app(fn(s) { sent.push(s) })
-  a.org = "org_demo"
-  open_dialog(a, "adopt", json("{}"))
-  a.fields[0].set("ws")
-  submit(a)
-  if str(get(json(sent[0]), "body"), "dry_run") != "true" { panic("missing preview") }
-  receive(a, obj([("id", a.seq.to_string()), ("status", "200"), ("data", obj([("workspace", q("ws"))]))]))
-  if allowed(a) { panic("missing preview confirmation") }
-  a.checked = true
-  submit(a)
-  if str(get(json(sent[1]), "body"), "workspace") != "ws" || str(get(json(sent[1]), "body"), "dry_run") != "" { panic("not adopted") }
+  a.page = "login"
+  a.product = "still.fail"
+  a.auth_afk = afk
+  a.auth_other = other
+  a.auth_password = password
+  a
 }
 
 test "OAuth leaves password available and exits ignore a stale logout" {
@@ -185,16 +29,6 @@ test "OAuth leaves password available and exits ignore a stale logout" {
   receive(a, "{\"status\":401}")
   if a.error != "" || a.busy { panic("stale logout") }
   t.dispose()
-}
-
-fn signing_in(sent : Array[String], afk : Bool, other : Bool, password : Bool) -> App {
-  let a = app(fn(s) { sent.push(s) })
-  a.page = "login"
-  a.product = "still.fail"
-  a.auth_afk = afk
-  a.auth_other = other
-  a.auth_password = password
-  a
 }
 
 test "AFK is the one way in, with the password only for review accounts" {
@@ -267,495 +101,48 @@ test "signing out reads the ways in again without waiting or touching an error" 
   if a.auth_afk || a.auth_password || !a.auth_other || a.error != "kept" || a.page != "login" { panic("logout reply") }
 }
 
-test "a read and clipboard operations cannot overwrite each other or block dismissal" {
-  let a=sample("stations",false)
-  let t=ui::Tester::tree(fn(root) { render(root,a) },w=1440.0,h=900.0)
-  open_dialog(a,"events",a.events[0])
-  ask(a,"api",[],fn(_) { () })
-  copy_value(a,"fixture")
-  receive(a,obj([("id",q("copy"+a.copy_id.to_string())),("status","200")]))
-  if a.feedback!=tr(a,"copied") || !a.busy || a.writing { panic("copy replaced read") }
-  copy_value(a,"fixture")
-  receive(a,obj([("id",q("copy"+a.copy_id.to_string())),("status","0")]))
-  if a.feedback!=tr(a,"manual") { panic("missing manual copy") }
-  t.frame(ms=250.0)
-  t.tap(4.0,4.0)
-  t.frame(ms=250.0)
-  if a.dialog!="" { panic("backdrop did not dismiss") }
-  logout(a)
-  if a.busy || a.page!="login" { panic("logout blocked") }
-  t.dispose()
-}
-
-test "admin arranges owners without changing organization owners, fields keep focus" {
-  let a=sample("members",false)
-  a.info=json("{\"role\":\"admin\"}")
-  open_dialog(a,"offboard",a.members[0])
-  a.checked=true
-  if allowed(a) { panic("admin offboarding owner") }
-  open_dialog(a,"arrange",a.spaces[0])
-  if a.option!="pick" { panic("organization members first") }
-  a.option="email"
-  a.fields[0].set(", ,\n,")
-  if allowed(a) { panic("empty batch") }
-  a.fields[0].set("lin@example.com\nchen@example.com")
-  let t=ui::Tester::tree(fn(root) { render(root,a) },w=1440.0,h=900.0)
-  a.fields[0].focus()
-  t.frame(ms=250.0)
-  if !a.fields[0].focused() { panic("missing initial focus") }
-  t.click(view::Role::Radio,label=tr(a,"owner"))
-  t.frame(ms=250.0)
-  if !a.fields[0].focused() || a.role!="owner" || !allowed(a) { panic("role change lost focus or access") }
-  t.dispose()
-  a.info=json("{\"role\":\"auditor\"}")
-  open_dialog(a,"adopt",a.info)
-  a.fields[0].set("ws")
-  if allowed(a) { panic("auditor can preview") }
-}
-
-test "station filters and audit pagination preserve the scroll viewport" {
-  for page in ["stations","audit"] {
-    let a=sample(page,false)
-    for i in 0..<22 {
-      a.events.push(a.events[0])
-      a.stations.push(a.stations[0])
-    }
-    let t=ui::Tester::tree(fn(root) { render(root,a) },w=1440.0,h=900.0)
-    t.frame(ms=250.0)
-    a.scroll.put(120.0)
-    t.frame(ms=250.0)
-    let top=a.scroll.drawn_now()
-    if top<100.0 { panic("scroll setup") }
-    if page=="stations" {
-      a.warnings=true
-      draw(a)
-    } else {
-      a.cursor="cursor"
-      audit(a,true,"")
-      t.frame(ms=250.0)
-      receive(a,obj([("id",a.seq.to_string()),("status","200"),("data","{\"events\":[{}]}")]))
-    }
-    t.frame(ms=250.0)
-    if a.scroll.drawn_now()!=top { panic(page+" lost scroll") }
-    t.dispose()
-  }
-}
-
-test "station, member and workspace writes use the directory payloads" {
-  for kind in ["claim","offboard","restore","newKey","enroll","add","arrange"] {
-    let sent : Array[String] = []
-    let a = app(fn(raw) { sent.push(raw) })
-    a.org = "org"
-    a.info = json("{\"role\":\"owner\"}")
-    open_dialog(a,kind,json("{\"name\":\"Design\",\"id\":\"id\",\"sub\":\"sub\",\"hub_enabled\":true}"))
-    a.fields[0].set("lin@example.com\nchen@example.com")
-    if kind=="newKey" {
-      for bad in ["0","3651","1.5","-1","1e2"] {
-        a.fields[1].set(bad)
-        if allowed(a) { panic("bad expiry "+bad) }
-      }
-      a.fields[1].set("30")
-    }
-    a.checked = true
-    a.mode = "suspend"
-    a.option = "ws"
-    submit(a)
-    if !a.writing || sent.length()!=1 { panic("missing "+kind) }
-    go(a,"stations")
-    if a.page=="stations" || !a.writing { panic("write lost") }
-    let cmd=json(sent[0])
-    let data=get(cmd,"body")
-    let ok=match kind {
-      "claim" => str(cmd,"path")=="/v1/orgs/org/stations/id/claim" && str(cmd,"method")=="POST"
-      "offboard" => str(data,"mode")=="suspend"
-      "restore" => str(data,"status")=="active"
-      "newKey" => str(data,"days")=="30"
-      "enroll" => str(data,"workspace")=="ws"
-      "add" => rows(data,"emails").length()==2
-      _ => rows(data,"members").length()==2
-    }
-    if !ok { panic(kind) }
-  }
-}
-
-test "one-time command picker displays and copies all four distinct values" {
+test "audit next page and exports carry the filters but only pages carry the cursor" {
   let sent : Array[String] = []
-  let a=app(fn(raw){ sent.push(raw) })
-  a.page="stations"
-  a.org="org"
-  a.info=json("{\"role\":\"admin\"}")
-  open_dialog(a,"once",json("{\"install\":\"mac-linux-example\",\"installWindows\":\"windows-example\",\"installDocker\":\"docker-example\",\"command\":\"cli-example\"}"))
-  let t=ui::Tester::tree(fn(root){ render(root,a) },w=1440.0,h=900.0)
-  if !t.find(tr(a,"pionEngineHint")).is_some() { panic("missing Pion engine instructions") }
-  t.assert_corners(label="once")
-  for pair in [(tr(a,"install"),"mac-linux-example"),("Windows PowerShell","windows-example"),(tr(a,"installDocker"),"docker-example"),("CLI","cli-example")] {
-    t.click(view::Role::Radio,label=pair.0)
-    t.frame(ms=250.0)
-    if !t.find(pair.1).is_some() { panic("command not visible") }
-    t.click(view::Role::Button,label=tr(a,"copy"))
-    t.frame(ms=250.0)
-    if str(json(sent[sent.length()-1]),"body")!=pair.1 { panic("wrong command copied") }
-  }
-  t.dispose()
-}
-
-test "unclaimed inventory opens claim, isolation excludes sharing, external names stay hidden" {
-  let a=sample("stations",false)
-  a.unclaimed=[json("{\"id\":\"station\",\"name\":\"Acme spare\"}")]
-  let t=ui::Tester::tree(fn(root){render(root,a)},w=1440.0,h=900.0)
-  t.click(view::Role::Radio,label=tr(a,"pendingStations")+" 1")
-  t.run_shown(300.0)
-  t.click(view::Role::Button,label=tr(a,"claim"))
-  t.frame(ms=250.0)
-  if a.dialog!="claim" || allowed(a) { panic("claim confirmation") }
-  t.dispose()
-  let two=[json("{}"),json("{}")]
-  if shared_of(json("{\"isolated\":true}"),two) || external_label(a,json("{\"isolated\":true}"))!="" { panic("isolated warning") }
-  let outside=json("{\"multi_workspace_warning\":{\"workspaces\":[{\"name\":\"private external\"}]}}")
-  if !shared_of(outside,[json("{}")]) || external_count(outside)!=1 { panic("external count") }
-  let b=sample("stations",false)
-  b.stations[0]=json("{\"id\":\"s\",\"name\":\"acme-dev-01\",\"bindings\":[],\"multi_workspace_warning\":{\"workspaces\":[{\"name\":\"private external\"}]}}")
-  open_station(b,b.stations[0])
-  let u=ui::Tester::tree(fn(root){render(root,b)},w=1440.0,h=900.0)
-  u.run_shown(300.0)
-  if u.find("private external").is_some() || !u.find(tr(b,"externalNote").replace("{n}","1")).is_some() { panic("external names") }
-  u.dispose()
-}
-
-test "the sidebar's organization switch supports Escape and changes the active organization" {
-  let a = sample("overview", false)
-  let t = ui::Tester::tree(fn(root) { render(root,a) },w=1440.0,h=900.0)
-  let name = tr(a,"org") + ": Acme Robotics"
-  let b = t.get(view::Role::Button,label=name).rect
-  if b.3 != 36.0 || b.2 < 200.0 { panic("switch geometry") }
-  if t.find("org_8f3a...2c9e").is_some() { panic("raw organization ID in the sidebar") }
-  t.click(view::Role::Button,label=name)
-  t.run_shown(300.0)
-  t.key(ui::key_escape)
-  t.run_shown(300.0)
-  if a.org=="org_next" || t.find("Studio North").is_some() { panic("Escape changed the current organization") }
-  t.click(view::Role::Button,label=name)
-  t.run_shown(300.0)
-  t.click(view::Role::MenuItem,label="Studio North")
-  t.run_shown(300.0)
-  if a.org!="org_next" || a.events.length()!=0 { panic("organization picker left stale activity") }
-  t.dispose()
-}
-
-test "the identity menu switches language and theme without navigating" {
-  let a = sample("members",false)
-  let t = ui::Tester::tree(fn(root) { render(root,a) },w=1440.0,h=900.0)
-  let me = tr(a,"account")+": Lin Qiao"
-  if !t.find("Lin Qiao").is_some() || !t.find(tr(a,"owner")).is_some() { panic("identity card") }
-  if t.query(view::Role::Button,label="English").is_some() { panic("loose language button in the sidebar") }
-  t.click(view::Role::Button,label=me)
-  t.run_shown(300.0)
-  t.click(view::Role::MenuItem,label="简体中文")
-  t.run_shown(300.0)
-  if a.lang!="zh" || a.page!="members" { panic("language menu") }
-  t.click(view::Role::Button,label=tr(a,"account")+": Lin Qiao")
-  t.run_shown(300.0)
-  t.click(view::Role::MenuItem,label=tr(a,"dark"))
-  t.run_shown(300.0)
-  if !a.dark || a.page!="members" { panic("theme item") }
-  t.dispose()
-}
-
-test "policy switches keep their server value and signing out stays available during a write" {
-  for key in policies {
-    let a = sample("settings",false)
-    let t = ui::Tester::tree(fn(root) { render(root,a) },w=1440.0,h=900.0)
-    let old = str(a.info,key)
-    t.click(view::Role::Switch,label=tr(a,key))
-    t.run_shown(250.0)
-    if !a.writing || str(a.info,key)!=old || !t.get(view::Role::Button,label=tr(a,"stations")).disabled { panic("pending "+key) }
-    t.click(view::Role::Button,label=tr(a,"account")+": Lin Qiao")
-    t.run_shown(250.0)
-    t.click(view::Role::MenuItem,label=tr(a,"logout"))
-    t.run_shown(250.0)
-    if a.writing || a.page!="login" { panic("blocked logout") }
-    t.dispose()
+  let a = app(fn(s) { sent.push(s) })
+  a.audit_action="org.member.add"
+  audit(a, false, "")
+  receive(a, obj([("id", a.seq.to_string()), ("status", "200"), ("data", obj([("events","[{}]"),("next_cursor", q("42.x"))]))]))
+  a.audit_action="org.member.update"
+  a.filter[2].set("unfinished")
+  audit(a, true, "")
+  if sent.length() != 2 { panic("draft date blocked pagination") }
+  let page = get(json(sent[1]), "query")
+  if str(page, "cursor") != "42.x" || str(page, "action") != "org.member.add" { panic("cursor used draft filters") }
+  // Export with an unfinished date and a different action still in the form.
+  for kind in ["csv", "jsonl"] {
+    audit(a, false, kind)
+    let query = get(json(sent[sent.length() - 1]), "query")
+    if str(query, "cursor") != "" || str(query, "format") != kind || str(query, "action") != "org.member.add" { panic("export selection") }
   }
 }
 
-fn assert_mobile_width(t : ui::Tester, name : String) -> Unit {
-  t.run_shown(300.0)
-  t.assert_ui_craft(label=name)
-  for node in t.semantics() {
-    if !node.hidden && (node.rect.0 < -0.5 || node.rect.0 + node.rect.2 > 360.5) {
-      panic(name + " overflows " + node.label + " " + t.semantics_dump())
-    }
-  }
-}
-
-test "360px login, password, station list and organization menu fit the viewport" {
-  for page in ["login", "loginFallback", "stations", "members", "station_detail", "workspace_detail", "audit", "settings"] {
-    let a = sample(page, false)
-    a.lang = "zh"
-    stage(a, page)
-    if page == "login" { a.auth_password = true }
-    let t = ui::Tester::tree(fn(root) { render(root, a) }, w=360.0, h=800.0)
-    assert_mobile_width(t, page)
-    if page == "login" {
-      t.click(view::Role::Button, label=tr(a, "passwordLogin"))
-      assert_mobile_width(t, "password")
-    }
-    if page == "stations" {
-      t.click(view::Role::Button, label=tr(a, "title"))
-      assert_mobile_width(t, "menu")
-      t.click(view::Role::Button, label=tr(a, "org") + ": Acme Robotics")
-      assert_mobile_width(t, "organization picker")
-      if !t.query(view::Role::MenuItem, label="Studio North").is_some() { panic("missing organization " + t.semantics_dump()) }
-      t.click(view::Role::MenuItem, label="Studio North")
-      t.run_shown(300.0)
-      if a.org != "org_next" { panic("organization selection blocked") }
-    }
-    t.dispose()
-  }
-}
-
-test "binding segments and capabilities keep keyboard focus and reject busy changes" {
-  let a = sample("stations", false)
-  open_station(a, a.stations[0])
-  let t = ui::Tester::tree(fn(root) { render(root, a) }, w=1440.0, h=900.0, keyboard=true)
-  t.run_shown(300.0)
-  let full = t.all(view::Role::Radio, label=tr(a, "full"))[0]
-  let one = t.all(view::Role::Radio, label=tr(a, "oneway"))[0]
-  for i in 0..<80 {
-    if t.all(view::Role::Radio, label=tr(a, "full"))[0].focused { break }
-    t.tab()
-    t.frame(ms=16.0)
-  }
-  t.key(ui::key_code_right)
-  t.run_shown(300.0)
-  let moved = t.all(view::Role::Radio, label=tr(a, "oneway"))[0]
-  if !moved.focused || moved.id != one.id || str(binding(a, "ws1"), "access") != "oneway" { panic("radio focus " + t.semantics_dump()) }
-  t.tab()
-  t.frame(ms=16.0)
-  let task = t.get(view::Role::Checkbox, label=tr(a, "tasks"))
-  t.key(ui::key_space)
-  t.run_shown(300.0)
-  let toggled = t.get(view::Role::Checkbox, label=tr(a, "tasks"))
-  if !toggled.focused || toggled.id != task.id || has(caps_of(binding(a, "ws1")), "tasks") { panic("checkbox focus " + t.semantics_dump()) }
-  t.tab(back=true)
-  t.frame(ms=16.0)
-  a.busy = true
-  draw(a)
-  t.frame(ms=16.0)
-  t.key(ui::key_code_left)
-  t.run_shown(300.0)
-  if str(binding(a, "ws1"), "access") != "oneway" || t.all(view::Role::Radio, label=tr(a, "oneway"))[0].check != Some(view::Check::On) { panic("busy radio changed") }
-  a.busy = false
-  draw(a)
-  t.run_shown(300.0)
-  let target = t.all(view::Role::Radio, label=tr(a, "full"))[0].rect
-  t.tap(target.0 + target.2 / 2.0, target.1 + target.3 / 2.0)
-  t.run_shown(300.0)
-  if t.all(view::Role::Radio, label=tr(a, "full"))[0].id != full.id || str(binding(a, "ws1"), "access") != "full" { panic("replaced radio") }
-  t.dispose()
-}
-
-test "changing offboard mode revokes consent and enrollment has a single destination" {
-  let a = sample("members", false)
-  open_dialog(a, "offboard", a.members[1])
+test "times and audit dates are the reader's local ones" {
+  let sent : Array[String] = []
+  let a = sample("audit", false)
+  let b = app(fn(s) { sent.push(s) })
   let t = ui::Tester::tree(fn(root) { render(root, a) }, w=1440.0, h=900.0)
-  t.run_shown(300.0)
-  t.click(view::Role::Checkbox, label=tr(a, "verify"))
-  if !a.checked { panic("confirmation missing") }
-  if a.mode!="suspend" {panic("unsafe default")}
-  t.click(view::Role::Radio, label=tr(a, "purge"))
-  t.run_shown(250.0)
-  if a.mode != "remove" || a.checked || allowed(a) { panic("stale confirmation") }
-  t.get(view::Role::Checkbox, label=tr(a, "verify"), checked=view::Check::Off) |> ignore
-  open_dialog(a, "enroll", a.info)
-  t.run_shown(300.0)
-  let row=t.get(view::Role::Radio,label="Engineering").rect
-  if row.3!=36.0 || row.2<240.0 {panic("radio does not span row")}
-  t.tap(row.0+row.2-8.0,row.1+22.0)
-  t.run_shown(250.0)
-  if a.option != "ws2" { panic("workspace enrollment") }
-  let inventory=t.get(view::Role::Radio,label=tr(a,"inventory")).rect
-  t.tap(inventory.0+38.0,inventory.1+22.0)
-  t.run_shown(250.0)
-  if a.option != "" { panic("inventory enrollment") }
-  t.dispose()
-}
-
-test "the member drawer preserves the list and row menus do not activate the record" {
-  for width in [360.0,390.0,760.0,1024.0,1440.0] {
-    let a=sample("members",false)
-    let t=ui::Tester::tree(fn(root){render(root,a)},w=width,h=844.0)
-    t.run_shown(300.0)
-    if width>=760.0 {
-      t.click(view::Role::Button,label=tr(a,"actions")+" chen@example.com")
-      t.run_shown(300.0)
-      if a.detail!="" {panic("menu hit the row")}
-      t.click(view::Role::MenuItem,label=tr(a,"details"))
-    }else{t.click(view::Role::Button,label="chen@example.com")}
-    t.run_shown(400.0)
-    if a.detail!="members" || str(a.record,"sub")!="chen" {panic("wrong detail")}
-    t.assert_ui_craft(label="member drawer")
-    t.click(view::Role::Button,label=tr(a,if a.narrow {"back"}else{"close"}))
-    t.run_shown(400.0)
-    if a.detail!="" || !t.find("lin@example.com").is_some(){panic("back lost table")}
-    t.dispose()
-  }
-}
-
-test "offboarding makes the effect explicit and Enter alone never submits" {
-  let a=sample("members",false)
-  open_dialog(a,"offboard",a.members[1])
-  let t=ui::Tester::tree(fn(root){render(root,a)},w=1440.0,h=900.0)
-  for mode in ["suspend","purge"] {
-    t.click(view::Role::Radio,label=tr(a,mode))
-    t.run_shown(250.0)
-    let title=tr(a,if mode=="suspend" {"suspendNow"}else{"removeNow"})
-    if !t.get(view::Role::Button,label=title).disabled || !t.find(tr(a,if mode=="suspend" {"suspendNote"}else{"retain"})).is_some() {panic("mode and warning disagree")}
-    t.click(view::Role::Checkbox,label=tr(a,"verify"))
-    t.run_shown(250.0)
-    t.key(ui::key_enter)
-    if a.writing || a.dialog!="offboard" {panic("unexpected submission")}
-  }
-  t.dispose()
-}
-
-test "a narrow station page goes back to the list it came from" {
-  let a=sample("stations",false)
-  a.lang="zh"
-  let t=ui::Tester::tree(fn(root){render(root,a)},w=390.0,h=844.0)
-  for i in 0..<2 {
-    t.click(view::Role::Button,label="acme-dev-01")
-    t.run_shown(350.0)
-    if a.subview!="station" {panic("station page absent on visit "+i.to_string())}
-    t.click(view::Role::Button,label=tr(a,"stations"))
-    t.run_shown(350.0)
-    if a.subview!="" || a.page!="stations" || !t.find("acme-build-02").is_some() {panic("back left the list")}
-  }
-  t.dispose()
-}
-
-test "compact desktop fits the navigation rail and toolbar" {
-  for page in ["overview","overview_empty","workspaces","workspace_detail","members","members_drawer","stations","station_detail","audit","audit_drawer","settings"] {
-    let t=ui::Tester::tree(fn(root){demo(root,page,false)},w=760.0,h=844.0)
-    t.run_shown(350.0)
-    t.assert_ui_craft(label=page)
-    t.dispose()
-  }
-}
-
-test "cancel releases the modal before its exit finishes" {
-  let a=sample("stations",false)
-  open_dialog(a,"enroll",a.info)
-  let t=ui::Tester::tree(fn(root){render(root,a)},w=1440.0,h=900.0,transitions_only=true)
-  t.run_shown(350.0)
-  t.click(view::Role::Button,label=tr(a,"cancel"))
+  t.set_utc_offset(480)
   t.frame(ms=16.0)
-  if a.dialog!="" || t.query(view::Role::Button,label=tr(a,"cancel")).is_some() {panic("leaving action still active")}
-  let first=t.drawn_instances_text()
-  t.frame(ms=70.0)
-  let middle=t.drawn_instances_text()
+  // (the table made again under the zone now told)
+  a.seq += 1
+  draw(a)
   t.run_shown(300.0)
-  if first==middle || middle==t.drawn_instances_text() {panic("dialog exit skipped its intermediate frames")}
+  // 1797421000 is 2026-12-16 11:36 UTC, 19:36 eight hours east.
+  if t.drawn_of("2026-12-16 19:36") is None || t.drawn_of("11:36") is Some(_) { panic("time not local ") }
+  if t.drawn_of("UTC") is Some(_) { panic("zone named") }
+  b.range = "custom"
+  b.filter[1].set("2026-12-16")
+  b.filter[2].set("2026-12-16")
+  audit(b, false, "")
+  let query = get(json(sent[sent.length() - 1]), "query")
+  // Local 2026-12-16 00:00 and 23:59:59 at UTC+8.
+  if str(query, "from") != "1797350400" || str(query, "to") != "1797436799" { panic("dates not local: " + query.stringify()) }
   t.dispose()
-}
-
-test "key expiry is inclusive and revocation takes precedence" {
-  if key_status(json("{\"expires_at\":null}"),100.0)!="valid" ||
-  key_status(json("{\"expires_at\":101}"),100.0)!="valid" ||
-  key_status(json("{\"expires_at\":100}"),100.0)!="expired" ||
-  key_status(json("{\"expires_at\":99,\"revoked_at\":98}"),100.0)!="revoked" {panic("key status")}
-}
-
-test "overview and failed audit refresh cannot mix rows with an older cursor" {
-  let sent : Array[String]=[]
-  let a=app(fn(s){sent.push(s)})
-  let reply=fn(data : String){receive(a,obj([("id",a.seq.to_string()),("status","200"),("data",data)]))}
-  audit(a,false,"csv")
-  audit(a,true,"")
-  if sent.length()!=0 {panic("no result to export")}
-  a.audit_action="old"
-  go(a,"audit")
-  reply("{\"events\":[{\"action\":\"old\"}],\"next_cursor\":\"old-page\"}")
-  go(a,"overview")
-  reply("{\"role\":\"owner\"}")
-  reply("{\"events\":[{\"action\":\"recent\"}]}")
-  if str(records(a)[0],"action")!="recent" {panic("overview reused audit")}
-  a.audit_action="new"
-  go(a,"audit")
-  receive(a,obj([("id",a.seq.to_string()),("status","503")]))
-  if str(records(a)[0],"action")!="old" || a.cursor!="old-page" {panic("audit rows changed")}
-  audit(a,true,"")
-  let query=get(json(sent[sent.length()-1]),"query")
-  if str(query,"action")!="old" || str(query,"cursor")!="old-page" {panic("audit snapshot changed")}
-  reply("{\"events\":[]}")
-  audit(a,false,"")
-  reply("{\"events\":[]}")
-  let before=sent.length()
-  audit(a,false,"jsonl")
-  if sent.length()!=before || a.cursor!="" || a.events.length()!=0 {panic("empty export")}
-  clear_org(a)
-  if a.recent.length()!=0 {panic("previous organization activity")}
-}
-
-test "mobile one way controls show the complete capability scope" {
-  let a=sample("stations",false)
-  a.lang="zh"
-  open_station(a,a.stations[0])
-  change_binding(a,"ws1","oneway",["tasks","forward"])
-  let t=ui::Tester::tree(fn(root){render(root,a)},w=390.0,h=844.0)
-  t.run_shown(350.0)
-  t.assert_ui_craft(label="mobile capabilities")
-  for key in ["tasks","devices","forward"] {
-    t.get(view::Role::Checkbox,label=tr(a,key),checked=if key=="devices" {view::Check::Off}else{view::Check::On}) |> ignore
-  }
-  t.click(view::Role::Checkbox,label=tr(a,"devices"))
-  if !has(caps_of(binding(a,"ws1")),"devices") {panic("device scope")}
-  t.dispose()
-}
-
-test "workspace adoption is in the mobile actions menu without opening search" {
-  let a=sample("workspaces",false)
-  let t=ui::Tester::tree(fn(root){render(root,a)},w=360.0,h=800.0)
-  t.run_shown(300.0)
-  let r=t.get(view::Role::Button,label=tr(a,"actions")).rect
-  if r.2<44.0 || r.3<44.0 {panic("small target")}
-  t.click(view::Role::Button,label=tr(a,"actions"))
-  t.run_shown(300.0)
-  t.click(view::Role::MenuItem,label=tr(a,"adopt"))
-  t.run_shown(300.0)
-  if a.dialog!="adopt" || a.filters_open {panic("adopt unavailable")}
-  t.dispose()
-}
-
-test "an empty audit has neither export nor continuation available" {
-  let a=sample("audit",false)
-  a.events=[]
-  let t=ui::Tester::tree(fn(root){render(root,a)},w=1440.0,h=900.0)
-  t.run_shown(300.0)
-  if !t.get(view::Role::Button,label=tr(a,"export")).disabled || t.query(view::Role::Button,label=tr(a,"more")).is_some() {panic("empty audit actions")}
-  t.dispose()
-}
-
-test "the selected sidebar icon is inset from the leading edge" {
-  for dark in [false, true] {
-    let a = sample("audit", dark)
-    a.lang = "zh"
-    let t = ui::Tester::tree(fn(root) { render(root, a) }, w=1440.0, h=900.0, dark=dark)
-    t.run_shown(300.0)
-    let button = t.get(view::Role::Button, label=tr(a, "audit")).rect
-    let mut found = false
-    for box in t.drawn() {
-      // The leading glyph is the square in the first half of the button.
-      if box.w >= 14.0 && box.w <= 24.0 && box.h == box.w &&
-      box.x >= button.0 && box.x < button.0 + button.2 / 2.0 &&
-      box.y >= button.1 && box.y + box.h <= button.1 + button.3 {
-        if box.x - button.0 < 7.5 { panic("sidebar icon touches the selection edge") }
-        found = true
-      }
-    }
-    if !found { panic("missing selected sidebar icon") }
-    t.dispose()
-  }
 }
 
 test "audit action picker applies exact codes and empty results offer a reset" {
@@ -794,842 +181,659 @@ test "audit details support objects and serialized strings" {
   }
 }
 
-test "refresh keeps the inspected record by stable identity and drops missing records" {
-  for edit in ["role","restore","remove"] {
-    let a=sample("members",false)
-    a.demo_mode=false
-    let old=records(a)[0]
-    inspect(a,old)
-    open_dialog(a,edit,old)
-    write(a,"PATCH","/fixture","{}")
-    let reply=fn(data : String){receive(a,obj([("id",a.seq.to_string()),("status","200"),("data",data)]))}
-    reply("{}")
-    let fresh=obj([("sub",q(str(old,"sub"))),("name",q("updated"))])
-    reply(obj([("members","[{},"+fresh+"]")]))
-    if a.detail!="members" || str(a.record,"name")!="updated" {panic("stale inspector "+edit)}
-    refresh_record(a,"members")
-    load_page(a)
-    reply(obj([("members","[]")]))
-    if a.detail!="" {panic("missing record still visible")}
-  }
+// ---- RFD v3.1's console: its pages, the writes each makes, and the guards they keep ----
+
+fn owner_app(sent : Array[String]) -> App {
+  let a = app(fn(s) { sent.push(s) })
+  a.org = "org_demo"
+  a.info = json("{\"roles\":[\"owner\"],\"guests_policy\":\"by_workspace\",\"xshare_policy\":\"deny\"}")
+  a.me = json("{\"sub\":\"lin\",\"email\":\"lin@example.com\"}")
+  a
 }
 
-test "only valid keys can be revoked and expiration is visible in the list" {
-  let a=sample("stations",false)
-  a.tab="keys"
-  let t=ui::Tester::tree(fn(root){render(root,a)},w=1440.0,h=900.0)
-  t.run_shown(250.0)
-  if !has(actions_for(a,"keys",a.keys[0]),"revoke") {panic("cannot revoke valid key")}
-  for i in [1,2] {
-    if has(actions_for(a,"keys",a.keys[i]),"revoke") {panic("invalid key offered revocation")}
-  }
-  if !t.find(tr(a,"expires")).is_some() || !t.find(timestamp(a.keys[2],"expires_at")).is_some() {panic("expiry column")}
-  t.dispose()
-}
+fn last(sent : Array[String]) -> codec::Json { json(sent[sent.length() - 1]) }
 
-test "quota buttons lead to the associated list" {
-  for key in ["seats","stations","workspaces"] {
-    let a=sample("overview",false)
-    let t=ui::Tester::tree(fn(root){render(root,a)},w=390.0,h=844.0)
-    t.click(view::Role::Button,label=tr(a,key)+" "+str(get(a.info,"used"),key))
-    if a.page!=(if key=="seats" {"members"}else{key}) {panic("quota destination")}
-    t.dispose()
-  }
-}
+fn ok(a : App, data : String) -> Unit { receive(a, obj([("id", a.seq.to_string()), ("status", "200"), ("data", data)])) }
 
-test "one way capabilities stack and explain missing permissions" {
-  let a=sample("stations",false)
-  open_station(a,a.stations[0])
-  change_binding(a,"ws1","oneway",[])
-  let t=ui::Tester::tree(fn(root){render(root,a)},w=390.0,h=844.0)
-  t.run_shown(300.0)
-  let mut bottom=0.0
-  for key in ["tasks","devices","forward"] {
-    let box=t.get(view::Role::Checkbox,label=tr(a,key)).rect
-    if box.1<bottom+3.5 || box.3<44.0 {panic("capability geometry")}
-    bottom=box.1+box.3
-  }
-  if !t.find(tr(a,"needCap")).is_some() || access_ok(a) {panic("missing explanation")}
-  t.click(view::Role::Checkbox,label=tr(a,"tasks"))
-  t.run_shown(300.0)
-  if t.find(tr(a,"needCap")).is_some() {panic("stale explanation")}
-  t.dispose()
-}
+let all_pages : Array[String] = ["overview", "overview_empty", "teams", "members_drawer", "teamAdmin", "workspaces", "workspace_detail", "workspace_infra", "workspace_settings", "pools_stations", "agents", "pool_detail", "pool_shared", "policies", "readOnly", "audit", "audit_drawer", "settings", "offboard", "teamMove", "accessAdd", "intervene", "grantAdd", "enroll", "newKey", "login", "loginFallback"]
 
-test "toolbar frame matches the role selector and the workspace link is hittable" {
-  let a=sample("members",false)
-  let t=ui::Tester::tree(fn(root){render(root,a)},w=1440.0,h=900.0)
-  t.run_shown(250.0)
-  let b=t.get(view::Role::Button,label=tr(a,"roles")).rect
-  if b.3!=32.0 {panic("role selector height")}
-  let mut found=false
-  for v in t.drawn() {
-    if v.w==200.0 && v.h==32.0 && v.y==b.1 && v.x+v.w+8.0==b.0 {found=true}
-  }
-  if !found {panic("search box does not align")}
-  // (the web smoke test presses (78, 110) for the workspaces)
-  let ws=t.get(view::Role::Button,label=tr(a,"workspaces")).rect
-  if ws.1>110.0 || ws.1+ws.3<110.0 || ws.0>78.0 || ws.0+ws.2<78.0 {panic("web smoke coordinate")}
-  t.dispose()
-}
-
-test "settings show and copy the entire organization identifier" {
-  let sent : Array[String]=[]
-  let a=app(fn(s){sent.push(s)})
-  a.page="settings"
-  a.org="org_8f3a0000000000000000002c9e"
-  a.info=json("{\"role\":\"owner\",\"name\":\"Organization\"}")
-  let t=ui::Tester::tree(fn(root){render(root,a)},w=1440.0,h=900.0)
-  if !t.find(a.org).is_some() {panic("missing identifier")}
-  t.click(view::Role::Button,label=tr(a,"copyOrg"))
-  if str(json(sent[0]),"body")!=a.org {panic("incomplete copy")}
-  t.dispose()
-}
-
-test "policy ownership and enrollment instructions explain the next step" {
-  for width in [390.0,1440.0] {
-    for page in ["readPolicy","settings","arrange","enroll","none"] {
-      let t=ui::Tester::tree(fn(root){demo(root,page,false,lang="zh")},w=width,h=844.0)
-      t.run_shown(300.0)
-      let hint=match page {"readPolicy"=>"readPolicy","settings"=>"effective","arrange"=>"arrangeHint","enroll"=>"bindingScope",_=>"noOrgHint"}
-      if !t.find(word("zh",hint)).is_some(){panic(page)}
-      t.assert_ui_craft(label=page)
-      t.dispose()
-    }
-  }
-}
-
-test "permission dialogs identify their action and one-time keys explain their use" {
-  for pair in [("enroll","generate"),("newKey","newKey"),("create","create"),("add","add"),("join","join"),("claim","claim"),("restore","restore"),("arrange","add"),("assign","assignSpace"),("once","copy")] {
-    let a=sample("overview",false)
-    open_dialog(a,pair.0,if pair.0=="once" {json("{\"key\":\"example\"}")}else if pair.0=="assign" {a.members[1]}else{a.stations[0]})
-    let t=ui::Tester::tree(fn(root){render(root,a)},w=1440.0,h=900.0)
-    t.run_shown(300.0)
-    t.get(view::Role::Button,label=tr(a,pair.1)) |> ignore
-    if pair.0=="once" && !t.find(tr(a,"keyUse")).is_some() {panic("key instructions")}
-    t.dispose()
-  }
-}
-
-test "pending member refresh follows email until a subject is assigned" {
-  let a=sample("members",false)
-  inspect(a,json("{\"email\":\"pending@example.com\"}"))
-  a.members=[json("{\"email\":\"other@example.com\"}"),json("{\"email\":\"pending@example.com\",\"sub\":\"joined\"}")]
-  refresh_record(a,"members")
-  if a.detail!="members" || str(a.record,"sub")!="joined" {panic("lost pending inspector")}
-  a.members=[json("{\"email\":\"pending@example.com\",\"sub\":\"different\"}")]
-  refresh_record(a,"members")
-  if a.detail!="" {panic("ignored assigned subject")}
-}
-
-test "cloud errors explain the next step and unknown codes use the status" {
-  let a = app(fn(_) { () })
-  for lang in ["zh", "zh-TW", "ja", "ko", "en"] {
-    a.lang = lang
-    for pair in [("409","locked_workspace_must_unlock_first"),("409","last_org_owner"),("409","station_outside_org"),("403","workspace_owner_required"),("403","org_guests_disabled"),("403","org_suspended"),("429","org_seats_full"),("409","unknown")] {
-      api(a, "", fn(_) { panic("unexpected success") })
-      receive(a, obj([("id",a.seq.to_string()),("status",pair.0),("data",obj([("error",q(pair.1))]))]))
-      let key = if pair.1 == "unknown" { "conflict" } else { "err." + pair.1 }
-      if a.error == key || a.error != tr(a,key) { panic(lang + key) }
-    }
-  }
-}
-
-test "org events refresh only matching idle lists and leave audit pagination and dialogs alone" {
-  let sent : Array[String] = []
-  let a = app(fn(raw) { sent.push(raw) })
-  a.org = "org"
-  a.page = "workspaces"
-  a.info = json("{\"role\":\"owner\"}")
-  let event = fn(id : String) { receive(a,obj([("op",q("orgEvent")),("org",q(id)),("lists","[\"workspaces\",\"audit\"]")])) }
-  event("other")
-  if a.busy || a.changed != "" { panic("other organization") }
-  open_dialog(a,"create",json("{}"));a.fields[0].set("draft")
-  event("org")
-  if a.busy || a.dialog != "create" || a.changed != "workspaces" || a.fields[0].text() != "draft" { panic("interrupted edit") }
-  close(a)
-  event("org")
-  if !a.busy || str(json(sent[sent.length()-1]),"path") != "/v1/orgs/org/workspaces" { panic("list not refreshed") }
-  receive(a,obj([("id",a.seq.to_string()),("status","200"),("data","{\"workspaces\":[]}")]))
-  a.page = "audit"
-  a.cursor = "next"
-  let t = ui::Tester::tree(fn(root){ render(root,a) },w=1440.0,h=900.0)
-  event("org")
-  t.frame(ms=250.0)
-  if a.busy || a.cursor != "next" || a.changed != "audit" { panic("audit interrupted") }
-  t.assert_corners(label="audit refresh")
-  t.click(view::Role::Button,label=tr(a,"newEvents"))
-  t.frame(ms=250.0)
-  if !a.busy || a.changed != "" || str(json(sent[sent.length()-1]),"path") != "/v1/orgs/org/audit" { panic("audit refresh") }
-  t.dispose()
-}
-
-test "a save broadcast during a read coalesces into one silent reload and settings read only overview" {
-  let sent : Array[String] = []
-  let a = app(fn(raw) { sent.push(raw) })
-  a.org = "org"
-  a.page = "workspaces"
-  a.info = json("{\"role\":\"owner\"}")
-  let reply = fn(data : String) { receive(a,obj([("id",a.seq.to_string()),("status","200"),("data",data)])) }
-  let notify = fn(list : String) {
-    receive(a,obj([("op",q("orgEvent")),("org",q("org")),("lists","[" + q(list) + ",\"audit\"]")]))
-  }
-  open_dialog(a,"create",json("{}"));a.fields[0].set("draft")
-  write(a,"PATCH","/workspaces/ws","{\"name\":\"new\"}")
-  if !a.writing { panic("write not started") }
-  reply("{}")
-  if a.writing || !a.busy || a.dialog != "" { panic("expected read after save") }
-  let read = a.seq
-  notify("workspaces")
-  notify("workspaces")
-  if a.seq != read || !a.reload_pending || a.changed != "" { panic("interrupted read") }
-  reply("{\"workspaces\":[]}")
-  if a.seq != read + 1 || !a.busy || a.reload_pending || a.changed != "" { panic("expected one silent reload") }
-  reply("{\"workspaces\":[]}")
-  if a.busy || a.changed != "" { panic("redundant refresh after save") }
-
-  a.page = "settings"
-  let t = ui::Tester::tree(fn(root){ render(root,a) },w=1440.0,h=900.0)
-  notify("members")
-  if a.busy || a.changed != "" { panic("unrelated settings reload") }
-  notify("overview")
-  if !a.busy || str(json(sent[sent.length()-1]),"path") != "/v1/orgs/org" { panic("expected overview only") }
-  notify("overview")
-  if !a.reload_pending { panic("lost policy change during read") }
-  reply("{\"role\":\"owner\"}")
-  if !a.busy || str(json(sent[sent.length()-1]),"path") != "/v1/orgs/org" { panic("settings reload read audit") }
-  reply("{\"role\":\"owner\",\"allow_guests\":true}")
-  t.frame(ms=250.0)
-  if a.busy || a.changed != "" || str(a.info,"allow_guests") != "true" || t.find(tr(a,"newEvents")).is_some() { panic("unexpected audit prompt") }
-  t.dispose()
-}
-
-fn ground_round(t : ui::Tester, ink : Int64, within : Array[(Double, Double, Double, Double)]) -> Option[(Double, Double, Double, Double)] {
-  // (the least of them: a page's own ground may be of the same ink)
-  let mut best : Option[(Double, Double, Double, Double)] = None
-  for g in t.drawn_rects() {
-    if g.4 != ink { continue }
-    let mut holds = true
-    for r in within {
-      if r.0 < g.0 - 0.5 || r.1 < g.1 - 0.5 || r.0 + r.2 > g.0 + g.2 + 0.5 || r.1 + r.3 > g.1 + g.3 + 0.5 { holds = false }
-    }
-    if holds {
-      match best {
-        Some(b) => if g.2 * g.3 < b.2 * b.3 { best = Some((g.0, g.1, g.2, g.3)) }
-        None => best = Some((g.0, g.1, g.2, g.3))
+test "every page, drawer and dialog fits both screens, both themes and every language" {
+  for narrow in [false, true] {
+    for dark in [false, true] {
+      for page in all_pages {
+        let lang = if dark { "en" } else { "zh" }
+        let t = ui::Tester::tree(fn(root) { demo(root, page, dark, lang=lang) }, w=if narrow { 390.0 } else { 1440.0 }, h=if narrow { 844.0 } else { 900.0 }, dark=dark)
+        t.frame(ms=250.0)
+        t.assert_ui_craft(label=page + (if narrow { " narrow" } else { "" }) + (if dark { " dark" } else { "" }))
+        t.dispose()
       }
     }
   }
-  best
 }
 
-test "a row's chosen and pointed ground holds its trailing menu, 8pt past its words, clear of the lines" {
-  let a = sample("members", false)
-  let c = page_colors()
+test "the sidebar groups the six pages and the settings, an auditor's without the writes" {
+  let a = sample("overview", false)
+  a.lang = "zh"
   let t = ui::Tester::tree(fn(root) { render(root, a) }, w=1440.0, h=900.0)
-  t.run_shown(300.0)
-  t.click(view::Role::Button, label="lin@example.com")
-  t.run_shown(400.0)
-  let name = t.get(view::Role::Button, label="lin@example.com").rect
-  let menu = t.get(view::Role::Button, label=tr(a, "actions") + " lin@example.com").rect
-  match ground_round(t, c.bg_active, [name, menu]) {
-    Some(g) => {
-      if name.0 - g.0 < 7.5 { panic("chosen ground touches the row's words") }
-      if g.3 > 40.5 { panic("chosen ground reaches the lines between rows: ") }
-    }
-    None => panic("chosen ground leaves out the row menu")
-  }
-  // Pointed at its words, then at its menu: one ground, the menu within it.
-  let other = t.get(view::Role::Button, label="alex@example.com").rect
-  let more = t.get(view::Role::Button, label=tr(a, "actions") + " alex@example.com").rect
-  for at in [(other.0 + 20.0, other.1 + other.3 / 2.0), (more.0 + more.2 / 2.0, more.1 + more.3 / 2.0)] {
-    t.move_to(at.0, at.1)
-    t.run_shown(300.0)
-    match ground_round(t, c.bg_secondary_hover, [other, more]) {
-      Some(g) => if other.0 - g.0 < 7.5 { panic("hover touches the row's words") }
-      None => panic("hover leaves out the row menu")
-    }
-  }
-  if a.detail != "members" || str(a.record, "sub") != "lin" { panic("pointing changed the record") }
-  // The events' chevron is the row's own: one press, one ground.
-  let e = sample("overview", false)
-  let te = ui::Tester::tree(fn(root) { render(root, e) }, w=1440.0, h=900.0)
-  te.run_shown(300.0)
-  let first = te.get(view::Role::Button, label=title_of(e, "events", e.recent[0])).rect
-  if first.2 < 900.0 { panic("event row's press leaves out its chevron") }
-  te.move_to(first.0 + first.2 - 10.0, first.1 + first.3 / 2.0)
-  te.run_shown(300.0)
-  if ground_round(te, c.bg_secondary_hover, [first]) is None { panic("event row hover cut before its chevron") }
-  t.dispose()
-  te.dispose()
-  // (a column's header and a row's words in it: the stations' versions)
-  let s = sample("stations", false)
-  let ts = ui::Tester::tree(fn(root) { render(root, s) }, w=1440.0, h=900.0)
-  ts.run_shown(300.0)
-  let header = ts.drawn_of(tr(s, "ver")).unwrap_or((-999.0, -999.0))
-  let cell = ts.drawn_of("1.0.1").unwrap_or((-999.0, -999.0))
-  ts.dispose()
-  if (cell.0 - header.0).abs() > 0.5 { panic("row words leave the header's column") }
-}
-
-test "the quota strip is one block of three, each a link with room round its words" {
-  for narrow in [false, true] {
-    let a = sample("overview", false)
-    let t = ui::Tester::tree(fn(root) { render(root, a) }, w=if narrow { 390.0 } else { 1440.0 }, h=844.0)
-    t.run_shown(300.0)
-    let rects : Array[(Double, Double, Double, Double)] = []
-    for k in ["seats", "workspaces", "stations"] { rects.push(t.get(view::Role::Button, label=tr(a, k) + " " + str(get(a.info, "used"), k)).rect) }
-    if rects[0].1 != rects[1].1 || rects[1].1 != rects[2].1 || rects[0].0 >= rects[1].0 { panic("quotas not in one row") }
-    let words = t.drawn_of(tr(a, "quota.seats")).unwrap_or((-999.0, -999.0))
-    if words.0 - rects[0].0 < 12.0 || words.1 - rects[0].1 < 12.0 { panic("quota words touch their button's edge") }
-    t.dispose()
-  }
-}
-
-test "rows and meta lines part their details by space alone" {
-  for narrow in [false, true] {
-    for page in ["workspaces", "workspace_detail", "workspace_stations", "members", "members_drawer", "stations", "station_detail", "overview", "audit_drawer", "settings"] {
-      let t = ui::Tester::tree(fn(root) { demo(root, page, false) }, w=if narrow { 390.0 } else { 1440.0 }, h=844.0)
-      t.run_shown(300.0)
-      if t.drawn_of("·") is Some(_) { panic("middle dot in " + page) }
-      t.dispose()
-    }
-  }
-}
-
-test "times and audit dates are the reader's local ones" {
-  let sent : Array[String] = []
-  let a = sample("audit", false)
-  let b = app(fn(s) { sent.push(s) })
-  let t = ui::Tester::tree(fn(root) { render(root, a) }, w=1440.0, h=900.0)
-  t.set_utc_offset(480)
   t.frame(ms=16.0)
-  // (the table made again under the zone now told)
-  a.seq += 1
-  draw(a)
-  t.run_shown(300.0)
-  // 1797421000 is 2026-12-16 11:36 UTC, 19:36 eight hours east.
-  if t.drawn_of("2026-12-16 19:36") is None || t.drawn_of("11:36") is Some(_) { panic("time not local ") }
-  if t.drawn_of("UTC") is Some(_) { panic("zone named") }
-  b.range = "custom"
-  b.filter[1].set("2026-12-16")
-  b.filter[2].set("2026-12-16")
-  audit(b, false, "")
-  let query = get(json(sent[sent.length() - 1]), "query")
-  // Local 2026-12-16 00:00 and 23:59:59 at UTC+8.
-  if str(query, "from") != "1797350400" || str(query, "to") != "1797436799" { panic("dates not local: " + query.stringify()) }
-  t.dispose()
-}
-
-test "a finger's press lights a row and the risk banner, never a row through its menu" {
-  ui::set_pointing(Some(ui::Pointing::Finger))
-  let a = sample("workspaces", false)
-  let c = page_colors()
-  let t = ui::Tester::tree(fn(root) { render(root, a) }, w=1440.0, h=900.0)
-  t.run_shown(300.0)
-  let row = t.get(view::Role::Button, label="Engineering").rect
-  let menu = t.get(view::Role::Button, label=tr(a, "actions") + " Engineering").rect
-  // Resting, nothing lit: the finger shows no hover.
-  t.move_to(row.0 + 20.0, row.1 + row.3 / 2.0)
-  t.run_shown(300.0)
-  if ground_round(t, c.bg_secondary_hover, [row, menu]) is Some(_) { panic("a finger lit a row unpressed") }
-  t.touch(0, row.0 + 20.0, row.1 + row.3 / 2.0)
-  t.run_shown(300.0)
-  if ground_round(t, c.bg_secondary_hover, [row, menu]) is None { panic("pressed row not lit") }
-  t.touch(3, row.0 + 20.0, row.1 + row.3 / 2.0)
-  t.run_shown(300.0)
-  t.touch(0, menu.0 + menu.2 / 2.0, menu.1 + menu.3 / 2.0)
-  t.run_shown(300.0)
-  if ground_round(t, c.bg_secondary_hover, [row, menu]) is Some(_) { panic("menu press lit its row") }
-  t.touch(3, menu.0 + menu.2 / 2.0, menu.1 + menu.3 / 2.0)
-  t.run_shown(300.0)
-  if a.detail != "" { panic("a called-off press opened the record") }
-  t.dispose()
-  let o = sample("overview", false)
-  let to = ui::Tester::tree(fn(root) { render(root, o) }, w=1440.0, h=900.0)
-  to.run_shown(300.0)
-  let bar = to.get(view::Role::Button, label=tr(o, "reviewRisk")).rect
-  let lit = comma_ui::alpha(c.fg_warning_primary, 0.13)
-  if ground_round(to, lit, [bar]) is Some(_) { panic("banner lit at rest") }
-  to.touch(0, bar.0 + 40.0, bar.1 + bar.3 / 2.0)
-  to.run_shown(300.0)
-  if ground_round(to, lit, [bar]) is None { panic("pressed banner not deepened") }
-  to.touch(3, bar.0 + 40.0, bar.1 + bar.3 / 2.0)
-  to.dispose()
-  ui::set_pointing(None)
-}
-
-test "a new organization sees its first steps, and no empty table of activity" {
-  let a = sample("overview_empty", false)
-  let t = ui::Tester::tree(fn(root) { render(root, a) }, w=1440.0, h=900.0)
-  t.run_shown(300.0)
-  for key in ["setup", "stepSpace", "stepPeople", "stepStation", "noActivity"] {
+  for key in ["group.org", "group.infra", "group.governance", "overview", "teams", "workspaces", "infra", "policies", "audit", "settings"] {
     if !t.find(tr(a, key)).is_some() { panic("missing " + key) }
   }
-  if !t.find("0 / 3").is_some() || t.find(tr(a, "actor")).is_some() || t.find(tr(a, "claimCount").replace("{n}", "1")).is_some() { panic("an empty header or a false alert") }
-  t.click(view::Role::Button, label=tr(a, "enroll"))
-  t.run_shown(300.0)
-  if a.dialog != "enroll" { panic("enrollment from the first steps") }
-  t.dispose()
-  // (each step done once its count says so; all three done, the list goes)
-  let b = sample("overview_empty", false)
-  b.info = json("{\"role\":\"owner\",\"used\":{\"seats\":3,\"workspaces\":1,\"stations\":0}}")
-  let u = ui::Tester::tree(fn(root) { render(root, b) }, w=1440.0, h=900.0)
-  u.run_shown(300.0)
-  if !u.find("2 / 3").is_some() { panic("progress") }
-  u.dispose()
-  b.info = json("{\"role\":\"owner\",\"used\":{\"seats\":3,\"workspaces\":1,\"stations\":1}}")
-  if setup_open(b) { panic("finished steps still shown") }
-  b.info = json("{\"role\":\"auditor\",\"used\":{\"seats\":1,\"workspaces\":0,\"stations\":0}}")
-  if setup_open(b) { panic("an auditor offered setup") }
-}
-
-test "the overview's attention bar leads to unclaimed and shared stations" {
-  let a = sample("overview", false)
-  let t = ui::Tester::tree(fn(root) { render(root, a) }, w=1440.0, h=900.0)
-  t.run_shown(300.0)
-  t.click(view::Role::Button, label=tr(a, "reviewClaim"))
-  t.run_shown(300.0)
-  if a.page != "stations" || section(a) != "pendingStations" { panic("claim link") }
-  t.dispose()
-  let b = sample("overview", false)
-  let u = ui::Tester::tree(fn(root) { render(root, b) }, w=1440.0, h=900.0)
-  u.run_shown(300.0)
-  u.click(view::Role::Button, label=tr(b, "reviewRisk"))
-  u.run_shown(300.0)
-  if b.page != "stations" || !b.warnings || shown(b).length() != 1 { panic("risk link") }
-  u.dispose()
-  let c = sample("overview", false)
-  c.unclaimed = []
-  c.info = json("{\"role\":\"owner\",\"multi_workspace_warnings\":0,\"used\":{\"seats\":9,\"workspaces\":6,\"stations\":6}}")
-  let v = ui::Tester::tree(fn(root) { render(root, c) }, w=1440.0, h=900.0)
-  v.run_shown(300.0)
-  if v.query(view::Role::Button, label=tr(c, "reviewRisk")).is_some() || v.query(view::Role::Button, label=tr(c, "reviewClaim")).is_some() { panic("an alert without a cause") }
-  v.dispose()
-}
-
-test "overview reads its stations for the alerts, except for an auditor" {
-  for role in ["owner", "auditor"] {
-    let sent : Array[String] = []
-    let a = app(fn(s) { sent.push(s) })
-    choose(a, "org", "overview")
-    receive(a, obj([("id", a.seq.to_string()), ("status", "200"), ("data", obj([("role", q(role))]))]))
-    receive(a, obj([("id", a.seq.to_string()), ("status", "200"), ("data", "{\"events\":[]}")]))
-    let last = str(json(sent[sent.length() - 1]), "path")
-    if role == "owner" && last != "/v1/orgs/org/stations" { panic("no station read") }
-    if role == "auditor" && (last == "/v1/orgs/org/stations" || a.busy) { panic("auditor read stations") }
-    if role == "owner" {
-      receive(a, obj([("id", a.seq.to_string()), ("status", "200"), ("data", "{\"stations\":[],\"unclaimed\":[{\"id\":\"u\"}]}")]))
-      if a.unclaimed.length() != 1 || a.busy { panic("unclaimed not kept") }
-    }
+  for p in pages {
+    t.click(view::Role::Button, label=tr(a, p))
+    t.frame(ms=16.0)
+    if a.page != p { panic("did not open " + p) }
   }
+  t.dispose()
+  let r = sample("readOnly", false)
+  stage(r, "readOnly")
+  let u = ui::Tester::tree(fn(root) { render(root, r) }, w=1440.0, h=900.0)
+  u.frame(ms=16.0)
+  if writer(r) || u.query(view::Role::Button, label=tr(r, "grantAdd")).is_some() { panic("an auditor offered a write") }
+  if !reader(r) || !u.find(tr(r, "audit")).is_some() { panic("auditor cannot read the audit") }
+  u.dispose()
 }
 
-test "a workspace's page lists its members and stations and removes a member" {
-  let sent : Array[String] = []
-  let a = sample("workspaces", false, send=fn(s) { sent.push(s) })
-  a.demo_mode = false
+test "an admin of teams sees the teams they manage and no audit" {
+  let a = sample("teamAdmin", false)
+  a.lang = "zh"
+  if org_admin(a) || reader(a) || !writer(a) { panic("team admin read as org-wide") }
+  if role_words(a) != tr(a, "role.teamAdmin") + " 研发部" { panic(role_words(a)) }
+  if visible(a, "audit") { panic("audit offered") }
+  let b = sample("overview", false)
+  if !org_admin(b) || !reader(b) { panic("owner") }
+}
+
+test "the team tree lists each team under its parent and narrows the roster to the subtree" {
+  let a = sample("teams", false)
+  stage(a, "teams")
+  let rd = subtree(a, "t_rd")
+  if rd.length() != 3 || !has(rd, "t_client") || !has(rd, "t_infra") || has(rd, "t_staff") { panic("subtree") }
+  if lineage_of(a, "t_client") != "正式员工 › 研发部 › 客户端" { panic(lineage_of(a, "t_client")) }
+  // (engineering's own and those of client and infrastructure; never the contractors)
+  let shown_now = shown(a)
+  let names : Array[String] = []
+  for m in shown_now { names.push(str(m, "email")) }
+  if shown_now.length() != 6 || has(names, "sam@example.com") { panic(names.join(",")) }
+  a.status_filter = "pending"
+  if shown(a).length() != 1 { panic("state filter") }
+  a.status_filter = ""
+  a.team_filter = "t_vendor"
+  if shown(a).length() != 1 || str(shown(a)[0], "email") != "sam@example.com" { panic("contractors") }
   let t = ui::Tester::tree(fn(root) { render(root, a) }, w=1440.0, h=900.0)
-  t.run_shown(300.0)
-  t.click(view::Role::Button, label="Design studio")
-  t.run_shown(300.0)
-  if a.subview != "ws" || a.sub_id != "ws1" || str(json(sent[sent.length() - 1]), "path") != "/v1/orgs/org_8f3a0000000000000000002c9e/workspaces" { panic("workspace page " + sent.join("\n")) }
-  a.busy = false
-  a.seq += 1
-  draw(a)
-  t.run_shown(300.0)
-  for email in ["lin@example.com", "alex@example.com", "jun@example.com", "sam@example.com"] { if !t.find(email).is_some() { panic("missing member " + email) } }
-  if t.find("chen@example.com").is_some() { panic("a member of another workspace") }
-  t.all(view::Role::Button, label=tr(a, "remove"))[2] |> ignore
-  let jun = t.all(view::Role::Button, label=tr(a, "remove"))[2].rect
-  t.tap(jun.0 + jun.2 / 2.0, jun.1 + jun.3 / 2.0)
-  t.run_shown(300.0)
-  if a.dialog != "remove" || str(a.item, "sub") != "jun" || str(a.item, "id") != "ws1" { panic("remove dialog " + a.item.stringify()) }
+  t.frame(ms=16.0)
+  t.click(view::Role::Button, label="值班组")
+  t.frame(ms=16.0)
+  if a.team_filter != "t_oncall" { panic("tree did not pick") }
+  t.click(view::Role::Button, label=tr(a, "allMembers"))
+  t.frame(ms=16.0)
+  if a.team_filter != "" || shown(a).length() != a.members.length() { panic("everyone") }
+  t.dispose()
+}
+
+test "team writes: create under a parent, move clear of its own subtree, join and leave" {
+  let sent : Array[String] = []
+  let a = owner_app(sent)
+  let s = sample("teams", false)
+  a.teams = s.teams
+  a.members = s.members
+  open_dialog(a, "teamNew", json(obj([("parent", q("t_rd"))])))
+  a.fields[0].set("移动端")
+  submit(a)
+  let made = last(sent)
+  if str(made, "method") != "POST" || str(made, "path") != "/v1/orgs/org_demo/teams" || str(get(made, "body"), "parent_id") != "t_rd" { panic(made.stringify()) }
+  ok(a, "{}")
+  ok(a, "{\"teams\":[]}")
+  a.teams = s.teams
+  // A team moves under none of its own, nor deeper than ten.
+  let targets : Array[String] = []
+  for t in move_targets(a, "t_rd") { targets.push(str(t, "id")) }
+  if has(targets, "t_rd") || has(targets, "t_client") || !has(targets, "t_oncall") { panic(targets.join(",")) }
+  open_dialog(a, "teamMove", team(a, "t_infra"))
+  if allowed(a) { panic("moved nowhere") }
+  a.option = "t_oncall"
+  submit(a)
+  if str(last(sent), "method") != "PATCH" || str(get(last(sent), "body"), "parent_id") != "t_oncall" { panic("move") }
+  ok(a, "{}")
+  ok(a, "{\"teams\":[]}")
+  open_dialog(a, "teamMove", team(a, "t_infra"))
+  a.option = "root"
+  submit(a)
+  if get(get(last(sent), "body"), "parent_id") != codec::Json::Null { panic("to the top") }
+  ok(a, "{}")
+  ok(a, "{\"teams\":[]}")
+  open_dialog(a, "teamJoin", a.members[1])
+  a.option = "t_oncall"
+  submit(a)
+  if str(last(sent), "method") != "PUT" || str(last(sent), "path") != "/v1/orgs/org_demo/teams/t_oncall/members/chen" { panic("join") }
+  ok(a, "{}")
+  ok(a, "{\"teams\":[]}")
+  open_dialog(a, "teamLeave", json(obj([("sub", q("chen")), ("team", q("t_client"))])))
+  if allowed(a) { panic("left unconfirmed") }
   a.checked = true
   submit(a)
-  let cmd = json(sent[sent.length() - 1])
-  if str(cmd, "method") != "DELETE" || str(cmd, "path") != "/v1/orgs/org_8f3a0000000000000000002c9e/workspaces/ws1/members/jun" { panic("remove path") }
-  t.dispose()
-  let b = sample("workspace_stations", false)
-  stage(b, "workspace_stations")
-  let u = ui::Tester::tree(fn(root) { render(root, b) }, w=1440.0, h=900.0)
-  u.run_shown(300.0)
-  if !u.find("acme-dev-01").is_some() || u.find("acme-build-02").is_some() { panic("bound stations") }
-  u.click(view::Role::Button, label="acme-dev-01")
-  u.run_shown(300.0)
-  if b.page != "stations" || b.subview != "station" || b.sub_id != "afc348000000000000005cef" { panic("station from workspace") }
-  u.dispose()
+  if str(last(sent), "method") != "DELETE" || str(last(sent), "path") != "/v1/orgs/org_demo/teams/t_client/members/chen" { panic("leave") }
+  // A refusal says what to do next, in words.
+  receive(a, obj([("id", a.seq.to_string()), ("status", "409"), ("data", "{\"error\":\"team_has_children\"}")]))
+  if a.error != tr(a, "err.team_has_children") { panic(a.error) }
 }
 
-test "adding workspace members picks organization members first, or takes emails" {
+test "inviting puts the emails into the teams chosen" {
   let sent : Array[String] = []
-  let a = sample("workspaces", false, send=fn(s) { sent.push(s) })
-  open_space(a, a.spaces[0])
-  open_dialog(a, "arrange", a.spaces[0])
-  let pool : Array[String] = []
-  for m in candidates(a, "ws1") { pool.push(str(m, "email")) }
-  if has(pool, "lin@example.com") || has(pool, "noor@example.com") || !has(pool, "chen@example.com") { panic("candidates " + pool.join(",")) }
-  let t = ui::Tester::tree(fn(root) { render(root, a) }, w=1440.0, h=900.0)
-  t.run_shown(300.0)
-  if allowed(a) { panic("nothing picked") }
-  a.fields[1].set("chen")
-  draw(a)
-  t.run_shown(300.0)
-  if t.query(view::Role::Checkbox, label="Kai Brandt kai@example.com").is_some() { panic("search ignored") }
-  t.click(view::Role::Checkbox, label="Chen Wei chen@example.com")
-  t.run_shown(300.0)
-  t.click(view::Role::Radio, label=tr(a, "admin"))
-  t.run_shown(300.0)
-  t.click(view::Role::Button, label=tr(a, "add"))
-  let body = get(json(sent[sent.length() - 1]), "body")
-  let members = rows(body, "members")
-  if members.length() != 1 || str(members[0], "email") != "chen@example.com" || str(members[0], "role") != "admin" { panic("picked body " + body.stringify()) }
-  t.dispose()
-}
-
-test "a member's drawer changes the role and assigns workspaces in order" {
-  let sent : Array[String] = []
-  let a = sample("members", false, send=fn(s) { sent.push(s) })
-  a.org = "org"
-  let t = ui::Tester::tree(fn(root) { render(root, a) }, w=1440.0, h=900.0)
-  t.run_shown(300.0)
-  t.click(view::Role::Button, label="chen@example.com")
-  t.run_shown(400.0)
-  if !t.get(view::Role::Button, label=tr(a, "saveRole")).disabled { panic("unchanged role savable") }
-  t.click(view::Role::Radio, label=tr(a, "admin"))
-  t.run_shown(300.0)
-  t.click(view::Role::Button, label=tr(a, "saveRole"))
-  let role = json(sent[sent.length() - 1])
-  if str(role, "path") != "/v1/orgs/org/members/chen" || str(get(role, "body"), "role") != "admin" { panic("role write") }
-  receive(a, obj([("id", a.seq.to_string()), ("status", "200"), ("data", "{}")]))
-  a.busy = false
-  open_dialog(a, "assign", a.members[1])
-  let free : Array[String] = []
-  for w in free_spaces(a, a.members[1]) { free.push(str(w, "id")) }
-  if has(free, "ws2") || free.length() != 5 { panic("free spaces " + free.join(",")) }
-  a.selected = ["ws1", "ws3"]
-  a.role = "admin"
-  let before = sent.length()
+  let a = owner_app(sent)
+  a.teams = sample("teams", false).teams
+  open_dialog(a, "add", a.info)
+  a.fields[0].set("ana@example.com, bo@example.com\ncy@example.com")
+  a.selected = ["t_client"]
   submit(a)
-  let first = json(sent[before])
-  if str(first, "path") != "/v1/orgs/org/workspaces/ws1/members" || str(rows(get(first, "body"), "members")[0], "role") != "admin" { panic("first assignment") }
-  receive(a, obj([("id", a.seq.to_string()), ("status", "200"), ("data", "{}")]))
-  if str(json(sent[before + 1]), "path") != "/v1/orgs/org/workspaces/ws3/members" || a.dialog != "assign" { panic("second assignment") }
-  receive(a, obj([("id", a.seq.to_string()), ("status", "200"), ("data", "{}")]))
-  if a.dialog != "" || a.feedback != tr(a, "saved") { panic("chain end") }
-  t.dispose()
+  let body = get(last(sent), "body")
+  if words_of(body, "emails").length() != 3 || words_of(body, "teams")[0] != "t_client" { panic(body.stringify()) }
 }
 
-test "the member drawer offers the action each state allows" {
-  let a = sample("members", false)
+test "a member's drawer offers what their state allows and offboarding asks how" {
+  let a = sample("members_drawer", false)
+  stage(a, "members_drawer")
+  if a.detail != "members" || str(a.record, "sub") != "chen" { panic("drawer") }
+  if actions_for(a, "members", a.members[1]).join(",") != "suspend,offboard" { panic("active") }
+  if actions_for(a, "members", a.members[8]).join(",") != "restore,offboard" { panic("suspended") }
+  if actions_for(a, "members", a.members[9]).join(",") != "withdraw" { panic("pending") }
+  let sent : Array[String] = []
+  let b = owner_app(sent)
+  open_dialog(b, "offboard", a.members[1])
+  if b.mode != "remove" || allowed(b) { panic("offboard unconfirmed") }
+  b.mode = "suspend"
+  b.checked = true
+  submit(b)
+  if str(last(sent), "path") != "/v1/orgs/org_demo/members/chen/offboard" || str(get(last(sent), "body"), "mode") != "suspend" { panic("offboard") }
+  ok(b, "{}")
+  open_dialog(b, "withdraw", a.members[9])
+  b.checked = true
+  submit(b)
+  if str(last(sent), "path") != "/v1/orgs/org_demo/invited/riley%40example.com" { panic(str(last(sent), "path")) }
+}
+
+test "a workspace's access rules show who they let in and through which teams" {
+  let a = sample("workspace_detail", false)
+  a.lang = "zh"
+  stage(a, "workspace_detail")
   let t = ui::Tester::tree(fn(root) { render(root, a) }, w=1440.0, h=900.0)
-  for pair in [("chen@example.com", "offboard"), ("noor@example.com", "restore"), ("riley@example.com", "withdraw")] {
-    t.click(view::Role::Button, label=pair.0)
-    t.run_shown(400.0)
-    t.click(view::Role::Button, label=tr(a, pair.1))
-    t.run_shown(300.0)
-    if a.dialog != pair.1 { panic(pair.0 + " " + a.dialog) }
-    close(a)
-    draw(a)
-    t.run_shown(300.0)
+  t.frame(ms=250.0)
+  for words in ["研发部 › 客户端", "研发部 › 基础设施", tr(a, "directRule"), tr(a, "guestsGroup").replace("{n}", "1"), "partner@example.org", tr(a, "intervenedWhy").replace("{r}", "排查构建失败"), tr(a, "inheritedFrom").replace("{t}", "研发部")] {
+    if !t.find(words).is_some() { panic("missing " + words) }
   }
-  t.click(view::Role::Button, label="noor@example.com")
-  t.run_shown(400.0)
-  t.click(view::Role::Button, label=tr(a, "purge"))
-  t.run_shown(300.0)
-  if a.dialog != "offboard" || a.mode != "remove" { panic("purge") }
-  t.dispose()
-  a.info = json("{\"role\":\"admin\"}")
-  if manages(a, a.members[0]) || !manages(a, a.members[1]) { panic("admin on an owner") }
-}
-
-test "members filter by state with counts" {
-  let a = sample("members", false)
-  let t = ui::Tester::tree(fn(root) { render(root, a) }, w=1440.0, h=900.0)
-  t.run_shown(300.0)
-  t.click(view::Role::Radio, label=tr(a, "pending") + " 1")
-  t.run_shown(300.0)
-  if a.status_filter != "pending" || shown(a).length() != 1 || !t.find("riley@example.com").is_some() || t.find("chen@example.com").is_some() { panic("pending filter") }
-  t.click(view::Role::Radio, label=tr(a, "suspended") + " 1")
-  t.run_shown(300.0)
-  if shown(a).length() != 1 || str(shown(a)[0], "sub") != "noor" { panic("suspended filter") }
-  a.search.set("nobody")
-  draw(a)
-  t.run_shown(300.0)
-  t.click(view::Role::Button, label=tr(a, "clearFilters"))
-  t.run_shown(300.0)
-  if a.status_filter != "" || a.search.text() != "" || shown(a).length() != 9 { panic("clear filters") }
   t.dispose()
 }
 
-test "audit time presets query at once and a custom range alone shows dates" {
+test "access rules: a team or a member, for always or a while; an intervention lasts two hours at most and says why" {
   let sent : Array[String] = []
-  let a = sample("audit", false, send=fn(s) { sent.push(s) })
-  a.demo_mode = false
-  let t = ui::Tester::tree(fn(root) { render(root, a) }, w=1440.0, h=900.0)
-  t.run_shown(300.0)
-  if t.find(tr(a, "from")).is_some() { panic("dates before custom") }
-  t.click(view::Role::Radio, label=tr(a, "range.24h"))
-  t.run_shown(300.0)
-  let query = get(json(sent[sent.length() - 1]), "query")
-  let from = amount(json(obj([("v", str(query, "from"))])), "v")
-  let now = ui::wall_ms() / 1000.0
-  if str(query, "to") != "" || (now - 86400.0 - from).abs() > 5.0 { panic("24 hours " + query.stringify()) }
-  receive(a, obj([("id", a.seq.to_string()), ("status", "200"), ("data", "{\"events\":[]}")]))
-  t.run_shown(300.0)
-  let count = sent.length()
-  t.click(view::Role::Radio, label=tr(a, "range.custom"))
-  t.run_shown(300.0)
-  if sent.length() != count || !t.find(tr(a, "from")).is_some() { panic("custom range " + t.semantics_dump()) }
-  t.dispose()
-}
-
-test "an event's changes are laid out as properties above the raw record" {
-  let a = sample("audit_drawer", false)
-  stage(a, "audit_drawer")
-  let t = ui::Tester::tree(fn(root) { render(root, a) }, w=1440.0, h=900.0)
-  t.run_shown(400.0)
-  if !t.find("bindings").is_some() || !t.find("ws1 oneway (tasks, forward)\nws2 full").is_some() || !t.find("org.station.bindings_set").is_some() { panic("structured detail " + t.semantics_dump()) }
-  let b = sample("audit", false)
-  let detail = json(obj([("detail", q("{\"role\":\"admin\",\"was\":\"member\",\"hub\":true}"))]))
-  let fields = pairs(detail_object(detail))
-  if fields.length() != 3 || said(b, fields[2].1) != tr(b, "on") { panic("pairs") }
-  t.dispose()
-}
-
-test "owners rename the organization in settings and admins read its name" {
-  let sent : Array[String] = []
-  let a = sample("settings", false, send=fn(s) { sent.push(s) })
-  stage(a, "settings")
-  a.org = "org"
-  let t = ui::Tester::tree(fn(root) { render(root, a) }, w=1440.0, h=900.0)
-  t.run_shown(300.0)
-  if !t.get(view::Role::Button, label=tr(a, "save")).disabled { panic("unchanged name savable") }
-  a.edit.set("Acme Labs")
-  draw(a)
-  t.run_shown(300.0)
-  t.click(view::Role::Button, label=tr(a, "save"))
-  let cmd = json(sent[sent.length() - 1])
-  if str(cmd, "method") != "PATCH" || str(cmd, "path") != "/v1/orgs/org" || str(get(cmd, "body"), "name") != "Acme Labs" { panic("rename") }
-  t.dispose()
-  let b = sample("readPolicy", false)
-  stage(b, "readPolicy")
-  let u = ui::Tester::tree(fn(root) { render(root, b) }, w=1440.0, h=900.0)
-  u.run_shown(300.0)
-  if u.query(view::Role::Button, label=tr(b, "save")).is_some() || !u.find(tr(b, "ownerOnly")).is_some() { panic("admin rename") }
-  u.dispose()
-}
-
-test "the sidebar shows each role its pages, with counts and the stations' alert" {
-  let a = sample("overview", false)
-  let t = ui::Tester::tree(fn(root) { render(root, a) }, w=1440.0, h=900.0)
-  t.run_shown(300.0)
-  for key in pages { t.get(view::Role::Button, label=tr(a, key)) |> ignore }
-  if nav_count(a, "members") != "9" || nav_count(a, "workspaces") != "6" || !station_alert(a) { panic("counts") }
-  t.dispose()
-  let b = sample("overview", false)
-  b.info = json("{\"name\":\"Acme Robotics\",\"role\":\"auditor\"}")
-  b.page = "audit"
-  let u = ui::Tester::tree(fn(root) { render(root, b) }, w=1440.0, h=900.0)
-  u.run_shown(300.0)
-  for key in ["overview", "workspaces", "members", "stations", "settings"] { if u.query(view::Role::Button, label=tr(b, key)).is_some() { panic("auditor sees " + key) } }
-  u.get(view::Role::Button, label=tr(b, "audit")) |> ignore
-  u.dispose()
-  let sent : Array[String] = []
-  let c = app(fn(s) { sent.push(s) })
-  choose(c, "org", "settings")
-  receive(c, obj([("id", c.seq.to_string()), ("status", "200"), ("data", obj([("role", q("auditor"))]))]))
-  if c.page != "audit" { panic("auditor deep link to settings") }
-  let d = app(fn(s) { sent.push(s) })
-  choose(d, "org", "settings")
-  receive(d, obj([("id", d.seq.to_string()), ("status", "200"), ("data", obj([("role", q("admin")), ("name", q("Acme"))]))]))
-  if d.page != "settings" || d.edit.text() != "Acme" || d.busy { panic("admin settings") }
-}
-
-test "signing in keeps who is signed in for the identity card" {
-  let a = app(fn(_) { () })
-  a.page = "overview"
-  signed(a)
-  receive(a, obj([("id", a.seq.to_string()), ("status", "200"), ("data", "{\"user\":{\"sub\":\"s\",\"email\":\"lin@example.com\",\"name\":\"\"}}")]))
-  if str(a.me, "email") != "lin@example.com" || me_name(a) != "lin" { panic("me " + a.me.stringify()) }
-}
-
-test "station settings save the name and isolation together, and a release leaves the page" {
-  let sent : Array[String] = []
-  let a = sample("stations", false, send=fn(s) { sent.push(s) })
-  a.org = "org"
-  open_station(a, a.stations[0])
-  if station_changed(a) { panic("unchanged") }
-  a.edit_flag = true
-  save_station(a)
-  let body = get(json(sent[sent.length() - 1]), "body")
-  if str(body, "isolated") != "true" || str(body, "name") != "acme-dev-01" { panic("station body") }
-  receive(a, obj([("id", a.seq.to_string()), ("status", "200"), ("data", "{}")]))
-  a.busy = false
-  open_dialog(a, "release", current_station(a))
+  let a = owner_app(sent)
+  let s = sample("workspace_detail", false)
+  a.teams = s.teams
+  a.members = s.members
+  a.spaces = s.spaces
+  open_dialog(a, "accessAdd", a.spaces[0])
+  if a.mode != "user" || allowed(a) { panic("no member") }
+  // (the caller is not offered: its own way in is an intervention)
+  for o in member_choices(a, self=false) { if o.0 == "lin" { panic("offered oneself") } }
+  a.option = "kai"
+  a.span = "2592000"
+  submit(a)
+  let body = get(last(sent), "body")
+  if str(last(sent), "path") != "/v1/orgs/org_demo/workspaces/ws1/access" || str(body, "principal_type") != "user" || str(body, "principal_id") != "kai" || str(body, "role") != "member" { panic(body.stringify()) }
+  let ends = match get(body, "expires_at") { codec::Json::Number(n, _) => n, _ => 0.0 }
+  if (ends - ui::wall_ms() / 1000.0 - 2592000.0).abs() > 5.0 { panic("thirty days") }
+  ok(a, "{}")
+  ok(a, "{\"workspaces\":[]}")
+  ok(a, "{\"teams\":[]}")
+  a.spaces = s.spaces
+  open_dialog(a, "intervene", a.spaces[0])
+  if allowed(a) { panic("intervention without a reason") }
+  a.fields[0].set("  ")
+  if allowed(a) { panic("blank reason") }
+  a.fields[0].set("排查构建失败")
+  a.span = "86400"
+  if allowed(a) { panic("past two hours") }
+  a.span = "7200"
+  if allowed(a) { panic("a span the console does not offer") }
+  a.span = "7190"
+  if !allowed(a) { panic("two hours refused") }
+  submit(a)
+  let mine = get(last(sent), "body")
+  if str(mine, "principal_type") != "user" || str(mine, "principal_id") != "lin" || str(mine, "reason") != "排查构建失败" || str(mine, "role") != "admin" { panic(mine.stringify()) }
+  let left = match get(mine, "expires_at") { codec::Json::Number(n, _) => n - ui::wall_ms() / 1000.0, _ => 0.0 }
+  if left > 7200.0 || left < 7190.0 { panic("intervention length") }
+  ok(a, "{}")
+  open_dialog(a, "accessRemove", s.rules[2])
   a.checked = true
   submit(a)
-  receive(a, obj([("id", a.seq.to_string()), ("status", "200"), ("data", "{}")]))
-  if a.subview != "" || a.sub_id != "" { panic("released station still open") }
+  if str(last(sent), "method") != "DELETE" || str(last(sent), "path") != "/v1/orgs/org_demo/workspaces/ws1/access/a_3" { panic("rule removal") }
 }
 
-test "a saved station access becomes the page's base, and a remote change waits for an unsaved draft" {
+test "a workspace's one agent station is handed over, never shared" {
   let sent : Array[String] = []
-  let a = app(fn(raw) { sent.push(raw) })
-  a.org = "org"
-  a.page = "stations"
-  a.info = json("{\"role\":\"owner\"}")
-  a.spaces = [json("{\"id\":\"ws1\",\"name\":\"Design studio\"}"), json("{\"id\":\"ws2\",\"name\":\"Engineering\"}")]
-  let station = fn(bindings : String) { "{\"stations\":[{\"id\":\"st1\",\"name\":\"acme-dev-01\",\"org_capable\":true,\"isolated\":true,\"bindings\":" + bindings + "}],\"unclaimed\":[]}" }
-  a.stations = rows(json(station("[]")), "stations")
-  let reply = fn(data : String) { receive(a,obj([("id",a.seq.to_string()),("status","200"),("data",data)])) }
-  let spaces = "{\"workspaces\":[{\"id\":\"ws1\",\"name\":\"Design studio\"},{\"id\":\"ws2\",\"name\":\"Engineering\"}]}"
-  let t = ui::Tester::tree(fn(root){ render(root,a) },w=1440.0,h=900.0)
-  open_station(a, a.stations[0])
-  t.run_shown(250.0)
-  change_binding(a, "ws1", "full", [])
-  if !access_ok(a) { panic("draft not savable") }
-  // (a change elsewhere while the draft is unsaved only offers a reload)
-  receive(a,obj([("op",q("orgEvent")),("org",q("org")),("lists","[\"stations\"]")]))
-  if a.busy || a.changed != "stations" || !dirty(a) { panic("remote change interrupted the draft") }
-  save_access(a)
-  if !a.writing || str(json(sent[sent.length()-1]),"path") != "/v1/orgs/org/stations/st1/bindings" { panic("save not sent") }
-  reply("{}")
-  reply(station("[{\"workspace\":\"ws1\",\"access\":\"full\"}]"))
-  reply(spaces)
-  reply("{\"keys\":[]}")
-  t.run_shown(250.0)
-  if a.busy || dirty(a) || str(binding(a,"ws1"),"access") != "full" || a.draft_base.length() != 1 { panic("saved access not the base") }
-  if !t.get(view::Role::Button,label=tr(a,"saveAccess")).disabled || !t.get(view::Role::Button,label=tr(a,"resetDraft")).disabled { panic("save or reset still enabled") }
-  // (an unedited draft follows what the server now says)
-  receive(a,obj([("op",q("orgEvent")),("org",q("org")),("lists","[\"stations\"]")]))
-  if !a.busy { panic("clean page not reloaded") }
-  reply(station("[{\"workspace\":\"ws1\",\"access\":\"full\"},{\"workspace\":\"ws2\",\"access\":\"full\"}]"))
-  reply(spaces)
-  reply("{\"keys\":[]}")
-  if dirty(a) || a.draft.length() != 2 { panic("draft did not follow the server") }
+  let a = owner_app(sent)
+  let s = sample("workspace_infra", false)
+  a.spaces = s.spaces
+  a.stations = s.stations
+  a.pools = s.pools
+  let free = free_agents(a)
+  if free.length() != 1 || str(free[0], "id") != "st_a5" { panic("free agents") }
+  open_dialog(a, "agentPick", a.spaces[0])
+  a.option = "st_a5"
+  submit(a)
+  if str(last(sent), "path") != "/v1/orgs/org_demo/stations/st_a1" || get(get(last(sent), "body"), "workspace") != codec::Json::Null { panic("old one first") }
+  ok(a, "{}")
+  if str(last(sent), "path") != "/v1/orgs/org_demo/stations/st_a5" || str(get(last(sent), "body"), "workspace") != "ws1" { panic("new one") }
+}
+
+test "a shared OS pool never takes a workspace's secrets, a sandboxed one only when asked" {
+  let sent : Array[String] = []
+  let a = owner_app(sent)
+  let s = sample("pool_detail", false)
+  a.pools = s.pools
+  a.spaces = s.spaces
+  set_vault(a, "p_shared", "ws2", true)
+  if sent.length() != 0 { panic("vault into a shared OS") }
+  set_vault(a, "p_build", "ws2", true)
+  if str(last(sent), "path") != "/v1/orgs/org_demo/pools/p_build/workspaces/ws2" || str(get(last(sent), "body"), "allow_vault_inject") != "true" { panic("vault") }
+  ok(a, "{}")
+  open_dialog(a, "bind", json(obj([("workspace", q("ws5"))])))
+  a.option = "p_shared"
+  a.checked = true
+  submit(a)
+  if str(get(last(sent), "body"), "allow_vault_inject") != "false" { panic("shared bound with secrets") }
+  receive(a, obj([("id", a.seq.to_string()), ("status", "409"), ("data", "{\"error\":\"shared_pool_no_vault\"}")]))
+  if a.error != tr(a, "err.shared_pool_no_vault") { panic(a.error) }
+  // The page says why, and offers no switch.
+  let p = sample("pool_detail", false)
+  p.lang = "zh"
+  stage(p, "workspace_infra")
+  p.sub_id = "ws2"
+  let t = ui::Tester::tree(fn(root) { render(root, p) }, w=1440.0, h=900.0)
+  t.frame(ms=250.0)
+  if !t.find(tr(p, "noVaultShared")).is_some() || t.query(view::Role::Switch, label=tr(p, "vault") + " 共享 GPU 机").is_some() { panic("shared pool switch") }
+  if !t.query(view::Role::Switch, label=tr(p, "vault") + " 构建沙箱池").is_some() { panic("sandboxed switch") }
   t.dispose()
 }
 
-test "a station removed elsewhere closes its page" {
-  let a = app(fn(_) { () })
-  a.org = "org"
-  a.page = "stations"
-  a.info = json("{\"role\":\"owner\"}")
-  a.stations = [json("{\"id\":\"st1\",\"name\":\"acme-dev-01\",\"bindings\":[]}")]
-  let t = ui::Tester::tree(fn(root){ render(root,a) },w=1440.0,h=900.0)
-  open_station(a, a.stations[0])
-  t.run_shown(250.0)
-  receive(a,obj([("op",q("orgEvent")),("org",q("org")),("lists","[\"stations\"]")]))
-  receive(a,obj([("id",a.seq.to_string()),("status","200"),("data","{\"stations\":[],\"unclaimed\":[]}")]))
-  t.run_shown(250.0)
-  if a.subview != "" || a.sub_id != "" || a.draft.length() != 0 { panic("deleted station kept its page") }
+test "pools and their nodes: made with their isolation, nodes moved between pools, a pool with nodes kept" {
+  let sent : Array[String] = []
+  let a = owner_app(sent)
+  let s = sample("pool_detail", false)
+  a.pools = s.pools
+  a.stations = s.stations
+  open_dialog(a, "poolNew", a.info)
+  a.fields[0].set("渲染池")
+  a.mode = "shared_os"
+  submit(a)
+  if str(get(last(sent), "body"), "isolation_mode") != "shared_os" { panic("isolation") }
+  ok(a, "{}")
+  ok(a, "{\"pools\":[]}")
+  a.pools = s.pools
+  open_dialog(a, "stationMove", station(a, "st_c1"))
+  a.option = "p_shared"
+  submit(a)
+  if str(last(sent), "path") != "/v1/orgs/org_demo/stations/st_c1" || str(get(last(sent), "body"), "pool") != "p_shared" { panic("move node") }
+  ok(a, "{}")
+  open_dialog(a, "enroll", json(obj([("mode", q("compute")), ("pool", q("p_build"))])))
+  a.fields[0].set("build-node-04")
+  submit(a)
+  let body = get(last(sent), "body")
+  if str(body, "mode") != "compute" || str(body, "pool") != "p_build" || str(body, "workspace") != "" { panic(body.stringify()) }
+  ok(a, "{\"install\":\"curl\",\"command\":\"x\"}")
+  if a.dialog != "once" { panic("command not shown") }
+  close(a)
+  open_dialog(a, "enroll", json(obj([("mode", q("compute"))])))
+  a.fields[0].set("node")
+  if allowed(a) { panic("compute node without a pool") }
+  a.mode = "agent"
+  if !allowed(a) { panic("agent station may wait for a workspace") }
+}
+
+test "delegations: owners grant any role, a team admin's scope is a team, and the role says so" {
+  let sent : Array[String] = []
+  let a = owner_app(sent)
+  let s = sample("policies", false)
+  a.grants = s.grants
+  a.teams = s.teams
+  a.members = s.members
+  a.lang = "zh"
+  if grant_role(a, a.grants[2]) != tr(a, "role.teamAdmin") || grant_scope(a, a.grants[2]) != "研发部" { panic("team admin words") }
+  if grant_scope(a, a.grants[1]) != tr(a, "wholeOrg") { panic("org scope") }
+  open_dialog(a, "grantAdd", a.info)
+  a.option = "kai"
+  a.reach = "t_infra"
+  submit(a)
+  let body = get(last(sent), "body")
+  if str(body, "role") != "admin" || str(body, "scope_type") != "team" || str(body, "scope_id") != "t_infra" { panic(body.stringify()) }
+  ok(a, "{}")
+  ok(a, "{}")
+  open_dialog(a, "grantAdd", a.info)
+  a.option = "maya"
+  a.role = "auditor"
+  a.reach = "org"
+  submit(a)
+  if str(get(last(sent), "body"), "scope_type") != "org" { panic("auditor org-wide") }
+}
+
+test "the guardrails: owners alone change them, three-way modes say deny, per workspace or allow" {
+  let sent : Array[String] = []
+  let a = owner_app(sent)
+  set_policy(a, "guests_policy", "allow")
+  if str(get(last(sent), "body"), "guests_policy") != "allow" { panic("mode") }
+  ok(a, "{\"roles\":[\"owner\"],\"guests_policy\":\"allow\"}")
+  ok(a, "{\"roles\":[\"owner\"],\"guests_policy\":\"allow\"}")
+  set_policy(a, "allow_byod_station", "true")
+  if get(get(last(sent), "body"), "allow_byod_station") != codec::Json::True { panic("switch") }
+  let n = sent.length()
+  a.busy = false
+  a.writing = false
+  a.info = json("{\"roles\":[\"admin\"]}")
+  set_policy(a, "xshare_policy", "allow")
+  if sent.length() != n { panic("admin changed a guardrail") }
+  // A workspace's own say shows only where the organization leaves it to each.
+  let p = sample("workspace_settings", false)
+  p.lang = "zh"
+  stage(p, "workspace_settings")
+  let t = ui::Tester::tree(fn(root) { render(root, p) }, w=1440.0, h=900.0)
+  t.frame(ms=250.0)
+  if !t.find(tr(p, "lockedDeny")).is_some() || !t.query(view::Role::Switch, label=tr(p, "guestsOverride")).is_some() { panic("override rows") }
+  if t.query(view::Role::Switch, label=tr(p, "xshareOverride")).is_some() { panic("locked override offered") }
   t.dispose()
 }
 
-test "Escape on a detail page returns to its list" {
-  let a=sample("stations",false)
-  let t=ui::Tester::tree(fn(root){render(root,a)},w=1440.0,h=900.0)
-  t.click(view::Role::Button,label="acme-dev-01")
-  t.run_shown(350.0)
-  if a.subview!="station" {panic("station page absent")}
-  t.key(ui::key_escape)
-  t.run_shown(350.0)
-  if a.subview!="" || a.page!="stations" {panic("Escape kept the detail page")}
-  t.dispose()
+test "keys and enrollments point at one workspace or one pool" {
+  let sent : Array[String] = []
+  let a = owner_app(sent)
+  let s = sample("settings", false)
+  a.spaces = s.spaces
+  a.pools = s.pools
+  s.lang = "zh"
+  if target_words(s, s.keys[1]) != tr(s, "mode.compute") + "：构建沙箱池" { panic(target_words(s, s.keys[1])) }
+  open_dialog(a, "newKey", json(obj([("mode", q("agent"))])))
+  a.fields[0].set("批量")
+  a.fields[1].set("0")
+  if allowed(a) { panic("zero days") }
+  a.fields[1].set("30")
+  a.option = "ws3"
+  submit(a)
+  let body = get(last(sent), "body")
+  if str(body, "mode") != "agent" || str(body, "workspace") != "ws3" || str(body, "days") != "30" || str(body, "pool") != "" { panic(body.stringify()) }
+  ok(a, "{\"key\":\"sfopk_x\",\"id\":\"opk_9\"}")
+  if a.dialog != "once" || str(a.item, "key") != "sfopk_x" { panic("key shown once") }
 }
 
-test "the top bar's title keeps one left edge on every page and a detail page's breadcrumb" {
-  let a=sample("overview",false)
-  let t=ui::Tester::tree(fn(root){render(root,a)},w=1440.0,h=900.0)
-  let title_x=fn(s : String) -> Double {
-    for w in t.words() { if w.0==s && w.1>150.0 && w.2<52.0 { return w.1 } }
-    let seen : Array[String] = []
-    for w in t.words() { if w.2<80.0 { seen.push(w.0+"@"+w.1.to_string()+","+w.2.to_string()) } }
-    panic("no title " + s + " " + seen.join(" "))
-  }
-  t.run_shown(300.0)
-  let first=title_x(tr(a,"overview"))
-  for page in ["workspaces","members","stations","audit","settings"] {
-    go(a,page)
-    t.run_shown(300.0)
-    let x=title_x(tr(a,page))
-    if (x-first).abs()>0.5 {panic(page+" title moved "+x.to_string()+" from "+first.to_string())}
-  }
-  go(a,"stations")
-  t.run_shown(300.0)
-  open_station(a,a.stations[0])
-  t.run_shown(300.0)
-  // (the breadcrumb's back button begins where a title does, past its own 8pt inset)
-  let mut back=-999.0
-  for b in t.all(view::Role::Button,label=tr(a,"stations")) { if b.rect.0>150.0 && b.rect.1<52.0 { back=b.rect.0+8.0 } }
-  if (back-first).abs()>0.5 {panic("breadcrumb moved "+back.to_string()+" from "+first.to_string())}
-  t.dispose()
+test "an export cut short says so" {
+  let sent : Array[String] = []
+  let a = owner_app(sent)
+  a.events = [json("{}")]
+  audit(a, false, "csv")
+  ok(a, "{\"truncated\":\"true\"}")
+  if a.feedback != tr(a, "truncated") { panic("truncation unsaid") }
+  audit(a, false, "jsonl")
+  ok(a, "{}")
+  if a.feedback != tr(a, "exported") { panic("export unsaid") }
 }
 
-test "the retired rename, station details and role dialogs are offered nowhere" {
-  for page in ["workspaces","members","stations"] {
-    let a=sample(page,false)
-    for x in records(a) {
-      for key in actions_for(a,section(a),x) {
-        if has(["rename","stationDetails","role"],key) {panic(page+" offers "+key)}
-        if tr(a,action_label(key))==action_label(key) {panic("untranslated action "+key)}
-      }
+test "new refusals are told in every language, never as their code" {
+  for lang in ["zh", "zh-TW", "ja", "ko", "en"] {
+    for code in ["team_depth_exceeded", "team_cycle", "team_has_children", "shared_pool_no_vault", "pool_has_stations", "agent_station_single_workspace", "compute_station_pool_managed", "org_policy_locked", "org_iam_managed_member", "workspace_has_external_members", "invalid_expires", "name_taken", "reason_required", "last_org_owner", "forbidden", "station_outside_org"] {
+      let w = word(lang, "err." + code)
+      if w == "err." + code || w.contains("_") { panic(lang + " " + code) }
+    }
+    for code in audit_actions {
+      if word(lang, "action." + code) == "action." + code { panic(lang + " action " + code) }
     }
   }
+  let a = app(fn(_) { () })
+  api(a, "", fn(_) { () })
+  receive(a, obj([("id", a.seq.to_string()), ("status", "409"), ("data", "{\"error\":\"something_new\"}")]))
+  if a.error != tr(a, "conflict") { panic("unknown code") }
 }
 
-test "a station's ID is labelled in the reader's language" {
-  let a=sample("stations",false)
-  a.lang="zh"
-  let t=ui::Tester::tree(fn(root){render(root,a)},w=1440.0,h=900.0)
-  open_station(a,a.stations[0])
-  t.run_shown(300.0)
-  if t.find("工作站 ID") is None || t.find("Station ID") is Some(_) {panic("station ID label")}
+test "switching organizations invalidates pending responses" {
+  let a = app(fn(_) { () })
+  choose(a, "org-a", "teams")
+  let old = a.seq
+  choose(a, "org-b", "infra")
+  receive(a, obj([("id", old.to_string()), ("status", "200"), ("data", obj([("roles", "[\"owner\"]")]))]))
+  if !a.busy || a.org != "org-b" || writer(a) { panic("stale organization response") }
+  receive(a, obj([("id", a.seq.to_string()), ("status", "429"), ("data", "{}")]))
+  if a.busy || a.error == "" { panic("request failed silently") }
+}
+
+test "org events reload only the lists a page shows, never under a dialog" {
+  let sent : Array[String] = []
+  let a = owner_app(sent)
+  a.page = "infra"
+  let event = fn(id : String, list : String) { receive(a, obj([("op", q("orgEvent")), ("org", q(id)), ("lists", "[" + q(list) + "]")])) }
+  event("other", "pools")
+  event("org_demo", "teams")
+  if a.busy { panic("unrelated reload") }
+  open_dialog(a, "poolNew", a.info)
+  event("org_demo", "pools")
+  if a.busy || a.changed != "infra" || a.dialog != "poolNew" { panic("reloaded under a dialog") }
+  close(a)
+  event("org_demo", "pools")
+  if !a.busy || str(last(sent), "path") != "/v1/orgs/org_demo/pools" { panic("pools not read") }
+  event("org_demo", "stations")
+  if !a.reload_pending { panic("lost a change during a read") }
+  a.page = "workspaces"
+  a.subview = "ws"
+  if !has(watched(a), "access") { panic("a workspace's page reads its access") }
+}
+
+test "a workspace's page reads its rules and who they let in, and closes if it is gone" {
+  let sent : Array[String] = []
+  let a = owner_app(sent)
+  a.page = "workspaces"
+  open_space(a, json("{\"id\":\"ws1\",\"name\":\"W\"}"))
+  ok(a, "{\"workspaces\":[{\"id\":\"ws1\",\"name\":\"W\"}]}")
+  ok(a, "{\"teams\":[]}")
+  ok(a, "{\"members\":[]}")
+  ok(a, "{\"stations\":[]}")
+  ok(a, "{\"pools\":[]}")
+  if str(last(sent), "path") != "/v1/orgs/org_demo/workspaces/ws1/access" { panic("rules") }
+  ok(a, "{\"rules\":[{\"id\":\"a_1\"}]}")
+  let review = last(sent)
+  if str(review, "path") != "/v1/orgs/org_demo/access" || str(get(review, "query"), "workspace") != "ws1" { panic(review.stringify()) }
+  ok(a, "{\"workspace\":\"ws1\",\"members\":[{\"sub\":\"x\"}],\"guests\":[]}")
+  if a.rules.length() != 1 || rows(a.review, "members").length() != 1 { panic("kept") }
+  reload_current(a)
+  ok(a, "{\"workspaces\":[]}")
+  for _ in 0..<4 { ok(a, "{}") }
+  ok(a, "{\"rules\":[]}")
+  if a.subview != "" { panic("a deleted workspace stayed open") }
+}
+
+test "the overview's first steps follow what the organization has, and its quotas lead to their pages" {
+  let a = sample("overview_empty", false)
+  if !setup_open(a) || first_open(a) != "stepPeople" { panic("day zero") }
+  let b = sample("overview", false)
+  if setup_open(b) { panic("set up already") }
+  if quota_page("seats") != "teams" || quota_page("stations") != "infra" || quota_page("rigs") != "policies" { panic("quota pages") }
+  let t = ui::Tester::tree(fn(root) { render(root, b) }, w=1440.0, h=900.0)
+  t.frame(ms=16.0)
+  t.click(view::Role::Button, label=tr(b, "quota.workspaces") + " 6")
+  t.frame(ms=16.0)
+  if b.page != "workspaces" { panic("quota link") }
   t.dispose()
 }
 
-test "the emergency join is offered only to whom it would raise, never in a workspace's top bar" {
-  let a=sample("workspaces",false)
-  let ws=str(a.spaces[0],"id")
-  let mine=fn(role : String) {
-    let ms : Array[codec::Json] = []
-    for m in a.members { if str(m,"sub")!="lin" { ms.push(m) } }
-    let spaces=if role=="" {"[]"} else {"[" + obj([("id",q(ws)),("name",q("x")),("role",q(role))]) + "]"}
-    ms.push(json(obj([("sub",q("lin")),("email",q("Lin@Example.com")),("role",q("owner")),("status",q("active")),("workspaces",spaces)])))
-    a.members=ms
-  }
-  let t=ui::Tester::tree(fn(root){render(root,a)},w=1440.0,h=900.0)
-  open_space(a,a.spaces[0])
-  t.run_shown(300.0)
-  a.sub_tab="settings"
-  draw(a)
-  for role in ["owner","admin"] {
-    mine(role)
-    draw(a)
-    t.run_shown(300.0)
-    if can_break_glass(a,ws) || has(actions_for(a,"workspaces",a.spaces[0]),"join") {panic(role+" offered the join")}
-    if t.query(view::Role::Button,label=tr(a,"join")).is_some() {panic(role+" sees the join")}
-  }
-  // (matched by email alone when the session has no subject)
-  a.me=json("{\"email\":\"lin@example.com\"}")
-  if can_break_glass(a,ws) {panic("email match")}
-  a.me=json("{\"sub\":\"lin\",\"email\":\"lin@example.com\"}")
-  for role in ["member",""] {
-    mine(role)
-    a.sub_tab=""
-    draw(a)
-    t.run_shown(300.0)
-    if t.query(view::Role::Button,label=tr(a,"join")).is_some() {panic("join in the top bar")}
-    a.sub_tab="settings"
-    draw(a)
-    t.run_shown(300.0)
-    if !can_break_glass(a,ws) || !has(actions_for(a,"workspaces",a.spaces[0]),"join") {panic(role+" not offered the join")}
-    t.click(view::Role::Button,label=tr(a,"join"))
-    t.run_shown(300.0)
-    if a.dialog!="join" {panic(role+" join did not open")}
-    close(a)
-    t.run_shown(300.0)
-  }
+fn team_admin_app(sent : Array[String]) -> App {
+  let s = sample("teamAdmin", false)
+  let a = app(fn(x) { sent.push(x) })
+  a.org = "org_demo"
+  a.info = s.info
+  a.me = s.me
+  a.teams = s.teams
+  a.members = s.members
+  a.grants = s.grants
+  a.spaces = s.spaces
+  a.pools = s.pools
+  a.stations = s.stations
+  a
+}
+
+test "an admin of teams is offered only what the cloud lets it change" {
+  let sent : Array[String] = []
+  let a = team_admin_app(sent)
+  if org_admin(a) || !manages_team(a, "t_client") || !manages_team(a, "t_rd") || manages_team(a, "t_oncall") || manages_team(a, "") { panic("teams") }
+  if actions_for(a, "members", a.members[1]).length() != 0 { panic("member states are an org-wide admin's") }
+  if actions_for(a, "workspaces", space(a, "ws1")).join(",") != "open,delete" || actions_for(a, "workspaces", space(a, "ws3")).join(",") != "open" { panic("workspaces") }
+  if !manages_pool(a, pool(a, "p_build")) || manages_pool(a, pool(a, "p_shared")) { panic("pools") }
+  if !manages_station(a, station(a, "st_a1")) || manages_station(a, station(a, "st_a5")) || !manages_station(a, station(a, "st_c1")) { panic("stations") }
+  if !may_grant(a, a.grants[2]) || may_grant(a, a.grants[1]) || may_grant(a, a.grants[4]) { panic("grants") }
+  open_dialog(a, "grantAdd", a.info)
+  if a.reach != "" { panic("an org-wide scope chosen for a team admin") }
+  open_dialog(a, "create", a.info)
+  a.fields[0].set("新区")
+  if allowed(a) { panic("a workspace of no team") }
+  a.option = "t_client"
+  if !allowed(a) { panic("a workspace of its own team") }
+  open_dialog(a, "add", a.info)
+  a.fields[0].set("new@example.com")
+  if allowed(a) { panic("an invitation into no team") }
+  a.selected = ["t_client"]
+  if !allowed(a) { panic("an invitation into its own team") }
+  open_dialog(a, "enroll", json(obj([("mode", q("agent"))])))
+  a.fields[0].set("box")
+  if allowed(a) { panic("an agent station for no workspace") }
+  // The bind dialog lists both ends it manages alone.
+  let both : Array[String] = []
+  for p in bindable_pools(a, space(a, "ws1")) { both.push(str(p, "id")) }
+  if both.join(",") != "" { panic("bindable " + both.join(",")) }
+  if bindable_pools(a, space(a, "ws3")).length() != 0 { panic("a workspace it does not manage") }
+  // A workspace it does not manage is read without its access rules: the cloud would refuse them.
+  a.page = "workspaces"
+  a.subview = "ws"
+  a.sub_id = "ws3"
+  load_page(a)
+  ok(a, "{\"workspaces\":[{\"id\":\"ws3\",\"team_id\":\"t_oncall\"}]}")
+  let ts : Array[String] = []
+  for x in a.teams { ts.push(x.stringify()) }
+  ok(a, obj([("teams", list_of(ts))]))
+  for _ in 0..<3 { ok(a, "{}") }
+  if a.busy || str(last(sent), "path").contains("/access") { panic("asked for access it cannot read: " + str(last(sent), "path")) }
+  let t = ui::Tester::tree(fn(root) { render(root, a) }, w=1440.0, h=900.0)
+  a.demo_mode = true
+  t.frame(ms=250.0)
+  if t.find(tr(a, "wsTab.settings")).is_some() || t.query(view::Role::Button, label=tr(a, "accessAdd")).is_some() { panic("writes on a workspace it does not manage") }
   t.dispose()
+}
+
+test "deleting the team the roster is narrowed to lets the narrowing go" {
+  let sent : Array[String] = []
+  let a = owner_app(sent)
+  a.teams = sample("teams", false).teams
+  a.page = "teams"
+  a.team_filter = "t_client"
+  open_dialog(a, "teamDelete", team(a, "t_rd"))
+  a.checked = true
+  submit(a)
+  ok(a, "{}")
+  if a.team_filter != "" { panic("narrowed to a team that is gone") }
+}
+
+test "a handover refused part way says the old station is let go and asks only for the new one" {
+  let sent : Array[String] = []
+  let a = owner_app(sent)
+  let s = sample("workspace_infra", false)
+  a.page = "workspaces"
+  a.spaces = s.spaces
+  a.stations = s.stations
+  open_dialog(a, "agentPick", a.spaces[0])
+  a.option = "st_a5"
+  submit(a)
+  ok(a, "{}")
+  receive(a, obj([("id", a.seq.to_string()), ("status", "409"), ("data", "{\"error\":\"agent_station_single_workspace\"}")]))
+  if a.dialog != "agentPick" || str(a.item, "agent_station") != "" || !a.error.contains(tr(a, "agentPickPartial")) || a.changed != "workspaces" { panic(a.error) }
+  let n = sent.length()
+  submit(a)
+  if sent.length() != n + 1 || str(last(sent), "path") != "/v1/orgs/org_demo/stations/st_a5" { panic("the old station let go again") }
+}
+
+test "every page's column begins at the top bar's left edge" {
+  for spec in [("overview", "recent"), ("policies", "grants"), ("settings", "general"), ("pools_stations", "poolsIntro"), ("workspace_detail", "byTreeHint")] {
+    let a = sample(spec.0, false)
+    a.lang = "zh"
+    stage(a, spec.0)
+    let t = ui::Tester::tree(fn(root) { render(root, a) }, w=1440.0, h=900.0)
+    t.frame(ms=250.0)
+    // (the sidebar 228pt, the surface beside it, the top bar's title 28pt in from that)
+    let edge = 228.0 + page_inset
+    let x = match t.drawn_of(tr(a, spec.1)) { Some(p) => p.0, None => panic("missing " + spec.0) }
+    if (x - edge).abs() > 0.5 { panic(spec.0 + " starts at " + x.to_string()) }
+    t.dispose()
+  }
+}
+
+test "the org tree in a workspace grants a department with one check, and changes a role without leaving its people out" {
+  let sent : Array[String] = []
+  let a = owner_app(sent)
+  let s = sample("workspace_detail", false)
+  a.teams = s.teams
+  a.members = s.members
+  a.spaces = s.spaces
+  a.rules = s.rules
+  a.page = "workspaces"
+  // (研发部 has its own rule; 客户端 and 基础设施 come in through it; 值班组 none)
+  if direct_rule(a, "t_rd") is None || direct_rule(a, "t_client") is Some(_) { panic("direct") }
+  match inherited_from(a, "t_client") { Some((up, _)) => if str(up, "id") != "t_rd" { panic("inherits") }, None => panic("no inheritance") }
+  if inherited_from(a, "t_oncall") is Some(_) { panic("值班组 inherits nothing") }
+  tree_press(a, "ws1", team(a, "t_oncall"))
+  let body = get(last(sent), "body")
+  if str(last(sent), "method") != "POST" || str(last(sent), "path") != "/v1/orgs/org_demo/workspaces/ws1/access" || str(body, "principal_type") != "team" || str(body, "principal_id") != "t_oncall" || str(body, "role") != "member" || get(body, "expires_at") != codec::Json::Null { panic(body.stringify()) }
+  ok(a, "{}")
+  for _ in 0..<5 { ok(a, "{}") }
+  a.busy = false
+  a.writing = false
+  a.rules = s.rules
+  a.teams = s.teams
+  a.spaces = s.spaces
+  // An inherited department checked is raised to admin; a checked one asks before it goes.
+  let n = sent.length()
+  tree_press(a, "ws1", team(a, "t_client"))
+  if str(get(last(sent), "body"), "role") != "admin" || sent.length() != n + 1 { panic("raise") }
+  ok(a, "{}")
+  for _ in 0..<5 { ok(a, "{}") }
+  a.busy = false
+  a.writing = false
+  a.rules = s.rules
+  a.teams = s.teams
+  a.spaces = s.spaces
+  tree_press(a, "ws1", team(a, "t_rd"))
+  if a.dialog != "accessRemove" || str(a.item, "id") != "a_1" { panic("unchecking asks first") }
+  close(a)
+  // Member to admin: the new rule first, the old one taken away after it.
+  let m = sent.length()
+  switch_role(a, "ws1", a.rules[0], "admin")
+  if str(last(sent), "method") != "POST" || str(get(last(sent), "body"), "role") != "admin" { panic("new rule first") }
+  ok(a, "{}")
+  if sent.length() != m + 2 || str(last(sent), "method") != "DELETE" || str(last(sent), "path") != "/v1/orgs/org_demo/workspaces/ws1/access/a_1" { panic("old rule after") }
+  // A member's own rule is taken away from their row; one let in by a department has none.
+  let review = rows(s.review, "members")
+  match own_rule(a, review[0]) { Some(r) => if str(r, "id") != "a_3" { panic("own rule") }, None => panic("no own rule") }
+  if own_rule(a, review[2]) is Some(_) { panic("a department's member offered a delete") }
+}
+
+test "an admin of teams sees a workspace it does not manage without its tree or its writes" {
+  let sent : Array[String] = []
+  let a = team_admin_app(sent)
+  a.demo_mode = true
+  a.page = "workspaces"
+  a.subview = "ws"
+  a.sub_id = "ws3"
+  a.lang = "zh"
+  let t = ui::Tester::tree(fn(root) { render(root, a) }, w=1440.0, h=900.0)
+  t.frame(ms=250.0)
+  if !t.find(tr(a, "accessReadOnly")).is_some() || t.query(view::Role::Checkbox, label="研发部").is_some() { panic("tree shown or writable") }
+  t.dispose()
+  // On one it manages the tree's boxes take a press.
+  a.sub_id = "ws1"
+  a.rules = sample("workspace_detail", false).rules
+  let u = ui::Tester::tree(fn(root) { render(root, a) }, w=1440.0, h=900.0)
+  u.frame(ms=250.0)
+  if u.get(view::Role::Checkbox, label="值班组").disabled { panic("a managed workspace's tree is read-only") }
+  u.dispose()
 }

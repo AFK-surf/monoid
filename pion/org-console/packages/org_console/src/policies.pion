@@ -1,0 +1,45 @@
+// Access and policy: who runs the control plane (owners, admins of the organization or of a team's subtree, auditors,
+// none of them let into a workspace by it: RFD v3.1 §3.1), and the organization's four guardrails (§3.4).
+import "comma_ui"
+import "comma_icons"
+import "view"
+
+fn policies_page(p : view::View,a : App,layer : comma_ui::Layer) -> Unit {
+  let c=page_colors()
+  let (w,px,py)=page_width(a)
+  frame(p,a,w,(px,py),fn(col){
+    col.gap(32.0)
+    col.box(fn(sec){
+      sec.rigid().gap(12.0)
+      section_head(sec,a,tr(a,"grants"),tr(a,"grantsHint"),fn(_){()})
+      let data=shown(a)
+      if data.length()==0 {
+        if a.busy {loading_line(sec,a)} else {empty_state(sec,a,comma_icons::outlined_shield_check,tr(a,"noGrants"),"",fn(_){()})}
+      } else {table(sec,a,layer,data)}
+    })
+    col.box(fn(sec){
+      sec.rigid().gap(12.0)
+      section_head(sec,a,tr(a,"guardrails"),tr(a,if is_owner(a) {"guardrailsHint"} else {"readPolicy"}),fn(_){()})
+      panel(sec,a,fn(box){
+        for i in 0..<guardrails.length() {
+          let key=guardrails[i]
+          if i>0 {comma_ui::divider_node(box)}
+          setting_row(box,a,tr(a,"rail."+key),tr(a,"rail."+key+".hint"),fn(k){
+            if key=="guests_policy" || key=="xshare_policy" {
+              let labels : Array[String]=[]
+              for m in policy_modes {labels.push(tr(a,"policy."+m))}
+              k.box(fn(t){
+                t.rigid()
+                segments(t,a,tr(a,"rail."+key),policy_modes,labels,fn(){str(a.info,key)},fn(m){set_policy(a,key,m)},stretch=a.narrow,locked=!is_owner(a))
+              })
+            } else {
+              let on=str(a.info,key)=="true"
+              comma_ui::toggle_node(k,fn(){on},fn(v){set_policy(a,key,v.to_string())},fn(){tr(a,"rail."+key)},disabled=fn(){let _=a.redraw.get();!is_owner(a) || a.busy},under=fn(){surface_ground(a)},checked_ground=fn(){ink_of(a.dark,false)},checked_knob_ink=fn(){knob_ink(a)},focus_ink=fn(){comma_ui::focus_ink_gray()}) |> ignore
+            }
+          })
+        }
+      }) |> ignore
+      let _ = c
+    })
+  })
+}
