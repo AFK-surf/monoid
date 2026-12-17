@@ -2829,7 +2829,7 @@ export class Accounts {
           check.detail = tr(lang, "station.profile.signedOut");
         } else if (kind === "subscription" && !borrowed(profile) && e instanceof AgyNoCatalog && this.quotaFn) {
           const generation = this.loginGeneration.get(id) ?? 0;
-          const probed = await this.providerQuota(profile, false).catch(() => null);
+          const probed = await this.providerQuota(profile, anew).catch(() => null);
           if (this.closed) return check;
           if ((this.loginGeneration.get(id) ?? 0) !== generation) throw new Refusal(409, tr(lang, "station.profile.changedRecheck"));
           if (probed?.signedOut === true) {
