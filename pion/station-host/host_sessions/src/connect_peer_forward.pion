@@ -596,7 +596,24 @@ fn FeishuQuotedFetchJob::run(self : FeishuQuotedFetchJob, w : World) -> Unit {
     Ok(pair) => pair
     Err(_) => ("", "")
   }
-  if self.box.send(Request::FeishuQuotedDone(self.inflight_key, self.ev, self.parent_id, q_text, q_files)) { wake() }
+  self.complete(q_text, q_files)
+}
+
+// The first event belongs to the job. Only events that joined the fetch are in the table.
+fn reject_feishu_quoted(key : String, ack : Option[Channel[Bool]]) -> Unit {
+  let waiters = feishu_quoted_finish_inflight(key)
+  close_inbound_ack(ack)
+  for ev in waiters { close_inbound_ack(ev.ack) }
+}
+
+fn FeishuQuotedFetchJob::complete(self : FeishuQuotedFetchJob, q_text : String, q_files : String) -> Unit {
+  let key = self.inflight_key
+  let ack = self.ev.ack
+  if self.box.send(Request::FeishuQuotedDone(key, self.ev, self.parent_id, q_text, q_files)) {
+    wake()
+  } else {
+    reject_feishu_quoted(key, ack)
+  }
 }
 
 fn finish_connect_inbound_with_quoted(

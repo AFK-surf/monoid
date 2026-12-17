@@ -730,7 +730,7 @@ fn refuse_wait_job(job : Job) -> Unit {
     LocalUploadCopy(j) => j.refuse()
     RemoteBackTidy(j) => j.refuse()
     CcSend(j) => finish_cc(j.completion)
-    FeishuQuotedFetch(_) => ()
+    FeishuQuotedFetch(j) => reject_feishu_quoted(j.inflight_key, j.ev.ack)
     LocalFeishuWorking(_) => ()
     LocalSlackLive(j) => j.refuse()
     TelegramShow(_) => ()
