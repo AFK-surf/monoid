@@ -9,10 +9,11 @@ import "view"
 
 // A folder made or its prompt edited in place, from the sidebar or 设置 › 项目与标签: one panel (the app's own
 // concentric panel, its fields on the panel's ground as 设置's project page has them, no card in a card) with the
-// folder's name (a new one's alone), its prompt (what the agents of its chats are told, at most folder_prompt_most
-// characters, counted as it is written), nothing else: the paths or links it is about are the stations' own, never
-// written over here. Saved, it is kept at once (`project.updateInfo`); a new folder shows the list grouped by folder,
-// the folder in it empty.
+// folder's name (a new one's alone, in a dialog's width, its mark's key at the end of that line), its mark (an existing
+// one's under its own label), its prompt (what the agents of its chats are told, at most folder_prompt_most characters,
+// counted as it is written), nothing else: the paths or links it is about are the stations' own, never written over
+// here. Saved, it is kept at once (`project.updateInfo`); a new folder shows the list grouped by folder, the folder in
+// it empty.
 
 ///|
 /// The panel for folder `name` of workspace `ws` (None: a new folder), opened from `from`. `on_saved`: told the folder's
@@ -66,7 +67,7 @@ pub fn open_folder_editor(src : sfbase::Source, ws : String, name : Option[Strin
     }
   }
   let closer : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
-  sf::panel_nodes(title, w=360.0, from=from, form=true, fn(body, close) {
+  sf::panel_nodes(title, w?=if is_new { Option::None } else { Some(360.0) }, from=from, form=true, fn(body, close) {
     closer.v = close
     match name {
       Some(n) => {
@@ -87,30 +88,54 @@ pub fn open_folder_editor(src : sfbase::Source, ws : String, name : Option[Strin
     }
     body.box(fn(col) {
       sf::style_node(col, fn() { ui::css("w=Full gap=S3") }, loc="src/sfpages/folder_editor_node.pion@stillfail")
+      // (its mark: the folder's own, or an icon or emoji picked (the stations' and workspaces' picker, no picture), "" the
+      // folder's again; a key `beside` the new one's name, as high as its field, on its ground and cornered as it is)
+      let icon_key = fn(k : view::View, beside : Bool) {
+        sf::action_box_node(k, fn() { sf::t("web-main.folders.change_icon") }, fn(_) {
+          settings::open_folder_mark_pick(if is_new { name_field.text() } else { name.unwrap_or("") }, signals::untracked(fn() { icon.get() }), fn(w) { sfbase::toast_later(w) }, fn(next, done) {
+            icon_touched.v = true
+            icon.set(next)
+            done(Ok(()))
+          })
+        }, fn(m) {
+          sf::style_node(m, fn() { if beside { folder_icon_key_beside } else { folder_icon_key_at } }, loc="src/sfpages/folder_editor_node.pion@stillfail")
+          if beside {
+            m
+            .width(.By(fn() { Some(sf::theme().control_h) }), loc="src/sfpages/folder_editor_node.pion@stillfail")
+            .height(.By(fn() { Some(sf::theme().control_h) }), loc="src/sfpages/folder_editor_node.pion@stillfail")
+            .shrink(.Is(0.0), loc="src/sfpages/folder_editor_node.pion@stillfail")
+            .radius(.By(fn() { sf::field_round() }), loc="src/sfpages/folder_editor_node.pion@stillfail")
+            |> ignore
+            // (with no label of its own over it: lit under the hand, the keyboard's focus or a press, and its name told in
+            // a tip)
+            sf::hover_ground_node(m)
+            sf::panel_tip_node(m, fn() { sf::t("web-main.folders.change_icon") })
+          }
+          folder_mark_node(m, fn() { icon.get() }, folder_icon_key_mark)
+        }, disabled=fn() { !filled.get() }, loc="src/sfpages/folder_editor_node.pion@stillfail")
+        |> ignore
+      }
       if is_new {
+        // (a new one's name and its mark on one line under its label: the name first (the label's press and the panel's
+        // opening give it the focus, Enter makes the folder), its mark's key at the line's end)
         sf::field_node(col, fn() { sf::t("web-main.folders.name_label") }, fn(b) {
-          sf::input_node(b, name_field, placeholder_by=fn() { sf::t("web-main.folders.name_placeholder") }, solid=true, edited=fn(_) { err.set("") }, submitted=fn(_) { save(closer.v) })
+          b.box(fn(r) {
+            sf::style_node(r, fn() { folder_name_line }, loc="src/sfpages/folder_editor_node.pion@stillfail")
+            r.box(fn(n) {
+              n.grow(.Is(1.0), loc="src/sfpages/folder_editor_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/folder_editor_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/folder_editor_node.pion@stillfail") |> ignore
+              sf::input_node(n, name_field, placeholder_by=fn() { sf::t("web-main.folders.name_placeholder") }, solid=true, edited=fn(_) { err.set("") }, submitted=fn(_) { save(closer.v) })
+              |> ignore
+            }, loc="src/sfpages/folder_editor_node.pion@stillfail")
+            |> ignore
+            icon_key(r, true)
+          }, loc="src/sfpages/folder_editor_node.pion@stillfail")
           |> ignore
+        }, loc="src/sfpages/folder_editor_node.pion@stillfail")
+      } else {
+        sf::field_node(col, fn() { sf::t("web-main.folders.icon_label") }, fn(b) {
+          b.box(fn(k) { icon_key(k, false) }, loc="src/sfpages/folder_editor_node.pion@stillfail") |> ignore
         }, loc="src/sfpages/folder_editor_node.pion@stillfail")
       }
-      // (its mark: the folder's own, or an icon or emoji picked (the stations' and workspaces' picker, no picture), "" the
-      // folder's again)
-      sf::field_node(col, fn() { sf::t("web-main.folders.icon_label") }, fn(b) {
-        b.box(fn(k) {
-          sf::action_box_node(k, fn() { sf::t("web-main.folders.change_icon") }, fn(_) {
-            settings::open_folder_mark_pick(if is_new { name_field.text() } else { name.unwrap_or("") }, signals::untracked(fn() { icon.get() }), fn(w) { sfbase::toast_later(w) }, fn(next, done) {
-              icon_touched.v = true
-              icon.set(next)
-              done(Ok(()))
-            })
-          }, fn(m) {
-            sf::style_node(m, fn() { folder_icon_key_at }, loc="src/sfpages/folder_editor_node.pion@stillfail")
-            folder_mark_node(m, fn() { icon.get() }, folder_icon_key_mark)
-          }, disabled=fn() { !filled.get() }, loc="src/sfpages/folder_editor_node.pion@stillfail")
-          |> ignore
-        }, loc="src/sfpages/folder_editor_node.pion@stillfail")
-        |> ignore
-      }, loc="src/sfpages/folder_editor_node.pion@stillfail")
       sf::field_node(col, fn() { sf::t("web-main.folders.prompt_label") }, fn(b) {
         sf::textarea_node(b, note_field, rows=5, placeholder_by=fn() { sf::t("web-main.folders.prompt_placeholder") }, invalid=too_long, read_only=fn() { !filled.get() }, edited=fn(s) {
           note_len.set(utf16::len(s))

@@ -19263,6 +19263,10 @@ let folder_act_btn : Double = 24.0
 // (the folder editor's mark key: a square key of the fields' height, its mark in its middle)
 let folder_icon_key_at : ui::Style = ui::css("row align=ACenter justify=JCenter w=S9 h=S9 radius=Lg border=B1 border_color=Line")
 let folder_icon_key_mark : Double = 18.0
+// (a new folder's name line: its field and its mark's key S2 apart, their middles in line; the key on the field's
+// ground, its size and corner the field's own, set where it is made)
+let folder_name_line : ui::Style = ui::css("row w=Full gap=S2 align=ACenter")
+let folder_icon_key_beside : ui::Style = ui::css("row align=ACenter justify=JCenter bg=Bg border=B1 border_color=Line")
 
 // (a folder's chevron at its end: its size, its ink)
 let folder_chevron : Double = 12.0
