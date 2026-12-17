@@ -679,7 +679,7 @@ fn pl_prose(text : String) -> String {
 /// (`placeFiles`' `placed`).
 pub fn placed_names(text : String, files : Array[base_codec::Json]) -> Array[String] {
   let out : Array[String] = []
-  if files.length() == 0 || text.length() == 0 {
+  if files.length() == 0 || text.length() == 0 || !text.contains("](") {
     return out
   }
   for c in g_pl_link.captures_iter(pl_prose(text)) {
@@ -793,6 +793,55 @@ fn ImageOrder::message(self : ImageOrder, m : base_codec::Json, row : String, se
     if !placed {
       add(beside[i], "/f")
     }
+  }
+}
+
+/// Files in source order, before quote and inline placement.
+pub fn image_files(m : base_codec::Json) -> Array[base_codec::Json] {
+  let files : Array[base_codec::Json] = []
+  for f in cj_arr(m, "attachments") {
+    if is_image_name(cj_text(f, "name").unwrap_or("")) { files.push(f) }
+  }
+  files
+}
+
+pub fn image_placed(text : String, files : Array[base_codec::Json]) -> base_codec::Json {
+  let names : Array[base_codec::Json] = []
+  for name in placed_names(text, files) { names.push(base_codec::json_str(name)) }
+  base_codec::json_arr(names)
+}
+
+/// The parts of page_shown and page_drawn consumed by ImageOrder. Owner and
+/// mention resolution depend on the current chat and never go into storage.
+pub fn ImageOrder::append_messages(self : ImageOrder, messages : Array[base_codec::Json], agents : Array[base_codec::Json], members : views::Members) -> Unit {
+  let owner = attachment_owner(agents)
+  for m in messages {
+    let files = image_files(m)
+    if files.length() == 0 { continue }
+    let agent = cj_text(m, "authorKind") == Some("agent")
+    let author = if agent { cj_text(m, "author") } else { None }
+    for i in 0..<files.length() {
+      let f = files[i]
+      if owner(cj_text(f, "path"), author) is Some(k) { files[i] = cj_with(f, "owner", base_codec::json_str(k)) }
+    }
+    let fields = [("attachments", base_codec::json_arr(files)), ("quotes", cj_at(m, "quotes"))]
+    if agent {
+      match cj_get(m, "placed") {
+        Some(names) => fields.push(("placed", names))
+        None => {
+          let mut text = cj_text(m, "text").unwrap_or("")
+          if text.contains("](") {
+            if cp_agent(agents, author.unwrap_or("")).is_none() {
+              if sent_head(text) is Some((_, _, rest, _)) { text = rest }
+            }
+            if text.contains("<@") { text = mentions(text, [], members) }
+            fields.push(("placed", image_placed(text, files)))
+          }
+        }
+      }
+    }
+    let row = match cj_text(m, "outgoing") { Some(o) if o != "" => "o:" + o; _ => "m:" + tg_ts(m) }
+    self.message(base_codec::json_obj(fields), row, cj_num(m, "seq").unwrap_or(-1.0).to_int())
   }
 }
 

@@ -325,6 +325,7 @@ fn is_loopback_http_url(url : String) -> Bool {
 fn flush_session_md_stores(sess : RuntimeSession) -> Bool {
   sess.core.flush_all_md_stores()
   sess.core.rows_memo.flush_listed(sess.core.db)
+  sess.core.flush_entry_media()
   // `sess.core.router.md_stores` shares the same `MdStores` instance as `sess.core.md_stores`:
   // pass `allow_evict=false` so one flush turn never evicts two pages back-to-back.
   sess.core.router.flush_md_stores(allow_evict=false)

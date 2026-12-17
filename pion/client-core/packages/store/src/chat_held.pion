@@ -189,11 +189,39 @@ pub fn entry_things_rows(db : sql::Sql, station : String, thread : Int, to : Int
   held_pairs(db, q, [sql::SqlParam::Text(station), sql::SqlParam::Int(thread), sql::SqlParam::Int(low), sql::SqlParam::Int(to)])
 }
 
-/// Pass 1 of a chat's pictures read cold (`imageNear`): of entries `low..to`, its messages with attachments and every
-/// edit, of `entry_media` once whole; till then `entry_things_rows`, a superset (what is drawn is filtered again).
-pub fn entry_media_rows(db : sql::Sql, station : String, thread : Int, to : Int, low : Int = 1) -> sql::SqlResult[Array[(Int, String)]] {
+/// Read projections in key order. Both reads return increasing sequence
+/// numbers, so each missing projection can be replaced in its original slot.
+pub fn entry_media_rows(db : sql::Sql, station : String, thread : Int, to : Int, low : Int = 1, raw : Map[Int, Bool] = Map::new()) -> sql::SqlResult[Array[(Int, String)]] {
   if !db.verified_tables.contains(ENTRY_MEDIA_READY) { return entry_things_rows(db, station, thread, to, low=low) }
-  held_pairs(db, ENTRY_MEDIA_ROWS, [sql::SqlParam::Text(station), sql::SqlParam::Int(thread), sql::SqlParam::Int(low), sql::SqlParam::Int(to)])
+  let need_raw : Array[Int] = []
+  let params = [sql::SqlParam::Text(station), sql::SqlParam::Int(thread), sql::SqlParam::Int(low), sql::SqlParam::Int(to)]
+  let rows = match rows_typed(db, ENTRY_MEDIA_ROWS, params, fn(r : sql::SqlRow) -> (Int, String) {
+    let n = r.col_int(0)
+    if r.col_is_null(1) {
+      need_raw.push(n)
+      raw.set(n, true)
+      return (n, "")
+    }
+    (n, r.col_text(1))
+  }) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(xs) => xs
+  }
+  if need_raw.length() == 0 { return sql::SqlResult::Ok(rows) }
+  let originals = match entry_rows_at(db, station, thread, need_raw) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(xs) => xs
+  }
+  if need_raw.length() == rows.length() { return sql::SqlResult::Ok(originals) }
+  let mut at = 0
+  for i in 0..<rows.length() {
+    if at == originals.length() { break }
+    if rows[i].0 == originals[at].0 {
+      rows[i] = originals[at]
+      at += 1
+    }
+  }
+  sql::SqlResult::Ok(rows)
 }
 
 /// Pass 2 of a chat's things read cold (`logAt`): the entries numbered `ns` held (the messages edits of pass 1 change

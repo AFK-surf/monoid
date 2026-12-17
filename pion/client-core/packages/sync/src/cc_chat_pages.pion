@@ -47,6 +47,7 @@ pub struct ChatPagesState {
   // each chat's things merged (`#thingsKept`), a few chats' at most (`THINGS_KEPT`)
   things_kept : Map[String, ThingsKept]
   // each chat's pictures merged for `imageNear` alone (of `entry_media_rows`), a few chats' at most (`THINGS_KEPT`)
+  pending_media : Array[(Int, Int64, base_codec::Json)]
   media_kept : Map[String, ThingsKept]
   mut things_tick : Int
   // how many times a chat's things were read of SQLite (`entry_things_rows`), for tests that count them
@@ -69,6 +70,7 @@ pub fn ChatPagesState::new() -> ChatPagesState {
     things_cards: Map::new(),
     things_probes: Map::new(),
     things_kept: Map::new(),
+    pending_media: [],
     media_kept: Map::new(),
     things_tick: 0,
     things_sql_reads: 0,
@@ -90,6 +92,7 @@ fn ChatPagesState::clear(self : ChatPagesState) -> Unit {
   self.things_probes.clear()
   self.things_kept.clear()
   self.media_kept.clear()
+  self.pending_media.clear()
   self.entry_runs.clear()
   self.outline_midnight_at = 0L
   self.outline_midnight_turn += 1

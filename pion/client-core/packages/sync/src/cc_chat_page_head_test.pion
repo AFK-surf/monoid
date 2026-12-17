@@ -58,7 +58,10 @@ test "chat page head: cold and warm image subscriptions skip the chat tail and M
     page_test_frame(c)
     let near = page_test_full(c, id.to_int64())
     em_must(base_codec::json_stringify(near).contains("shot800.png"), "next image")
-    em_must(co_ran(s, from, "SELECT n, json FROM entry WHERE") == 0 && co_ran(s, from, "md_kept") == 0, "no page tail or Markdown")
+    let batch = co_ran(s, from, "SELECT n, json FROM entry WHERE station = ? AND thread = ? AND n IN (SELECT CAST(value AS INTEGER) FROM json_each(?)) ORDER BY n")
+    let expected = if id == 10 { 1 } else { 0 }
+    em_must(batch == expected, "one batch for cold pictures only")
+    em_must(co_ran(s, from, "SELECT n, json FROM entry WHERE") == batch && co_ran(s, from, "md_kept") == 0, "no page tail or Markdown")
     em_must(c.chat_pages.length() == 0, "no chat window")
   }
   for images in [false, true] {

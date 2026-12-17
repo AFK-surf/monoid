@@ -41,9 +41,9 @@ The account's SQLite: what is read of it, what is kept beside a record, and what
   (`cache.clearAll`). Past `HISTORY_COUNTED_MOST` a thread is counted only where its count proves it unbroken from 1 or
   more; one with a hole or a number below 1 is looked through a window at a time. A span kept in memory follows the
   same rule as it is written, and lets go of one whose hole a write may have filled.
-- A chat's pictures (`imageNear`) are read of `entry_media` once whole (`ENTRY_MEDIA_READY`: messages with attachments
-  and every edit), never of `entry_thing`, whose rows are mostly messages with a link alone; an edit's target is read
-  too only where the edit gives attachments. Its triggers stand beside `entry_thing`'s, which stay as the TypeScript
+- A chat's pictures (`imageNear`) are read of `entry_media` once whole (`ENTRY_MEDIA_READY`: picture messages
+  and edits with text), never of `entry_thing`, whose rows are mostly messages with a link alone; read missing targets for attachments
+  and restore the text history for card comparisons. Its triggers stand beside `entry_thing`'s, which stay as the TypeScript
   core made them.
 
 ## What is made of a record is kept beside it

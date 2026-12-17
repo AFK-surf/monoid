@@ -115,7 +115,7 @@ fn cp_message_of(n : Int, entry : base_codec::Json, lang : String) -> base_codec
 
 /// A chat's messages of its entries (`entries.ts` `merge`): each message's entry and the edits put on it after it, in
 /// order of their seqs.
-pub fn merge_messages(entries : Array[(Int, base_codec::Json)], lang : String) -> Array[base_codec::Json] {
+pub fn merge_messages(entries : Array[(Int, base_codec::Json)], lang : String, media : Bool = false) -> Array[base_codec::Json] {
   let order : Array[Int] = []
   let runs : Map[Int, (base_codec::Json, Array[base_codec::Json])] = Map::new()
   for e in entries {
@@ -145,6 +145,7 @@ pub fn merge_messages(entries : Array[(Int, base_codec::Json)], lang : String) -
       None => continue
     }
     let mut m = cp_message_of(n, entry, lang)
+    if media && cj_get(entry, "placed").is_some() { m = cj_with(m, "placed", cj_at(entry, "placed")) }
     for edit in edits {
       if cj_is_obj(cj_at(edit, "card")) {
         m = cj_with(m, "card", cj_at(edit, "card"))
@@ -162,6 +163,12 @@ pub fn merge_messages(entries : Array[(Int, base_codec::Json)], lang : String) -
       m = cj_with(m, "text", text)
       m = cj_with(m, "attachments", match cj_get(edit, "attachments") { Some(a) => a; None => base_codec::json_arr([]) })
       m = cj_with(m, "quotes", match cj_get(edit, "quotes") { Some(q) => q; None => base_codec::json_arr([]) })
+      if media {
+        match cj_get(edit, "placed") {
+          Some(names) => m = cj_with(m, "placed", names)
+          None => if cj_get(m, "placed").is_some() { m = cj_without(m, "placed") }
+        }
+      }
       if changed {
         m = cj_with(m, "editedAt", match cj_get(edit, "at") { Some(a) => a; None => base_codec::json_null() })
       }
@@ -701,10 +708,10 @@ pub fn things_messages(
 /// The messages of `entries` merged with their edits (`merge`) that say something besides words: not letters, not
 /// still.fail's, those with files or a web address; not yet drawn. Of the same entries, or of only those that may
 /// (`entry_things_rows` and the messages their edits change), it comes out the same.
-pub fn things_merged(thread : base_codec::Json, entries : Array[(Int, base_codec::Json)], lang : String) -> Array[base_codec::Json] {
+pub fn things_merged(thread : base_codec::Json, entries : Array[(Int, base_codec::Json)], lang : String, media : Bool = false) -> Array[base_codec::Json] {
   let keys = thread_members(thread)
   let some : Array[base_codec::Json] = []
-  for m in merge_messages(entries, lang) {
+  for m in merge_messages(entries, lang, media~) {
     if is_letter(m, keys) || is_station_author(cj_text(m, "authorKind")) {
       continue
     }
