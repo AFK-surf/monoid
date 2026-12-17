@@ -117,3 +117,37 @@ fn ScreenUpdates::publish(self : ScreenUpdates, data : String, events : MemberEv
     for ws in self.sent.keys() { if !viewers.contains(ws) { let _ = self.sent.remove(ws) } }
   }
 }
+
+// The log handed over without a `screens` event kept by no workspace (`screens\0<lang>`, or told with no `workspace`
+// or `sees`): one a process from before screens were each workspace's kept is never told again, so none reaches
+// another workspace's replay (events.ts `takeUp`).
+fn screens_scoped_log(kept : base_codec::Json) -> base_codec::Json {
+  let events = match base_codec::json_get(kept, "events") { Some(Arr(a)) => a; _ => return kept }
+  let fields = match kept { Obj(f) => f; _ => return kept }
+  let scoped : Array[base_codec::Json] = []
+  for e in events {
+    if !screens_unscoped(e) { scoped.push(e) }
+  }
+  if scoped.length() == events.length() { return kept }
+  let out : Array[(String, base_codec::Json)] = []
+  for kv in fields {
+    let (k, v) = kv
+    out.push((k, if k == "events" { base_codec::json_arr(scoped) } else { v }))
+  }
+  base_codec::json_obj(out)
+}
+
+fn screens_unscoped(e : base_codec::Json) -> Bool {
+  let head = "screens\u{0}"
+  match base_codec::json_get(e, "of") {
+    Some(Str(o)) if o.starts_with(head) && o.length() > head.length() && o.slice(head.length(), o.length()).index_of("\u{0}") < 0 => return true
+    _ => ()
+  }
+  match base_codec::json_get(e, "text") {
+    Some(Str(t)) if t.contains("\nevent: screens\n") => {
+      let to = base_codec::json_get(e, "to").unwrap_or(base_codec::json_null())
+      base_codec::json_get(to, "workspace") is None && base_codec::json_get(to, "sees") is None
+    }
+    _ => false
+  }
+}

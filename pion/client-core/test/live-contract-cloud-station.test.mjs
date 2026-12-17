@@ -173,8 +173,7 @@ const SAID = [
   ]],
   ["station/src/api/routes/events.ts", eventRoutesTs, [
     'const running = param(r, "running") === "1";',
-    'const overviewPatch = param(r, "overviewPatch") === "1";',
-    'const profilePatch = overviewPatch && param(r, "profilePatch") === "1";',
+    'const profilePatch = param(r, "profilePatch") === "1";',
     'langOf(param(r, "lang") ?? r.lang)',
   ]],
   ["pion/client-core/packages/sync/src/station_build.pion", stationBuild, [
@@ -184,7 +183,7 @@ const SAID = [
   ]],
   ["pion/client-core/packages/sync/src/cc_station_reads.pion", stationReads, ['base_headers.push(("stillfail-reads", "1"))']],
   ["pion/client-core/packages/sync/src/station_events_reconnect.pion", stationReconnect, [
-    'let query : Array[String] = ["running=1", "views=1", "rows=1", "shared=1", "overviewPatch=1", "profilePatch=1"]',
+    'let query : Array[String] = ["running=1", "overviewPatch=1", "profilePatch=1"]',
   ]],
   // (a workspace's records, read as a station's link opens: cc_ws_records.pion, views/ws-records.ts)
   ["station/src/mesh/ws-records-routes.ts", read("station/src/mesh/ws-records-routes.ts"), ['if (route === "/ws-records") {', 'const since = queryOf(query, "sinceRev");', 'return [200, records.read(ws, owner, recordKinds(queryOf(query, "kinds")), sinceRev)];']],
@@ -1656,9 +1655,10 @@ test("live contract: a station's stream, chats, lock and a message sent, each sa
     }
     const eventsAsk = stationAsks.find((e) => e.path === "/events");
     assert.ok(eventsAsk, "the stream opened");
-    for (const flag of ["running", "views", "rows", "shared", "overviewPatch"]) {
+    for (const flag of ["running", "overviewPatch", "profilePatch"]) {
       assert.equal(eventsAsk.url.searchParams.get(flag), "1", `/events carried ${flag}=1`);
     }
+    for (const flag of ["views", "rows", "shared"]) assert.equal(eventsAsk.url.searchParams.get(flag), null, `/events no longer carries ${flag}`);
     assert.ok(stationAsks.some((e) => e.method === "POST"), "the stream, reads and a write each said it");
     assert.deepEqual(station.broken, [], "every request is one still.fail cloud and the station take");
   } finally {

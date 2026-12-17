@@ -279,7 +279,7 @@ test("a whole station: the plane's models read at once, config.json and cloud.js
   // ── the event streams told the overview again as config.json and cloud.json change ──
   const stream = events(door, "/admin-api/events");
   assert.equal(await stream.opened, 200);
-  const overviews = () => stream.text().split("event: overview\n").length - 1;
+  const overviews = () => stream.text().match(/^event: overview(?:-patch)?\n/gm)?.length ?? 0;
   const seen = { n: overviews() + 1 };
   // config.json edited by another program: a connect added (the overview's `connects`)
   writeFileSync(join(data, "config.json"), `${JSON.stringify({ updateChannel: "stable", language: "en", connects: [{ id: "s9", kind: "slack", enabled: false, bind: { runtime: "claude" }, slack: { appToken: "xapp-9", botToken: "xoxb-9" } }] })}\n`);

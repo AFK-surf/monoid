@@ -4746,31 +4746,30 @@ test("multi-workspace screen isolation: GET /screens, /screens/:id/*, answerScre
     await assert.rejects(pages.open("machine:1", "https://example.com/auth", { workspace: null }), /another workspace/);
     pages.close("machine:1");
   }
+});
 
-  // Handover migration: legacy unscoped `screens\0en` in events.json is dropped and replaced with workspace-scoped refresh.
-  const handoverDir = mkdtempSync(join(tmpdir(), "events-handover-"));
-  const handoverFile = join(handoverDir, "events.json");
+/// What a stream of `viewer` coming back from before `events` (`n` 1, 2, ...) is told again, once a process takes up a
+/// handover holding them: the replay up to `replay-end`.
+async function replayedAfterHandover(events: { of?: string; to: Record<string, unknown>; data: unknown }[], viewer: Viewer): Promise<string> {
+  const dir = mkdtempSync(join(tmpdir(), "events-handover-"));
+  const file = join(dir, "events.json");
   try {
-    const legacyHanded = {
+    const at = Date.now();
+    writeFileSync(file, JSON.stringify({
       pid: 4242,
-      at: Date.now(),
+      at,
       log: {
         run: "abcd1234",
-        seq: 2,
+        seq: events.length,
         forgotten: 0,
-        events: [
-          { n: 1, to: { lang: "en" }, text: `id: abcd1234.1\nevent: screens\ndata: ${JSON.stringify({ screens: [{ id: "browser:tabA" }] })}\n\n`, at: Date.now(), of: "screens\0en" },
-        ],
+        events: events.map((e, i) => ({ n: i + 1, to: e.to, text: `id: abcd1234.${i + 1}\nevent: screens\ndata: ${JSON.stringify(e.data)}\n\n`, at, ...(e.of === undefined ? {} : { of: e.of }) })),
       },
       overviews: [],
-      last: { viewer: viewerA, lang: "zh" },
-      langs: ["zh", "en"],
-      shared: { rows: [], until: Date.now() + 60_000 },
-    };
-    writeFileSync(handoverFile, JSON.stringify(legacyHanded));
-    let refreshedLangs: string[] = [];
-    let events2!: Events;
-    events2 = new Events({
+      last: null,
+      langs: ["en"],
+      shared: { rows: [], until: at + 60_000 },
+    }));
+    const taken = new Events({
       readers: { read: async () => '{"rows":[],"scope":null}' } as any,
       said: () => [],
       subscribe: () => () => {},
@@ -4778,29 +4777,51 @@ test("multi-workspace screen isolation: GET /screens, /screens/:id/*, answerScre
       jobLog: () => null,
       logNow: async () => null,
       sessionExists: () => false,
-      workspaces: () => [
-        { workspace: "ws-a", home: true },
-        { workspace: "ws-b", home: false },
-      ],
-      handover: { file: handoverFile, previous: { pid: 4242, gone: Promise.resolve() } },
-      refreshScreens: (langs) => {
-        refreshedLangs = langs;
-        events2.screens((lang) => {
-          const { browser, entries } = hub.listedEntries(lang);
-          return (v: InWorkspace) => ({
-            ...(browser ? { browser: true } : {}),
-            screens: entries.filter((e) => screenSeen(fakeStore, v, e.source)).map((e) => e.data),
-          });
-        }, langs);
-      },
+      workspaces: () => [{ workspace: "ws-a", home: true }, { workspace: "ws-b", home: false }],
+      handover: { file, previous: { pid: 4242, gone: Promise.resolve() } },
     });
-    const resumedB = (await events2.open(viewerB, "en", false, [], [], "abcd1234.0")).body as AsyncIterableIterator<Buffer>;
-    assert.deepEqual(refreshedLangs, ["en"]);
-    const gotB = await readEvent(resumedB, "screens");
-    assert.deepEqual(gotB.data.screens.map((s: any) => s.id), ["desktop", "browser:u_0123456789ab", "browser:tabB"]);
-    await resumedB.return!();
+    const body = (await taken.open(viewer, "en", false, [], [], "abcd1234.0")).body as AsyncIterableIterator<Buffer>;
+    let replayed = "";
+    for (;;) {
+      const text = (await body.next()).value!.toString();
+      if (text.includes("event: missed\n")) assert.fail("the log handed over is gone on from");
+      if (text.includes("event: replay-end\n")) break;
+      replayed += text;
+    }
+    await body.return!();
+    return replayed;
   } finally {
-    rmSync(handoverDir, { recursive: true, force: true });
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+const handoverViewerA: Viewer = { sub: "ua", email: "a@example.com", name: "Alice", role: "member", workspace: "ws-a", home: true, device: "dev-a" };
+const handoverViewerB: Viewer = { sub: "ub", email: "b@example.com", name: "Bob", role: "member", workspace: "ws-b", home: false, device: "dev-b" };
+/// Each workspace's own screens, as a process now tells them (events.ts `screens`).
+const scopedScreens = [
+  { of: "screens\0en\0home", to: { lang: "en", sees: { ws: null } }, data: { screens: [{ id: "browser:homeA" }] } },
+  { of: "screens\0en\0ws-b", to: { lang: "en", sees: { ws: "ws-b" } }, data: { screens: [{ id: "browser:joinedB" }] } },
+];
+
+test("handover: a screens event kept under a key of no workspace (`screens\\0<lang>`) is dropped as it is taken up; each workspace replays its own alone", async () => {
+  const handed = [{ of: "screens\0en", to: { lang: "en", sees: { ws: "ws-b" } }, data: { screens: [{ id: "browser:oldKey" }] } }, ...scopedScreens];
+  const b = await replayedAfterHandover(handed, handoverViewerB);
+  assert.doesNotMatch(b, /oldKey/, "the old key is not replayed");
+  assert.match(b, /browser:joinedB/);
+  assert.doesNotMatch(b, /browser:homeA/, "nor another workspace's");
+  const a = await replayedAfterHandover(handed, handoverViewerA);
+  assert.doesNotMatch(a, /oldKey/);
+  assert.match(a, /browser:homeA/);
+  assert.doesNotMatch(a, /browser:joinedB/);
+});
+
+test("handover: a screens event told with no workspace (no `workspace`, no `sees`) is dropped as it is taken up; each workspace replays its own alone", async () => {
+  const handed = [{ of: "screens\0en\0home", to: { lang: "en" }, data: { screens: [{ id: "browser:unscoped" }] } }, ...scopedScreens];
+  for (const [viewer, own, other] of [[handoverViewerA, "homeA", "joinedB"], [handoverViewerB, "joinedB", "homeA"]] as const) {
+    const replayed = await replayedAfterHandover(handed, viewer);
+    assert.doesNotMatch(replayed, /unscoped/, `${viewer.workspace}: the unscoped event is not replayed`);
+    assert.match(replayed, new RegExp(`browser:${own}`));
+    assert.doesNotMatch(replayed, new RegExp(`browser:${other}`));
   }
 });
 

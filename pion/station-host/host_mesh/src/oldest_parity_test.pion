@@ -54,17 +54,17 @@ test "parity(oldest): web core with language and no build, or non-numeric build,
   debug_assert(!core_too_old(oldest_head([("stillfail-lang", "zh"), ("stillfail-build", "dev")]), oldest=7000L), "dev build")
 }
 
-test "parity(oldest): development builds (0.1.1) and TestFlight builds (0.1.50) are held to no floor, while direct member door enforces 7917" {
+test "parity(oldest): development builds (0.1.1) and TestFlight builds (0.1.50) are held to no floor, while direct member door enforces 11846" {
   debug_assert(!core_too_old(oldest_head([("stillfail-build", "0.1.1")]), oldest=7000L), "0.1.1")
   debug_assert(!core_too_old(oldest_head([("stillfail-build", "0.1.50")]), oldest=7000L), "0.1.50")
   debug_assert(!core_too_old(oldest_head([("stillfail-build", "0.1.999")]), oldest=7000L), "0.1.999 below 1000")
   debug_assert(core_too_old(oldest_head([("stillfail-build", "0.1.1000")]), oldest=7000L), "0.1.1000 counted")
-  // Default production floor is 7917 (independent literal, not self-referencing OLDEST_CORE).
-  debug_assert(core_too_old(oldest_head([("stillfail-build", "\u{00a0}0.1.7916\u{00a0}")])), "NBSP 7916 < 7917")
-  debug_assert(!core_too_old(oldest_head([("stillfail-build", "0.1.7917")])), "7917 == 7917")
+  // Default production floor is 11846 (independent literal, not self-referencing OLDEST_CORE).
+  debug_assert(core_too_old(oldest_head([("stillfail-build", "\u{00a0}0.1.11845\u{00a0}")])), "NBSP 11845 < 11846")
+  debug_assert(!core_too_old(oldest_head([("stillfail-build", "0.1.11846")])), "11846 == 11846")
   debug_assert(!core_too_old(oldest_head([("stillfail-build", "2147483648")])), ">Int32 build allowed")
 
-  // Direct member door path (`DeviceBuilds::check_floor_and_record`) enforces OLDEST_CORE=7917 on unmigrated workspaces.
+  // Direct member door path (`DeviceBuilds::check_floor_and_record`) enforces OLDEST_CORE=11846 on unmigrated workspaces.
   let builds = DeviceBuilds::new()
   let fs = station_cloud::CloudFs::{
     exists: fn(_p : String) -> Bool { false },
@@ -87,42 +87,42 @@ test "parity(oldest): development builds (0.1.1) and TestFlight builds (0.1.50) 
     lock_base: None,
     lock_proof: None,
   }
-  match builds.check_floor_and_record(store, viewer, oldest_head([("stillfail-build", "0.1.7916"), ("stillfail-lang", "zh")]), 1700000000L) {
+  match builds.check_floor_and_record(store, viewer, oldest_head([("stillfail-build", "0.1.11845"), ("stillfail-lang", "zh")]), 1700000000L) {
     Some((status, body)) => {
-      debug_assert(status == 426 && body.contains("\"update\":true"), "7916 gets 426: " + body)
+      debug_assert(status == 426 && body.contains("\"update\":true"), "11845 gets 426: " + body)
       debug_assert(body.contains("这个 app 版本太旧"), "zh 426 message: " + body)
     }
-    None => panic("direct member door must reject 0.1.7916 with 426")
+    None => panic("direct member door must reject 0.1.11845 with 426")
   }
   debug_assert(builds.rows.length() == 0, "rejected 426 build must not record device_builds")
-  match builds.check_floor_and_record(store, viewer, oldest_head([("stillfail-build", "0.1.7916"), ("stillfail-lang", "en")]), 1700000000L) {
+  match builds.check_floor_and_record(store, viewer, oldest_head([("stillfail-build", "0.1.11845"), ("stillfail-lang", "en")]), 1700000000L) {
     Some((status, body)) => debug_assert(status == 426 && body.contains("This app is too old"), "en 426 message: " + body)
-    None => panic("direct member door must reject 0.1.7916 en with 426")
+    None => panic("direct member door must reject 0.1.11845 en with 426")
   }
-  match builds.check_floor_and_record(store, viewer, oldest_head([("stillfail-build", "0.1.7916"), ("stillfail-lang", "ja-JP")]), 1700000000L) {
+  match builds.check_floor_and_record(store, viewer, oldest_head([("stillfail-build", "0.1.11845"), ("stillfail-lang", "ja-JP")]), 1700000000L) {
     Some((status, body)) => debug_assert(status == 426 && body.contains("このアプリのバージョンは古い"), "ja 426 message: " + body)
-    None => panic("direct member door must reject 0.1.7916 ja with 426")
+    None => panic("direct member door must reject 0.1.11845 ja with 426")
   }
-  match builds.check_floor_and_record(store, viewer, oldest_head([("stillfail-build", "0.1.7916"), ("stillfail-lang", "ko")]), 1700000000L) {
+  match builds.check_floor_and_record(store, viewer, oldest_head([("stillfail-build", "0.1.11845"), ("stillfail-lang", "ko")]), 1700000000L) {
     Some((status, body)) => debug_assert(status == 426 && body.contains("앱 버전이 너무 오래되어"), "ko 426 message: " + body)
-    None => panic("direct member door must reject 0.1.7916 ko with 426")
+    None => panic("direct member door must reject 0.1.11845 ko with 426")
   }
-  match builds.check_floor_and_record(store, viewer, oldest_head([("stillfail-build", "0.1.7916"), ("stillfail-lang", "fr")]), 1700000000L) {
+  match builds.check_floor_and_record(store, viewer, oldest_head([("stillfail-build", "0.1.11845"), ("stillfail-lang", "fr")]), 1700000000L) {
     Some((status, body)) => debug_assert(status == 426 && body.contains("This app is too old"), "fr falls back to en: " + body)
-    None => panic("direct member door must reject 0.1.7916 fr with 426")
+    None => panic("direct member door must reject 0.1.11845 fr with 426")
   }
-  match builds.check_floor_and_record(store, viewer, oldest_head([("stillfail-build", "0.1.7916"), ("stillfail-lang", "zh_HK")]), 1700000000L) {
+  match builds.check_floor_and_record(store, viewer, oldest_head([("stillfail-build", "0.1.11845"), ("stillfail-lang", "zh_HK")]), 1700000000L) {
     Some((status, body)) => debug_assert(status == 426 && body.contains("這個 app 版本太舊"), "zh_HK -> zh-Hant: " + body)
-    None => panic("direct member door must reject 0.1.7916 zh_HK with 426")
+    None => panic("direct member door must reject 0.1.11845 zh_HK with 426")
   }
-  match builds.check_floor_and_record(store, viewer, oldest_head([("stillfail-build", "0.1.7916"), ("stillfail-lang", "zh-Hant-TW")]), 1700000000L) {
+  match builds.check_floor_and_record(store, viewer, oldest_head([("stillfail-build", "0.1.11845"), ("stillfail-lang", "zh-Hant-TW")]), 1700000000L) {
     Some((status, body)) => debug_assert(status == 426 && body.contains("這個 app 版本太舊"), "zh-Hant-TW -> zh-Hant: " + body)
-    None => panic("direct member door must reject 0.1.7916 zh-Hant-TW with 426")
+    None => panic("direct member door must reject 0.1.11845 zh-Hant-TW with 426")
   }
   debug_assert(builds.rows.length() == 0, "rejected 426 builds must not record device_builds")
   debug_assert(
-    builds.check_floor_and_record(store, viewer, oldest_head([("stillfail-build", "0.1.7917")]), 1700000000L) is None,
-    "direct member door allows 0.1.7917",
+    builds.check_floor_and_record(store, viewer, oldest_head([("stillfail-build", "0.1.11846")]), 1700000000L) is None,
+    "direct member door allows 0.1.11846",
   )
   debug_assert(builds.rows.length() == 1, "admitted build records device_builds")
   debug_assert(
