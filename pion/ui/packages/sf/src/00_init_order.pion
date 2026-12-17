@@ -8559,7 +8559,7 @@ let link_pane_out : Double = card_pad - ui::Space::S2_5.px() - corner_inset
 
 // origin: parts.mbt:732:1:39:39
 fn choice_hit_in_panel() -> ui::Style {
-  style_kept(437, fn() { ui::style(px=room(card_pad_now()), py=.S4) })
+  style_kept(437, fn() { ui::style(px=room(card_pad_now()), py=.S3_5) })
 }
 
 fn choice_extra_panel_words() -> ui::Style {
@@ -8567,7 +8567,7 @@ fn choice_extra_panel_words() -> ui::Style {
 }
 
 fn choice_extra_panel_words_in() -> ui::Style {
-  style_kept(439, fn() { ui::style(w=.Full, pt=.S2, pb=.S4) })
+  style_kept(439, fn() { ui::style(w=.Full, pb=.S4) })
 }
 
 // origin: tokens.mbt:783:5:37:37

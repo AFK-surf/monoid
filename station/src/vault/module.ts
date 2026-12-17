@@ -142,7 +142,7 @@ export const VaultLive = Layer.effectDiscard(
     // handover (an update), so no agent asks again.
     parts.carry("vault", () => secrets.carried(), (what) => {
       secrets.carry(what);
-      came();
+      came(true);
     });
     remote.bus.on("vault.", (peer, request, workspace) => secrets.heard(peer, workspace ?? cloud.home() ?? "", request));
     secrets.listen((r) => {
@@ -151,8 +151,10 @@ export const VaultLive = Layer.effectDiscard(
     });
     events.follow({ inVault: (viewer, vault) => secrets.inVault(viewer, vault) });
     // Once nothing more comes, the requests still waiting whose boxes did not come (a restart) get new ones.
-    function came() {
+    function came(carried: boolean) {
       if (!coming) return;
+      try { secrets.finishHandover(carried); }
+      catch (e) { log.warn("vault", "could not record startup", { error: (e as Error).message }); }
       coming = false;
       secrets.reboxed();
       // Reconcile persisted browser sign-ins against the live keeper (handover carry or crash-restart) before
@@ -161,7 +163,7 @@ export const VaultLive = Layer.effectDiscard(
         .catch((e) => log.warn("vault", "browser sign-in reconciliation failed", { error: (e as Error).message }))
         .finally(() => browsers.passkeysAgain());
     }
-    void previous.gone.then(came, came);
+    void previous.gone.then(() => came(false), () => came(false));
     parts.routes([
       ...vaultRoutes({
         vaults,

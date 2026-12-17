@@ -2109,6 +2109,7 @@ let words_keys : String =
 "android-settings.vault.timeout.custom\u{1e}" +
 "android-settings.vault.timeout.detail.fixed\u{1e}" +
 "android-settings.vault.timeout.detail.idle\u{1e}" +
+"android-settings.vault.timeout.detail.once\u{1e}" +
 "android-settings.vault.timeout.done\u{1e}" +
 "android-settings.vault.timeout.duration\u{1e}" +
 "android-settings.vault.timeout.fixed\u{1e}" +
@@ -2116,11 +2117,14 @@ let words_keys : String =
 "android-settings.vault.timeout.idle\u{1e}" +
 "android-settings.vault.timeout.limitHour\u{1e}" +
 "android-settings.vault.timeout.limitMonth\u{1e}" +
+"android-settings.vault.timeout.memoryNote\u{1e}" +
 "android-settings.vault.timeout.method\u{1e}" +
 "android-settings.vault.timeout.minutes\u{1e}" +
 "android-settings.vault.timeout.nDays\u{1e}" +
 "android-settings.vault.timeout.nHours\u{1e}" +
 "android-settings.vault.timeout.nMinutes\u{1e}" +
+"android-settings.vault.timeout.summary.fixed\u{1e}" +
+"android-settings.vault.timeout.summary.idle\u{1e}" +
 "android-settings.vault.timeout.title\u{1e}" +
 "android-settings.vault.title\u{1e}" +
 "android-settings.vault.turnOn\u{1e}" +
@@ -4141,6 +4145,7 @@ let en_packed : String =
 "Custom\u{1e}" +
 "The timer starts on approval and does not renew\u{1e}" +
 "The timer restarts whenever it is used\u{1e}" +
+"Valid for this request only, expires right after use\u{1e}" +
 "Done\u{1e}" +
 "Duration\u{1e}" +
 "Expire after a fixed time\u{1e}" +
@@ -4148,11 +4153,14 @@ let en_packed : String =
 "Expire after inactivity\u{1e}" +
 "Duration (up to 1 hour)\u{1e}" +
 "Duration (up to 30 days)\u{1e}" +
+"Not saved to disk — re-approval is needed after a machine reboot (station updates keep it)\u{1e}" +
 "Expiration\u{1e}" +
 "Minutes\u{1e}" +
 "{n} days\u{1e}" +
 "{n} hours\u{1e}" +
 "{n} minutes\u{1e}" +
+"Expires {time} after approval or on a machine reboot (not saved to disk; station updates keep it)\u{1e}" +
+"Expires after {time} idle or a machine reboot (not saved to disk; station updates keep it)\u{1e}" +
 "Access duration\u{1e}" +
 "Secrets\u{1e}" +
 "Turn on secrets\u{1e}" +
@@ -6161,6 +6169,7 @@ let ja_packed : String =
 "カスタム\u{1e}" +
 "承認時からカウントされ、使用しても延長されません\u{1e}" +
 "使用されるたびにタイマーがリセットされます\u{1e}" +
+"今回の操作のみ有効で、使用後すぐに失効します\u{1e}" +
 "完了\u{1e}" +
 "期間\u{1e}" +
 "一定時間で失効\u{1e}" +
@@ -6168,11 +6177,14 @@ let ja_packed : String =
 "未使用時間で失効\u{1e}" +
 "有効期間（最長 1 時間）\u{1e}" +
 "有効期間（最長 30 日）\u{1e}" +
+"ディスクに保存されないため、マシン再起動後は再承認が必要です（station 更新では維持）\u{1e}" +
 "失効方法\u{1e}" +
 "分\u{1e}" +
 "{n} 日\u{1e}" +
 "{n} 時間\u{1e}" +
 "{n} 分\u{1e}" +
+"承認から{time}またはマシン再起動後に失効（ディスク未保存・station 更新では維持）\u{1e}" +
+"{time}未使用またはマシン再起動後に失効（ディスク未保存・station 更新では維持）\u{1e}" +
 "承認の有効期間\u{1e}" +
 "シークレット\u{1e}" +
 "キー保管庫をオンにする\u{1e}" +
@@ -8181,6 +8193,7 @@ let ko_packed : String =
 "직접 설정\u{1e}" +
 "승인 시점부터 계산되며 사용해도 연장되지 않습니다\u{1e}" +
 "사용할 때마다 타이머가 다시 시작됩니다\u{1e}" +
+"이번 요청에만 유효하며 사용 즉시 만료됩니다\u{1e}" +
 "완료\u{1e}" +
 "기간\u{1e}" +
 "지정 시간 후 만료\u{1e}" +
@@ -8188,11 +8201,14 @@ let ko_packed : String =
 "유휴 시간 후 만료\u{1e}" +
 "승인 기간(최대 1시간)\u{1e}" +
 "승인 기간(최대 30일)\u{1e}" +
+"디스크에 저장되지 않아 기기 재부팅 후 다시 승인해야 합니다 (station 업데이트 시 유지)\u{1e}" +
 "만료 방식\u{1e}" +
 "분\u{1e}" +
 "{n}일\u{1e}" +
 "{n}시간\u{1e}" +
 "{n}분\u{1e}" +
+"승인 후 {time} 또는 기기 재부팅 시 만료 (디스크 미저장, station 업데이트 시 유지)\u{1e}" +
+"{time} 미사용 또는 기기 재부팅 시 만료 (디스크 미저장, station 업데이트 시 유지)\u{1e}" +
 "승인 기한\u{1e}" +
 "시크릿\u{1e}" +
 "키 보관함 켜기\u{1e}" +
@@ -10201,6 +10217,7 @@ let zh_packed : String =
 "自定义\u{1e}" +
 "从批准时开始计时，使用不续期\u{1e}" +
 "每次使用后重新计时\u{1e}" +
+"只用于本次操作，用完立即失效\u{1e}" +
 "完成\u{1e}" +
 "时长\u{1e}" +
 "固定时间后到期\u{1e}" +
@@ -10208,11 +10225,14 @@ let zh_packed : String =
 "闲置后到期\u{1e}" +
 "授权时长（最长 1 小时）\u{1e}" +
 "授权时长（最长 30 天）\u{1e}" +
+"密钥不写入磁盘，机器重启后需重新批准（station 更新不受影响）\u{1e}" +
 "失效方式\u{1e}" +
 "分钟\u{1e}" +
 "{n} 天\u{1e}" +
 "{n} 小时\u{1e}" +
 "{n} 分钟\u{1e}" +
+"批准满 {time}或机器重启后失效（密钥不写入磁盘，station 更新不受影响）\u{1e}" +
+"连续 {time}未使用或机器重启后失效（密钥不写入磁盘，station 更新不受影响）\u{1e}" +
 "授权时限\u{1e}" +
 "密钥\u{1e}" +
 "开启密钥库\u{1e}" +
@@ -12221,6 +12241,7 @@ let zh_tw_packed : String =
 "自訂\u{1e}" +
 "從核准時開始計時，使用不續期\u{1e}" +
 "每次使用後重新計時\u{1e}" +
+"只用於本次操作，用完立即失效\u{1e}" +
 "完成\u{1e}" +
 "時長\u{1e}" +
 "固定時間後到期\u{1e}" +
@@ -12228,11 +12249,14 @@ let zh_tw_packed : String =
 "閒置後到期\u{1e}" +
 "授權時長（最長 1 小時）\u{1e}" +
 "授權時長（最長 30 天）\u{1e}" +
+"金鑰不寫入磁碟，機器重新啟動後需重新核准（station 更新不受影響）\u{1e}" +
 "失效方式\u{1e}" +
 "分鐘\u{1e}" +
 "{n} 天\u{1e}" +
 "{n} 小時\u{1e}" +
 "{n} 分鐘\u{1e}" +
+"核准滿 {time}或機器重新啟動後失效（金鑰不寫入磁碟，station 更新不受影響）\u{1e}" +
+"連續 {time}未使用或機器重新啟動後失效（金鑰不寫入磁碟，station 更新不受影響）\u{1e}" +
 "授權時限\u{1e}" +
 "金鑰\u{1e}" +
 "開啟金鑰庫\u{1e}" +

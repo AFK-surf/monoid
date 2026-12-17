@@ -177,7 +177,7 @@ pub fn VaultDoor::run(self : VaultDoor,w : World,caller : Caller,home : String,i
   // workspace has no security mode: secrets.ts `#plainHeld`)
   let local = !self.actor.holds_granted(caller.workspace,id) && plain()
   if !local && !(self.access(w,caller.workspace) is Locked(_)) { db.close(); return Err("workspace authorization unavailable") }
-  let mode = match read_mode(self.actor,db,caller,home,id,local) {
+  let mode = match read_mode(self.actor,db,caller,home,id,local,clock_now_ms(w)/1000L) {
     Ok(m) if m == "env" || m == "ssh" || m == "proxy" || m == "file" => m
     Ok(_) => { db.close(); return Err("this grant cannot be used for a shell command") }
     Err(e) => { db.close(); return Err(grant_error(e)) }
@@ -419,7 +419,7 @@ fn VaultActor::holds_granted(self : VaultActor,ws : String,id : String) -> Bool 
   out
 }
 
-fn read_mode(actor : VaultActor,db : sql_db::Db,caller : Caller,home : String,id : String,plain : Bool) -> Result[String,GrantError] {
+fn read_mode(actor : VaultActor,db : sql_db::Db,caller : Caller,home : String,id : String,plain : Bool,now : Int64) -> Result[String,GrantError] {
   if plain {
     let session = authenticate(db,caller,home)?
     let row = grant_row(db,caller.workspace,id,session)?
@@ -430,7 +430,7 @@ fn read_mode(actor : VaultActor,db : sql_db::Db,caller : Caller,home : String,id
     match held.get(held_key(caller.workspace,id)) {
       Some(Granted(g,_,_)) if g.session == session => Ok(g.mode)
       Some(Granted(_,_,_)) => Err(Refused(403,"this grant is another session's"))
-      _ => Err(Refused(403,"no such grant here: secret_list shows the grants you hold (a restart of the station forgets them; ask again)"))
+      _ => Err(Refused(403,actor.handover.missing_grant(conn,caller.workspace,id,session,now)))
     }
   })
 }

@@ -1475,7 +1475,7 @@ let usage_press_choices : Array[(String, Int, String, String)] = [("30 天", 30,
 let vt_screens : Array[(Int, Bool)] = [(2, false), (0, false), (0, true)]
 
 // origin: vault_cards_wbtest.mbt:514:1:32:32
-let vt_parts : Array[String] = ["时长: 36 小时", "时长: 自定义", "时长: 仅这一次", "闲置后到期", "固定时间后到期", "完成", "小时", "分钟"]
+let vt_parts : Array[String] = ["时长: 36 小时", "时长: 自定义", "仅这一次", "闲置后到期", "固定时间后到期", "完成", "小时", "分钟"]
 
 // origin: view_beside_wbtest.mbt:30:1:33:60
 let beside_src : signals::Ref[Option[sfbase::Source]] = signals::ref_new(Option::None)

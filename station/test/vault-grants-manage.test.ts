@@ -427,3 +427,117 @@ test("one use spent tells the workspace; a revocation signed the second of its l
     assert.ok("revoked" in s.secrets.revokeGrant(w.state, view(w.alice), revoke(w.alice, r.id, "grant", { at: T0 + 10 })));
   } finally { s.close(); }
 });
+
+test("missing grants retain the approved timing and only explain the asking session's own grant", async () => {
+  const w = world();
+  const s = station(w);
+  try {
+    const first = s.secrets;
+    first.finishHandover(false, "boot-a");
+    const r = await granted(w, s, "s1", "API Token (demo)", w.alice);
+    const raw = String(s.db.prepare("SELECT body FROM vault_requests WHERE ws=? AND id=?").get(WS, r.id)!.body);
+    assert.ok(!raw.includes(TOKEN));
+    const body = JSON.parse(raw);
+    assert.deepEqual([body.grantedAt, body.grantedScope, body.grantedExp, body.grantedTimeout],
+      [T0, "chat", T0 + 3600, { kind: "idle", seconds: 3600 }]);
+    const missing = (secrets: Secrets) => String(secrets.keeper.usable("s1", r.id));
+    const fresh = s.make();
+    assert.match(missing(fresh), /ran out or ended/);
+    assert.match(String(fresh.keeper.usable("s2", r.id)), /another session's/);
+    assert.match(String(fresh.keeper.usable("s1", "unknown")), /no such grant here/);
+    s.advance(1);
+    fresh.finishHandover(false, "boot-a");
+    assert.match(missing(fresh), /process restarted cold/);
+    const reboot = s.make();
+    reboot.finishHandover(false, "boot-b");
+    assert.match(missing(reboot), /host machine rebooted/);
+    const empty = s.make();
+    empty.finishHandover(true, "boot-c");
+    assert.match(missing(empty), /ran out or ended/);
+    assert.deepEqual(s.db.prepare("SELECT detail FROM vault_audit WHERE ws=? AND kind='cold_start' AND vault='' ORDER BY rowid").all(WS).map((row) => row.detail), ["process_cold", "host_reboot"]);
+    assert.ok("revoked" in first.revokeGrant(w.state, view(w.alice), revoke(w.alice, r.id, "grant")));
+    assert.match(missing(first), /was revoked/);
+    assert.match(missing(reboot), /was revoked/);
+    assert.match(String(first.keeper.usable("s2", r.id)), /another session's/);
+  } finally { s.close(); }
+});
+
+test("spent once, archived and fixed expiry retain distinct reasons", async () => {
+  const w = world();
+  const s = station(w);
+  try {
+    const once = await granted(w, s, "s1", "Hourly", w.alice, { scope: "once", timeout: undefined, exp: T0 + 3600 });
+    const k = s.secrets.keeper;
+    assert.ok(k.spend(once.id));
+    k.drop(once.id);
+    assert.match(String(k.usable("s1", once.id)), /one use and is used/);
+    assert.match(String(s.make().keeper.usable("s1", once.id)), /one use or cleared/);
+    const archived = await granted(w, s, "s2", "Hourly", w.alice, { scope: "hour" });
+    k.end("s2");
+    assert.match(String(k.usable("s2", archived.id)), /archived/);
+    const fixed = await granted(w, s, "s3", "Hourly", w.alice, { scope: "hour", timeout: { kind: "fixed", seconds: 3600 } });
+    s.advance(3600);
+    assert.match(String(k.usable("s3", fixed.id)), /fixed 1h/);
+    assert.match(String(s.make().keeper.usable("s3", fixed.id)), /fixed 1h/);
+  } finally { s.close(); }
+});
+
+test("a reused grant and its amended source keep independent deadlines across a reboot", async () => {
+  const w = world();
+  const s = station(w);
+  try {
+    s.secrets.finishHandover(false, "a");
+    const source = await granted(w, s, "s1", "API Token (demo)", w.alice, { mine: true, timeout: { kind: "fixed", seconds: 3600 } });
+    s.open("s2");
+    assert.match(await s.secrets.ask("s2", { item: "API Token (demo)", reason: "deploy" }), /^Granted at once/);
+    const child = (await s.secrets.grantsFor(WS, w.state, view(w.alice))).find((g) => g.reusedFrom === source.id)!;
+    s.advance(1);
+    const cold = s.make();
+    cold.finishHandover(false, "b");
+    assert.match(String(cold.keeper.usable("s2", child.id)), /host machine rebooted/);
+    const seconds = 30 * 86400;
+    assert.equal(s.secrets.amendGrant(w.state, view(w.alice), amend(w.alice, source.id, {
+      scope: "chat", exp: T0 + 10 + seconds, timeout: { kind: "fixed", seconds },
+    })), null);
+    s.advance(7200);
+    cold.finishHandover(false, "c");
+    assert.match(String(cold.keeper.usable("s1", source.id)), /host machine rebooted/);
+    assert.match(String(cold.keeper.usable("s2", child.id)), /fixed 1h/);
+    s.advance(seconds);
+    assert.match(String(cold.keeper.usable("s1", source.id)), /fixed 30d/);
+  } finally { s.close(); }
+});
+
+test("revoking only the shared pool does not revoke the original chat's grant across a reboot", async () => {
+  const w = world();
+  const s = station(w);
+  try {
+    s.secrets.finishHandover(false, "a");
+    const r = await granted(w, s, "s1", "API Token (demo)", w.alice, { mine: true });
+    assert.ok("revoked" in s.secrets.revokeGrant(w.state, view(w.alice), revoke(w.alice, r.id, "pool", { cascade: false })));
+    assert.equal(typeof s.secrets.keeper.usable("s1", r.id), "object");
+    s.advance(1);
+    const cold = s.make();
+    cold.finishHandover(false, "b");
+    assert.match(String(cold.keeper.usable("s1", r.id)), /host machine rebooted/);
+  } finally { s.close(); }
+});
+
+test("a pending request stays private and a legacy hour grant expires before the next boot", async () => {
+  const w = world();
+  const s = station(w);
+  try {
+    s.secrets.finishHandover(false, "a");
+    s.open("s1");
+    s.open("s2");
+    assert.match(await s.secrets.ask("s1", { item: "Hourly", reason: "deploy" }), /^Asked for/);
+    const r = s.pendingOf("s1", w.alice);
+    assert.match(String(s.secrets.keeper.usable("s2", r.id)), /no such grant here/);
+    s.db.prepare("UPDATE vault_requests SET body=json_remove(body,'$.timeout') WHERE ws=? AND id=?").run(WS, r.id);
+    assert.equal(s.secrets.grant(w.state, w.alice.sub, grantOf(w, r, w.alice, { scope: "hour", timeout: undefined })), null);
+    s.advance(3601);
+    const cold = s.make();
+    cold.finishHandover(false, "b");
+    assert.equal(cold.keeper.usable("s1", r.id), "this grant ran out: ask again");
+  } finally { s.close(); }
+});
