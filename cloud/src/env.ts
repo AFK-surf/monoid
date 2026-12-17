@@ -77,6 +77,9 @@ export interface Env {
   /** Monoid's OAuth client there, a confidential one (l4es.ts): its id and secret, secrets a deploy gives (deploy.py `l4es`). */
   L4ES_CLIENT_ID?: string;
   L4ES_CLIENT_SECRET?: string;
+  /** How long a serverless station's delete waits, in ms, for L4ES to finish ending its sandbox before it deletes the
+   * volume (l4es.ts `removeAtL4es`): set only by a local cloud for tests; unset, 20000. */
+  L4ES_VOLUME_WAIT_MS?: string;
   /** "globalping": the relays are probed from China's networks every half hour (probes.ts). */
   RELAY_PROBES?: string;
   /** How loaded the relays are, for the console (relay-load.ts). */
