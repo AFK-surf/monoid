@@ -1259,9 +1259,34 @@ _ALL_CACHE_SEED_PATHS = tuple(sorted({
 }))
 
 
+# Only the package under test compiles its test sources. Dependencies supply
+# production code. Keep these roots in sync with the test commands in pion-ui.yml.
+_CACHE_TEST_ROOTS = {
+    "ui_check": (
+        *(f"pion/app/packages/{pkg}/" for pkg in _UI_CHECK_APP_TEST_PACKAGES),
+        *(f"pion/ui/packages/{pkg}/" for pkg in ("sf", "sf_assets_data", "sf_assets_native", "sf_assets_web", "sf_test")),
+        "pion/org-console/packages/org_console/",
+    ),
+    "ui_smoke": ("pion/app/packages/stillfail/", "pion/app/packages/sfstorybook/", "pion/app/packages/sfapp/"),
+    "ui_suites": tuple(f"pion/app/packages/{pkg}/" for pkg in (
+        "sfapp", "sfpages", "sfapp_pages_test", "sfapp_realsize", "sfreplay_flows",
+    )),
+    "host": ("pion/app/packages/stillfail_host/",),
+    "fullstack": ("pion/fullstack/packages/sffullstack/",),
+    "client_core_test": ("pion/client-core/packages/",),
+}
+
+
 def _cache_seed_matches(path: str, seed: str, *, exclude_tests: bool = False) -> bool:
     if seed.endswith("/"):
         if not path.startswith(seed) or path.endswith(".md"):
+            return False
+        # Workspace scripts and external test fixtures do not enter pionc.
+        # Keep package resources, even those with unfamiliar extensions.
+        if "/packages/" not in path and (
+            path.endswith((".py", ".sh")) or path.startswith("pion/client-core/test/")
+            or "/scripts/" in path
+        ):
             return False
         if exclude_tests and path.endswith("_test.pion"):
             return False
@@ -1384,7 +1409,7 @@ def _plan_passed(jobs: list[dict]) -> bool:
 
 def _reuse_skips(prior_chain: list[dict], base: dict, jobs: list[dict], jobs_of, head: str,
                  changed: dict[str, str], sparse: dict[str, list[str] | None], deadline: float,
-                 mg_passed_for_tree=None) -> dict[str, int]:
+                 mg_passed_for_tree=None, *, mg_passed: set[str]) -> dict[str, int]:
     """Walk up to `len(prior_chain)` consecutive clean main pushes behind `base`, checking each segment diff
     independently, and return `{group: passed_run_id}` for groups skipped as planned in `base` (and any intermediate
     clean pushes) that passed in an earlier clean push (or a matching-tree `merge_group` run) with no input changed
@@ -1393,7 +1418,8 @@ def _reuse_skips(prior_chain: list[dict], base: dict, jobs: list[dict], jobs_of,
         return {}
     if not _plan_passed(jobs):
         return {}
-    pending = {k for k in ALL_KEYS if k not in changed and _planned_skip(k, jobs)}
+    # The same-tree result below decides these groups even if main must refresh a cache.
+    pending = {k for k in ALL_KEYS if k not in mg_passed and k not in changed and _planned_skip(k, jobs)}
     if not pending or time.monotonic() >= deadline:
         return {}
     reused: dict[str, int] = {}
@@ -1541,7 +1567,10 @@ def _cache_seed_dirty(paths: list[str],
     for p in paths:
         if not p:
             continue
+        test_source = seed_map is MAIN_SOFT_CACHE_SEED_INPUTS and p.endswith("_test.pion")
         for g, seed_paths in seed_map.items():
+            if test_source and not p.startswith(_CACHE_TEST_ROOTS.get(g, ())):
+                continue
             if g not in dirty and any(
                 _cache_seed_matches(p, seed, exclude_tests=exclude_tests) for seed in seed_paths
             ):
@@ -1606,8 +1635,8 @@ def _prior_main_cache_state(
     deadline: float,
 ) -> tuple[str, int, float, str | None] | None:
     """For a cache-seeding `group` skipped in an unclean baseline, find the newest earlier completed
-    `push: main` run within `PRIOR_WARMED_CACHE_MAX_AGE_S` that actually executed and passed
-    `group`'s cache-writing jobs.
+    `push: main` run within `PRIOR_WARMED_CACHE_MAX_AGE_S` that passed the cache writers or
+    skipped the group in a clean plan.
 
     Returns:
       - `("clean", rid, age_s, None)` if no hard, foundational, or soft seed input changed since `rid`
@@ -1629,7 +1658,11 @@ def _prior_main_cache_state(
             jobs = jobs_of(rid)
         except Exception:
             return None
-        if not _cache_group_warmed(group, jobs):
+        warmed = _cache_group_warmed(group, jobs)
+        if not warmed and not (
+            r["conclusion"] == "success" and r.get("run_attempt") == 1
+            and _plan_passed(jobs) and _planned_skip(group, jobs)
+        ):
             continue
         prior_paths = _cache_paths_since(r, paths_cache)
         if prior_paths is None:
@@ -1638,11 +1671,14 @@ def _prior_main_cache_state(
         if group in hard:
             return ("dirty", rid, age, hard[group])
         foundational = _cache_seed_dirty(prior_paths, MAIN_FOUNDATIONAL_CACHE_SEED_INPUTS)
+        soft = _cache_seed_dirty(prior_paths, MAIN_SOFT_CACHE_SEED_INPUTS)
+        # A clean skip proves continuity, but only a writer starts a freshness window.
+        if not warmed and (group in foundational or group in soft):
+            continue
         if group in foundational:
             if age >= FOUNDATIONAL_CACHE_SEED_MAX_AGE_S:
                 return ("dirty", rid, age, foundational[group])
             return ("foundational_throttled", rid, age, foundational[group])
-        soft = _cache_seed_dirty(prior_paths, MAIN_SOFT_CACHE_SEED_INPUTS)
         if group in soft:
             if age >= SOFT_CACHE_SEED_MAX_AGE_S:
                 return ("dirty", rid, age, soft[group])
@@ -1770,7 +1806,7 @@ def main_push(workflow_path: str, log, now_epoch: float | None = None) -> dict[s
                     if prior_state is not None:
                         kind, prior_rid, prior_age, dirty_path = prior_state
                         if kind == "clean":
-                            log(f"{g}: main cache still clean (warmed in prior main run {prior_rid} "
+                            log(f"{g}: main cache still clean (verified in prior main run {prior_rid} "
                                 f"{int(prior_age)}s ago, skipped in baseline run {base['id']})")
                             continue
                         if kind == "foundational_throttled":
@@ -1824,7 +1860,7 @@ def main_push(workflow_path: str, log, now_epoch: float | None = None) -> dict[s
                 try:
                     reused = _reuse_skips(
                         prior_chain, base, api_jobs, jobs_of, head, changed, sparse, deadline,
-                        mg_passed_for_tree=mg_passed_for_tree if mg_cands else None,
+                        mg_passed_for_tree=mg_passed_for_tree if mg_cands else None, mg_passed=mg_passed,
                     )
                     for k, passed_rid in reused.items():
                         out[k] = False

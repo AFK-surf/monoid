@@ -2547,6 +2547,78 @@ class MainPushTest(unittest.TestCase):
         )
         self.assertEqual(got, set(), logs)
 
+    def test_soft_cache_inputs_follow_test_commands(self) -> None:
+        import ci_plan_pion_ui as m
+
+        def soft(*paths):
+            return set(m._cache_seed_dirty(list(paths), m.MAIN_SOFT_CACHE_SEED_INPUTS))
+
+        for path in ("pion/app/scripts/ci_plan_pion_ui.py", "pion/app/scripts/ci_run_replay_motion.sh",
+                     "pion/app/scripts/weights.json", "pion/client-core/test/fixtures/view.json",
+                     "pion/client-core/scripts/gen.mjs", "pion/rules/scripts/check.py"):
+            self.assertEqual(soft(path), set(), path)
+            self.assertEqual(m._cache_seed_dirty([path], m.MAIN_FOUNDATIONAL_CACHE_SEED_INPUTS), {})
+        for name in ("pion.toml", "src/a.pion", "native/a.h", "native/a.c", "assets/data.new", "scripts/file.sh"):
+            self.assertEqual(soft("pion/app/packages/new/" + name), LINUX_CAS_GROUPS, name)
+        for pkg, expected in (
+            ("app/packages/sfapp", {"ui_smoke", "ui_suites"}),
+            ("app/packages/sfpages", {"ui_suites"}),
+            ("app/packages/sfstorybook", {"ui_smoke"}),
+            ("app/packages/sfbase", {"ui_check"}),
+            ("app/packages/stillfail_host", {"host"}),
+            ("ui/packages/sf", {"ui_check"}),
+            ("org-console/packages/org_console", {"ui_check"}),
+            ("fullstack/packages/sffullstack", {"fullstack"}),
+            ("client-core/packages/store", {"client_core_test"}),
+            ("base/packages/mesh", set()),
+            ("rules/packages/vault", set()),
+        ):
+            self.assertEqual(soft(f"pion/{pkg}/src/a_test.pion"), expected, pkg)
+        self.assertEqual(soft("pion/client-core/packages/store/src/a_test.pion",
+                              "pion/client-core/packages/store/src/b.pion"), LINUX_CAS_GROUPS | CORE_CAS_GROUPS)
+
+    def test_clean_skip_proves_continuity_but_never_resets_age(self) -> None:
+        import ci_plan_pion_ui as m
+
+        now = 1800000000.0
+        prior = self.base("a" * 40, created_at="2027-01-15T07:59:00Z")
+        writer = self.base("b" * 40, id=40, created_at="2027-01-15T07:30:00Z")
+        skipped = _history_jobs(*ALL_KEYS)
+
+        def state(group, paths, runs, jobs=skipped):
+            return m._prior_main_cache_state(
+                group, runs, lambda rid: _history_jobs() if rid == 40 else jobs,
+                {r["head_sha"]: paths for r in runs}, now, float("inf"),
+            )
+
+        bad = dict(prior, conclusion="cancelled")
+        for group in ("host_win", "rules_sched"):
+            self.assertEqual(state(group, [], [bad] * (m.MAIN_RUNS_LOOKED_AT - 1) + [prior]),
+                             ("clean", 50, 60, None))
+            self.assertIsNone(state(group, [], [bad] * m.MAIN_RUNS_LOOKED_AT + [prior]))
+            self.assertIsNone(state(group, [], [dict(prior, run_attempt=2)]))
+            self.assertIsNone(state(group, [], [prior], skipped[1:]))
+            self.assertIsNone(state(group, None, [prior]))
+        pin = "pion/app/pion.lock"
+        self.assertEqual(state("host_win", [pin], [prior]), ("dirty", 50, 60, pin))
+        for pkg in ("store", "sync"):
+            path = f"pion/client-core/packages/{pkg}/src/a.pion"
+            self.assertIsNone(state("client_core_test", [path], [prior]))
+            self.assertEqual(state("client_core_test", [path], [prior, writer]), ("dirty", 40, 1800, path))
+
+    def test_same_tree_passes_avoid_only_redundant_history(self) -> None:
+        prior = self.base(self.shas[-1], id=40, run_number=40)
+        base = self.base(self.commit("docs/base.md"))
+        self.commit("docs/head.md")
+        mg = self.base("a" * 40, id=90, event="merge_group")
+        for skipped in ((), ("host_win",)):
+            got, logs = self.run_main(
+                [base, prior], jobs={50: _history_jobs(*ALL_KEYS), 40: _history_jobs(), 90: _history_jobs(*skipped)},
+                mg_runs=[mg], mg_trees={mg["head_sha"]: self.git("rev-parse", "HEAD^{tree}")},
+            )
+            self.assertEqual(got, set(), logs)
+            self.assertEqual(self.gets.count(40), int(bool(skipped)), logs)
+
     def test_linux_cas_refresh_uses_only_writers(self) -> None:
         import ci_plan_pion_ui as m
 
@@ -2577,7 +2649,7 @@ class MainPushTest(unittest.TestCase):
         for ts, jobs, expected in (
             ("07:30:01", writers, set()),
             ("07:30:01", no_replay, {"ui_suites"}),
-            ("07:30:00", writers, LINUX_CAS_GROUPS),
+            ("07:30:00", writers, {"ui_smoke", "ui_suites"}),
         ):
             got, logs = self.run_main(
                 [self.base(base, updated_at="2027-01-15T07:55:00Z"),
@@ -2586,7 +2658,7 @@ class MainPushTest(unittest.TestCase):
                 mg_runs=[mg], mg_trees={mg["head_sha"]: tree}, now_epoch=1800000000.0,
             )
             self.assertEqual(got, expected, logs)
-            self.assertEqual(self.gets.count(40), 1)
+            self.assertEqual(self.gets.count(40), 0 if ts == "07:30:00" else 1)
 
     def test_client_core_cas_inputs_refresh_main_cache(self) -> None:
         # A change under any directory the client-core CAS is keyed by, with a same-tree merge_group green for every
@@ -2870,10 +2942,8 @@ class MainPushTest(unittest.TestCase):
                 now_epoch=now_epoch,
             )
             self.assertEqual(got, set(), (test_path, logs))
-            self.assertIn(
-                f"soft main cache drift after {test_path!r} throttled",
-                "\n".join(logs),
-            )
+            throttled = [line.split(":")[0] for line in logs if f"soft main cache drift after {test_path!r}" in line]
+            self.assertEqual(throttled, ["client_core_test"] if n == 0 else [])
 
         # (g) Non-foundational package edits (e.g. sync) stay soft-throttled (< 30m).
         sync_base = self.git("rev-parse", "HEAD")
@@ -3116,7 +3186,7 @@ class MainPushTest(unittest.TestCase):
             now_epoch=now_epoch,
         )
         self.assertEqual(got, set(), logs)
-        self.assertIn("host_win: main cache still clean (warmed in prior main run 69", "\n".join(logs))
+        self.assertIn("host_win: main cache still clean (verified in prior main run 69", "\n".join(logs))
 
         # 2. The cache-seeding group itself failed in baseline (not skipped) -> still fail-open and refreshes it
         #    even though prior run 69 warmed it.
