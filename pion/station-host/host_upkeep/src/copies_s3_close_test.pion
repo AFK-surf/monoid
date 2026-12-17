@@ -1,4 +1,3 @@
-import "station_sys"
 import "base_codec"
 import "builders_core"
 import "builders_replica"
@@ -11,7 +10,7 @@ import "station_store"
 import "host_shim"
 
 test "S3 deletion shutdown hands the completed deletion head to the backup worker" (w : World) {
-  station_sys::set_world(w)
+  host_shim::set_world(w)
   s3_close_completed(false)
   s3_close_completed(true)
 }
@@ -66,7 +65,7 @@ fn s3_close_finish(c : Copies, to : Int64, more : Bool, stamps : base_codec::Jso
 }
 
 test "S3 deletion shutdown preserves urgency across an in-flight pass and a second deletion" (w : World) {
-  station_sys::set_world(w)
+  host_shim::set_world(w)
   let (parent, data) = rw3_tmp("s3-close-pages")
   let c = rsc_make_copies(data, ORIGIN, "w1", [ORIGIN])
   c.backup.s3.push(test_s3_target())
@@ -372,7 +371,6 @@ fn s3_close_ledger_case(order : String, finish : String) -> Unit {
 }
 
 test "S3 deletion shutdown finishes a late ledger and publishes under the new fence" (w : World) {
-  station_sys::set_world(w)
   host_shim::set_world(w)
   s3_close_ledger_case("queued", "wait")
   s3_close_ledger_case("in-flight", "wait")
@@ -380,46 +378,40 @@ test "S3 deletion shutdown finishes a late ledger and publishes under the new fe
 }
 
 test "S3 deletion shutdown leaves retirement pending on a failed handoff or a changed watermark" (w : World) {
-  station_sys::set_world(w)
   host_shim::set_world(w)
   for finish in ["failed","timeout","raced-stop","watermark","export-watermark"] { s3_close_ledger_case("queued", finish) }
 }
 
 test "S3 deletion shutdown skips a failed retry, an empty queue and a disabled target" (w : World) {
-  station_sys::set_world(w)
   host_shim::set_world(w)
   for finish in ["retry","empty","no-target"] { s3_close_ledger_case("queued", finish) }
 }
 
 test "S3 deletion shutdown wakes only after both same-group row writes and waits through a failed write" (w : World) {
-  station_sys::set_world(w)
   host_shim::set_world(w)
   s3_close_ledger_case("queued","pair")
   s3_close_ledger_case("queued","row-write")
 }
 
 test "S3 deletion shutdown follows the scoped queue when the first row vanishes after registration" (w : World) {
-  station_sys::set_world(w)
   host_shim::set_world(w)
   s3_close_ledger_case("completed","registered")
 }
 
 test "S3 deletion shutdown follows multiple same-scope batches and stops on a durable failure" (w : World) {
-  station_sys::set_world(w)
   host_shim::set_world(w)
   s3_close_ledger_case("queued","multi-batch")
   s3_close_ledger_case("queued","batch-failed")
 }
 
 test "S3 deletion shutdown does not let an independent queue head or its failure stall a healthy scope" (w : World) {
-  station_sys::set_world(w)
   host_shim::set_world(w)
   s3_close_ledger_case("queued","other-first")
   s3_close_ledger_case("queued","failed-sibling")
 }
 
 test "S3 deletion shutdown keeps an unchanged sibling target and excludes a changed target binding" (w : World) {
-  station_sys::set_world(w)
+  host_shim::set_world(w)
   let rig = CaRig::new()
   let db = rig.db
   let archive = rig.cloud(include_transcripts=false)
@@ -453,7 +445,7 @@ test "S3 deletion shutdown keeps an unchanged sibling target and excludes a chan
 }
 
 test "S3 deletion shutdown builds locally without a target or usable stamps and never offers after STOPPED" (w : World) {
-  station_sys::set_world(w)
+  host_shim::set_world(w)
   let (parent, data) = rw3_tmp("s3-close-busy")
   let c = rsc_make_copies(data, ORIGIN, "w1", [ORIGIN])
   debug_assert(c.live_stamps(0) is Ok(Null), "skip SQLite when there are no targets")
@@ -486,7 +478,7 @@ test "S3 deletion shutdown builds locally without a target or usable stamps and 
 }
 
 test "S3 deletion shutdown clears retirement only after a complete input head with no missing files" (w : World) {
-  station_sys::set_world(w)
+  host_shim::set_world(w)
   let rig = CaRig::new()
   let db = rig.db
   let archive = rig.cloud(include_transcripts=false)

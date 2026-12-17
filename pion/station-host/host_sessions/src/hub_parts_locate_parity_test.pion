@@ -18,7 +18,6 @@ fn lp_sources(rt : String, ids : Array[String]) -> Array[locate::Source] {
 }
 
 test "parity(hub-parts): locate shared place vs profile homes, Claude anywhere=false, Codex day-scan cache, .jsonl.zst, linked dir, and no-stat on unrelated files" (w : World) {
-  station_sys::set_world(w)
   host_shim::set_world(w)
   let root = station_sys::tmpdir() + "/sf-locate-parity-" + host_shim::wall_ms().to_string() + "-" + station_sys::random_hex(4).unwrap_or("0000")
   let data = root + "/data"

@@ -36,7 +36,7 @@ Review and PR rules:
 
 ### `packages/station_sys`
 
-Call `station_sys::set_world(w)` before the first filesystem operation in each entry point and test. The former Rust station_fs.rs primitives now live in pure Pion over `std/fs`.
+Set the shared `World` once before filesystem access in each entry point and test. `station_sys::set_world(w)` forwards to `host_shim::set_world(w)`.
 
 - `sts_js_lower_utf8` and deterministic SQLite `js_lower(x)` auto-extension registration.
 - Non-recursive, single-file `fs.watch` (`FsChangeKind::Rename`, `Change`, `Overflow`, `Error`). macOS watches by path (CoreServices `FSEvents`), Linux by inode (`inotify`), Windows with `ReadDirectoryChangesW`.

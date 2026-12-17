@@ -197,13 +197,11 @@ fn replay_picture(external : Bool, recipient_external : Bool, departed_ws : Stri
 }
 
 test "Live replay restores a shared picture from an old head for local and external workspaces" (w : World) {
-  station_sys::set_world(w)
   host_shim::set_world(w)
   for a in [false,true] { for b in [false,true] { replay_picture(a,b) } }
 }
 
 test "Live replay binds NULL to the old head workspace and preserves stored workspace values" (w : World) {
-  station_sys::set_world(w)
   host_shim::set_world(w)
   replay_picture(false,true,departed_ws="NULL")
   replay_picture(true,false,successor_ws="NULL")
@@ -212,20 +210,17 @@ test "Live replay binds NULL to the old head workspace and preserves stored work
 }
 
 test "Live replay does not move shared pictures across workspaces in an old head" (w : World) {
-  station_sys::set_world(w)
   host_shim::set_world(w)
   replay_picture(false,true,foreign=["chat:b","chat:aa"],inherit=false)
   replay_picture(true,false,foreign=["chat:a"],inherit=false)
 }
 
 test "Live replay drops a thread with only foreign links from the old home head" (w : World) {
-  station_sys::set_world(w)
   host_shim::set_world(w)
   replay_picture(false,false,inherit=false,orphan=true)
 }
 
 test "Replica export retires, republishes and removes a thread across workspaces" (w : World) {
-  station_sys::set_world(w)
   host_shim::set_world(w)
   let (_,root) = rw3_tmp("shared-reentry")
   debug_assert(host_native::acquire_shell(root),"acquire shell")
@@ -312,7 +307,6 @@ test "Replica export retires, republishes and removes a thread across workspaces
 }
 
 test "Replica export limits shared-thread files to their workspace in both export orders" (w : World) {
-  station_sys::set_world(w)
   host_shim::set_world(w)
   for reverse in [false,true] {
     let (_,root) = rw3_tmp("workspace-export")
@@ -444,7 +438,6 @@ fn replay_preview_json(items : Array[(String,String)]) -> String {
 }
 
 test "Replica preview restore scrubs unauthorized and empty attachment paths from an old head" (w : World) {
-  station_sys::set_world(w)
   host_shim::set_world(w)
   let (_,root) = rw3_tmp("preview-restore")
   let src = root+"/src"
@@ -506,7 +499,6 @@ test "Replica preview restore scrubs unauthorized and empty attachment paths fro
 }
 
 test "Replica replay drops only the departed workspace preview after cold eviction" (w : World) {
-  station_sys::set_world(w)
   host_shim::set_world(w)
   let rig = CaRig::new()
   let db = rig.db
@@ -559,7 +551,6 @@ test "Replica replay drops only the departed workspace preview after cold evicti
 }
 
 test "Replica replay retires a foreign file from the same old head" (w : World) {
-  station_sys::set_world(w)
   host_shim::set_world(w)
   let (_,root) = rw3_tmp("scope-fold")
   let src = root+"/src"
@@ -649,7 +640,7 @@ test "Replica replay retires a foreign file from the same old head" (w : World) 
 }
 
 test "Live replay removes the last transcript after a failed delete and a restart" (w : World) {
-  station_sys::set_world(w)
+  host_shim::set_world(w)
   let (_,root) = rw3_tmp("last-live")
   let file = root+"/stillfail.db"
   let bucket = CaBucket::new()
@@ -701,7 +692,7 @@ test "Live replay removes the last transcript after a failed delete and a restar
 }
 
 test "an old cold snapshot follows the shared upload after archive cleanup" (w : World) {
-  station_sys::set_world(w)
+  host_shim::set_world(w)
   let rig = CaRig::new()
   let db = rig.db
   let cloud = rig.cloud()
@@ -776,7 +767,7 @@ test "an old cold snapshot follows the shared upload after archive cleanup" (w :
 }
 
 test "a cold snapshot keeps the shared upload after two separate deletion pages" (w : World) {
-  station_sys::set_world(w)
+  host_shim::set_world(w)
   let rig = CaRig::new()
   let db = rig.db
   let cloud = rig.cloud()

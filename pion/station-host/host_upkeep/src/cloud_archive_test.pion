@@ -407,7 +407,7 @@ fn ca_cleanup(root : String) -> Unit {
 }
 
 test "parity(cloud-archive): no target / no transcripts / 14d seal / 15d evict / upload & HEAD failures / restore & attachment & re-evict" (w : World) {
-  station_sys::set_world(w)
+  host_shim::set_world(w)
   // 1. No S3 target or includeTranscripts=false -> nothing sealed or evicted.
   for tc in [(false, true), (true, false)] {
     let rig = CaRig::new()
@@ -494,7 +494,7 @@ test "parity(cloud-archive): no target / no transcripts / 14d seal / 15d evict /
 }
 
 test "parity(cloud-archive): shared transcript, continuing thread, derived caches, missing chunk & scoped cache, external uploads, restored recovery & cursor bounds" (w : World) {
-  station_sys::set_world(w)
+  host_shim::set_world(w)
   // 1. Shared transcript stays on disk while rest evicts; external repo uploads untouched; default_hidden preserved.
   let rig = CaRig::new()
   let shared_id = "aaaaaaaa-0000-4000-8000-000000000001"
@@ -614,7 +614,7 @@ test "parity(cloud-archive): shared transcript, continuing thread, derived cache
 }
 
 test "parity(cloud-archive-move): sealed & evicted chat brought back whole before handover when reachable, refused cleanly when unreachable" (w : World) {
-  station_sys::set_world(w)
+  host_shim::set_world(w)
   for reachable in [true, false] {
     let rig = CaRig::new()
     let (tr, _, _) = rig.add_archived("s1", 1L, 1000L, "rt-mv")
@@ -657,7 +657,7 @@ fn ca_rm_tree_under(dir : String, real_root : String) -> Result[Unit, String] {
 }
 
 test "cloud archive checks each direct object and keeps local files if one is missing" (w : World) {
-  station_sys::set_world(w)
+  host_shim::set_world(w)
   let rig = CaRig::new()
   let (tr, _, dir) = rig.add_archived("s1", 1L, 1000L, "rt-many")
   for i in 0..<20 {
@@ -682,7 +682,6 @@ test "cloud archive checks each direct object and keeps local files if one is mi
 }
 
 test "the cloud archive finds a Claude transcript in another project without a hint" (w : World) {
-  station_sys::set_world(w)
   host_shim::set_world(w)
   let rig = CaRig::new()
   let config = "{\"profiles\":[{\"id\":\"cc\",\"home\":\"homes/cc\"}]}"
@@ -719,7 +718,7 @@ test "the cloud archive finds a Claude transcript in another project without a h
 }
 
 test "archive reads respect the local pin without acknowledging new deletions" (w : World) {
-  station_sys::set_world(w)
+  host_shim::set_world(w)
   let rig = CaRig::new()
   let db = rig.db
   let _ = rig.add_archived("a",1L,1000L,"rt-a")

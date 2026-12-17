@@ -21,7 +21,6 @@ fn lh_rm(path : String) -> Unit {
 }
 
 test "parity(live-locate-hints): remember_codex_rollout, snapshot_hints/merge, stale rejection, and Claude elsewhere hints" (w : World) {
-  station_sys::set_world(w)
   host_shim::set_world(w)
   let data = lh_tmp("hints")
   let home = data + "/home"
@@ -175,7 +174,6 @@ test "parity(live-locate-hints): remember_codex_rollout, snapshot_hints/merge, s
 }
 
 test "the archive checks other Claude projects again after a miss" (w : World) {
-  station_sys::set_world(w)
   host_shim::set_world(w)
   let data = lh_tmp("late")
   let dir = data + "/transcripts/claude/other"

@@ -8,7 +8,6 @@ import "host_shim"
 // - Previously shared `PROJECTS.jsonl` later `chmod 0600` refuses peer overwrite and peer delete
 
 test "parity(projects-jsonl-and-sync): MemorySync mixed-version PROJECTS.jsonl compat, onProjectsChanged, and 0600 overwrite/delete refusal" (w : World) {
-  station_sys::set_world(w)
   host_shim::set_world(w)
   let w = MemWorld::open("projects-sync")
   let st_a = mw_repeat("a", 64)

@@ -90,7 +90,6 @@ fn w4_pack_jsonl_zst(client : builders_core::ShellClient, path : String) -> Unit
 
 // 1. station/test/mb-search.test.ts
 test "w4-search: full 3-asker x 17-query x 8-option matrix bit-for-bit identical before and after search_scope + session_list" (w : World) {
-  station_sys::set_world(w)
   host_shim::set_world(w)
   let dir = mb2_up_dir("w4-search")
   for sub in ["deploy", "stillfail-jobs", "stillfail-move", "zeta", "alpha", "sync-guide"] {
@@ -261,7 +260,6 @@ test "w4-search: full 3-asker x 17-query x 8-option matrix bit-for-bit identical
 
 // 2. station/test/mb-search-history.test.ts
 test "w4-search-history: all 9 runtimes (incl. zstd-packed Codex) across 2 askers x 7 queries x 4 pages, >50 hits, strict isolation" (w : World) {
-  station_sys::set_world(w)
   host_shim::set_world(w)
   let dir = mb2_up_dir("w4-search-hist")
   let tdir = dir + "/transcripts"
@@ -475,7 +473,6 @@ test "w4-search-history: all 9 runtimes (incl. zstd-packed Codex) across 2 asker
 
 // 3. station/test/mb-share-skills.test.ts (lenient base64, binary, 200+conflict+link, 40-seed random tree roundtrip)
 test "w4-share-skills: binary, 200+conflict+link, lenient base64, replace/empty writes, no .tmp-* leak, and 40-seed random roundtrip" (w : World) {
-  station_sys::set_world(w)
   host_shim::set_world(w)
   let root = mb2_up_dir("w4-skills")
   debug_assert(host_native::acquire_shell(root), "acquire_shell")
@@ -685,7 +682,7 @@ test "w4-share-skills: binary, 200+conflict+link, lenient base64, replace/empty 
 
 // 4. station/test/mb-packed.test.ts (real-disk zstd.segments + zstd.check corrupt refusal + tar.pack/tar.unpack/tar.file)
 test "w4-packed: real-disk zstd.segments, zstd.check corrupt-byte refusal, and tar.pack/tar.unpack/tar.file roundtrip" (w : World) {
-  station_sys::set_world(w)
+  host_shim::set_world(w)
   let root = mb2_up_dir("w4-packed")
   debug_assert(host_native::acquire_shell(root), "acquire_shell")
   let client = builders_core::ShellClient::new()

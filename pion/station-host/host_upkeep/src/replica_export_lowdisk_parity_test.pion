@@ -76,7 +76,6 @@ fn rex_restore_into(gen_dir : String, gen : String, files_dir : String, target_d
 }
 
 test "parity(replica-export): full-table row-by-row deepEqual incl. archived chat and unfolded vs folded restore equivalence" (w : World) {
-  station_sys::set_world(w)
   host_shim::set_world(w)
   let (parent, data) = rw3_tmp("exp-eq")
   debug_assert(host_native::acquire_shell(data), "acquire_shell")
@@ -239,7 +238,7 @@ test "parity(replica-export): full-table row-by-row deepEqual incl. archived cha
 }
 
 test "parity(replica-export-bounded): wiring CopiesHandle::tell adds zero extra SQLite write statements on store" (w : World) {
-  station_sys::set_world(w)
+  host_shim::set_world(w)
   let (parent, data) = rw3_tmp("exp-writes")
   let h = rw3_make_handle(data)
   let mut without_stmts = 0
@@ -265,7 +264,7 @@ test "parity(replica-export-bounded): wiring CopiesHandle::tell adds zero extra 
 }
 
 test "parity(replica-low-disk): direct DISK_LOW_REFUSAL marks peer non-accepting and fails over immediately without prior hello" (w : World) {
-  station_sys::set_world(w)
+  host_shim::set_world(w)
   let (parent, base) = rw3_tmp("ldisk-failover")
   let h = rw3_make_handle(base)
   let inbox = host_mesh::PlaneInbox::new()
@@ -314,7 +313,7 @@ test "parity(replica-low-disk): direct DISK_LOW_REFUSAL marks peer non-accepting
 }
 
 test "parity(replica-transcript): exponential backoff under concurrent told() arrival and stop cancellation" (w : World) {
-  station_sys::set_world(w)
+  host_shim::set_world(w)
   let (parent, base) = rw3_tmp("tr-backoff")
   let h = rw3_make_handle(base)
   let inbox = host_mesh::PlaneInbox::new()

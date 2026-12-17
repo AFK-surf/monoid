@@ -78,7 +78,6 @@ fn run_or_exit(name : String, r : Result[Unit, String], ok_json : String) -> Uni
 
 fn main(world : World) -> Unit {
   host_shim::set_world(world)
-  station_sys::set_world(world)
   let argv = host_shim::args()
   let mode = if argv.length() >= 2 { argv[1] } else { "--all" }
   if mode == "--store" {

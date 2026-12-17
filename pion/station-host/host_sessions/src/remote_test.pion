@@ -13,7 +13,7 @@ fn scratch(name : String) -> String {
 fn bytes_of(s : String) -> Bytes { s.to_bytes() }
 
 test "a file sent in chunks is whole, its last chunk cutting it to what was sent, a gap and a link refused" (w : World) {
-  station_sys::set_world(w)
+  host_shim::set_world(w)
   let dir = scratch("chunks")
   let path = dir + "/out.bin"
   debug_assert(put_chunk(dir, path, 0L, bytes_of("hello "), false).is_ok(), "first chunk")
@@ -34,7 +34,7 @@ test "a file sent in chunks is whole, its last chunk cutting it to what was sent
 }
 
 test "a transfer's path stays in its root: no link at any step, no . or .." (w : World) {
-  station_sys::set_world(w)
+  host_shim::set_world(w)
   let dir = scratch("paths")
   let root = dir + "/root"
   let outside = dir + "/outside"
@@ -56,7 +56,7 @@ fn read_text(path : String) -> String {
 }
 
 test "R13/R14: exclusive fd download refuses symlinks and pre-existing noreplace without leaking .part, and replace=true updates atomically" (w : World) {
-  station_sys::set_world(w)
+  host_shim::set_world(w)
   let dir = scratch("r13-noreplace")
   let root = dir + "/work"
   let outside = dir + "/outside"
@@ -111,7 +111,6 @@ test "DiskLowGate::for_path maps missing path probe failure to Ok matching Node 
 }
 
 test "open_remoting_opt persists low-disk pause across restart, holds in Soft, and clears on Ok" (w : World) {
-  station_sys::set_world(w)
   host_shim::set_world(w)
   let data = ds_tmp("remote-disk-low-persist")
   let clock : Array[Int64] = [host_shim::wall_ms()]

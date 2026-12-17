@@ -72,7 +72,7 @@ fn sbg_plan(db : sql_db::Db, sql : String, args : Array[base_codec::Json]) -> St
 }
 
 test "parity(efforts-upgrade-bounded): concurrent 65-row writer race before BEGIN IMMEDIATE and fault rollback/retry" (w : World) {
-  station_sys::set_world(w)
+  host_shim::set_world(w)
   // 1. External writer adds 65 sessions right before init_schema's OFFSET 63 check under writer lock -> index skipped
   let dir = sbg_temp_dir("sbg-efforts-race")
   let path = dir + "/stillfail.db"
@@ -281,7 +281,6 @@ test "parity(job-chat-latest-prepared-bounded): 9/40/400/4000 own-chat OFFSET 8 
 }
 
 test "parity(kept-viewer-bounded): KEPT_CHATS_BY_VIEWER_SQL covering index skips 5000 other-viewer rows and null viewer reads all 5000" (w : World) {
-  station_sys::set_world(w)
   host_shim::set_world(w)
   let st = match station_store::Store::open("") { Ok(s) => s; Err(e) => panic(e.message) }
   sbg_must(read_indexes(st.db).is_ok(), "read_indexes")
@@ -398,7 +397,7 @@ test "parity(kept-viewer-bounded): KEPT_CHATS_BY_VIEWER_SQL covering index skips
 }
 
 test "parity(left-behind-job-bounded): production sessions_jobs_live::JobsCtx stop + start_end_left_behind_job never scans 40/400 processes, persists state=stopped, and retains other runtime" (w : World) {
-  station_sys::set_world(w)
+  host_shim::set_world(w)
   let vms : Array[Int] = []
   for unrelated in [40, 400] {
     let dir = sbg_temp_dir("sbg-left-job")
@@ -695,7 +694,7 @@ test "parity(search-bounded): builders_search Pages priority/ties/offset and SQL
 }
 
 test "parity(adb-ask-latest-bounded): 40 vs 400 memberships ReadIndexBuilder LatestThread handover, 0 unbounded sorts, and delivery update" (w : World) {
-  station_sys::set_world(w)
+  host_shim::set_world(w)
   for older in [40, 400] {
     let dir = sbg_temp_dir("sbg-adb-latest")
     let path = dir + "/stillfail.db"

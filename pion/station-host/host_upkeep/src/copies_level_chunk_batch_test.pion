@@ -127,7 +127,6 @@ fn clb_bounded(r : ClbRun) -> Unit {
 fn clb_holds(r : ClbRun, c : String) -> Bool { is_file_under(r.keeper, "w1/" + ORIGIN + "/files/" + c) }
 
 test "a level with transcripts asks the export's chunk cache a batch at a time, within its budget, and asks again for one evicted" (w : World) {
-  station_sys::set_world(w)
   host_shim::set_world(w)
   let r = clb_run("level-chunk-batch", 3, true, 12)
   clb_bounded(r)
@@ -143,7 +142,6 @@ test "a level with transcripts asks the export's chunk cache a batch at a time, 
 }
 
 test "a level without transcripts asks for attachments that are chunks too a batch at a time, within the budget, and asks again for one evicted" (w : World) {
-  station_sys::set_world(w)
   host_shim::set_world(w)
   let r = clb_run("level-chunk-batch-keeper", 10, false, 2)
   clb_bounded(r)

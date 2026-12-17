@@ -21,7 +21,6 @@ fn rss_tmp_dir(tag : String) -> String {
 }
 
 test "replica export OutSpool round-trips >256 KiB Chinese UTF-8 across 256 KiB chunk boundaries and preserves peer spools" (w : World) {
-  station_sys::set_world(w)
   host_shim::set_world(w)
   let root = rss_tmp_dir("utf8")
   let src = root + "/src"
@@ -202,7 +201,6 @@ test "replica export OutSpool round-trips >256 KiB Chinese UTF-8 across 256 KiB 
 }
 
 test "replica export OutSpool fails closed when replica directory is read-only (spool open error)" (w : World) {
-  station_sys::set_world(w)
   host_shim::set_world(w)
   let root = rss_tmp_dir("ro")
   let src = root + "/src"

@@ -140,7 +140,6 @@ fn mb_c_session(db : sql_db::Db, key : String, connect : String, ws : Option[Str
 }
 
 test "mb-reader-notices: turnNotices and saidNotices cover done/block/failed/muted/hidden/Slack/400-cap" (w : World) {
-  station_sys::set_world(w)
   host_shim::set_world(w)
   let dir = mb_c_tmp_dir("notices")
   mb_c_write(dir + "/config.json", "{\"connects\":[{\"id\":\"team\",\"slack\":{\"botName\":\"Helper\",\"team\":{\"id\":\"T1\",\"name\":\"Team\"}}}]}")
@@ -225,7 +224,7 @@ test "mb-reader-notices: turnNotices and saidNotices cover done/block/failed/mut
 }
 
 test "mb-reader-open-jobs: openJobs and resourceChats workspace isolation, remote tasks, queued, prepared/unprepared" (w : World) {
-  station_sys::set_world(w)
+  host_shim::set_world(w)
   let dir = mb_c_tmp_dir("openjobs")
   mb_c_write(dir + "/config.json", "{\"connects\":[{\"id\":\"team\",\"slack\":{\"team\":{\"id\":\"T1\",\"name\":\"Team\"}}}]}")
   mb_c_write(dir + "/slack-names.json", "{\"c:T1:C1\":{\"channel\":\"general\"}}")
@@ -284,7 +283,7 @@ test "mb-reader-open-jobs: openJobs and resourceChats workspace isolation, remot
 }
 
 test "mb-reader-outflow-chats: states, answered/closed cards, system card precedence, router participants, and paging" (w : World) {
-  station_sys::set_world(w)
+  host_shim::set_world(w)
   let dir = mb_c_tmp_dir("outflowchats")
   mb_c_write(dir + "/config.json", "{\"connects\":[{\"id\":\"team\",\"slack\":{\"team\":{\"id\":\"T1\",\"name\":\"Team\"}}}]}")
   mb_c_write(dir + "/slack-names.json", "{\"u:T1:U1\":{\"person\":{\"name\":\"Ann\",\"email\":\"Ann@X\"}}}")
@@ -366,7 +365,6 @@ test "mb-reader-outflow-chats: states, answered/closed cards, system card preced
 }
 
 test "mb-reader-outflow: outflowMessages quotes, redacted card secrets/paths, and workspace isolation" (w : World) {
-  station_sys::set_world(w)
   host_shim::set_world(w)
   let dir = mb_c_tmp_dir("outflow")
   mb_c_write(dir + "/config.json", "{\"connects\":[{\"id\":\"team\",\"slack\":{\"team\":{\"id\":\"T1\",\"name\":\"Team\"}}}]}")

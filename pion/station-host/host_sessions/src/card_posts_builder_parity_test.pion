@@ -67,7 +67,7 @@ fn cpb_seed_old_threads(db : sql_db::Db) -> (Int64, Int64) {
 }
 
 test "parity(card-posts-builder): handover gating, short-before-long scheduling, per-waiter cancel, and busy recovery" (w : World) {
-  station_sys::set_world(w)
+  host_shim::set_world(w)
   // 1. Handover gating + short-before-long scheduling + per-waiter cancel (station/test/card-posts-builder.test.ts:33-69).
   let dir1 = cpb_tmp("handover")
   let path1 = dir1 + "/stillfail.db"
@@ -164,7 +164,6 @@ test "parity(card-posts-builder): handover gating, short-before-long scheduling,
 }
 
 test "parity(card-posts-builder): chatMarks prepares old card threads together and cardless chats/chatMarks do zero card_post lookups" (w : World) {
-  station_sys::set_world(w)
   host_shim::set_world(w)
   // 1. chatMarks batch preparation via production answer_read_at (station/test/card-posts-builder.test.ts:106-137).
   let dir = cpb_tmp("batch-chatMarks")
@@ -330,7 +329,6 @@ test "parity(card-posts-builder): 64-bit thread IDs above 2^53 preserve exact pr
 }
 
 test "parity(card-posts-builder): chats and chatMarks batch old card threads in one request and route through ReadIndexBuilder" (w : World) {
-  station_sys::set_world(w)
   host_shim::set_world(w)
   for op in ["chats", "chatMarks"] {
     let dir = cpb_tmp("batch-" + op)
@@ -422,7 +420,7 @@ test "parity(card-posts-builder): chats and chatMarks batch old card threads in 
 }
 
 test "parity(card-posts-builder): stopped builder mid-flight resumes from persisted cursor on fresh builder" (w : World) {
-  station_sys::set_world(w)
+  host_shim::set_world(w)
   // Mirrors station/test/card-posts-builder.test.ts:71-83 ("a stopped card post worker resumes the requested thread"):
   // One ReadIndexBuilder registers the original waiter `ch1`, completes 1 partial step on a 513-entry thread,
   // hits a mid-flight worker drop (`WorkerStepOutcome::RecoverableDrop` from SQLite write lock), and its own

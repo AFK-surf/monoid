@@ -168,7 +168,7 @@ fn refp_write_workload(db : sql_db::Db, data : String, tag : String, notify : Op
 }
 
 test "replica-export-bounded: main-thread write statement count and non-zero vm_steps identical with vs without Copies subscription" (w : World) {
-  station_sys::set_world(w)
+  host_shim::set_world(w)
   let (parent, base) = rw3_tmp("exp-bound-wr")
   let d_without = base + "/without"
   let d_with = base + "/with"
@@ -240,7 +240,6 @@ test "replica-export-bounded: main-thread write statement count and non-zero vm_
 }
 
 test "replica-export: full-table equality incl. archived chat and unfolded-vs-folded restore equivalence" (w : World) {
-  station_sys::set_world(w)
   host_shim::set_world(w)
   let (parent, data) = rw3_tmp("exp-full-eq")
   debug_assert(host_native::acquire_shell(data), "acquire_shell")
@@ -462,7 +461,7 @@ test "replica-export: full-table equality incl. archived chat and unfolded-vs-fo
 }
 
 test "replica-low-disk: live sender Copies::on_level_error fails over on direct DISK_LOW_REFUSAL without prior hello and skips peer" (w : World) {
-  station_sys::set_world(w)
+  host_shim::set_world(w)
   let (parent, data) = rw3_tmp("ldisk-failover")
   let ws = RW3_HOME
   let origin = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
@@ -589,7 +588,7 @@ test "replica-low-disk: live sender Copies::on_level_error fails over on direct 
 }
 
 test "replica-manifest: bring-phase leaf tamper fails closed, missing chunk stages missing==1, and level_s3 syncs transcriptManifest" (w : World) {
-  station_sys::set_world(w)
+  host_shim::set_world(w)
   let (parent, base) = rw3_tmp("manif-bring-s3")
   let ws = RW3_HOME
   let origin = RW3_ORIGIN
@@ -680,7 +679,6 @@ test "replica-manifest: bring-phase leaf tamper fails closed, missing chunk stag
 }
 
 test "replica-heap-bounded: multi-batch streaming export -> whole fold -> take_back lossless round-trip" (w : World) {
-  station_sys::set_world(w)
   host_shim::set_world(w)
   let (parent, data) = rw3_tmp("heap-bound")
   debug_assert(host_native::acquire_shell(data), "acquire_shell")

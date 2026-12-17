@@ -24,7 +24,6 @@ fn mb_tl_zstd(client : builders_core::ShellClient, raw : Bytes) -> Bytes {
 }
 
 test "mb-reader-timeline full: Claude/Codex code-mode chain, .jsonl.zst archive, partial line growth/rewrite, and Feishu/Slack agent_identity enrichment" (w : World) {
-  station_sys::set_world(w)
   host_shim::set_world(w)
   let data = mb_c_tmp_dir("mb2-timeline")
   mb_p2_put(data + "/config.json", "{\"profiles\":[{\"id\":\"own\",\"home\":\"homes/own\"}]}")
@@ -232,7 +231,6 @@ test "mb-reader-timeline full: Claude/Codex code-mode chain, .jsonl.zst archive,
 }
 
 test "mb-reader-outflow-chats & mb-reader-shared-chats exact: ansCard/closedCard/ansNeed/ansSysCard states and letters preserve lastActiveAt" (w : World) {
-  station_sys::set_world(w)
   host_shim::set_world(w)
   let db = mb_c_db()
   let dir = mb_c_tmp_dir("mb2-outflow-shared-exact")
@@ -299,7 +297,7 @@ test "mb-reader-outflow-chats & mb-reader-shared-chats exact: ansCard/closedCard
 }
 
 test "mb-reader WAL 4-step checkpoint: >=1500 pages, idempotent empty, held back by concurrent reader, then released" (w : World) {
-  station_sys::set_world(w)
+  host_shim::set_world(w)
   let dir = mb_c_tmp_dir("mb2-wal-4step")
   let db_path = dir + "/stillfail.db"
   let db = match sql_db::Db::create(db_path) { Ok(d) => d; Err(e) => panic(e.message) }
