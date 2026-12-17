@@ -214,6 +214,7 @@ fn PeerConnectRouteJob::run(self : PeerConnectRouteJob, w : World, cache : host_
       Forward(dest) => {
         let akey = away_key_of(self.ws, self.connect_id, self.ev.channel, self.ev.thread_ts)
         let mut refused = false
+        let mut refused_reason = ""
         // (an answer, whatever it says of `delivered`, is the station having it: workspace.ts `forward` reads none)
         let ok = if dest == station_mesh::HUB_PEER {
           self.plane.connector_ask(self.stop, self.ws, "connect.call", self.asked()).is_ok()
@@ -223,16 +224,31 @@ fn PeerConnectRouteJob::run(self : PeerConnectRouteJob, w : World, cache : host_
             Ok(_) => true
             Err(e) => {
               io_eprintln(w, "connect.event forward to " + dest + " failed: " + e)
-              refused = self.unconfirmed && connect_refused_outright(rep)
+              if e.starts_with(CONNECT_REFUSED) {
+                refused = true
+                refused_reason = e.slice(CONNECT_REFUSED.length(), e.length()) // cap: strip CONNECT_REFUSED prefix
+              } else {
+                refused = self.unconfirmed && connect_refused_outright(rep)
+              }
               false
             }
           }
         }
         if refused {
-          // (a pin its station never took, now refused: let go, and the message placed afresh by the one loop)
-          io_eprintln(w, "connect.event: " + dest + " refused a thread pinned to it but never taken; placing it afresh")
           away_told_clear(akey)
-          PeerConnectRouteJob::{ ..self, existing_target: "", unconfirmed: false, dropping: true }.fresh(w, cache)
+          if self.is_message && self.is_mention {
+            // (a stale or unconfirmed pin refused: let go, and place the message afresh)
+            io_eprintln(w, "connect.event: " + dest + " refused pinned thread; placing it afresh")
+            PeerConnectRouteJob::{ ..self, existing_target: "", unconfirmed: false, dropping: true }.fresh(w, cache)
+            return
+          }
+          if self.is_message && refused_reason != "" {
+            let words = host_upkeep::config_lang(w, self.data)
+            let notice = "⚠️ " + words.tr("station.slack.sessionFailed", [("error", refused_reason)])
+            post_connect_route_notice(w, self.stop, self.data, self.home_ws, self.ws, self.connect_id, self.kind, self.ev.channel, self.ev.thread_ts, notice, self.groups)
+          }
+          self.told(w, false, false)
+          self.settle(None, Some((self.connect_id, self.ev.channel, self.routed_ts)), None)
           return
         }
         if ok {
@@ -382,8 +398,18 @@ fn PeerConnectRouteJob::hand_off(self : PeerConnectRouteJob, w : World, cache : 
   }
   match self.next {
     Single => {
-      io_eprintln(w, "connect.event fresh hand-off to " + station + " failed; falling back locally: " + e)
-      self.settle(None, self.drop_of(), Some(self.local_item))
+      if e.starts_with(CONNECT_REFUSED) {
+        let reason = e.slice(CONNECT_REFUSED.length(), e.length()) // cap: strip CONNECT_REFUSED prefix
+        io_eprintln(w, "connect.event fresh hand-off to " + station + " refused; refusing local fallback: " + reason)
+        let words = host_upkeep::config_lang(w, self.data)
+        let notice = "⚠️ " + words.tr("station.slack.sessionFailed", [("error", reason)])
+        post_connect_route_notice(w, self.stop, self.data, self.home_ws, self.ws, self.connect_id, self.kind, self.ev.channel, self.ev.thread_ts, notice, self.groups)
+        self.told(w, false, false)
+        self.settle(None, self.drop_of(), None)
+      } else {
+        io_eprintln(w, "connect.event fresh hand-off to " + station + " failed; falling back locally: " + e)
+        self.settle(None, self.drop_of(), Some(self.local_item))
+      }
     }
     Ranked(ranked, pool, raw_pool, lacked_runtime, here_lacked_runtime, prev_refused) => {
       io_eprintln(w, "connect.event candidate " + station + " did not take fresh chat; trying next: " + e)

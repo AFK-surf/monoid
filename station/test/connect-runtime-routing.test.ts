@@ -346,3 +346,89 @@ test("Remote.describe and selfDescribe filter enabled, withheld, and borrowed wo
 
   assert.equal(mayHaveTaken(new Error("connect.event refused: no profile to run on")), false);
 });
+
+test("P1-1: stale pinned thread refused with CONNECT_REFUSED drops pin and reroutes on mention (or reports sessionFailed)", async () => {
+  const cluster = makeCluster([
+    {
+      id: "station-h",
+      name: "holder",
+      profiles: [claudeProfile()],
+      describePayload: () => ({ sessions: true, acceptAutoChats: false, runtimes: ["claude"], load: { running: { turns: 0 } } }),
+    },
+    {
+      id: "station-a",
+      name: "stale-claude-only",
+      profiles: [claudeProfile()],
+      describePayload: () => ({ sessions: true, acceptAutoChats: true, runtimes: ["claude"], load: { running: { turns: 0 } } }),
+    },
+    {
+      id: "station-b",
+      name: "healthy-codex",
+      profiles: [claudeProfile(), codexProfile()],
+      describePayload: () => ({ sessions: true, acceptAutoChats: true, runtimes: ["claude", "codex"], load: { running: { turns: 2 } } }),
+    },
+  ]);
+  cleanups.push(() => cluster.close());
+
+  const h = cluster.get("station-h");
+  const a = cluster.get("station-a");
+  const b = cluster.get("station-b");
+
+  const gpt = h.rig.raw.connects.find((c: Json) => c.id === "gpt");
+  gpt.stations = ["station-a", "station-b"];
+
+  // (1) Pre-pin thread 400.1 to station-a (which has no codex profile and no session for 400.1).
+  h.rig.store.setConnectThreadStation("gpt", "C1", "400.1", "station-a");
+  await h.connects.receive("gpt", { type: "message", message: message({ threadTs: "400.1", ts: "400.1", text: "retry here", addressed: true }) });
+  await settle();
+
+  // Holder must drop stale pin, reroute to station-b, pin to station-b, and NOT post stationAway.
+  assert.equal(h.rig.store.connectThreadStation("gpt", "C1", "400.1"), "station-b");
+  assert.equal(a.rig.store.listSessions().length, 0);
+  assert.equal(b.rig.store.listSessions().length, 1);
+  const posted400 = h.rig.gptChat.posts.filter(([t]) => t.threadTs === "400.1").map(([, text]) => text).join("\n");
+  assert.doesNotMatch(posted400, /stale-claude-only/);
+
+  // (2) Stale pin when all stations lack codex -> drops pin and reports sessionFailed, never stationAway.
+  gpt.stations = ["station-a"];
+  h.rig.store.setConnectThreadStation("gpt", "C1", "400.2", "station-a");
+  await h.connects.receive("gpt", { type: "message", message: message({ threadTs: "400.2", ts: "400.2", text: "still no codex", addressed: true }) });
+  assert.equal(h.rig.store.connectThreadStation("gpt", "C1", "400.2"), null);
+  const posted400b = h.rig.gptChat.posts.filter(([t]) => t.threadTs === "400.2").map(([, text]) => text).join("\n");
+  assert.match(posted400b, /no profile to run on/);
+  assert.doesNotMatch(posted400b, /stale-claude-only/);
+});
+
+test("P1-2: single-station manual allowlist refuses local fallback on CONNECT_REFUSED even when holder has the runtime", async () => {
+  const cluster = makeCluster([
+    {
+      id: "station-h",
+      name: "holder-with-codex",
+      profiles: [claudeProfile(), codexProfile()],
+      describePayload: () => ({ sessions: true, acceptAutoChats: false, runtimes: ["claude", "codex"], load: { running: { turns: 0 } } }),
+    },
+    {
+      id: "station-a",
+      name: "target-claude-only",
+      profiles: [claudeProfile()],
+      describePayload: () => ({ sessions: true, acceptAutoChats: true, runtimes: ["claude"], load: { running: { turns: 0 } } }),
+    },
+  ]);
+  cleanups.push(() => cluster.close());
+
+  const h = cluster.get("station-h");
+  const a = cluster.get("station-a");
+
+  const gpt = h.rig.raw.connects.find((c: Json) => c.id === "gpt");
+  gpt.stations = ["station-a"];
+
+  await h.connects.receive("gpt", { type: "message", message: message({ threadTs: "500.1", ts: "500.1", text: "single station test", addressed: true }) });
+
+  // Must NOT fall back to holder station-h even though station-h has codex.
+  assert.equal(h.rig.store.listSessions().length, 0);
+  assert.equal(a.rig.store.listSessions().length, 0);
+  assert.equal(h.rig.store.connectThreadStation("gpt", "C1", "500.1"), null);
+  const posted = h.rig.gptChat.posts.filter(([t]) => t.threadTs === "500.1").map(([, text]) => text).join("\n");
+  assert.match(posted, /no profile to run on/);
+  assert.doesNotMatch(posted, /target-claude-only/);
+});

@@ -1175,19 +1175,33 @@ export class WorkspaceConnects {
         if (event.type === "capAction") throw new CapActionStale();
         if (event.type !== "message" || !event.message.addressed) return;
       } else if (there !== null) {
+        let reroute = false;
         try {
           await this.forward(there, id, ws, event);
           this.awayTold.delete(key);
         } catch (e) {
           if (event.type === "capAction") throw e;
-          log.warn("connects", "an event of a chat on another station did not get there", { connect: id, station: there, error: (e as Error).message });
-          // (said once while it stays away, and again to each message that mentions the bot)
-          if (event.type === "message" && (!this.awayTold.has(key) || event.message.addressed)) {
-            this.awayTold.add(key);
-            await this.own(id)?.post(thread, markNotice(`⚠️ ${tr(stationLang(), "station.connect.stationAway", { station: this.nameOf(ws, there) })}`), []).catch(() => {});
+          const msg = (e as Error).message ?? "";
+          if (msg.startsWith(CONNECT_REFUSED_PREFIX)) {
+            const reason = msg.slice(CONNECT_REFUSED_PREFIX.length);
+            this.d.store.dropConnectThreadStation(id, thread.channel, thread.threadTs);
+            this.awayTold.delete(key);
+            log.warn("connects", "pinned station refused connect.event; dropping stale pin", { connect: id, station: there, error: reason });
+            if (event.type === "message" && event.message.addressed) {
+              reroute = true;
+            } else if (event.type === "message") {
+              await this.own(id)?.post(thread, markNotice(`⚠️ ${tr(stationLang(), "station.slack.sessionFailed", { error: reason })}`), []).catch(() => {});
+            }
+          } else {
+            log.warn("connects", "an event of a chat on another station did not get there", { connect: id, station: there, error: msg });
+            // (said once while it stays away, and again to each message that mentions the bot)
+            if (event.type === "message" && (!this.awayTold.has(key) || event.message.addressed)) {
+              this.awayTold.add(key);
+              await this.own(id)?.post(thread, markNotice(`⚠️ ${tr(stationLang(), "station.connect.stationAway", { station: this.nameOf(ws, there) })}`), []).catch(() => {});
+            }
           }
         }
-        return;
+        if (!reroute) return;
       }
       // (its chats here going to another station: kept for it)
       if (hub.quietIn(ws)) return this.hold(id, ws, event);
@@ -1232,7 +1246,14 @@ export class WorkspaceConnects {
               log.warn("connects", "a new conversation's hand-off was not confirmed in time; pinning to that station without local fallback", { connect: id, station: want, error: (e as Error).message });
               throw e;
             }
-            log.warn("connects", "the connect's station for new conversations did not take one; it runs here", { connect: id, station: want, error: (e as Error).message });
+            const msg = (e as Error).message ?? "";
+            if (msg.startsWith(CONNECT_REFUSED_PREFIX)) {
+              const reason = msg.slice(CONNECT_REFUSED_PREFIX.length);
+              log.warn("connects", "the connect's station refused new conversation; refusing local fallback", { connect: id, station: want, error: reason });
+              await this.own(id)?.post(thread, markNotice(`⚠️ ${tr(stationLang(), "station.slack.sessionFailed", { error: reason })}`), []).catch(() => {});
+              return;
+            }
+            log.warn("connects", "the connect's station for new conversations did not take one; it runs here", { connect: id, station: want, error: msg });
             await hub.receive(id, event);
           }
           return;
@@ -1240,7 +1261,7 @@ export class WorkspaceConnects {
       }
       // Multi-station manual allowlist or workspace auto-assign allowlist: query live load via peer `describe`
       // (event-driven, no polling) and pick least busy. In `autoMode`, strictly require `acceptAutoChats === true`.
-      const targetRuntime = event.message.model?.runtime ?? connect.bind.runtime;
+      const targetRuntime = event.message.model?.runtime || connect.bind.runtime;
       let lackedRuntime = false;
       let hereLackedRuntime = false;
       const probed = await Promise.all(
