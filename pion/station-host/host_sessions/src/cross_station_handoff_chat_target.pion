@@ -131,7 +131,7 @@ fn handoff_handle_chat_prepare(
   // Conflict check + bounce-back (`handed:<ws>`) detection.
   let mut was_handed = false
   let mut prev_session = base_codec::json_null()
-  match db.first("SELECT ws, runtime, profile, came_from, archived_at, began_on, title, model, effort, speed, context FROM sessions WHERE key=?1", [base_codec::json_str(session_key)]) {
+  match db.first("SELECT ws, runtime, profile, profile_pinned, fast, tui, came_from, archived_at, began_on, title, model, effort, speed, context FROM sessions WHERE key=?1", [base_codec::json_str(session_key)]) {
     Ok(Some(existing)) => {
       let ex_ws = text_column(existing, "ws")
       if ex_ws == "handed:" + ws {
@@ -140,6 +140,9 @@ fn handoff_handle_chat_prepare(
           ("ws", sql_db::row_val(existing, "ws")),
           ("runtime", sql_db::row_val(existing, "runtime")),
           ("profile", sql_db::row_val(existing, "profile")),
+          ("profile_pinned", sql_db::row_val(existing, "profile_pinned")),
+          ("fast", sql_db::row_val(existing, "fast")),
+          ("tui", sql_db::row_val(existing, "tui")),
           ("came_from", sql_db::row_val(existing, "came_from")),
           ("archived_at", sql_db::row_val(existing, "archived_at")),
           ("began_on", sql_db::row_val(existing, "began_on")),
@@ -212,16 +215,21 @@ fn handoff_handle_chat_prepare(
   let mut tid_out = 0L
   let write_res = db.tx_err(fn(t : sql_db::Db) -> Result[Unit, String] {
     if was_handed {
+      let ctx_int_opt = match context_opt { Some(c) => Some(c.to_int()); None => None }
+      match station_store::set_session_runtime(
+        t, session_key, admit_rt, admit_prof.id, false, model_opt, optional(effort), None, ctx_int_opt,
+        profiles=Some(None), allow_pinned=true,
+      ) {
+        Ok(_) => ()
+        Err(e) => return Err(e.message)
+      }
       match t.run(
-        "UPDATE sessions SET ws=?1, runtime=?2, profile=?3, profile_pinned=0, profiles=NULL, runtime_session_id=NULL, afresh=1, came_from=?4, began_on=COALESCE(began_on,?5), archived_at=NULL, last_active_at=?6, title=COALESCE(?7,title), model=?8, effort=?9, speed=?10, context=?11 WHERE key=?12",
+        "UPDATE sessions SET ws=?1, runtime_session_id=NULL, afresh=1, came_from=?2, began_on=COALESCE(began_on,?3), archived_at=NULL, last_active_at=?4, title=COALESCE(?5,title), speed=?6 WHERE key=?7",
         [
-          base_codec::json_str(coming_ws), base_codec::json_str(admit_rt), base_codec::json_str(admit_prof.id),
+          base_codec::json_str(coming_ws),
           base_codec::json_str(peer), base_codec::json_str(began_on), sql_db::int64_to_json(now_ms),
           if title != "" { base_codec::json_str(title) } else { base_codec::json_null() },
-          match model_opt { Some(m) => base_codec::json_str(m); None => base_codec::json_null() },
-          if effort != "" { base_codec::json_str(effort) } else { base_codec::json_null() },
           if speed != "" { base_codec::json_str(speed) } else { base_codec::json_null() },
-          match context_opt { Some(c) => sql_db::int64_to_json(c); None => base_codec::json_null() },
           base_codec::json_str(session_key),
         ],
       ) {
@@ -608,18 +616,28 @@ fn handoff_chat_cleanup_prepared(
     let prev = prop(meta, "prevSession")
     let prev_ws = { let s = field(prev, "ws"); if s != "" { s } else { "handed:" + ws } }
     let _ = db.tx_err(fn(t : sql_db::Db) -> Result[Unit, String] {
+      let prev_rt = field(prev, "runtime")
+      let prev_prof = field(prev, "profile")
+      if prev_rt != "" && prev_prof != "" {
+        let prev_pinned = match base_codec::json_get(prev, "profile_pinned") { Some(Num(n, _)) => n != 0.0; _ => false }
+        let prev_fast = match base_codec::json_get(prev, "fast") { Some(Num(n, _)) => Some(n != 0.0); _ => None }
+        let prev_ctx = match base_codec::json_get(prev, "context") { Some(Num(n, _)) => Some(n.to_int()); _ => None }
+        let _ = station_store::set_session_runtime(
+          t, session_key, prev_rt, prev_prof, prev_pinned, optional(field(prev, "model")),
+          optional(field(prev, "effort")), prev_fast, prev_ctx, allow_pinned=true,
+        )
+      }
       let _ = t.run(
-        "UPDATE sessions SET ws=?1, runtime=COALESCE(?2,runtime), profile=COALESCE(?3,profile), came_from=?4, archived_at=?5, title=?6, model=?7, effort=?8, speed=?9, context=?10 WHERE key=?11",
+        "UPDATE sessions SET ws=?1, came_from=?2, archived_at=?3, title=?4, model=?5, effort=?6, speed=?7, tui=?8, context=?9 WHERE key=?10",
         [
           base_codec::json_str(prev_ws),
-          handoff_json_opt_val(prev, "runtime"),
-          handoff_json_opt_val(prev, "profile"),
           handoff_json_opt_val(prev, "came_from"),
           handoff_json_opt_val(prev, "archived_at"),
           handoff_json_opt_val(prev, "title"),
           handoff_json_opt_val(prev, "model"),
           handoff_json_opt_val(prev, "effort"),
           handoff_json_opt_val(prev, "speed"),
+          handoff_json_opt_val(prev, "tui"),
           handoff_json_opt_val(prev, "context"),
           k,
         ],
