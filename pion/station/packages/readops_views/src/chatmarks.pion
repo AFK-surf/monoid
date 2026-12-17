@@ -335,11 +335,32 @@ pub fn dismissed_kept(
 pub let CARDS_AT_ONCE_SQL : String = "SELECT j.value AS thread, (SELECT CAST(s.n AS TEXT) FROM pending_system_cards s WHERE s.thread = j.value AND NOT EXISTS (SELECT 1 FROM closed_cards c WHERE c.thread = s.thread AND c.n = s.n) ORDER BY s.n DESC LIMIT 1) AS sys, (SELECT rowid FROM entries INDEXED BY entries_cards WHERE thread = j.value AND card IS NOT NULL ORDER BY n LIMIT 1) AS card, (SELECT rowid FROM entries INDEXED BY entries_options WHERE thread = j.value AND options IS NOT NULL ORDER BY n LIMIT 1) AS opts FROM json_each(?1) j"
 
 /// As CARDS_AT_ONCE_SQL where the store keeps no pending cards (no system cards asked of it), or keeps no system card
-/// waiting at all (SYSTEM_CARD_ANY_SQL: none, so no chat's is looked up).
+/// waiting at all (CARDS_EXISTS_WITH_SYS_SQL's `has_sys`: none, so no chat's is looked up).
 pub let CARDS_ONLY_AT_ONCE_SQL : String = "SELECT j.value AS thread, NULL AS sys, (SELECT rowid FROM entries INDEXED BY entries_cards WHERE thread = j.value AND card IS NOT NULL ORDER BY n LIMIT 1) AS card, (SELECT rowid FROM entries INDEXED BY entries_options WHERE thread = j.value AND options IS NOT NULL ORDER BY n LIMIT 1) AS opts FROM json_each(?1) j"
 
-/// Whether the store keeps any system card at all, by a seek at its first row: most stations keep none.
-pub let SYSTEM_CARD_ANY_SQL : String = "SELECT 1 AS x FROM pending_system_cards LIMIT 1"
+/// CARDS_ONLY_AT_ONCE_SQL where the store holds no entry with options: each chat's first card alone.
+pub let CARDS_CARD_ONLY_SQL : String = "SELECT j.value AS thread, NULL AS sys, (SELECT rowid FROM entries INDEXED BY entries_cards WHERE thread = j.value AND card IS NOT NULL ORDER BY n LIMIT 1) AS card, NULL AS opts FROM json_each(?1) j"
+
+/// CARDS_ONLY_AT_ONCE_SQL where the store holds no entry with a card: each chat's first options alone.
+pub let CARDS_OPTS_ONLY_SQL : String = "SELECT j.value AS thread, NULL AS sys, NULL AS card, (SELECT rowid FROM entries INDEXED BY entries_options WHERE thread = j.value AND options IS NOT NULL ORDER BY n LIMIT 1) AS opts FROM json_each(?1) j"
+
+/// Whether the store keeps any system card waiting, and holds any entry with a card or with options, each by a seek at
+/// its first row: most stations keep no system card, and one that never had a card reads no chat's.
+pub let CARDS_EXISTS_WITH_SYS_SQL : String = "SELECT EXISTS (SELECT 1 FROM pending_system_cards) AS has_sys, EXISTS (SELECT 1 FROM entries INDEXED BY entries_cards WHERE card IS NOT NULL) AS has_card, EXISTS (SELECT 1 FROM entries INDEXED BY entries_options WHERE options IS NOT NULL) AS has_opts"
+
+/// CARDS_EXISTS_WITH_SYS_SQL where the store keeps no pending cards (a store from before them may have no
+/// `pending_system_cards`): no system card asked of it.
+pub let CARDS_EXISTS_SQL : String = "SELECT 0 AS has_sys, EXISTS (SELECT 1 FROM entries INDEXED BY entries_cards WHERE card IS NOT NULL) AS has_card, EXISTS (SELECT 1 FROM entries INDEXED BY entries_options WHERE options IS NOT NULL) AS has_opts"
+
+/// THREADS_WITH_CARDS_SQL (readops_chats) where the store holds no entry with options.
+pub let THREADS_WITH_CARD_ONLY_SQL : String = "SELECT j.value AS thread FROM json_each(?1) j WHERE EXISTS (SELECT 1 FROM entries INDEXED BY entries_cards WHERE thread = j.value AND card IS NOT NULL)"
+
+/// THREADS_WITH_CARDS_SQL (readops_chats) where the store holds no entry with a card.
+pub let THREADS_WITH_OPTS_ONLY_SQL : String = "SELECT j.value AS thread FROM json_each(?1) j WHERE EXISTS (SELECT 1 FROM entries INDEXED BY entries_options WHERE thread = j.value AND options IS NOT NULL)"
+
+/// Whether the store has any entry at or before ?1 (`pending_from`'s), by a seek on its rowid: one that kept pending
+/// cards from its first entry has none, so no chat has a card posted before it kept them.
+pub let ENTRIES_BEFORE_SQL : String = "SELECT 1 AS x FROM entries WHERE rowid <= ?1 LIMIT 1"
 
 /// Where the store keeps pending cards, from which entry (pending_cards_from); none where it keeps none.
 fn pending_from(db : sql_db::Db) -> Option[Double] {
@@ -355,25 +376,44 @@ fn pending_from(db : sql_db::Db) -> Option[Double] {
   }
 }
 
-/// CARDS_AT_ONCE_SQL's rows by thread (`js_text`), `system` where the store keeps pending cards.
-pub fn cards_at_once(
+/// What the store holds of cards at all (CARDS_EXISTS_WITH_SYS_SQL, `system` where it keeps pending cards, else
+/// CARDS_EXISTS_SQL): `(has_sys, has_card, has_opts)`.
+fn cards_held(db : sql_db::Db, system : Bool) -> Result[(Bool, Bool, Bool), readops_core::ReadError] {
+  let sql = if system { CARDS_EXISTS_WITH_SYS_SQL } else { CARDS_EXISTS_SQL }
+  let r = match readops_core::one(db, sql, [])? {
+    Some(r) => r
+    None => return Ok((false, false, false))
+  }
+  let yes = fn(c : String) -> Bool {
+    match readops_core::field(r, c) {
+      base_codec::Json::Num(x, _) => x != 0.0
+      _ => false
+    }
+  }
+  Ok((yes("has_sys"), yes("has_card"), yes("has_opts")))
+}
+
+/// CARDS_AT_ONCE_SQL's rows by thread (`js_text`) as the store's cards (`cards_held`) need them read: none where it
+/// holds none, each chat's of the one index it fills alone.
+fn cards_rows(
   db : sql_db::Db,
   threads : Array[base_codec::Json],
-  system : Bool,
+  held : (Bool, Bool, Bool),
 ) -> Result[Map[String, Map[String, base_codec::Json]], readops_core::ReadError] {
   let out : Map[String, Map[String, base_codec::Json]] = Map::new()
-  if threads.length() == 0 {
+  let (sys, card, opts) = held
+  if !sys && !card && !opts {
     return Ok(out)
   }
-  let any_system = if system {
-    match readops_core::one(db, SYSTEM_CARD_ANY_SQL, []) {
-      Ok(r) => r is Some(_)
-      Err(e) => return Err(e)
-    }
+  let sql = if sys {
+    CARDS_AT_ONCE_SQL
+  } else if card && opts {
+    CARDS_ONLY_AT_ONCE_SQL
+  } else if card {
+    CARDS_CARD_ONLY_SQL
   } else {
-    false
+    CARDS_OPTS_ONLY_SQL
   }
-  let sql = if any_system { CARDS_AT_ONCE_SQL } else { CARDS_ONLY_AT_ONCE_SQL }
   let rows = match db.all(sql, [readops_core::ids_json(threads)]) {
     Ok(rs) => rs
     Err(e) => return Err(readops_core::ReadError::Sql(e))
@@ -382,6 +422,73 @@ pub fn cards_at_once(
     out.set(readops_core::js_text(readops_core::field(rows[i], "thread")), rows[i])
   }
   Ok(out)
+}
+
+/// CARDS_AT_ONCE_SQL's rows by thread (`js_text`), `system` where the store keeps pending cards: a chat the store holds
+/// no card of has no row.
+pub fn cards_at_once(
+  db : sql_db::Db,
+  threads : Array[base_codec::Json],
+  system : Bool,
+) -> Result[Map[String, Map[String, base_codec::Json]], readops_core::ReadError] {
+  if threads.length() == 0 {
+    return Ok(Map::new())
+  }
+  cards_rows(db, threads, cards_held(db, system)?)
+}
+
+/// What `chat_marks` reads of `ids`' cards (`from`: `pending_from`): `cards_at_once`'s rows, and those of `ids` with a
+/// card or options (store.ts `threadsWithCards`, in their order). The rows' first card and options say only whether
+/// one was posted at or before `from` (`pending_cards`' `before`): where the store keeps no system card and has no
+/// entry at or before `from` (ENTRIES_BEFORE_SQL), or keeps no pending cards, none is read, only whether each chat
+/// has one (THREADS_WITH_CARDS_SQL, of the indexes the store fills).
+pub fn marks_cards(
+  db : sql_db::Db,
+  ids : Array[base_codec::Json],
+  from : Option[Double],
+) -> Result[(Map[String, Map[String, base_codec::Json]], Array[base_codec::Json]), readops_core::ReadError] {
+  if ids.length() == 0 {
+    return Ok((Map::new(), []))
+  }
+  let held = cards_held(db, from is Some(_))?
+  let (sys, card, opts) = held
+  if !sys && !card && !opts {
+    return Ok((Map::new(), []))
+  }
+  let need_rowids = if sys {
+    true
+  } else {
+    match from {
+      Some(f) => (readops_core::one(db, ENTRIES_BEFORE_SQL, [base_codec::json_num(f)])? is Some(_))
+      None => false
+    }
+  }
+  if need_rowids {
+    let rows = cards_rows(db, ids, held)?
+    return Ok((rows, with_cards_of(ids, rows)))
+  }
+  let sql = if card && opts {
+    readops_chats::THREADS_WITH_CARDS_SQL
+  } else if card {
+    THREADS_WITH_CARD_ONLY_SQL
+  } else {
+    THREADS_WITH_OPTS_ONLY_SQL
+  }
+  let rows = match db.all(sql, [readops_core::ids_json(ids)]) {
+    Ok(rs) => rs
+    Err(e) => return Err(readops_core::ReadError::Sql(e))
+  }
+  let carded : Map[String, Bool] = Map::new()
+  for i in 0..<rows.length() {
+    carded.set(readops_core::js_text(readops_core::field(rows[i], "thread")), true)
+  }
+  let out : Array[base_codec::Json] = []
+  for i in 0..<ids.length() {
+    if carded.contains(readops_core::js_text(ids[i])) {
+      out.push(ids[i])
+    }
+  }
+  Ok((Map::new(), out))
 }
 
 /// store.ts `threadsWithCards` of `threads`, of what `cards_at_once` read of them.
@@ -915,11 +1022,10 @@ pub fn chat_marks(
   let card : Map[String, base_codec::Json] = Map::new()
   let need : Map[String, base_codec::Json] = Map::new()
   let from = pending_from(db)
-  let held = match cards_at_once(db, ids, from is Some(_)) {
+  let (held, with_cards) = match marks_cards(db, ids, from) {
     Ok(h) => h
     Err(e) => return Err(e)
   }
-  let with_cards = with_cards_of(ids, held)
   let cards : Option[(Map[String, base_codec::Json], Map[String, Bool])] = match from {
     Some(f) => {
       match pending_cards(db, ids, f, held) {
