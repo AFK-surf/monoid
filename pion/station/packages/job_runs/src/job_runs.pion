@@ -52,6 +52,21 @@ pub let JOB_RUNS_SCHEMA : ImmArray[String] = [
   "CREATE TABLE IF NOT EXISTS move_job_stops (op TEXT PRIMARY KEY, session_key TEXT NOT NULL, job_id TEXT NOT NULL, snapshot TEXT NOT NULL, created_at INTEGER NOT NULL)",
 ]
 
+// With outcome fixed, the index returns pending wakes in rowid order. Never build it over a large history at open.
+let JOB_RUNS_UNBOUND_INDEX : String = "CREATE INDEX IF NOT EXISTS job_runs_unbound ON job_runs (outcome) WHERE outcome = 'running' AND turn_id IS NULL"
+let JOB_RUNS_UNBOUND_INLINE_CAP : Int = 512
+
+/// An existing index or a history too large to index at open needs no write lock.
+pub fn unbound_ready(db : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
+  if db.has_schema("index", "job_runs_unbound")? { return Ok(true) }
+  Ok(db.first("SELECT 1 FROM job_runs LIMIT 1 OFFSET ?1", [base_codec::json_int(JOB_RUNS_UNBOUND_INLINE_CAP)])?.is_some())
+}
+
+fn install_unbound(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+  if unbound_ready(db)? { return Ok(()) }
+  db.exec(JOB_RUNS_UNBOUND_INDEX)
+}
+
 /// The table, its indexes, and the job's own `kind`, `summary` and how many runs it had in all (`run_count`: its runs
 /// kept are its newest JOB_RUNS_KEEP alone), and its schedule (`schedule_json`, `prompt`, `paused`, `next_run_at`,
 /// `last_slot`, and the index the station's one timer reads its next by) (a store from before has none of them).
@@ -72,7 +87,9 @@ pub fn install_job_runs(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
   add_column_if_missing(db, "jobs", "move_lease", "TEXT")?
   db.exec(JOBS_DUE_INDEX)?
   db.exec(JOBS_PAUSED_INDEX)?
-  Ok(())
+  if !db.autocommit() { return install_unbound(db) }
+  if unbound_ready(db)? { return Ok(()) }
+  db.tx(install_unbound)
 }
 
 fn add_column_if_missing(db : sql_db::Db, table : String, column : String, col_type : String) -> Result[Unit, sql_db::SqlError] {

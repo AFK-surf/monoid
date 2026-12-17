@@ -30,6 +30,23 @@ export const JOB_RUNS_SCHEMA: readonly string[] = [
 const has = (db: DatabaseSync, table: string, column: string): boolean =>
   (db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).some((c) => c.name === column);
 
+// With outcome fixed, the index returns pending wakes in rowid order. Never build it over a large history at open.
+const JOB_RUNS_UNBOUND_INDEX =
+  "CREATE INDEX IF NOT EXISTS job_runs_unbound ON job_runs (outcome) WHERE outcome = 'running' AND turn_id IS NULL";
+const JOB_RUNS_UNBOUND_INLINE_CAP = 512;
+
+function installUnbound(db: DatabaseSync): void {
+  const ready = () => db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'job_runs_unbound'").get() !== undefined ||
+    db.prepare("SELECT 1 FROM job_runs LIMIT 1 OFFSET ?").get(JOB_RUNS_UNBOUND_INLINE_CAP) !== undefined;
+  if (ready()) return;
+  if (db.isTransaction) return db.exec(JOB_RUNS_UNBOUND_INDEX);
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    if (!ready()) db.exec(JOB_RUNS_UNBOUND_INDEX);
+    db.exec("COMMIT");
+  } catch (error) { try { db.exec("ROLLBACK"); } catch {} throw error; }
+}
+
 /// The table, its indexes, and the job's own `kind`, `summary` and how many runs it had in all (`run_count`: its runs
 /// kept are its newest JOB_RUNS_KEEP alone), and its schedule (`schedule_json`, `prompt`, `paused`, `next_run_at`,
 /// `last_slot`, `jobs_schedule_due`) (a store from before has none of them).
@@ -48,6 +65,7 @@ export function installJobRuns(db: DatabaseSync): void {
   if (!has(db, "jobs", "move_lease")) db.exec("ALTER TABLE jobs ADD COLUMN move_lease TEXT");
   db.exec(JOBS_DUE_INDEX);
   db.exec(JOBS_PAUSED_INDEX);
+  installUnbound(db);
 }
 
 /// The index the station's one timer for schedules reads the next due by (`JOBS_DUE_INDEX`), and that read.
@@ -438,11 +456,14 @@ export function scheduleRunSkipped(db: DatabaseSync, runId: string, outcome: str
   onceSettle(db, runId, outcome === "failed" ? 1 : 0, now);
 }
 
+export const SCHEDULE_CUT_OFF_SQL =
+  "UPDATE job_runs SET outcome = 'failed', summary = 'cut off by restart', ended_at = ?1 WHERE outcome = 'running' AND turn_id IS NULL AND exit_code IS NULL AND trigger_kind IN ('schedule', 'manual') AND EXISTS (SELECT 1 FROM jobs j WHERE j.id = job_runs.job_id AND j.kind = 'schedule' AND COALESCE(j.command, '') <> '') RETURNING job_id, trigger_kind";
+
 /// The runs of schedules' commands a restart cut off, their command not ended (a 0 with a prompt waits to be told:
 /// `scheduleWakesUntold`): failed, a once's job over with them, exited -1 (`schedule_runs_cut_off_in_tx`). The jobs
 /// whose runs were.
 export function scheduleRunsCutOff(db: DatabaseSync, now: number): string[] {
-  const rows = db.prepare("UPDATE job_runs SET outcome = 'failed', summary = 'cut off by restart', ended_at = ?1 WHERE outcome = 'running' AND turn_id IS NULL AND exit_code IS NULL AND trigger_kind IN ('schedule', 'manual') AND job_id IN (SELECT id FROM jobs WHERE kind = 'schedule' AND COALESCE(command, '') <> '') RETURNING job_id, trigger_kind").all(now) as { job_id: string; trigger_kind: string }[];
+  const rows = db.prepare(SCHEDULE_CUT_OFF_SQL).all(now) as { job_id: string; trigger_kind: string }[];
   const jobs = [...new Set(rows.map((r) => r.job_id))];
   for (const j of new Set(rows.filter((r) => r.trigger_kind === "schedule").map((r) => r.job_id))) db.prepare(ONCE_SETTLE).run(j, -1, now);
   return jobs;
@@ -505,6 +526,9 @@ export function scheduleRunsAdopt(db: DatabaseSync, jobId: string, runCount: num
   db.prepare(JOB_RUNS_TRIM).run(jobId, JOB_RUNS_KEEP);
 }
 
+export const SCHEDULE_WAKES_SQL =
+  "SELECT r.rowid AS n, r.id AS run_id, r.trigger_kind, r.trigger_text, j.id, j.session_key, j.name, COALESCE(j.command, '') AS command FROM job_runs r CROSS JOIN jobs j ON j.id = r.job_id WHERE r.rowid > ?1 AND r.outcome = 'running' AND r.turn_id IS NULL AND r.trigger_kind IN ('schedule', 'manual') AND r.trigger_text <> '' AND j.kind = 'schedule' AND (COALESCE(j.command, '') = '' OR r.exit_code = 0) ORDER BY r.rowid LIMIT ?2";
+
 /// How many runs one page of `scheduleWakesUntold` reads (`SCHEDULE_WAKES_PAGE`).
 export const SCHEDULE_WAKES_PAGE = 200;
 
@@ -512,7 +536,7 @@ export const SCHEDULE_WAKES_PAGE = 200;
 /// a command's ended 0 with a prompt; each with the words it woke with (`trigger_text`, as it fired, not as the
 /// schedule's prompt reads since), every one, a page at a time.
 export function scheduleWakesUntold(db: DatabaseSync): ScheduleFired[] {
-  const page = db.prepare("SELECT r.rowid AS n, r.id AS run_id, r.trigger_kind, r.trigger_text, j.id, j.session_key, j.name, COALESCE(j.command, '') AS command FROM job_runs r JOIN jobs j ON j.id = r.job_id WHERE r.rowid > ?1 AND r.outcome = 'running' AND r.turn_id IS NULL AND r.trigger_kind IN ('schedule', 'manual') AND r.trigger_text <> '' AND j.kind = 'schedule' AND (COALESCE(j.command, '') = '' OR r.exit_code = 0) ORDER BY r.rowid LIMIT ?2");
+  const page = db.prepare(SCHEDULE_WAKES_SQL);
   const out: ScheduleFired[] = [];
   let after = 0;
   for (;;) {
