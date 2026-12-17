@@ -2596,8 +2596,8 @@ jobs:
             exit 0
           fi
           rem=$(( ${JOB_END:-0} - $(date +%s) ))
-          # Reserve 30 s for the replay shard and 25 s for the save and cleanup. Scheduled runs skip replay.
-          min_rem=55
+          # Reserve 50 s for replay (3/4) + motion (2/2) and 25 s for the save and cleanup. Scheduled runs skip replay.
+          min_rem=75
           if [ "$GITHUB_EVENT_NAME" = "schedule" ]; then
             min_rem=25
           fi
@@ -2628,9 +2628,9 @@ jobs:
 
       # (after the save: its tests' objects stay out of the realsize slot; pack-ci drops SSA, test binaries and links,
       # keeping the native objects this job used within PION_CACHE_MAX_MB, so the app packages sfapp_realsize built are reused here)
-      - name: Run sfreplay_flows graduated motion judge at 60 & 120 fps (2/2)
+      - name: Run replay tests (3/4) with motion at 60 and 120 fps (2/2)
         if: github.event_name != 'schedule'
-        run: sh pion/app/scripts/ci_run_replay_motion.sh 2/2
+        run: sh pion/app/scripts/ci_run_replay_motion.sh --fused 3/4 2/2
 
       - name: Warn if job exceeded 60s budget
         if: always()
@@ -2959,11 +2959,11 @@ jobs:
       - name: Mark the restored Pion CAS
         run: ': > "$RUNNER_TEMP/pion-ui-cas-start"'
 
-      - name: Run replay tests (1,2,3/4) with motion at 60 and 120 fps (1/2)
+      - name: Run replay tests (1,2/4) with motion at 60 and 120 fps (1/2)
         run: |
           set -euo pipefail
           "$PIONC" fetch pion/app >/dev/null
-          sh pion/app/scripts/ci_run_replay_motion.sh --fused 1,2,3/4 1/2
+          sh pion/app/scripts/ci_run_replay_motion.sh --fused 1,2/4 1/2
 
       - name: Check CAS save budget
         id: save-budget
