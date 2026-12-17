@@ -27,7 +27,7 @@ import { type SentPurpose, SentMinutes, countedAsk, sentKind } from "./sent.ts";
 import { readBytes } from "../mesh/files.ts";
 import type { Traces } from "../mesh/traces.ts";
 import { NotEmpty, type LiveRestoreSource, type Outcome, type Ready, copyDir, outcomeFile, readyFile } from "./restore.ts";
-import type { Runner, WorkPassed } from "./runner.ts";
+import { type ReplicaPassDiag, type Runner, type WorkPassed, passDiagOf } from "./runner.ts";
 import { type BackupView, type NormalizedBackupConfig, type NormalizedS3Target, buildBackupView } from "./backup-config.ts";
 import { type S3ClientOptions, S3HttpError, S3Place } from "./s3.ts";
 import { RetryGate, s3RetryFingerprint } from "./retry-gate.ts";
@@ -48,6 +48,47 @@ export const PEER_LEVEL_COALESCE_BYTES = 16 * 1024;
 /// once a `PEER_LEVEL_MIN_MS` anyway, each pass rewriting the head whole in between. Deletions, a first change after
 /// this quiet, small heads, `settle()`, a pass with `more` and the last pass at close go as before.
 export const EXPORT_BURST_MIN_MS = PEER_LEVEL_MIN_MS;
+/// A pass taking this long or longer (`runner.pass` asked to answered) says what it spent its time on in the log.
+export const SLOW_PASS_MS = 1_000;
+
+/// A count as telemetry says it (a span's integer, a log field): whole, safe and not below 0, else 0. The pass keeps its own.
+export function telemetryCount(n: unknown): number {
+  return typeof n === "number" && Number.isSafeInteger(n) && n >= 0 ? n : 0;
+}
+
+/// The whole milliseconds a pass took where it is slow (`SLOW_PASS_MS` or more) and a safe integer; else null, a clock
+/// saying no finite time too.
+export function slowPassMs(rawMs: number): number | null {
+  if (!Number.isFinite(rawMs)) return null;
+  const ms = Math.floor(rawMs);
+  return ms >= SLOW_PASS_MS && ms <= Number.MAX_SAFE_INTEGER ? ms : null;
+}
+
+/// A pass's diag (runner.ts `passDiagOf`) as `replica.export` span attributes: numbers, flags and the transcripts' mode.
+export function diagAttributes(diag: ReplicaPassDiag | undefined): [string, unknown][] {
+  if (diag === undefined) return [];
+  return [
+    ["stillfail.replica.tr_mode", diag.trMode],
+    ["stillfail.replica.db_ms", diag.dbMs],
+    ["stillfail.replica.tr_discover_ms", diag.trDiscoverMs],
+    ["stillfail.replica.tr_sql_ms", diag.trSqlMs],
+    ["stillfail.replica.tr_pack_ms", diag.trPackMs],
+    ["stillfail.replica.write_ms", diag.writeMs],
+    ["stillfail.replica.fold_ms", diag.foldMs],
+    ["stillfail.replica.gc_ms", diag.gcMs],
+    ["stillfail.replica.tr_trunc", diag.trTrunc],
+    ["stillfail.replica.tr_resume", diag.trResume],
+    ["stillfail.replica.tr_sealed_hits", diag.trSealedHits],
+    ["stillfail.replica.tr_sealed_count", diag.trSealedCount],
+    ["stillfail.replica.tr_pack_failed", diag.trPackFailed],
+    ["stillfail.replica.tr_files_packed", diag.trFilesPacked],
+    ["stillfail.replica.tr_bytes_read", diag.trBytesRead],
+    ["stillfail.replica.tr_chunks_cached", diag.trChunksCached],
+    ["stillfail.replica.tr_chunks_written", diag.trChunksWritten],
+    ["stillfail.replica.tr_looks", diag.trLooks],
+    ["stillfail.replica.tr_rows_asked", diag.trRowsAsked],
+  ];
+}
 
 /// A head is never changed once made (a pass makes a new one), so its estimate is worked out once: each keeper's check
 /// asked it again, walking every file's key.
@@ -1050,12 +1091,18 @@ export class Copies {
             for (const { workspace } of workspaces) remember(workspace);
           }
         }
+        const passStarted = this.#d.fibers.now();
         const passed = await this.#d.runner.pass(told);
+        const rawWallMs = this.#d.fibers.now() - passStarted;
         if (!passed.more) for (const [ws, h] of Object.entries(passed.heads)) {
           const row = stamps.get(ws);
           if (row && h.origin === owner) this.#liveStamps.set(h, row);
         }
-        if (span && traces) traces.endInternal(span, "replica.export", [["stillfail.reason", reason], ["stillfail.changed", passed.wrote]], false, { alwaysKeep: true });
+        const diag = passDiagOf(passed);
+        const changed = telemetryCount(passed.wrote);
+        if (span && traces) traces.endInternal(span, "replica.export", [["stillfail.reason", reason], ["stillfail.changed", changed], ...diagAttributes(diag)], false, { alwaysKeep: true });
+        const wallMs = slowPassMs(rawWallMs);
+        if (wallMs !== null) log.info("replica", "slow export pass", { reason, changed, wallMs, ...diag });
         this.#passed = passed;
         // (a whole sweep the export ended before, in a run before this one, as old as it says: the run's first pass swept
         // none, nor passed the transcripts, unless told to; one it swept itself is this run's sweep, as ever)
