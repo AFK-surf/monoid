@@ -29,6 +29,22 @@ enum FDrop {
 }
 
 ///|
+/// What a drag reads of the list's lines (sidebar_node's drag_index, worked out again only as its keys or days change,
+/// never as the pointer moves): the group a line is of, a folder heading's last line shown, and the lines before and
+/// after the one held in its lane (the top's pinned chats and folders, or its group's chats; "" none), None where it is
+/// not shown.
+struct FIndex {
+  group : (String) -> String
+  tail : (String) -> String
+  near : () -> Option[(String, String)]
+}
+
+///|
+fn findex_none() -> FIndex {
+  FIndex::{ group: fn(_) { "" }, tail: fn(_) { "" }, near: fn() { None } }
+}
+
+///|
 struct FDrag {
   mut place : FDrop
   changed : signals::Signal[Int]
@@ -37,13 +53,12 @@ struct FDrag {
   mut grab : (Double, Double, Double, Double)
   mut icon : String
   at : signals::Signal[(Double, Double)]
-  mut group_of : (String) -> String
+  mut index : FIndex
   mut src : Option[sfbase::Source]
   mut ws : String
   mut scroll : Option[(view::View, view::Scroll)]
   // (where the list stands: how far in its folders' rows are, folder_tree's)
   mut frame : Option[ListsNodeFrame]
-  mut tail : (String) -> String
   mut extra : (String) -> Double
   mut revision : () -> Int
   mut spring_for : String
@@ -63,12 +78,11 @@ fn fdrag_new() -> FDrag {
     grab: (0.0, 0.0, 0.0, 0.0),
     icon: "",
     at: signals::signal((0.0, 0.0)),
-    group_of: fn(_) { "" },
+    index: findex_none(),
     src: Option::None,
     ws: "",
     scroll: Option::None,
     frame: Option::None,
-    tail: fn(_) { "" },
     extra: fn(_) { 0.0 },
     revision: fn() { 0 },
     spring_for: "",
@@ -100,6 +114,7 @@ fn fd() -> FDrag {
 ///|
 /// The drag let go (a run anew).
 pub fn fdrag_reset() -> Unit {
+  fdrag_lift(1.0)
   fdrag_restore()
   match fd().scroll {
     Some((_, s)) => s.edge_toward(0.0)
@@ -111,10 +126,9 @@ pub fn fdrag_reset() -> Unit {
   fd().item.set(Option::None)
   fd().folder.set("")
   fdrag_set_place(.Outside)
-  fd().group_of = fn(_) { "" }
+  fd().index = findex_none()
   fd().src = Option::None
   fd().frame = Option::None
-  fd().tail = fn(_) { "" }
   fd().extra = fn(_) { 0.0 }
   fd().revision = fn() { 0 }
   fd().scroll = Option::None
@@ -165,7 +179,7 @@ fn fdrag_at(x : Double, y : Double) -> Option[FTarget] {
     }
     let (rx, ry, rw, rh) = fdrag_rect(k, line)
     if x >= rx && x < rx + rw && y >= ry && y < ry + rh {
-      let g = (fd().group_of)(k)
+      let g = (fd().index.group)(k)
       if g == "" { continue }
       let t = FTarget::{ key: k, group: g, folder: if g.starts_with("project:") { utf16::exact_view(g, start=8) } else { "" } }
       if signals::untracked(docked) {
@@ -185,7 +199,7 @@ fn fdrag_at(x : Double, y : Double) -> Option[FTarget] {
 /// A top-level insert after a project belongs below its last child, even when the pointer is on the heading.
 fn fdrag_line(key : String, above : Bool) -> Option[(Double, Double, Double)] {
   guard fd().scroll is Some((vp, _)) && vp.alive() else { return Option::None }
-  let k = if !above && key.starts_with("h/project:") { signals::untracked(fn() { (fd().tail)(key) }) } else { key }
+  let k = if !above && key.starts_with("h/project:") { signals::untracked(fn() { (fd().index.tail)(key) }) } else { key }
   guard collections::ordered_map_get_mapkey(fl().lines, k) is Some((line, _)) && line.alive() && !line.shown_nowhere() else { return Option::None }
   let (x, y, w, h) = fdrag_rect(k, line)
   let seam = if above { y } else { y + h }
@@ -227,7 +241,44 @@ pub fn fdrag_said() -> String {
 }
 
 ///|
+/// Where what is held would go under (x, y): nowhere where it would stay where it stands, so a drop in place draws no
+/// line or box and asks nothing.
 fn fdrag_place(x : Double, y : Double) -> FDrop {
+  let place = fdrag_aim(x, y)
+  if fdrag_stays(place) { .Outside } else { place }
+}
+
+///|
+/// Whether a drop at `place` leaves what is held where it stands, as fdrag_drop's `stays` says of a folder's chats, and
+/// so of the top's (a pinned chat or a folder beside its own neighbour, or first where it is first): over its own line,
+/// beside the line next to it on that side, first where it is first; a chat not pinned nor filed over the unclassified.
+/// A pinned chat let go among the unclassified is unpinned, a filed one taken to another folder or the top: they move.
+fn fdrag_stays(place : FDrop) -> Bool {
+  guard place != .Outside && (fd().index.near)() is Some((before, after)) else { return false }
+  let item = fd().item.untracked()
+  // (beside line `k`, over it or under it: where it stands where `k` is the one after it or before it)
+  let beside = fn(k : String, above : Bool) { k == (if above { after } else { before }) }
+  match place {
+    Outside => false
+    Top(k, above) => {
+      if fd().folder.untracked() == "" && !(item is Some(i) && i.pinned == Some(true) && i.project.unwrap_or("") == "") { return false }
+      if k == "fsec" { before == "" } else { beside(k, above) }
+    }
+    Into(t, slot) => {
+      guard item is Some(i) else { return false }
+      let from = i.project.unwrap_or("")
+      if t.folder == "" { return from == "" && i.pinned != Some(true) }
+      if from != t.folder { return false }
+      match slot {
+        Some((k, above)) => beside(k, above)
+        None => t.key == fdrag_held_line(fd()) || (fdrag_closed(place) == "" && before == "")
+      }
+    }
+  }
+}
+
+///|
+fn fdrag_aim(x : Double, y : Double) -> FDrop {
   let hit = fdrag_at(x, y)
   guard hit is Some(t) else { return .Outside }
   if fdrag_top_of(hit, y) is Some((k, above)) {
@@ -397,7 +448,7 @@ fn fdrag_top_key(key : String) -> String {
     return utf16::exact_view(key, start=2)
   }
   if key.starts_with("r/") {
-    let g = (fd().group_of)(key)
+    let g = (fd().index.group)(key)
     if g.starts_with("pin:") {
       return g
     }
@@ -444,6 +495,33 @@ fn fdrag_drop_top(v : view::View, src : sfbase::Source, ws : String, key : Strin
   } else {
     place()
   }
+}
+
+///|
+/// The line drag `d` holds ("" none): its chat's row, or its folder's heading.
+fn fdrag_held_line(d : FDrag) -> String {
+  match d.item.untracked() {
+    Some(i) => "r/" + sfbase::row_name(i)
+    Option::None => {
+      let f = d.folder.untracked()
+      if f == "" { "" } else { "h/project:" + f }
+    }
+  }
+}
+
+///|
+/// How opaque line `key` is drawn at rest while drag `d` holds it (left where it stands, faded, the card under the
+/// pointer what moves): fdrag_lifted_alpha, else 1.
+fn fdrag_lift_of(d : FDrag, key : String) -> Double {
+  if key != "" && fdrag_held_line(d) == key { fdrag_lifted_alpha } else { 1.0 }
+}
+
+///|
+/// The line held now drawn at `alpha`, as it is taken up or let go: one line told, never the list (a line taken for
+/// it later reads it as it is put there, flip_line_node's).
+fn fdrag_lift(alpha : Double) -> Unit {
+  let k = fdrag_held_line(fd())
+  if k != "" && collections::ordered_map_get_mapkey(fl().lifts, k) is Some(lift) { lift(alpha) }
 }
 
 ///|
@@ -605,7 +683,7 @@ fn fdrag_row(row : view::View, pickup : signals::Ref[Option[FPickup]], live : ()
 }
 
 ///|
-fn fdrag_pane(pane : view::View, pickup : signals::Ref[Option[FPickup]], src : sfbase::Source, ws : String, current : () -> Bool, group_of : (String) -> String, list : view::View, scroll : view::Scroll, frame : ListsNodeFrame, tail : () -> (String) -> String, extra : (String) -> Double, revision : signals::Signal[Int]) -> Unit {
+fn fdrag_pane(pane : view::View, pickup : signals::Ref[Option[FPickup]], src : sfbase::Source, ws : String, current : () -> Bool, index : (String) -> FIndex, list : view::View, scroll : view::Scroll, frame : ListsNodeFrame, extra : (String) -> Double, revision : signals::Signal[Int]) -> Unit {
   let down : signals::Ref[Option[FPickup]] = signals::ref_new(Option::None)
   pane
   .claims(fn(dx, dy) {
@@ -623,10 +701,8 @@ fn fdrag_pane(pane : view::View, pickup : signals::Ref[Option[FPickup]], src : s
         fd().grab = start.grab
         fd().src = Some(src)
         fd().ws = ws
-        fd().group_of = group_of
         fd().scroll = Some((list, scroll))
         fd().frame = Some(frame)
-        fd().tail = tail()
         fd().extra = extra
         fd().revision = fn() { revision.get() }
         if start.folder != "" {
@@ -639,6 +715,8 @@ fn fdrag_pane(pane : view::View, pickup : signals::Ref[Option[FPickup]], src : s
         } else {
           fd().item.set(start.item)
         }
+        fd().index = index(fdrag_held_line(fd()))
+        fdrag_lift(fdrag_lifted_alpha)
         fdrag_over(list, d.wx, d.wy)
       }
       view::DragIs::Moved => fdrag_over(list, d.wx, d.wy)
