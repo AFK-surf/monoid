@@ -425,14 +425,6 @@ pub fn list_workspace_prefs(db : sql::Sql, workspace : String) -> sql::SqlResult
   })
 }
 
-// Unlike a general prefix read this cannot include pending heard positions.
-// Do not flush them on a cold open.
-pub fn list_chat_places(db : sql::Sql, workspace : String) -> sql::SqlResult[Array[PrefRow]] {
-  rows_typed(db, sql_pref_prefix() + " LIMIT 513", [sql::SqlParam::Text(workspace), sql::SqlParam::Text("place:"), sql::SqlParam::Text("place;")], fn(r : sql::SqlRow) -> PrefRow {
-    PrefRow::{ workspace, key: r.col_text(0), json: r.col_text(1) }
-  })
-}
-
 /// List workspace preferences for `workspace` with `key` in `[prefix, end_exclusive)`, ordered by `key`.
 pub fn list_workspace_prefs_prefix(
   db : sql::Sql,
