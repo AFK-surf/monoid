@@ -58,8 +58,8 @@ export type WorkspaceConnectsDeps = {
   names: (kind: ConnectKind) => NameBook | null;
   connectorHub?: (workspace: string) => HubClient | null;
   reconcileConnect?: (kind: string, id: string) => Promise<void>;
-  /// This station's own `describe` payload (load, mode, sessions) without sending a peer RPC to itself.
-  selfLoad?: () => Promise<Json>;
+  /// This station's own `describe` payload (load, mode, sessions, runtimes) without sending a peer RPC to itself.
+  selfLoad?: (workspace: string) => Promise<Json>;
   /// Effect Clock sleep for bounding `describe` RPC waits (no raw setTimeout).
   sleep?: (ms: number) => Promise<void>;
   /// Timeout per `describe` RPC when balancing across a multi-station allowlist (default 1500 ms).
@@ -117,6 +117,26 @@ const PAGES_MOST = 1_000;
 /// A cursor past every one: a station whose pages all came is asked for none more.
 const PAST_ALL = "\uffff";
 const AMBIGUOUS_RELAY = "peer request timed out; execution may have happened";
+const CONNECT_REFUSED_PREFIX = "connect.event refused: ";
+
+/// Whether a station's `describe` payload indicates it can run `runtime` in the queried workspace.
+/// Checks `runtimes` first, then falls back to `scheduling.accountSummary`, and fails open (`true`) for older stations
+/// that advertise neither field so failover on refusal handles them cleanly.
+export function stationSupportsRuntime(described: Json, runtime: string | undefined): boolean {
+  if (typeof runtime !== "string" || runtime === "") return true;
+  if (Array.isArray(described?.runtimes)) {
+    return described.runtimes.some((r: unknown) => r === runtime);
+  }
+  const summary = described?.scheduling?.accountSummary;
+  if (Array.isArray(summary)) {
+    return summary.some(
+      (b: Json) =>
+        b?.runtime === runtime ||
+        (Array.isArray(b?.runtimes) && b.runtimes.some((r: unknown) => r === runtime)),
+    );
+  }
+  return true;
+}
 
 /// Whether a failed `connect.event` forward may already have reached and begun executing on the target station.
 /// Relies on `peer.ts`'s `mayHaveRun` (set only after bytes were written onto the peer stream) so pre-write dial/open
@@ -503,7 +523,7 @@ export class WorkspaceConnects {
       if (this.d.selfLoad === undefined) {
         return { sessions: true, load: { running: { turns: 0 }, memory: { totalBytes: null, availableBytes: null } } };
       }
-      const got = await this.boundedDescribe(Promise.resolve().then(() => this.d.selfLoad!()));
+      const got = await this.boundedDescribe(Promise.resolve().then(() => this.d.selfLoad!(ws)));
       return got?.ok ?? null;
     }
     const got = await this.boundedDescribe(this.d.bus.ask(station, { method: "describe", workspace: ws }));
@@ -598,7 +618,7 @@ export class WorkspaceConnects {
     // `hub.receive` on a `message` event may fetch thread history and download tens of MB of attachments over the mesh,
     // exceeding peer RPC `ANSWER_MS` (30 s). Wait up to `acceptWaitMs` so fast completions and refusals return directly;
     // if still downloading, acknowledge acceptance early and let `hub.inThread` finish serially in the background.
-    const work = this.d.hub().receive(id, event);
+    const work = this.d.hub().receive(id, event, { refuseCreateFailure: true });
     const waitMs = this.d.acceptWaitMs ?? ACCEPT_WAIT_MS;
     const done = await this.waitBounded(work, waitMs);
     if (done) {
@@ -608,7 +628,9 @@ export class WorkspaceConnects {
       void work.then(noteNames, (error) => {
         log.warn("connects", "a remote message failed after acceptance", { connect: id, channel: thread.channel, threadTs: thread.threadTs, error: (error as Error).message });
         const chat = this.remote.surface(id);
-        const notice = markNotice(`⚠️ ${tr(stationLang(), "station.slack.sessionFailed", { error: (error as Error).message })}`);
+        const rawMsg = (error as Error).message ?? "";
+        const cleanMsg = rawMsg.startsWith(CONNECT_REFUSED_PREFIX) ? rawMsg.slice(CONNECT_REFUSED_PREFIX.length) : rawMsg;
+        const notice = markNotice(`⚠️ ${tr(stationLang(), "station.slack.sessionFailed", { error: cleanMsg })}`);
         void chat?.post({ channel: thread.channel, threadTs: thread.threadTs }, notice, []).catch(() => {});
       });
     }
@@ -1218,11 +1240,19 @@ export class WorkspaceConnects {
       }
       // Multi-station manual allowlist or workspace auto-assign allowlist: query live load via peer `describe`
       // (event-driven, no polling) and pick least busy. In `autoMode`, strictly require `acceptAutoChats === true`.
+      const targetRuntime = event.message.model?.runtime ?? connect.bind.runtime;
+      let lackedRuntime = false;
+      let hereLackedRuntime = false;
       const probed = await Promise.all(
         pool.map(async (station, idx) => {
           const described = await this.queryStationLoad(ws, station);
           if (described === null || described?.mode === "tasks" || described?.sessions === false) return null;
           if (autoMode && described?.acceptAutoChats !== true) return null;
+          if (!stationSupportsRuntime(described, targetRuntime)) {
+            lackedRuntime = true;
+            if (station === here) hereLackedRuntime = true;
+            return null;
+          }
           const load = described?.load;
           const rawTurns = load?.running?.turns;
           const baseTurns = typeof rawTurns === "number" && Number.isFinite(rawTurns) ? rawTurns : 0;
@@ -1251,11 +1281,15 @@ export class WorkspaceConnects {
           const db = (b.idx - cursor + pool.length) % pool.length;
           return da - db;
         });
-      for (const candidate of ranked) {
+      let lastRefusal: string | null = null;
+      let hereRefused = false;
+      for (let i = 0; i < ranked.length; i++) {
+        const candidate = ranked[i]!;
         this.addInflight(id, candidate.station, 1);
         try {
           if (candidate.station === here) {
-            await hub.receive(id, event);
+            const hasMore = i + 1 < ranked.length;
+            await hub.receive(id, event, hasMore ? { refuseCreateFailure: true } : undefined);
           } else {
             await this.forward(candidate.station, id, ws, event);
             this.d.store.setConnectThreadStation(id, thread.channel, thread.threadTs, candidate.station);
@@ -1270,16 +1304,28 @@ export class WorkspaceConnects {
             log.warn("connects", "a new conversation's hand-off was not confirmed in time; pinning to that station without failing over", { connect: id, station: candidate.station, error: (e as Error).message });
             throw e;
           }
-          log.warn("connects", "an allowlisted station for new conversations did not take one; trying next", { connect: id, station: candidate.station, error: (e as Error).message });
+          if (candidate.station === here) hereRefused = true;
+          const msg = (e as Error).message ?? "";
+          if (msg.startsWith(CONNECT_REFUSED_PREFIX)) {
+            lastRefusal = msg.slice(CONNECT_REFUSED_PREFIX.length);
+          }
+          log.warn("connects", "an allowlisted station for new conversations did not take one; trying next", { connect: id, station: candidate.station, error: msg });
         } finally {
           this.addInflight(id, candidate.station, -1);
         }
       }
       // Hard allowlist safety invariant:
       // - In `autoMode`, NEVER fall back to `here` or any non-allowlisted station when 0 allowlisted stations are reachable.
-      // - In manual allowlist mode, only fall back to `here` if `here` is explicitly in the allowlist.
-      if (!autoMode && pool.includes(here)) {
+      // - In manual allowlist mode, only fall back to `here` if `here` is explicitly in the allowlist
+      //   and was neither filtered for lacking the target runtime nor refused.
+      if (!autoMode && pool.includes(here) && !hereLackedRuntime && !hereRefused) {
         await hub.receive(id, event);
+        return;
+      }
+      if (lackedRuntime || lastRefusal !== null) {
+        const reason = lastRefusal ?? "no profile to run on";
+        log.warn("connects", "no allowlisted station can run the connect's runtime; refusing local fallback", { connect: id, autoStation: autoMode, runtime: targetRuntime, error: reason });
+        await this.own(id)?.post(thread, markNotice(`⚠️ ${tr(stationLang(), "station.slack.sessionFailed", { error: reason })}`), []).catch(() => {});
         return;
       }
       const names = rawPool.map((s) => this.nameOf(ws, s)).join(tr(stationLang(), "station.list.separator"));
@@ -2120,7 +2166,7 @@ export const WorkspaceConnectsLive = Layer.effectDiscard(
         if (platform === undefined) throw new Refused(503, "Wait for the Station to load this connector and retry");
         await platform.reconnect(id);
       },
-      selfLoad: () => agents.remote.selfDescribe(),
+      selfLoad: (ws) => agents.remote.selfDescribe(ws),
       sleep: (ms) => Effect.runPromise(Effect.sleep(Duration.millis(ms)).pipe(Effect.provideService(Clock.Clock, clock))),
       connectsReady: () => agents.connectsReady,
       clock,
