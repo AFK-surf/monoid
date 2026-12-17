@@ -61,7 +61,8 @@ fn es_oracle(db : sql::Sql, step : String) -> Unit {
 }
 
 /// `history_entries_batch` on `db` (`ids` of station `st`) the same, field for field, as the count read of the log
-/// (`sql_history_entries_batch_scan`).
+/// (`sql_history_entries_batch_scan`), but a thread past 512 held unbroken from 1 or more: counted of `entry_span`
+/// where the scan leaves it uncounted, its count the log's own.
 fn es_batch_same(db : sql::Sql, st : String, ids : Array[Int], step : String) -> Unit {
   let got = match store::history_entries_batch(db, st, ids) {
     sql::SqlResult::Ok(rs) => rs
@@ -77,7 +78,15 @@ fn es_batch_same(db : sql::Sql, st : String, ids : Array[Int], step : String) ->
   for i in 0..<got.length() {
     let g = got[i]
     let w = want[i]
-    es_must(g.id == sql::col_int(w, 0) && g.last == sql::col_int(w, 1) && g.cnt == sql::col_int(w, 2) && g.min_n == sql::col_int(w, 3) && g.max_n == sql::col_int(w, 4) && g.cloud_evicted == (sql::col_int(w, 5) == 1), step + ": batch " + i.to_string() + " " + es_text(w) + " got " + g.cnt.to_string() + " " + g.min_n.to_string() + " " + g.max_n.to_string())
+    let cnt = if sql::col_int(w, 2) == -1 && db.verified_tables.contains(store::ENTRY_SPAN_READY) && g.cnt > 0 {
+      es_must(g.min_n >= 1 && g.cnt.to_int64() == g.max_n.to_int64() - g.min_n.to_int64() + 1L, step + ": a long thread counted is unbroken " + i.to_string())
+      let held = es_rows(db, "SELECT COUNT(n) FROM entry WHERE station = '" + st + "' AND thread = " + g.id.to_string())
+      es_must(sql::col_int(held[0], 0) == g.cnt, step + ": a long thread counted holds its count " + i.to_string())
+      g.cnt
+    } else {
+      sql::col_int(w, 2)
+    }
+    es_must(g.id == sql::col_int(w, 0) && g.last == sql::col_int(w, 1) && g.cnt == cnt && g.min_n == sql::col_int(w, 3) && g.max_n == sql::col_int(w, 4) && g.cloud_evicted == (sql::col_int(w, 5) == 1), step + ": batch " + i.to_string() + " " + es_text(w) + " got " + g.cnt.to_string() + " " + g.min_n.to_string() + " " + g.max_n.to_string())
   }
 }
 
@@ -132,6 +141,44 @@ test "entry_span triggers keep each thread's count and bounds through every writ
   es_run(db, "DELETE FROM entry WHERE station = 's' AND thread = 3")
   es_run(db, "ROLLBACK")
   check("rolled back")
+  // (long threads: one unbroken from 1, one from 501, then a hole made, filled, and made by a bare delete)
+  es_run(db, "INSERT INTO thread (station, id, listed, last, json) VALUES ('s', 7, 1, 2000, '{}'), ('s', 8, 1, 2000, '{}')")
+  es_run(db, "WITH RECURSIVE r(n) AS (VALUES(1) UNION ALL SELECT n + 1 FROM r WHERE n < 2000) INSERT INTO entry (station, thread, n, json) SELECT 's', 7, n, '{}' FROM r")
+  es_run(db, "WITH RECURSIVE r(n) AS (VALUES(501) UNION ALL SELECT n + 1 FROM r WHERE n < 2000) INSERT INTO entry (station, thread, n, json) SELECT 's', 8, n, '{}' FROM r")
+  let long = [7, 8, 1, 99]
+  let counted = fn(id : Int) -> Int {
+    match store::history_entries_batch(db, "s", [id]) {
+      sql::SqlResult::Ok(rs) => rs[0].cnt
+      sql::SqlResult::Err(e) => panic(e.message)
+    }
+  }
+  es_batch_same(db, "s", long, "long unbroken")
+  es_must(counted(7) == 2000 && counted(8) == 1500, "long unbroken threads counted")
+  es_run(db, "INSERT INTO entry (station, thread, n, json) VALUES ('s', 7, 2001, '{}'), ('s', 8, 500, '{}')")
+  es_batch_same(db, "s", long, "long grown at either end")
+  es_must(counted(7) == 2001 && counted(8) == 1501, "grown and counted")
+  es_run(db, "INSERT INTO entry (station, thread, n, json) VALUES ('s', 7, 2005, '{}')")
+  es_batch_same(db, "s", long, "long with a hole past its end")
+  es_must(counted(7) == -1, "a hole past 512 uncounted")
+  es_run(db, "INSERT INTO entry (station, thread, n, json) VALUES ('s', 7, 2002, '{}'), ('s', 7, 2003, '{}'), ('s', 7, 2004, '{}')")
+  es_must(counted(7) == 2005, "the hole filled: counted again")
+  es_run(db, "DELETE FROM entry WHERE station = 's' AND thread = 8 AND n = 1000")
+  es_batch_same(db, "s", long, "long with a hole deleted bare")
+  es_must(counted(8) == -1, "a bare delete's hole uncounted")
+  es_run(db, "DELETE FROM entry WHERE station = 's' AND thread = 7 AND n = 1")
+  es_must(counted(7) == 2004, "its lowest deleted: still unbroken, from 2")
+  es_run(db, "INSERT INTO entry (station, thread, n, json) VALUES ('s', 7, 0, '{}')")
+  es_batch_same(db, "s", long, "long reaching 0")
+  es_must(counted(7) == -1, "a hole at 1 under 0: uncounted")
+  es_run(db, "BEGIN IMMEDIATE")
+  es_run(db, "DELETE FROM entry WHERE station = 's' AND thread = 7 AND n = 0")
+  es_run(db, "SAVEPOINT sp")
+  es_run(db, "DELETE FROM entry WHERE station = 's' AND thread = 8 AND n BETWEEN 990 AND 1010")
+  es_run(db, "ROLLBACK TO sp")
+  es_run(db, "RELEASE sp")
+  es_run(db, "ROLLBACK")
+  es_batch_same(db, "s", long, "long rolled back")
+  check("long threads held")
   es_run(db, "DELETE FROM entry WHERE station = 's'")
   es_must(es_rows(db, "SELECT 1 FROM entry_span WHERE station = 's'").length() == 0, "a station's entries deleted leave no row")
   check("station deleted")
@@ -383,7 +430,7 @@ test "entry_span on a database that may not be written: left as it is, read coun
 test "entry_span batch plan: one key read a thread, no count, no temp b-tree, no automatic index" {
   let s = sqlite_shell::SqliteShell::new(effect::Runtime::new())
   let db = es_open(s, "es-plan")
-  for item in [(store::sql_history_entries_batch(), 2), (store::sql_history_entries_batch_scan(), 3)] {
+  for item in [(store::sql_history_entries_batch(), 2), (store::sql_history_entries_batch_scan(), 3), (store::sql_history_entry_spans_batch(), 2)] {
     let eqp = match db.all("EXPLAIN QUERY PLAN " + item.0, params=[base_codec::json_str("[1,2]"), base_codec::json_str("s")]) {
       sql::SqlResult::Ok(rs) => rs
       sql::SqlResult::Err(e) => panic(e.message)
@@ -395,6 +442,8 @@ test "entry_span batch plan: one key read a thread, no count, no temp b-tree, no
       let detail = sql::col_text(r, 3)
       all.push(detail)
       es_must(!detail.contains("USE TEMP B-TREE") && !detail.contains("AUTOMATIC"), "plan: " + detail)
+      // (no table walked: only the ids given, and the materialized rows of them)
+      es_must(!detail.contains("SCAN") || detail.contains("SCAN k") || detail.contains("SCAN s"), "no scan: " + detail)
       if detail.contains("CORRELATED SCALAR SUBQUERY") { correlated += 1 }
       if detail.contains("SEARCH ec USING PRIMARY KEY") { span_pk = true }
     }
@@ -515,7 +564,14 @@ test "entry_span bench: history_entries_batch of entry_span against the count, a
       db.close()
     }
   }
-  es_must(answers[0] == answers[1], "entry_span answers as the count does, every field")
+  // (field for field as the count, but the long threads held unbroken it counts of entry_span: `es_batch_same`)
+  let check = es_open(s, name)
+  for b in 0..<(threads / per) {
+    let ids : Array[Int] = []
+    for k in 1..=per { ids.push(b * per + k) }
+    es_batch_same(check, "s", ids, "bench batch " + b.to_string())
+  }
+  check.close()
   let names = ["main first-pass", "main second-pass", "span first-pass", "span second-pass"]
   cw_say("basis: SqliteShell mode=memory&cache=shared (in-memory, shared cache: no cold disk or page cache); first-pass = a new connection's first 19 calls, second-pass = the same connection again; main = origin/main's statement byte for byte, span = entry_span's; same database, order switched each round")
   let mut wins_first = 0

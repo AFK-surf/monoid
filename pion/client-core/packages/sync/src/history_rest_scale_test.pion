@@ -311,7 +311,8 @@ fn hrs_sweep(each : Bool) -> Unit {
     if q.starts_with("SELECT n FROM entry") && q.contains("ORDER BY n DESC LIMIT ?") { windows += 1 }
     hrs_must(!q.contains("SELECT min(n), max(n), count(*) FROM entry"), "no full scan")
   }
-  // Two windows above the gap, one after each of the first two pages, then ceil(18850 / 512).
+  // Two windows above the gap, one after each of the first two pages; the last page leaves it unbroken from 1, which its
+  // span says without a window more.
   let mut previous = 20001
   for n in tops {
     hrs_must(n < previous, "probe went backwards " + previous.to_string() + " -> " + n.to_string() + " legacy=" + link.each_sweep.to_string())
@@ -319,7 +320,7 @@ fn hrs_sweep(each : Bool) -> Unit {
   }
   let trace : Array[String] = []
   for n in tops { trace.push(n.to_string()) }
-  hrs_must(scans == 1 && windows == 41, trace.join(",") + " legacy=" + link.each_sweep.to_string() + " station scans=" + scans.to_string() + " windows=" + windows.to_string())
+  hrs_must(scans == 1 && windows == 4, trace.join(",") + " legacy=" + link.each_sweep.to_string() + " station scans=" + scans.to_string() + " windows=" + windows.to_string())
   core.stop()
 }
 

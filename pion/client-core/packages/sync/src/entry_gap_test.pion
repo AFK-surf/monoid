@@ -863,7 +863,8 @@ test "entry gap only a continuous run of committed upserts preserves evicted key
   for mode in ["history", "unknown", "delete", "rollback", "clear"] {
     let (core, sh, _) = gap_core(effect::Runtime::new(), ChStation::new())
     let st = ch_st("st1")
-    gap_seed(core, 2, 3000)
+    // (holes at 1 and 2: the page of 1 leaves it broken, so its span never says it whole and the walk goes on)
+    gap_seed(core, 3, 3000)
     let walk = core.entry_walk(st)
     ch_must(core.entry_next(st, 7, 3000, ENTRIES_PAGE, walk) is EntryGap::More, "first window")
     let first = match walk.proof { Some(p) => p; None => panic("no proof") }
