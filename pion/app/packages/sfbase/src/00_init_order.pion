@@ -7199,6 +7199,7 @@ let words_keys : String =
 "web-main.newChat.placeholder\u{1e}" +
 "web-main.newChat.profilesDisabled\u{1e}" +
 "web-main.newChat.seeStations\u{1e}" +
+"web-main.newChat.serverlessAsleep\u{1e}" +
 "web-main.newChat.startHere\u{1e}" +
 "web-main.newChat.stationAutoCount\u{1e}" +
 "web-main.newChat.stationColCpu\u{1e}" +
@@ -7215,6 +7216,7 @@ let words_keys : String =
 "web-main.newChat.thisMachine\u{1e}" +
 "web-main.newChat.title\u{1e}" +
 "web-main.newChat.visibleToAll\u{1e}" +
+"web-main.newChat.wakeServerless\u{1e}" +
 "web-main.noel.blessingFormula\u{1e}" +
 "web-main.noel.blessingFull\u{1e}" +
 "web-main.noel.blessingTail\u{1e}" +
@@ -12701,6 +12703,7 @@ let en_packed : String =
 "Do anything\u{1e}" +
 "Profiles are disabled\u{1e}" +
 "View station status\u{1e}" +
+"{name} is a serverless station. It sleeps when idle. Wake it to begin chatting.\u{1e}" +
 "Start this machine's station\u{1e}" +
 "Auto ({n})\u{1e}" +
 "CPU\u{1e}" +
@@ -12717,6 +12720,7 @@ let en_packed : String =
 "this machine\u{1e}" +
 "New chat\u{1e}" +
 "Everyone in this workspace can read this chat. Keep credentials in Secrets\u{1e}" +
+"Wake {name}\u{1e}" +
 "e ∘ you = you\u{1e}" +
 "e ∘ you = you. Merry Christmas, see you next year.\u{1e}" +
 ". Merry Christmas, see you next year.\u{1e}" +
@@ -18191,6 +18195,7 @@ let ja_packed : String =
 "何でも依頼してください\u{1e}" +
 "Profile が無効になっています\u{1e}" +
 "Station の状態を見る\u{1e}" +
+"{name} はサーバーレス Station で、アイドル時はスリープします。起動するとチャットを始められます。\u{1e}" +
 "このマシンの Station を起動\u{1e}" +
 "自動割り当て ({n})\u{1e}" +
 "CPU\u{1e}" +
@@ -18207,6 +18212,7 @@ let ja_packed : String =
 "このマシン\u{1e}" +
 "新規チャット\u{1e}" +
 "このワークスペースのメンバー全員がこのチャットを読めます。機密情報は「シークレット」へ\u{1e}" +
+"{name} を起動\u{1e}" +
 "e ∘ あなた = あなた\u{1e}" +
 "e ∘ あなた = あなた。メリークリスマス、また来年。\u{1e}" +
 "。メリークリスマス、また来年。\u{1e}" +
@@ -23681,6 +23687,7 @@ let ko_packed : String =
 "무엇이든 해보세요\u{1e}" +
 "Profile이 비활성화됨\u{1e}" +
 "Station 상태 보기\u{1e}" +
+"{name}은(는) 서버리스 Station이며 유휴 시 절전합니다. 깨우면 대화를 시작할 수 있습니다.\u{1e}" +
 "이 기기의 Station 시작\u{1e}" +
 "자동 배정 ({n})\u{1e}" +
 "CPU\u{1e}" +
@@ -23697,6 +23704,7 @@ let ko_packed : String =
 "이 기기\u{1e}" +
 "새 대화\u{1e}" +
 "이 워크스페이스의 모든 멤버가 이 대화를 볼 수 있습니다. 민감한 값은 ‘시크릿’에 보관하세요\u{1e}" +
+"{name} 깨우기\u{1e}" +
 "e ∘ 당신 = 당신\u{1e}" +
 "e ∘ 당신 = 당신. 메리 크리스마스, 내년에 만나요.\u{1e}" +
 ". 메리 크리스마스, 내년에 만나요.\u{1e}" +
@@ -29171,6 +29179,7 @@ let zh_packed : String =
 "做任何事\u{1e}" +
 "Profile 已停用\u{1e}" +
 "查看 Station 状态\u{1e}" +
+"{name} 是无服务器 Station，空闲时会休眠。唤醒后就能开始对话。\u{1e}" +
 "启动本机 Station\u{1e}" +
 "自动分配 ({n})\u{1e}" +
 "CPU\u{1e}" +
@@ -29187,6 +29196,7 @@ let zh_packed : String =
 "本机\u{1e}" +
 "新对话\u{1e}" +
 "工作区成员都能看到这个对话，敏感信息请存进「密钥」\u{1e}" +
+"唤醒 {name}\u{1e}" +
 "e ∘ 你 = 你\u{1e}" +
 "e ∘ 你 = 你。圣诞快乐，明年见。\u{1e}" +
 "。圣诞快乐，明年见。\u{1e}" +
@@ -34661,6 +34671,7 @@ let zh_tw_packed : String =
 "做任何事\u{1e}" +
 "Profile 已停用\u{1e}" +
 "查看 Station 狀態\u{1e}" +
+"{name} 是無伺服器 Station，閒置時會休眠。喚醒後就能開始對話。\u{1e}" +
 "啟動本機 Station\u{1e}" +
 "自動分配 ({n})\u{1e}" +
 "CPU\u{1e}" +
@@ -34677,6 +34688,7 @@ let zh_tw_packed : String =
 "本機\u{1e}" +
 "新對話\u{1e}" +
 "工作區成員都能看到這個對話，敏感資訊請存進「金鑰」\u{1e}" +
+"喚醒 {name}\u{1e}" +
 "e ∘ 你 = 你\u{1e}" +
 "e ∘ 你 = 你。聖誕快樂，明年見。\u{1e}" +
 "。聖誕快樂，明年見。\u{1e}" +

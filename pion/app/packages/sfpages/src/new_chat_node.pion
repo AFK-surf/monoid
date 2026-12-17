@@ -221,17 +221,32 @@ pub fn new_chat_node(v : view::View, src : sfbase::Source, w : sfbase::Workspace
           // every few seconds while shown, as 本机 Station's page reads it, so 启动 stays busy till it runs)
           let stopped = fn() { new_here_stopped(w) }
           let starting = signals::signal(false, same=fn(a, b) { a == b })
+          // (else a serverless station of it, asleep: woken from here, the Hub asked as the core's retry of it asks)
+          let asleep = fn() { serverless_down(frame.core, settings::here_of(frame.core, w.id, w.name)) }
           if settings::local_station_managed() {
             p.while_active_every(settings::local_read_ms, fn() { settings::local_station_heard(hostapi::app_said("local_station")) }, loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore
           }
           new_alone_node(p, "illus_station_offline", fn() { sf::t("android-chat.new.offline.title") }, fn() {
-            match stopped() {
-              Some(s) => sf::t("web-main.newChat.hereStopped", args=[("name", local_station_name(Some(s), settings::local_machine_pc()))])
-              Option::None => sf::t("android-chat.new.offline.text", args=[("app", sf::product())])
+            match (stopped(), asleep()) {
+              (Some(s), _) => sf::t("web-main.newChat.hereStopped", args=[("name", local_station_name(Some(s), settings::local_machine_pc()))])
+              (Option::None, Some(m)) => sf::t("web-main.newChat.serverlessAsleep", args=[("name", settings::text(Some(m), "name"))])
+              _ => sf::t("android-chat.new.offline.text", args=[("app", sf::product())])
             }
           }, fn(a) {
-            a.pick(fn() { stopped() is Some(_) }, fn(b, here) {
-              if here {
+            a.pick(fn() { if stopped() is Some(_) { 1 } else if asleep() is Some(_) { 2 } else { 0 } }, fn(b, which) {
+              if which == 2 {
+                b.box(fn(r) {
+                  sf::style_node(r, fn() { new_first_acts() }, loc="src/sfpages/new_chat_node.pion@stillfail")
+                  let waking = fn() { settings::is_doing(frame.core, ["client.wake"], []) }
+                  sf::button_node(r, fn() { sf::t("web-main.newChat.wakeServerless", args=[("name", settings::text(asleep(), "name"))]) }, fn() {
+                    let here = settings::here_of(frame.core, w.id, w.name)
+                    let station = settings::text(signals::untracked(asleep), "station")
+                    settings::act(frame.core, sf::t("web-main.newChat.wakeServerless", args=[("name", settings::text(signals::untracked(asleep), "name"))]), "client.wake", settings::obj(retry_params(frame.core, here, station)))
+                  }, tone=.Primary, icon="play", busy=waking, disabled=waking, loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore
+                  sf::button_node(r, fn() { sf::t("web-main.newChat.seeStations") }, fn() { sfbase::open_page(.Place("stations")) }, tone=.Ghost, loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore
+                }, loc="src/sfpages/new_chat_node.pion@stillfail")
+                |> ignore
+              } else if which == 1 {
                 b.box(fn(r) {
                   sf::style_node(r, fn() { new_first_acts() }, loc="src/sfpages/new_chat_node.pion@stillfail")
                   sf::button_node(r, fn() { sf::t("web-main.newChat.startHere") }, fn() {

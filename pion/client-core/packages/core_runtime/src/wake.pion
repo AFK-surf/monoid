@@ -179,6 +179,9 @@ pub fn runtime_wake(sess : RuntimeSession, wake : Wake, device : Bool = true) ->
     ordered.push(st)
   }
   let stagger = wake_staggers(wake, counts, ordered.length())
+  if device && wake.retry && wake.station.length() > 0 {
+    wake_asleep(sess, wake)
+  }
   // (what is asked again as the wake fails what was under way goes on new connections: `resetConnections`)
   if device && wake.suspects_connections() {
     sess.sh.tell("reset", base_codec::json_obj([]))
@@ -247,6 +250,32 @@ pub fn runtime_wake(sess : RuntimeSession, wake : Wake, device : Bool = true) ->
   let _ = sess.core.rt.fork_quiet_named("wake-stagger", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
     wake_stagger_k(sess, left, 0, fk)
   })
+}
+
+/// A person's retry of one station (`wake.station`, `<workspace>/<station>`) the Hub keeps asleep, a serverless one
+/// slept before anything was asked of it: the Hub asked to wake it as a write to it would, and once it says the station
+/// is up, the station tried again as the retry did. A station not asleep is left to the retry alone.
+fn wake_asleep(sess : RuntimeSession, wake : Wake) -> Unit {
+  let at = wake.station.index_of("/")
+  let (ws, station) = if at > 0 {
+    (wake.station.slice(0, at), wake.station.slice(at + 1, wake.station.length()))
+  } else {
+    (sess.core.workspace, wake.station)
+  }
+  if ws.length() == 0 || station.length() == 0 {
+    return
+  }
+  let epoch = sess.core.account_epoch
+  match sess.hub_pool {
+    Some(pool) => pool.wake_asleep_k(ws, station, fn(woke : effect::Exit[Bool]) -> Unit {
+      match woke {
+        effect::Exit::Succeeded(true) if !sess.stopped && sess.core.account_epoch == epoch =>
+        runtime_wake(sess, Wake::{ ..wake, at: sess.sh.rt.now() }, device=false)
+        _ => ()
+      }
+    })
+    None => ()
+  }
 }
 
 /// One station told of a wake: a transport on a mesh of its own told as its own (one on the shared mesh tells nothing

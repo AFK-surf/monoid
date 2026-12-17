@@ -26,6 +26,25 @@ pub fn managed_station(core : settings::Core, here : settings::Here, id : String
 }
 
 ///|
+/// The workspace's first serverless station that joined it and has not failed: with none of its stations up, one the
+/// Hub keeps asleep, what a new chat offers to wake.
+pub fn serverless_down(core : settings::Core, here : settings::Here) -> Option[codec::Json] {
+  let found = collections::arr_filter(managed_of(core, here), fn(m) { settings::text(Some(m), "station") != "" && !settings::flag(Some(m), "failed") })
+  if found.length() > 0 { Some(found[0]) } else { Option::None }
+}
+
+///|
+/// A person's retry of station `id` (`client.wake`): every station at once, a serverless one alone, which the core has
+/// the Hub wake where it sleeps.
+pub fn retry_params(core : settings::Core, here : settings::Here, id : String) -> Array[(String, codec::Json)] {
+  let out : Array[(String, codec::Json)] = [("away", codec::Json::Number(0.0, Option::None)), ("network", codec::Json::True), ("retry", codec::Json::True)]
+  if managed_station(core, here, id) is Some(_) {
+    out.push(("station", settings::str(here.workspace + "/" + id)))
+  }
+  out
+}
+
+///|
 fn l4es_manager(core : settings::Core, here : settings::Here) -> Bool {
   let role = settings::text(settings::workspace_view(core, here).value, "role")
   role == "owner" || role == "admin"

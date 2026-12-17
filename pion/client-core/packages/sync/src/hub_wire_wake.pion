@@ -41,6 +41,56 @@ pub fn HubClientPool::station_sleeping(self : HubClientPool, workspace : String,
   }
 }
 
+/// A person's ask to wake station `station` of `workspace` (`client.wake {station, retry}`, `wake.pion`): once the
+/// workspace's roster is in, the Hub asked to wake it as a write to it asks (`hub_wire_station`). `true` once the Hub
+/// says it is up; `false` with nothing to wake: no Hub for the workspace, a Hub that wakes none (`client-wake`), or the
+/// station not asleep (a resident station down, one up).
+/// Asked from outside a task (a call's handler): it waits in one of its own.
+pub fn HubClientPool::wake_asleep_k(self : HubClientPool, workspace : String, station : String, k : (effect::Exit[Bool]) -> Unit) -> Unit {
+  let _ = self.sh.rt.fork_quiet_named("hub-wake-asked", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+    self.wake_asleep_in_k(workspace, station, fn(woke : effect::Exit[Bool]) -> Unit {
+      k(woke)
+      done(effect::Exit::Succeeded(()))
+    })
+  })
+}
+
+fn HubClientPool::wake_asleep_in_k(self : HubClientPool, workspace : String, station : String, k : (effect::Exit[Bool]) -> Unit) -> Unit {
+  let link = match self.link(workspace) {
+    Some(l) => l
+    None => {
+      k(effect::Exit::Succeeded(false))
+      return
+    }
+  }
+  let ready = match link.rosters.get(workspace) {
+    Some(r) => r
+    None => {
+      k(effect::Exit::Succeeded(false))
+      return
+    }
+  }
+  ready.wait_k(fn(listed : effect::Exit[Unit]) -> Unit {
+    match listed {
+      effect::Exit::Succeeded(_) => {
+        if !link.client_wake || !link.is_sleeping(workspace + "/" + station) {
+          k(effect::Exit::Succeeded(false))
+          return
+        }
+        link.wake_k(workspace, station, fn() -> Bool { true }, fn(woke : effect::Exit[Unit]) -> Unit {
+          match woke {
+            effect::Exit::Succeeded(_) => k(effect::Exit::Succeeded(true))
+            effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
+            effect::Exit::Interrupted => k(effect::Exit::Interrupted)
+          }
+        })
+      }
+      effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
+      effect::Exit::Interrupted => k(effect::Exit::Interrupted)
+    }
+  })
+}
+
 fn SharedHubLink::wake_answered(self : SharedHubLink, frame : base_codec::Json) -> Unit {
   let id = j_str(frame, "id")
   for key in self.wakes.keys() {
