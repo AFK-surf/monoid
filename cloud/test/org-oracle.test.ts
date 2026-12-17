@@ -20,11 +20,8 @@ function seeded(seed: number) {
   return { int: (n: number) => Math.floor(next() * n), pick: <T>(xs: readonly T[]) => xs[Math.floor(next() * xs.length)]! };
 }
 
-/** Who a workspace's rules let in at `now`, read plainly from the rows: `sub:role`, sorted. */
-async function referenceIamMembers(h: Harness, ws: string, now: number): Promise<string[]> {
-  const rules = await rows(h, "SELECT org, principal_type, principal_id, role, expires_at FROM org_workspace_access WHERE workspace = ?", ws);
-  if (rules.length === 0) return [];
-  const org = rules[0]!.org;
+// All three workspaces see the same membership and team tree between mutations.
+async function orgSnapshot(h: Harness, org: string) {
   const parent = new Map((await rows(h, "SELECT id, parent_id FROM org_teams WHERE org = ?", org)).map((t) => [t.id as string, (t.parent_id as string | null) ?? null]));
   const active = new Set((await rows(h, "SELECT sub FROM org_members WHERE org = ? AND status = 'active'", org)).map((r) => r.sub as string));
   const teamsOf = new Map<string, string[]>();
@@ -34,6 +31,13 @@ async function referenceIamMembers(h: Harness, ws: string, now: number): Promise
     for (let t: string | null = team; t !== null; t = parent.get(t) ?? null) out.push(t);
     return out;
   };
+  return { active, teamsOf, above };
+}
+
+/** Who a workspace's rules let in at `now`, read plainly from the rows: `sub:role`, sorted. */
+async function referenceIamMembers(h: Harness, ws: string, now: number, snapshot: Awaited<ReturnType<typeof orgSnapshot>>): Promise<string[]> {
+  const rules = await rows(h, "SELECT principal_type, principal_id, role, expires_at FROM org_workspace_access WHERE workspace = ?", ws);
+  const { active, teamsOf, above } = snapshot;
   const roles = new Map<string, string>();
   for (const sub of active) {
     const mine = new Set((teamsOf.get(sub) ?? []).flatMap(above));
@@ -104,7 +108,8 @@ for (const seed of [7, 2026, 31337]) test(`members by rules equal the oracle aft
       teams = (await rows(h, "SELECT id FROM org_teams WHERE org = ? ORDER BY id", org)).map((t) => t.id as string);
       await h.settled();
       const at = await later(h, 0);
-      for (const ws of workspaces) assert.deepEqual(await iamOf(h, ws), await referenceIamMembers(h, ws, at), `step ${step} (${op}) ${ws}`);
+      const snapshot = await orgSnapshot(h, org);
+      for (const ws of workspaces) assert.deepEqual(await iamOf(h, ws), await referenceIamMembers(h, ws, at, snapshot), `step ${step} (${op}) ${ws}`);
       // (the paths kept are the tree's: each its parent's and its own id)
       for (const t of await rows(h, "SELECT t.id, t.path, t.depth, p.path AS parent_path, p.depth AS parent_depth FROM org_teams t LEFT JOIN org_teams p ON p.org = t.org AND p.id = t.parent_id WHERE t.org = ?", org)) {
         assert.equal(t.path, `${(t.parent_path as string | null) ?? "/"}${t.id}/`);
