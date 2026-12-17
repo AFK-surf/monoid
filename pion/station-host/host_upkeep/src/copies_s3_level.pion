@@ -90,7 +90,7 @@ fn S3Level::put_head(self : S3Level, head : station_replica::Head, known : S3Hol
   for h in head.files.keys() {
     match known.meta.get(h) { Some(m) => meta.set(h,m); None => () }
   }
-  let bytes = base_codec::json_stringify(station_replica::head_with_file_meta(head,meta)).to_bytes()
+  let bytes = station_replica::head_with_file_meta_bytes(head,meta)
   self.put(head.workspace, station_replica::s3_origin_tag(self.key,head.origin), path, path, bytes)?
   known.head = Some(head)
   known.heads.set(head.gen, true)

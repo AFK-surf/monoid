@@ -70,21 +70,35 @@ fn live_log_index(cat : Catalog, head : station_replica::Head, json : base_codec
   Ok(logs)
 }
 
-fn live_head_json(cat : Catalog, head : station_replica::Head, meta : Map[String,station_replica::FileMeta],
-  logs : Map[String,String]) -> Result[base_codec::Json,String] {
+// A native head's bytes: `station_replica::head_with_file_meta` with its `s3Logs` (each batch's log key, past the log
+// directory, without `.enc`), its log index refused as `live_log_index` would refuse it read back. Written straight
+// out: as a `Json` tree the head would hold every transcript chunk's name as small objects at once.
+fn live_head_bytes(cat : Catalog, head : station_replica::Head, meta : Map[String,station_replica::FileMeta],
+  logs : Map[String,String]) -> Result[Bytes,String] {
   if logs.length() != head.batches.length() { return Err("Incomplete S3 log index") }
-  let spans : Array[base_codec::Json] = []
   let start = (cat.base+"/objects/log/").length()
+  let suffixes : Array[String] = []
   for batch in head.batches {
     let path = live_key(cat,"log",logs.get(batch).unwrap_or(""))?
-    spans.push(base_codec::json_str(path.slice(start,path.length()-4)))
+    suffixes.push(path.slice(start,path.length()-4))
   }
-  let fields = match station_replica::head_with_file_meta(head,meta) {
-    base_codec::Json::Obj(fields) => fields
-    _ => return Err("Invalid S3 copy head")
+  let batches : Map[String,Bool] = Map::new()
+  let seen : Map[String,Bool] = Map::new()
+  for i in 0..<suffixes.length() {
+    if batches.contains(head.batches[i]) || seen.contains(suffixes[i]) { return Err("Duplicate S3 log key or batch") }
+    batches.set(head.batches[i],true)
+    seen.set(suffixes[i],true)
   }
-  fields.push(("s3Logs",base_codec::json_arr(spans)))
-  Ok(base_codec::json_obj(fields))
+  let sb = StringBuilder::new()
+  station_replica::write_head_fields(sb,head)
+  station_replica::write_file_meta_field(sb,meta)
+  sb.write_string(",\"s3Logs\":[")
+  for i in 0..<suffixes.length() {
+    if i > 0 { sb.write_string(",") }
+    base_codec::json_write_string_to(sb,suffixes[i])
+  }
+  sb.write_string("]}")
+  Ok(sb.to_bytes())
 }
 
 // Native log keys are exclusive to a generation. Legacy paths already include the generation.

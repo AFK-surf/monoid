@@ -25,6 +25,8 @@ struct Catalog {
   root_rows : Map[String,String]
   mut root_dirty : Bool
   pages : Map[String,String]
+  // How many leaves each prefix of one has strictly under it (`set_page`, `remove_page`): `bucket` asks it at once.
+  page_parents : Map[String,Int]
   loaded : Map[String,Map[String,String]]
   dirty : Map[String,Bool]
   previous : Array[String]
@@ -158,7 +160,7 @@ fn Catalog::open(client : station_replica::S3Client, ws : String, origin : Strin
   let cat = Catalog::{
     client:client, ws:ws, origin:origin, key:ca_key_bytes(client.target)?, base:fence.base, fence:fence, state:state, access:access, read:read, stage_pending:stage_pending, sync_pending:batch_sync,
     owner:match state { Some(s) => s.pin.owner; None => "" }, present:state.is_some(), replayed:replayed,
-    committed_hash:"",root_rows:Map::new(), root_dirty:false, pages:Map::new(), loaded:Map::new(), dirty:Map::new(), previous:[], retired:Map::new(), released:Map::new(),
+    committed_hash:"",root_rows:Map::new(), root_dirty:false, pages:Map::new(), page_parents:Map::new(), loaded:Map::new(), dirty:Map::new(), previous:[], retired:Map::new(), released:Map::new(),
     allocated:Map::new(), unpublished:None, seed:crypto::bytes_to_hex(ca_nonce()?), seq:0, closed:false, attachment_budget:8388608,
     pending:Map::new(), opened:Map::new(),
     frame:"", plain:Bytes::new(0),
@@ -186,7 +188,7 @@ fn Catalog::open(client : station_replica::S3Client, ws : String, origin : Strin
           cat.root_rows.set(k,v)
         } else {
           if !catalog_prefix(k) || !station_replica::is_hash(v) { return Err(catalog_bad) }
-          cat.pages.set(k,v)
+          cat.set_page(k,v)
         }
       }
       for p in cat.pages.keys() {
@@ -267,15 +269,34 @@ fn catalog_route(k : String) -> String {
   "A"+hash.slice(0,8)+(if k.starts_with("a:") { "0" } else { "1" })+hash.slice(8,64)
 }
 
+// Every change to `pages` goes through these two, so `page_parents` stays its index.
+fn Catalog::set_page(self : Catalog, prefix : String, id : String) -> Unit {
+  if !self.pages.contains(prefix) {
+    for i in 1..<prefix.length() {
+      let p = prefix.slice(0,i)
+      self.page_parents.set(p,self.page_parents.get(p).unwrap_or(0)+1)
+    }
+  }
+  self.pages.set(prefix,id)
+}
+
+fn Catalog::remove_page(self : Catalog, prefix : String) -> Unit {
+  if !self.pages.contains(prefix) { return }
+  let _ = self.pages.remove(prefix)
+  for i in 1..<prefix.length() {
+    let p = prefix.slice(0,i)
+    let n = self.page_parents.get(p).unwrap_or(0)
+    if n <= 1 { let _ = self.page_parents.remove(p) } else { self.page_parents.set(p,n-1) }
+  }
+}
+
+// The leaf a key is in: its route's shortest prefix that is a leaf or has none under it.
 fn Catalog::bucket(self : Catalog, key : String) -> String {
   if self.pages.length() == 0 || self.pages.contains("") { return "" }
   let hash = catalog_route(key)
   for i in 1..<(hash.length()+1) {
     let p = hash.slice(0,i)
-    if self.pages.contains(p) { return p }
-    let mut child = false
-    for s in self.pages.keys() { if s.starts_with(p) { child = true; break } }
-    if !child { return p }
+    if self.pages.contains(p) || !self.page_parents.contains(p) { return p }
   }
   hash
 }
@@ -430,7 +451,7 @@ fn Catalog::split_page(self : Catalog, prefix : String, rows : Map[String,String
   if !oversized && catalog_leaf_fits(rows) {
     let wire = catalog_pack_page(catalog_encode("P1",rows))?
     if wire.length() <= catalog_leaf_wire || rows.length() == 1 {
-      self.pages.set(prefix,self.write_page("P1",wire)?)
+      self.set_page(prefix,self.write_page("P1",wire)?)
       return Ok(())
     }
   }
@@ -526,7 +547,7 @@ fn Catalog::commit(self : Catalog, events : Array[station_replica::S3Tombstone],
   if self.root_dirty || self.dirty.length() > 0 || self.retired.length() > 0 {
     for p in self.dirty.keys() {
       match self.pages.get(p) { Some(id) => self.retired.set(self.path(id),true); None => () }
-      let _ = self.pages.remove(p)
+      self.remove_page(p)
       match self.loaded.get(p) { Some(rows) => self.split_page(p,rows)?; None => return Err(catalog_bad) }
     }
     match root { Some(id) => self.retired.set(self.path(id),true); None => () }
