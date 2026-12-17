@@ -41,3 +41,15 @@ test "search skips short Han windows and preserves folded literal ranges" {
   if match_text_ranges("ÉQUIPE", ["équipe"], folded=Some("équipe")) != [(0, 6)] { panic("folded") }
   if !match_text_ranges("İ", ["i"], folded=Some("i\u{0307}")).is_empty() { panic("expanded") }
 }
+
+test "search frecency decays at inclusive boundaries and caps repeated opens" {
+  for pair in [(0L, 100), (14400000L, 100), (14400001L, 70), (86400000L, 70), (86400001L, 40), (604800000L, 40), (604800001L, 20), (2592000000L, 20), (2592000001L, 10)] {
+    if frecency_score(2, 0L, pair.0) != 2 * pair.1 { panic("open decay") }
+  }
+  if frecency_score(0, 1L, 1L) != 0 || frecency_score(21, 2L, 1L) != 2000 { panic("cap") }
+  for pair in [(0L, 60), (3600000L, 60), (3600001L, 30), (86400000L, 30), (86400001L, 10), (604800000L, 10), (604800001L, 0)] {
+    if search_activity_bonus(1L, 1L + pair.0) != pair.1 { panic("activity decay") }
+  }
+  let fresh = search_activity_bonus(1L, 1L)
+  if search_activity_bonus(0L, 1L) != 0 || fresh <= frecency_score(1, 0L, 3000000000L) || fresh >= frecency_score(2, 0L, 86400000L) { panic("activity balance") }
+}

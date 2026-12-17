@@ -387,7 +387,8 @@ pub fn ClientCore::focus_window_said(self : ClientCore, params : base_codec::Jso
       match f.chat {
         Some(ch) => match ch.session {
           Some(sess) if sess.length() > 0 && !sess.starts_with("new:") && self.can_read_station(ch.station) => {
-            self.refs_opened(ch.station, sess)
+            let count_open = !same_attend_chat(was_chat, f.chat) || (!was_visible && f.visible)
+            self.refs_opened(ch.station, sess, count_open=count_open)
           }
           _ => ()
         }

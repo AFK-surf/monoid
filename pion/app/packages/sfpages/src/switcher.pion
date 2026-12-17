@@ -1365,7 +1365,13 @@ fn found_line_node(b : view::View, src : sfbase::Source, combo : sf::SearchCombo
         if several.get() && ch.outside == "" { ch.item.station_name } else { "" },
         ch.item.ago,
       ]
-      .Message(m) => [m.by, m.ago]
+      .Message(m) => {
+        let more = if m.more_in_chat > 0 {
+          let n_text = m.more_in_chat.to_string() + (if m.more_in_chat_at_least { "+" } else { "" })
+          sf::t("web-main.switcher.moreInChat", args=[("n", n_text)])
+        } else { "" }
+        [m.by, more, m.ago]
+      }
       FindLine::Item(it) => [if it.kind != "station" && several.get() { it.station_name } else { "" }, it.ago]
       .Command(_, o) => [o.keys]
       _ => []
