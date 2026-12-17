@@ -121,6 +121,22 @@ test "a station not up after the most asks of the Hub fails the ask" {
   let _ = h.rt.run_ready()
 }
 
+test "a Hub socket lost while it waits on the wake asks the Hub again on a new one" {
+  let (h, sess) = retry_wake_hub(retry_wake_asleep)
+  let first = retry_wake_asked(h, sess, 98)
+  runtime_integration_must(first.length() == 1, "the Hub asked to wake the station")
+  hub_ws_reply(h, "not a frame")
+  let _ = take_hub_ws_call(h, "ws.close")
+  retry_wake_dialled(h, retry_wake_asleep)
+  let again = retry_wakes_sent(h, "st1")
+  runtime_integration_must(again.length() == 1, "the Hub asked again on the new socket")
+  runtime_integration_must(retry_wake_unanswered(98), "the ask still under way")
+  hub_ws_reply(h, "{\"type\":\"client.wake.ok\",\"id\":\"" + again[0] + "\",\"status\":\"online\"}")
+  runtime_integration_must(retry_wake_answered(98, "ok"), "the ask answered once the station is up")
+  clear_hub_pool(sess)
+  let _ = h.rt.run_ready()
+}
+
 test "a wake the Hub refuses fails the ask with the refusal, the station not tried again" {
   let (h, sess) = retry_wake_hub(retry_wake_asleep)
   let wakes = sess.wakes
