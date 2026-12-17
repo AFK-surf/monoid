@@ -413,34 +413,51 @@ fn search_of(src : sfbase::Source, scope_ : String, query : String) -> Option[sf
 }
 
 ///|
-/// The list's lines (Finder, SearchPage): one kind alone or all kinds; with words, what can be done first, then the
-/// chats (查看更多 under them), the messages (查看更多), each kind the stations found under its heading (查看更多),
-/// none found, the stations still answering or failing, what the core says of the rest. With none typed, the latest
-/// chats where `idle_chats` (⌘K's), then what can be done.
-fn lines_of(view : Option[sfbase::SearchView], typed : Bool, idle_chats : Bool, commands : Array[(Listed, Offered)]) -> Array[FindLine] {
+fn finder_cmd_is_strong(words : Array[String], l : Listed, o : Offered) -> Bool {
+  let lower = collections::arr_map(words, fn(w) { utf16::to_lower(w) })
+  let q = lower.join(" ")
+  let label = utf16::to_lower(l.label)
+  let id = utf16::to_lower(o.id)
+  label == q || id == q || (q.contains(".") && id.starts_with(q)) || collections::arr_iter(lower).any(fn(w) { label.contains(w) })
+}
+
+// In All, a synonym alone should never take Enter away from a content match.
+fn lines_of(view : Option[sfbase::SearchView], query_words : Array[String], idle_chats : Bool, commands : Array[(Listed, Offered)]) -> Array[FindLine] {
+  let typed = !query_words.is_empty()
   let lines : Array[FindLine] = []
+  let heads : Array[String] = []
+  let head = fn(title : String) {
+    if !heads.contains(title) {
+      heads.push(title)
+      lines.push(FindLine::Head(title))
+    }
+  }
   let kind = finder.kind.get()
   let actions = if kind == "" || kind == "command" { commands } else { [] }
-  let add_actions = fn() {
-    for k, x in actions {
-      if typed && kind == "" && k == 3 {
-        lines.push(.More("command"))
-        break
-      }
-      if k == 0 || actions[k - 1].0.group != x.0.group {
-        lines.push(FindLine::Head(x.0.heading))
-      }
+  let strong : Array[(Listed, Offered)] = []
+  let weak : Array[(Listed, Offered)] = []
+  if typed && kind == "" {
+    for x in actions {
+      if finder_cmd_is_strong(query_words, x.0, x.1) { strong.push(x) } else { weak.push(x) }
+    }
+  }
+  let add_actions = fn(items : Array[(Listed, Offered)], more : Bool) {
+    for k, x in items {
+      if typed && kind == "" && k == 3 { break }
+      if k == 0 || items[k - 1].0.group != x.0.group { head(x.0.heading) }
       lines.push(.Command(x.0, x.1))
     }
+    if more { lines.push(.More("command")) }
+  }
+  let tail = fn() {
+    if strong.is_empty() { add_actions(weak, weak.length() > 3) }
   }
   if typed && view is Option::None && finder.failed.get() {
     lines.push(FindLine::Note(sf::t("android-chat.search.update")))
   }
-  if typed {
-    add_actions()
-  }
+  if !strong.is_empty() { add_actions(strong, strong.length() > 3 || !weak.is_empty()) }
   if kind == "command" {
-    if !typed { add_actions() }
+    add_actions(actions, false)
     if actions.is_empty() { lines.push(FindLine::Note(sf::t("web-main.switcher.noMatch"))) }
     return lines
   }
@@ -449,10 +466,10 @@ fn lines_of(view : Option[sfbase::SearchView], typed : Bool, idle_chats : Bool, 
     _ => []
   }
   if chats.length() > 0 && typed {
-    lines.push(FindLine::Head(sf::t("web-main.switcher.chats")))
+    head(sf::t("web-main.switcher.chats"))
   } else if chats.length() > 0 {
     // (nothing typed: the latest chats, said so, never a blank page under the field)
-    lines.push(FindLine::Head(sf::t("web-main.switcher.recent")))
+    head(sf::t("web-main.switcher.recent"))
   }
   for ch in chats {
     lines.push(FindLine::Chat(ch))
@@ -462,12 +479,12 @@ fn lines_of(view : Option[sfbase::SearchView], typed : Bool, idle_chats : Bool, 
     _ => ()
   }
   if !typed {
-    add_actions()
+    add_actions(actions, false)
   }
   match view {
     Some(v) if typed => {
       if v.messages.length() > 0 {
-        lines.push(FindLine::Head(sf::t("web-main.switcher.messages")))
+        head(sf::t("web-main.switcher.messages"))
       }
       for m in v.messages {
         lines.push(FindLine::Message(m))
@@ -477,7 +494,7 @@ fn lines_of(view : Option[sfbase::SearchView], typed : Bool, idle_chats : Bool, 
       }
       for g in v.groups {
         if g.items.is_empty() { continue }
-        if g.kind != kind || (kind != "file" && kind != "job") { lines.push(FindLine::Head(g.title)) }
+        if g.kind != kind || (kind != "file" && kind != "job") { head(g.title) }
         for it in g.items {
           lines.push(FindLine::Item(it))
         }
@@ -485,6 +502,7 @@ fn lines_of(view : Option[sfbase::SearchView], typed : Bool, idle_chats : Bool, 
           lines.push(FindLine::More(g.kind))
         }
       }
+      tail()
       let none = v.chats.length() == 0 &&
       v.messages.length() == 0 &&
       collections::arr_iter(v.groups).all(fn(g) { g.items.length() == 0 }) &&
@@ -503,6 +521,7 @@ fn lines_of(view : Option[sfbase::SearchView], typed : Bool, idle_chats : Bool, 
         Option::None => ()
       }
     }
+    None if typed => tail()
     Some(v) if idle_chats && v.chats.length() == 0 && actions.length() == 0 && !v.reading =>
     lines.push(FindLine::Note(sf::t("web-main.switcher.none")))
     _ => ()
@@ -787,6 +806,7 @@ pub fn finder_list_node(v : view::View, combo : sf::SearchCombo, src : sfbase::S
   // (the words as the field has them, as they are typed: the first line chosen again as they change)
   v.reacts(fn() { finder.field.text() }, fn(words) { finder_typed(words) })
   let query = signals::computed(fn(_) { utf16::trim(finder.field.text(), chars=" \t\n\r\u{3000}") }, loc="src/sfpages/switcher.pion@stillfail")
+  let query_words = signals::computed(fn(_) { finder_query_words(query.get()) }, loc="src/sfpages/switcher.pion@stillfail")
   // what can be done by its name: the core's `commands.find` of what is offered, asked as what is asked changes;
   // while pending, match the offered commands against the last resolved labels
   finder_src.v = Some(src)
@@ -866,7 +886,7 @@ pub fn finder_list_node(v : view::View, combo : sf::SearchCombo, src : sfbase::S
     }
   })
   // its lines, by their keys, each told what it is by its key; those to choose, and the one chosen
-  let lines = signals::computed_by(fn(_) { lines_of(finder.kept.get(), query.get() != "", idle_chats, commands.get()) }, same=fn(a, b) { physical_equal(a, b) }, loc="src/sfpages/switcher.pion@stillfail")
+  let lines = signals::computed_by(fn(_) { lines_of(finder.kept.get(), query_words.get(), idle_chats, commands.get()) }, same=fn(a, b) { physical_equal(a, b) }, loc="src/sfpages/switcher.pion@stillfail")
   let place : view::ListPlace[String] = view::ListPlace::new()
   let scroll = view::Scroll::list()
   // A second reply can replace the first line before layout consumes the request.
@@ -1184,7 +1204,7 @@ pub fn finder_list_node(v : view::View, combo : sf::SearchCombo, src : sfbase::S
       // (what it is made as: its make, which never changes for a block, finder_line_shape's)
       match signals::untracked(line) {
         Some((first, pick)) if pick >= 0 =>
-        found_line_node(b, src, combo, first, line, k, lit, several, at, stacked, mounted)
+        found_line_node(b, src, combo, query_words, first, line, k, lit, several, at, stacked, mounted)
         Some((first, _)) => quiet_line_node(b, first, line, at)
         None => ()
       }
@@ -1308,7 +1328,7 @@ fn quiet_line_node(b : view::View, first : FindLine, line : () -> Option[(FindLi
 /// its chat's; a station its mark; something else its kind's icon; a command its icon, its keys at its end; 查看更多 in the link's ink. Chosen (`lit(k())`, where the screen has keys: the pointer over it chooses it too),
 /// on the words' tint; an option of `combo`'s: pressed, rippled and opened as finder_combobox_node opens it.
 /// `several()`: more than one station, so where is said.
-fn found_line_node(b : view::View, src : sfbase::Source, combo : sf::SearchCombo, first : FindLine, line : () -> Option[(FindLine, Int)], k : () -> String, lit : (String) -> Bool, several : signals::Computed[Bool], at : sf::ListAt, stacked : () -> Bool, mounted : collections::OrderedMap[String, view::View]) -> Unit {
+fn found_line_node(b : view::View, src : sfbase::Source, combo : sf::SearchCombo, query_words : signals::Computed[Array[String]], first : FindLine, line : () -> Option[(FindLine, Int)], k : () -> String, lit : (String) -> Bool, several : signals::Computed[Bool], at : sf::ListAt, stacked : () -> Bool, mounted : collections::OrderedMap[String, view::View]) -> Unit {
   let f = fn() { sf::theme().chat_list.found }
   let keys = fn() { sf::theme().chat_list.keys }
   let now = fn() {
@@ -1559,7 +1579,7 @@ fn found_line_node(b : view::View, src : sfbase::Source, combo : sf::SearchCombo
           .More(_) =>
           sf::words_node(top, label, fn() { ui::text_style(size=.Meta, weight=.Medium, color=.Muted, wrap=false, w=sf::grow) }, loc="src/sfpages/switcher.pion@stillfail") |> ignore
           .Command(_, _) =>
-          name_words_node(top, label, fn() { f().title })
+          name_words_node(top, label, fn() { f().title }, hits=fn() { query_words.get() })
           FindLine::Chat(initial) => {
             // (what it says of the chat follows the words typed: found in its words, or its name alone)
             let found = fn() {
@@ -1568,7 +1588,7 @@ fn found_line_node(b : view::View, src : sfbase::Source, combo : sf::SearchCombo
                 _ => false
               }
             }
-            // A recycled excerpt can draw an unmarked title directly. Keep its
+            // A recycled excerpt can also draw a title. Keep its
             // text nodes when a new chat arrives above the viewport.
             let rich = fn() { initial.found.is_some() || found() }
             top.show(at_once=true, rich, fn(fw) {
@@ -1580,15 +1600,15 @@ fn found_line_node(b : view::View, src : sfbase::Source, combo : sf::SearchCombo
                 }
               }, fn() {
                 match now() {
-                  FindLine::Chat(c) => c.marks
+                  FindLine::Chat(c) => if c.found.is_some() { c.marks } else { sf::find_words(c.item.title, query_words.get()) }
                   _ => []
                 }
-              }, fn() { if found() { f().words } else { f().title } }, fn() { sf::theme().p.text }, loc="src/sfpages/switcher.pion@stillfail")
+              }, fn() { if found() { f().words } else { f().title } }, fn() { if found() { sf::theme().p.text } else { sf::theme().p.accent_text } }, loc="src/sfpages/switcher.pion@stillfail")
               |> ignore
             }, loc="src/sfpages/switcher.pion@stillfail")
             top.show(at_once=true, fn() { !rich() }, fn(nw) {
               nw.grow(view::Live::Is(1.0), loc="src/sfpages/switcher.pion@stillfail").shrink(view::Live::Is(1.0), loc="src/sfpages/switcher.pion@stillfail").min_width(view::Live::Is(Some(0.0)), loc="src/sfpages/switcher.pion@stillfail") |> ignore
-              name_words_node(nw, label, fn() { f().title })
+              name_words_node(nw, label, fn() { f().title }, hits=fn() { query_words.get() })
             }, loc="src/sfpages/switcher.pion@stillfail")
           }
           .Message(_) =>
@@ -1599,7 +1619,7 @@ fn found_line_node(b : view::View, src : sfbase::Source, combo : sf::SearchCombo
             }
           }, fn() { f().words }, fn() { sf::theme().p.text }, loc="src/sfpages/switcher.pion@stillfail")
           |> ignore
-          FindLine::Item(_) => name_words_node(top, label, fn() { f().title })
+          FindLine::Item(_) => name_words_node(top, label, fn() { f().title }, hits=fn() { query_words.get() })
           _ => ()
         }
         top.show(at_once=true, fn() { !under_meta() && parts.get().length() > 0 }, said, loc="src/sfpages/switcher.pion@stillfail")
@@ -1619,7 +1639,7 @@ fn found_line_node(b : view::View, src : sfbase::Source, combo : sf::SearchCombo
           FindLine::Chat(_) | .Message(_) =>
           second.show(at_once=true, fn() { under() != "" }, fn(n) {
             n.grow(view::Live::Is(1.0), loc="src/sfpages/switcher.pion@stillfail").shrink(view::Live::Is(1.0), loc="src/sfpages/switcher.pion@stillfail").min_width(view::Live::Is(Some(0.0)), loc="src/sfpages/switcher.pion@stillfail") |> ignore
-            name_words_node(n, under, fn() { f().under })
+            name_words_node(n, under, fn() { f().under }, hits=fn() { query_words.get() })
           }, loc="src/sfpages/switcher.pion@stillfail")
           FindLine::Item(_) =>
           second.show(at_once=true, fn() {
@@ -1662,10 +1682,10 @@ fn found_line_node(b : view::View, src : sfbase::Source, combo : sf::SearchCombo
 ///|
 /// A name (a chat's, a file's, a station's: name_words', as a node) in `parent`, taking what its line leaves the rest of
 /// what is on it, cut short there.
-fn name_words_node(parent : view::View, words : () -> String, style : () -> ui::TextStyle) -> Unit {
+fn name_words_node(parent : view::View, words : () -> String, style : () -> ui::TextStyle, hits~ : () -> Array[String]) -> Unit {
   parent.box(fn(n) {
     n.grow(.Is(1.0), loc="src/sfpages/switcher.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/switcher.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/switcher.pion@stillfail") |> ignore
-    sf::words_node(n, words, fn() { style().then(name_cut_node) }, loc="src/sfpages/switcher.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/switcher.pion@stillfail") |> ignore
+    sf::runs_node(n, fn() { finder_highlight_runs(words(), hits(), sf::theme().p.accent_text) }, fn() { style().then(name_cut_node) }, loc="src/sfpages/switcher.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/switcher.pion@stillfail") |> ignore
   }, loc="src/sfpages/switcher.pion@stillfail")
   |> ignore
 }
@@ -2082,10 +2102,71 @@ fn finder_filters_node(v : view::View, src : sfbase::Source, workspace : () -> O
   }, loc="src/sfpages/switcher.pion@stillfail")
 }
 
+fn finder_query_words(s : String) -> Array[String] {
+  let out : Array[String] = []
+  let mut start = 0
+  let mut at = 0
+  while at < s.length() {
+    let (c, next) = utf16::cursor_step(s, at)
+    if c == ' ' || c == '\t' || c == '\n' || c == '\r' || c.to_int() == 0x3000 {
+      if at > start { out.push(s.slice(start, at)) }
+      start = next
+    }
+    at = next
+  }
+  if start < s.length() { out.push(s.slice(start, s.length())) }
+  out
+}
+
+fn finder_highlight_runs(value : String, words : Array[String], ink : Int64) -> Array[text::Run] {
+  if words.is_empty() || value == "" { return [text::plain(value)] }
+  let merged : Array[(Int, Int)] = []
+  for m in sf::find_words(value, words) {
+    if m.1 <= m.0 { continue }
+    let last = merged.length() - 1
+    if last >= 0 && m.0 <= merged[last].1 {
+      if m.1 > merged[last].1 { merged[last] = (merged[last].0, m.1) }
+    } else { merged.push(m) }
+  }
+  if merged.is_empty() { return [text::plain(value)] }
+  let out : Array[text::Run] = []
+  let mut at = 0
+  for m in merged {
+    if at < m.0 { out.push(text::plain(utf16::clamped_view(value, start=at, end=m.0))) }
+    out.push(text::span(utf16::clamped_view(value, start=m.0, end=m.1), weight=600, color=ink))
+    at = m.1
+  }
+  if at < utf16::len(value) { out.push(text::plain(utf16::clamped_view(value, start=at))) }
+  out
+}
+
+// Mirror commands.find while the response is in flight.
+fn finder_cmd_score(tokens : Array[String], q : String, label : String, id : String, words : String) -> Int {
+  let l = utf16::to_lower(label)
+  let d = utf16::to_lower(id)
+  let w = utf16::to_lower(words)
+  let mut all_in_label = true
+  let mut any_in_label = false
+  for tok in tokens {
+    if l.contains(tok) {
+      any_in_label = true
+    } else {
+      if !d.contains(tok) && !w.contains(tok) { return 0 }
+      all_in_label = false
+    }
+  }
+  if l == q || d == q { return 400 }
+  if l.starts_with(q) || (all_in_label && l.starts_with(tokens[0])) || (q.contains(".") && d.starts_with(q)) { return 300 }
+  if all_in_label { return 250 }
+  if any_in_label { return 200 }
+  100
+}
+
 fn finder_local_commands(query : String, all : Array[Offered]) -> Array[(Listed, Offered)] {
-  let out : Array[(Listed, Offered)] = []
-  let q = utf16::to_lower(query)
-  for o in all {
+  let tokens = finder_query_words(utf16::to_lower(query))
+  let q = tokens.join(" ")
+  let matches : Array[(Int, Int, Listed, Offered)] = []
+  for i, o in all {
     let l = match collections::arr_iter(finder.labels).find_first(fn(l) { l.id == o.id }) {
       Some(label) => label
       None if o.label != "" => Listed::{ id: o.id, group: o.group, heading: match o.group {
@@ -2097,11 +2178,24 @@ fn finder_local_commands(query : String, all : Array[Offered]) -> Array[(Listed,
       }, label: o.label }
       _ => continue
     }
-    if (q == "" && !o.typed) || (q != "" && (utf16::to_lower(l.label).contains(q) || utf16::to_lower(o.id).contains(q) || utf16::to_lower(o.words).contains(q))) {
-      out.push((l, o))
+    let score = if tokens.is_empty() { if o.typed { 0 } else { 1 } } else { finder_cmd_score(tokens, q, l.label, o.id, o.words) }
+    if score > 0 { matches.push((score, i, l, o)) }
+  }
+  collections::arr_sort_by(matches, fn(a, b) { if a.0 == b.0 { a.1 - b.1 } else { b.0 - a.0 } })
+  let groups : Array[(Int, Int, String)] = []
+  for i, group in ["chat", "update", "global", "workspace", "settings"] {
+    for m in matches {
+      if m.2.group == group { groups.push((m.0, i, group)); break }
     }
   }
-  return out
+  collections::arr_sort_by(groups, fn(a, b) { if a.0 == b.0 { a.1 - b.1 } else { b.0 - a.0 } })
+  let out : Array[(Listed, Offered)] = []
+  for g in groups {
+    for m in matches {
+      if m.2.group == g.2 { out.push((m.2, m.3)) }
+    }
+  }
+  out
 }
 
 // A pooled block can outlive its parent link and retain its old size.
