@@ -192,8 +192,10 @@ test "chat_opened_named cache: the links' columns never take a record held away,
   let (k1, c1) = onc_check(s, db, targets, p, "links warm", columns_only=true)
   onc_must(k1 == 0 && c1 == 0, "links warm: nothing asked: " + k1.to_string() + "/" + c1.to_string())
   // (the opened list: those held without their record read again, and held whole after)
-  let (k2, c2) = onc_check(s, db, targets, p, "opened over links")
-  onc_must(k2 == 1 && c2 == 1, "opened over links: read: " + k2.to_string() + "/" + c2.to_string())
+  let at = s.ran.length()
+  let shown = onc_read(db, targets, p)
+  onc_must(s.ran.length() == at + 1 && co_ran(s, at, store::sql_chat_records_many()) == 1, "only the records")
+  onc_must(shown == onc_read(db, targets, store::OpenedMetaPending::new()), "opened over links")
   onc_flush(db, p)
   let (k3, c3) = onc_check(s, db, targets, p, "opened warm")
   onc_must(k3 == 0 && c3 == 0, "opened warm: " + k3.to_string() + "/" + c3.to_string())
@@ -353,5 +355,71 @@ test "chat_opened single station reads the same columns and searches primary key
       onc_must(searches == 1, "named primary key")
     }
   }
+  s.dispose()
+}
+
+test "opened columns and unresolved names share one record batch and omit a vanished record" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let c = co_open(rt, s, "opened-records", 0)
+  let db = c.db
+  let p = store::OpenedMetaPending::new()
+  let keys = [(CO_ST, "sub-1"), (CO_ST, "sub-2")]
+  let expected = onc_read(db, keys, store::OpenedMetaPending::new())
+  let _ = onc_read(db, [keys[0]], p, columns_only=true)
+  onc_flush(db, p)
+  p.clear()
+  let at = s.ran.length()
+  onc_must(onc_read(db, keys, p) == expected, "mixed bytes")
+  onc_must(co_ran(s, at, store::sql_chat_named_many()) == 1 && co_ran(s, at, store::sql_chat_records_many()) == 1 && p.misses == 2 && p.held() == 2, "mixed batch")
+  onc_flush(db, p)
+  p.clear()
+  // Simulate a key that disappears after resolution.
+  om_run(db, "UPDATE chat_opened_named SET id='vanished', json=NULL WHERE req_id='sub-1'")
+  let start = s.ran.length()
+  let gone = dns_ok(store::chat_named_many(db, [keys[0]], false, opened_meta=Some(p)))
+  onc_must(gone.length() == 0 && p.held() == 0 && p.misses == 2, "nothing to keep")
+  onc_must(co_ran(s, start, store::sql_chat_named_many()) == 0 && co_ran(s, start, store::sql_chat_records_many()) == 1, "direct read")
+  s.dispose()
+}
+
+test "draw reads the archived record by key after the opened list kept its columns" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let c = co_open(rt, s, "opened-archived-record", 0)
+  laa_archived_row(c.db, "old", 301, laa_agent("agy", "gemini-4-neon"))
+  let _ = onc_read(c.db, [(CO_ST, "old")], c.opened_meta)
+  onc_flush(c.db, c.opened_meta)
+  let start = s.ran.length()
+  let draw = fn() -> String { laa_chats(c.draw_files_and_links(laa_view(["old"]), CO_ST, DrawReads::new(), "en")) }
+  let shown = draw()
+  onc_must(shown.contains("old:archived=[{") && co_ran(s, start, store::sql_chat_named_many()) == 0 && co_ran(s, start, store::sql_chat_records_many()) == 1, "archived record only")
+  onc_flush(c.db, c.opened_meta)
+  c.opened_meta.clear()
+  let cold = s.ran.length()
+  onc_must(draw() == shown && co_ran(s, cold, "CROSS JOIN chat AS c") == 0, "kept agents")
+  s.dispose()
+}
+
+test "with_opened reads listed records directly after a columns-only fill" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let c = co_open(rt, s, "opened-listed-record", 0)
+  let keys : Array[(String, String)] = []
+  for i in 0..<20 {
+    keys.push((if i % 5 == 4 { "ws/b" } else { CO_ST }, "sub-" + i.to_string()))
+  }
+  let _ = onc_read(c.db, keys, c.opened_meta, columns_only=true)
+  onc_flush(c.db, c.opened_meta)
+  c.opened_meta.clear()
+  let show = fn() -> String { base_codec::json_stringify(c.with_opened(base_codec::json_obj([]), CO_ST, Some(7), None, "en")) }
+  let start = s.ran.length()
+  let value = show()
+  onc_must(value.contains("sub-1") && co_ran(s, start, store::sql_chat_named_many()) == 0 && co_ran(s, start, store::sql_chat_records_many()) == 1, "listed records only")
+  onc_flush(c.db, c.opened_meta)
+  c.opened_meta.clear()
+  c.opened_kept.clear()
+  let cold = s.ran.length()
+  onc_must(show() == value && co_ran(s, cold, store::sql_chat_records_many()) == 0, "listed records kept")
   s.dispose()
 }
