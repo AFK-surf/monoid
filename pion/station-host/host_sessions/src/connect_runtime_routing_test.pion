@@ -26,6 +26,7 @@ fn crr_job(
   hand_to : String = "",
   next : RouteNext = RouteNext::Single,
   attempt : Int = 0,
+  unconfirmed : Bool = false,
 ) -> PeerConnectRouteJob {
   let rkey = thread_route_key(ev.connect_id, ev.channel, ev.thread_ts)
   PeerConnectRouteJob::{
@@ -37,7 +38,7 @@ fn crr_job(
     local_item: PendingInboundItem::Direct(ev, None, QuotedSnap::none()),
     ev, on_done: None, groups: None, plugins: None,
     policy: SchedPolicy::none(), runtime, model: "", here_refused: "",
-    unconfirmed: false, hand_to, attempt, next, dropping: false,
+    unconfirmed, hand_to, attempt, next, dropping: false,
   }
 }
 
@@ -213,15 +214,30 @@ test "PeerConnectRouteJob filters by runtime, fails over on CONNECT_REFUSED, blo
       _ => panic("expected ConnectRouteSettled for single refusal")
     }
 
-    // (c) P1-1: Already-pinned thread on station-a receiving CONNECT_REFUSED drops stale pin and reroutes to station-b.
+    // (c1) Confirmed pin (unconfirmed: false) on station-a receiving CONNECT_REFUSED: keeps pin, does not ack, does not reroute.
     let box3 = mk_box()
-    let ev3 = crr_event("600.3", "codex", mention=true)
-    crr_job(plane, box3, dir, ev3, "station-a", ["station-a", "station-b"], "codex").run(w, cache)
+    let ack3 : Channel[Bool] = Channel::new(2)
+    let ev3 = host_connects::ConnectInboundEvent::{ ..crr_event("600.3", "codex", mention=true), ack: Some(ack3) }
+    crr_job(plane, box3, dir, ev3, "station-a", ["station-a", "station-b"], "codex", unconfirmed=false).run(w, cache)
+    let rkey3 = thread_route_key("gpt", "oc_1", "600.3")
     match box3.try_recv() {
-      Ok(Some(Request::ConnectRouteChosen(_, _, _, _, st, _))) => debug_assert(st == "station-b", "stale pin must reroute to station-b, got: " + st)
-      _ => panic("expected ConnectRouteChosen for stale pin reroute")
+      Ok(Some(Request::ConnectRouteSettled(_, _, _, _, st, should_drop, _))) => {
+        debug_assert(st == "" && !should_drop, "confirmed pin must NOT be dropped on CONNECT_REFUSED")
+        debug_assert(take_settled_local_item(rkey3).is_none(), "confirmed pin must NOT fall back locally")
+      }
+      _ => panic("expected ConnectRouteSettled preserving confirmed pin")
     }
-    let _ = take_route_chosen_job(thread_route_key("gpt", "oc_1", "600.3"))
+    debug_assert(ack3.try_recv() == Ok(Some(false)), "confirmed pin refusal must ack false")
+
+    // (c2) Unconfirmed pin (unconfirmed: true) on station-a receiving CONNECT_REFUSED: drops pin and reroutes to station-b.
+    let box3b = mk_box()
+    let ev3b = crr_event("600.3b", "codex", mention=true)
+    crr_job(plane, box3b, dir, ev3b, "station-a", ["station-a", "station-b"], "codex", unconfirmed=true).run(w, cache)
+    match box3b.try_recv() {
+      Ok(Some(Request::ConnectRouteChosen(_, _, _, _, st, _))) => debug_assert(st == "station-b", "unconfirmed pin must reroute to station-b, got: " + st)
+      _ => panic("expected ConnectRouteChosen for unconfirmed pin reroute")
+    }
+    let _ = take_route_chosen_job(thread_route_key("gpt", "oc_1", "600.3b"))
 
     // (d) All reachable stations (including here) lack codex -> refuses local fallback.
     let box4 = mk_box()

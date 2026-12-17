@@ -225,38 +225,30 @@ fn PeerConnectRouteJob::run(self : PeerConnectRouteJob, w : World, cache : host_
             Err(e) => {
               io_eprintln(w, "connect.event forward to " + dest + " failed: " + e)
               if e.starts_with(CONNECT_REFUSED) {
-                refused = true
                 refused_reason = e.slice(CONNECT_REFUSED.length(), e.length()) // cap: strip CONNECT_REFUSED prefix
-              } else {
-                refused = self.unconfirmed && connect_refused_outright(rep)
               }
+              refused = self.unconfirmed && connect_refused_outright(rep)
               false
             }
           }
         }
         if refused {
+          // (a pin its station never took, now refused: let go, and the message placed afresh by the one loop)
+          io_eprintln(w, "connect.event: " + dest + " refused a thread pinned to it but never taken; placing it afresh")
           away_told_clear(akey)
-          if self.is_message && self.is_mention {
-            // (a stale or unconfirmed pin refused: let go, and place the message afresh)
-            io_eprintln(w, "connect.event: " + dest + " refused pinned thread; placing it afresh")
-            PeerConnectRouteJob::{ ..self, existing_target: "", unconfirmed: false, dropping: true }.fresh(w, cache)
-            return
-          }
-          if self.is_message && refused_reason != "" {
-            let words = host_upkeep::config_lang(w, self.data)
-            let notice = "⚠️ " + words.tr("station.slack.sessionFailed", [("error", refused_reason)])
-            post_connect_route_notice(w, self.stop, self.data, self.home_ws, self.ws, self.connect_id, self.kind, self.ev.channel, self.ev.thread_ts, notice, self.groups)
-          }
-          self.told(w, false, false)
-          self.settle(None, Some((self.connect_id, self.ev.channel, self.routed_ts)), None)
+          PeerConnectRouteJob::{ ..self, existing_target: "", unconfirmed: false, dropping: true }.fresh(w, cache)
           return
         }
         if ok {
           away_told_clear(akey)
         } else if self.is_message && away_told_should_post(akey, self.is_mention) {
           let words = host_upkeep::config_lang(w, self.data)
-          let st_name = station_display_name(self.plane, self.ws, dest)
-          let notice = "⚠️ " + words.tr("station.connect.stationAway", [("station", st_name)])
+          let notice = if refused_reason != "" {
+            "⚠️ " + words.tr("station.slack.sessionFailed", [("error", refused_reason)])
+          } else {
+            let st_name = station_display_name(self.plane, self.ws, dest)
+            "⚠️ " + words.tr("station.connect.stationAway", [("station", st_name)])
+          }
           post_connect_route_notice(w, self.stop, self.data, self.home_ws, self.ws, self.connect_id, self.kind, self.ev.channel, self.ev.thread_ts, notice, self.groups)
         }
         self.told(w, ok, ok)

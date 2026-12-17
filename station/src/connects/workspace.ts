@@ -1175,7 +1175,6 @@ export class WorkspaceConnects {
         if (event.type === "capAction") throw new CapActionStale();
         if (event.type !== "message" || !event.message.addressed) return;
       } else if (there !== null) {
-        let reroute = false;
         try {
           await this.forward(there, id, ws, event);
           this.awayTold.delete(key);
@@ -1184,12 +1183,9 @@ export class WorkspaceConnects {
           const msg = (e as Error).message ?? "";
           if (msg.startsWith(CONNECT_REFUSED_PREFIX)) {
             const reason = msg.slice(CONNECT_REFUSED_PREFIX.length);
-            this.d.store.dropConnectThreadStation(id, thread.channel, thread.threadTs);
-            this.awayTold.delete(key);
-            log.warn("connects", "pinned station refused connect.event; dropping stale pin", { connect: id, station: there, error: reason });
-            if (event.type === "message" && event.message.addressed) {
-              reroute = true;
-            } else if (event.type === "message") {
+            log.warn("connects", "pinned station refused connect.event", { connect: id, station: there, error: reason });
+            if (event.type === "message" && (!this.awayTold.has(key) || event.message.addressed)) {
+              this.awayTold.add(key);
               await this.own(id)?.post(thread, markNotice(`⚠️ ${tr(stationLang(), "station.slack.sessionFailed", { error: reason })}`), []).catch(() => {});
             }
           } else {
@@ -1201,7 +1197,7 @@ export class WorkspaceConnects {
             }
           }
         }
-        if (!reroute) return;
+        return;
       }
       // (its chats here going to another station: kept for it)
       if (hub.quietIn(ws)) return this.hold(id, ws, event);

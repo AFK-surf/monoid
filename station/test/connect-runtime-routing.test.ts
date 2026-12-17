@@ -347,7 +347,7 @@ test("Remote.describe and selfDescribe filter enabled, withheld, and borrowed wo
   assert.equal(mayHaveTaken(new Error("connect.event refused: no profile to run on")), false);
 });
 
-test("P1-1: stale pinned thread refused with CONNECT_REFUSED drops pin and reroutes on mention (or reports sessionFailed)", async () => {
+test("P1-1: confirmed pinned thread refused with CONNECT_REFUSED preserves pin and reports sessionFailed instead of stationAway", async () => {
   const cluster = makeCluster([
     {
       id: "station-h",
@@ -377,26 +377,18 @@ test("P1-1: stale pinned thread refused with CONNECT_REFUSED drops pin and rerou
   const gpt = h.rig.raw.connects.find((c: Json) => c.id === "gpt");
   gpt.stations = ["station-a", "station-b"];
 
-  // (1) Pre-pin thread 400.1 to station-a (which has no codex profile and no session for 400.1).
+  // Pre-pin thread 400.1 to station-a (confirmed pin).
   h.rig.store.setConnectThreadStation("gpt", "C1", "400.1", "station-a");
   await h.connects.receive("gpt", { type: "message", message: message({ threadTs: "400.1", ts: "400.1", text: "retry here", addressed: true }) });
   await settle();
 
-  // Holder must drop stale pin, reroute to station-b, pin to station-b, and NOT post stationAway.
-  assert.equal(h.rig.store.connectThreadStation("gpt", "C1", "400.1"), "station-b");
+  // Confirmed pin must stay on station-a (no split-brain reroute to station-b), and notice reports sessionFailed (not stationAway).
+  assert.equal(h.rig.store.connectThreadStation("gpt", "C1", "400.1"), "station-a");
   assert.equal(a.rig.store.listSessions().length, 0);
-  assert.equal(b.rig.store.listSessions().length, 1);
+  assert.equal(b.rig.store.listSessions().length, 0);
   const posted400 = h.rig.gptChat.posts.filter(([t]) => t.threadTs === "400.1").map(([, text]) => text).join("\n");
+  assert.match(posted400, /no profile to run on/);
   assert.doesNotMatch(posted400, /stale-claude-only/);
-
-  // (2) Stale pin when all stations lack codex -> drops pin and reports sessionFailed, never stationAway.
-  gpt.stations = ["station-a"];
-  h.rig.store.setConnectThreadStation("gpt", "C1", "400.2", "station-a");
-  await h.connects.receive("gpt", { type: "message", message: message({ threadTs: "400.2", ts: "400.2", text: "still no codex", addressed: true }) });
-  assert.equal(h.rig.store.connectThreadStation("gpt", "C1", "400.2"), null);
-  const posted400b = h.rig.gptChat.posts.filter(([t]) => t.threadTs === "400.2").map(([, text]) => text).join("\n");
-  assert.match(posted400b, /no profile to run on/);
-  assert.doesNotMatch(posted400b, /stale-claude-only/);
 });
 
 test("P1-2: single-station manual allowlist refuses local fallback on CONNECT_REFUSED even when holder has the runtime", async () => {
