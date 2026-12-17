@@ -6,7 +6,7 @@
 //   P3  docs.mbt:551  Reading::threads end of page     — cursor: (threads_end, threads_after, threads_scoped, last_ids_len); acc: Pages, scope_pending; res: none
 //   P4  docs.mbt:665  Reading::session_jobs batch loop — cursor: (job_key, job_end, job_after, job_thread, job_current, job_last_rows_len); post-resume re-checks session visibility; res: none
 //   P5  docs.mbt:781  Reading::jobs scoped every 32    — cursor: (scoped_keys, scoped_idx); acc: Pages, session_list_pending; res: none (small_job_scope savepoint already released)
-//   P6  docs.mbt:817  Reading::jobs unscoped per sess  — cursor: (jobs_end_row, jobs_after_row); acc: Pages; res: none
+//   P6  docs.mbt:817  Reading::jobs unscoped every 32  — cursor: (jobs_end_row, jobs_after_row); acc: Pages; res: none
 //   P7  docs.mbt:1070 Reading::run memory per ws       — cursor: (mem_raw, mem_places, mem_idx); acc: Pages; res: none
 //   P8  match.mbt:340 search::answer pause() helper    — emits {"scopePending":true} / {"sessionListPending":true} once per query before yielding; checks cancelled() on resume
 //   P9  match.mbt:348 search::answer final pause       — after Reading::run() (incl. profiles), before materializing Pages::result_raw()
@@ -67,7 +67,8 @@ enum ReadingPhase {
   JobsScopedInSession(Array[String], Int, SessionJobsState) // P4 inside scoped
   JobsScopedResume(Array[String], Int) // P5 resume
   JobsUnscopedNext(Map[String, base_codec::Json], Option[Map[String, base_codec::Json]]) // (end_row, after_row)
-  JobsUnscopedInSession(Map[String, base_codec::Json], Option[Map[String, base_codec::Json]], SessionJobsState) // P4 inside unscoped
+  JobsUnscopedWalk(JobWindow, Int)
+  JobsUnscopedInSession(JobWindow, Int, SessionJobsState) // P4 inside unscoped
   // Memory / skills phase
   MemoryStart
   MemoryWalk(js_json::JValue, Array[Option[String]], Int) // P7: (raw_cfg, places, idx)
@@ -1023,89 +1024,30 @@ pub fn ReadingStepper::step(
         self.phase = ReadingPhase::JobsScopedWalk(keys, next_idx)
       }
       ReadingPhase::JobsUnscopedNext(end_row, after_opt) => {
-        let position = "session_key, CAST(session_key AS BLOB) AS bytes, typeof(session_key) AS storage"
-        let bound = fn(row : Map[String, base_codec::Json], p : String) -> String {
-          if json_val_eq(row_field(row, "storage"), base_codec::json_str("text")) {
-            "CAST(" + p + " AS TEXT)"
-          } else {
-            p
-          }
-        }
-        let val_of = fn(row : Map[String, base_codec::Json]) -> base_codec::Json {
-          if json_val_eq(row_field(row, "storage"), base_codec::json_str("text")) {
-            row_field(row, "bytes")
-          } else {
-            row_field(row, "session_key")
-          }
-        }
-        let found = match after_opt {
-          None => {
-            match db_one(
-              db,
-              search_job_session_first_sql(bound(end_row, "?1")),
-              [val_of(end_row)],
-            ) {
-              Ok(r) => r
-              Err(e) => return ReadStepResult::Failed(e)
-            }
-          }
-          Some(a) => {
-            match db_one(
-              db,
-              search_job_session_next_sql(bound(a, "?1"), bound(end_row, "?2")),
-              [val_of(a), val_of(end_row)],
-            ) {
-              Ok(r) => r
-              Err(e) => return ReadStepResult::Failed(e)
-            }
-          }
-        }
-        let row = match found {
-          Some(r) => r
-          None => {
-            self.phase = ReadingPhase::MemoryStart
-            continue
-          }
-        }
-        let next_after = Some(row)
-        let k = row_field(row, "session_key")
-        let mut started_sess : Option[SessionJobsState] = None
-        match read_job_session(db, k) {
-          Ok(Some(session)) => {
-            if sees(session.ws, None, self.asker) {
-              match init_session_jobs(db, k, session) {
-                Ok(st_opt) => started_sess = st_opt
-                Err(e) => return ReadStepResult::Failed(e)
-              }
-            }
-          }
-          Ok(None) => ()
+        match self.job_window(db, end_row, after_opt) {
           Err(e) => return ReadStepResult::Failed(e)
-        }
-        match started_sess {
-          Some(st) => {
-            match self.step_session_jobs_batch(db, st) {
-              Ok(true) => {
-                self.phase = ReadingPhase::JobsUnscopedInSession(end_row, next_after, st)
-                self.emit_pending(client)
-                return ReadStepResult::Yielded // P4
-              }
-              Ok(false) => {
-                self.phase = ReadingPhase::JobsUnscopedNext(end_row, next_after)
-                self.emit_pending(client)
-                return ReadStepResult::Yielded // P6
-              }
-              Err(e) => return ReadStepResult::Failed(e)
-            }
-          }
-          None => {
-            self.phase = ReadingPhase::JobsUnscopedNext(end_row, next_after)
-            self.emit_pending(client)
-            return ReadStepResult::Yielded // P6
-          }
+          Ok(None) => self.phase = ReadingPhase::MemoryStart
+          Ok(Some(win)) => self.phase = ReadingPhase::JobsUnscopedWalk(win, 0)
         }
       }
-      ReadingPhase::JobsUnscopedInSession(end_row, next_after, st) => {
+      ReadingPhase::JobsUnscopedWalk(win, idx) => {
+        if idx >= win.sessions.length() {
+          self.phase = ReadingPhase::JobsUnscopedNext(win.end, Some(win.after))
+          self.emit_pending(client)
+          return ReadStepResult::Yielded // P6
+        }
+        let (_, st) = win.sessions[idx]
+        match self.step_session_jobs_batch(db, st) {
+          Ok(true) => {
+            self.phase = ReadingPhase::JobsUnscopedInSession(win, idx, st)
+            self.emit_pending(client)
+            return ReadStepResult::Yielded // P4
+          }
+          Ok(false) => self.phase = ReadingPhase::JobsUnscopedWalk(win, idx + 1)
+          Err(e) => return ReadStepResult::Failed(e)
+        }
+      }
+      ReadingPhase::JobsUnscopedInSession(win, idx, st) => {
         // Resumed after P4: re-check session visibility
         let latest = match read_job_session(db, st.key) {
           Ok(Some(s)) => {
@@ -1117,25 +1059,25 @@ pub fn ReadingStepper::step(
           Ok(None) => return ReadStepResult::Failed("the session changed while searching; search again")
           Err(e) => return ReadStepResult::Failed(e)
         }
-        if st.last_rows_len < SEARCH_BATCH {
-          self.phase = ReadingPhase::JobsUnscopedNext(end_row, next_after)
+        if st.last_rows_len == SEARCH_BATCH {
+          st.current = latest
+          match self.step_session_jobs_batch(db, st) {
+            Ok(true) => {
+              self.emit_pending(client)
+              return ReadStepResult::Yielded // P4
+            }
+            Ok(false) => ()
+            Err(e) => return ReadStepResult::Failed(e)
+          }
+        }
+        // A later session may have moved during P4. Discard all unread keys on any change.
+        let (cursor, _) = win.sessions[idx]
+        if !physical_equal(cursor, win.after) && !win.unchanged(db) {
+          self.phase = ReadingPhase::JobsUnscopedNext(win.end, Some(cursor))
           self.emit_pending(client)
           return ReadStepResult::Yielded // P6
         }
-        st.current = latest
-        match self.step_session_jobs_batch(db, st) {
-          Ok(true) => {
-            self.phase = ReadingPhase::JobsUnscopedInSession(end_row, next_after, st)
-            self.emit_pending(client)
-            return ReadStepResult::Yielded // P4
-          }
-          Ok(false) => {
-            self.phase = ReadingPhase::JobsUnscopedNext(end_row, next_after)
-            self.emit_pending(client)
-            return ReadStepResult::Yielded // P6
-          }
-          Err(e) => return ReadStepResult::Failed(e)
-        }
+        self.phase = ReadingPhase::JobsUnscopedWalk(win, idx + 1)
       }
       ReadingPhase::MemoryStart => {
         if self.wants("skill") || self.wants("memory") {
