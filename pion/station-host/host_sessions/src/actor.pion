@@ -224,6 +224,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     let pausing : Map[String,Channel[Bool]] = Map::new()
     let slack_answered = SlackAnswered::new()
     let slack_shown = SlackCardsShown::new()
+    let schedule_due_cache = ScheduleDueCache::new()
     let telegram_shown = TelegramCardsShown::new()
     let upkeep_gate = JobUpkeepGate::new()
     let mut serving = false
@@ -638,7 +639,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         }
         // (the next schedule due, what is due fired first: job_schedules.pion)
         let told_before = notices.serial
-        let sched_ms = schedules_wait(db, jobs, notices, clock_now_ms(w))
+        let sched_ms = schedules_wait(db, jobs, notices, clock_now_ms(w), cache=Some(schedule_due_cache), mono_ms=owner.mono_ms())
         if sched_ms >= 0L && (wait_ms < 0L || sched_ms < wait_ms) { wait_ms = sched_ms }
         // (a schedule's agent told just now: its notice handed on at once, never after the next wake's wait)
         if notices.serial != told_before { wait_ms = 0L }

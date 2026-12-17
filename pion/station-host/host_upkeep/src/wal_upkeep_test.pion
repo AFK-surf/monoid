@@ -104,7 +104,7 @@ test "host_upkeep wal_checkpoint_if_over_cap truncates the WAL on a connection j
     }
   }
   fw_assert(wal_file_size(wal_path).unwrap_or(0L) > 0L, "wal grew after inserts")
-  let gens = (sql_db::outflow_chats_write_gen(), sql_db::projects_live_write_gen(), sql_db::mesh_announcements_write_gen(), sql_db::thread_ws_write_gen(), sql_db::job_ws_write_gen())
+  let gens = (sql_db::outflow_chats_write_gen(), sql_db::projects_live_write_gen(), sql_db::mesh_announcements_write_gen(), sql_db::thread_ws_write_gen(), sql_db::job_ws_write_gen(), sql_db::jobs_schedule_write_gen())
   // (a connection that has read nothing yet: its pager is attached to the WAL by the cookie's read alone)
   let fresh = match sqlite_ffi::Db::open(db_path, sqlite_ffi::OPEN_READWRITE | sqlite_ffi::OPEN_NO_MUTEX, 0) {
     Ok(d) => d
@@ -115,7 +115,7 @@ test "host_upkeep wal_checkpoint_if_over_cap truncates the WAL on a connection j
     Err(e) => panic("fresh past cap: " + e)
   }
   fw_assert(wal_file_size(wal_path).unwrap_or(-1L) == 0L, "wal truncated to 0 from a fresh connection")
-  let now = (sql_db::outflow_chats_write_gen(), sql_db::projects_live_write_gen(), sql_db::mesh_announcements_write_gen(), sql_db::thread_ws_write_gen(), sql_db::job_ws_write_gen())
+  let now = (sql_db::outflow_chats_write_gen(), sql_db::projects_live_write_gen(), sql_db::mesh_announcements_write_gen(), sql_db::thread_ws_write_gen(), sql_db::job_ws_write_gen(), sql_db::jobs_schedule_write_gen())
   fw_assert(now == gens, "no shared write generation moved")
   fresh.close()
   writer.close()

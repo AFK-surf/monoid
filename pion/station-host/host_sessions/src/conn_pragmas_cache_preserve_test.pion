@@ -7,8 +7,8 @@ import "station_sys"
 
 // Opening a background connection must preserve the answers kept by readers on other connections.
 
-fn cpp_gens() -> (Int, Int, Int, Int, Int) {
-  (sql_db::outflow_chats_write_gen(), sql_db::projects_live_write_gen(), sql_db::mesh_announcements_write_gen(), sql_db::thread_ws_write_gen(), sql_db::job_ws_write_gen())
+fn cpp_gens() -> (Int, Int, Int, Int, Int, Int) {
+  (sql_db::outflow_chats_write_gen(), sql_db::projects_live_write_gen(), sql_db::mesh_announcements_write_gen(), sql_db::thread_ws_write_gen(), sql_db::job_ws_write_gen(), sql_db::jobs_schedule_write_gen())
 }
 
 // The live projects and tags as text, to be compared.
@@ -82,8 +82,8 @@ test "conn_pragmas: background connections' settings let no kept answer go, a PR
   let old = rcc_attach(dir)
   debug_assert(old.exec("PRAGMA query_only = ON") is Ok(_), "query_only through exec")
   old.close()
-  let (c0, p0, m0, t0, j0) = gens
-  debug_assert(cpp_gens() == (c0 + 1, p0 + 1, m0 + 1, t0 + 1, j0 + 1), "exec moved every shared write generation")
+  let (c0, p0, m0, t0, j0, s0) = gens
+  debug_assert(cpp_gens() == (c0 + 1, p0 + 1, m0 + 1, t0 + 1, j0 + 1, s0 + 1), "exec moved every shared write generation")
   let mark = reads.meter_mark()
   let _ = rcc_peer(w, rc, reads, dir, RCC_NOW, RCC_NOW)
   let _ = owned_live_project_and_tag_counts_at(reads, "", "w1", RCC_NOW)

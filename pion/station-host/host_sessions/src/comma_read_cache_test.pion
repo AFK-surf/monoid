@@ -233,7 +233,7 @@ test "comma-read-cache: a Comma index's writes, the store's tables no answer rea
   let home = ""
   let _ = rcc_peer(w, rc, reads, dir, RCC_NOW, clock_now_ms(w))
   let _ = owned_live_project_and_tag_counts_at(reads, home, "w1", clock_now_ms(w))
-  let gens = (sql_db::outflow_chats_write_gen(), sql_db::projects_live_write_gen(), sql_db::mesh_announcements_write_gen(), sql_db::thread_ws_write_gen(), sql_db::job_ws_write_gen())
+  let gens = (sql_db::outflow_chats_write_gen(), sql_db::projects_live_write_gen(), sql_db::mesh_announcements_write_gen(), sql_db::thread_ws_write_gen(), sql_db::job_ws_write_gen(), sql_db::jobs_schedule_write_gen())
   // (as a busy station does every second: its index's rows held and written, its other tables, its connections' settings)
   for i in 0..<5 {
     let n = i.to_string()
@@ -247,7 +247,7 @@ test "comma-read-cache: a Comma index's writes, the store's tables no answer rea
   }
   let again = comma_open_index_db(comma_index_path(dir, "w1"), 500)
   match again { Ok(d) => d.close(); Err(e) => panic(e) }
-  let now_gens = (sql_db::outflow_chats_write_gen(), sql_db::projects_live_write_gen(), sql_db::mesh_announcements_write_gen(), sql_db::thread_ws_write_gen(), sql_db::job_ws_write_gen())
+  let now_gens = (sql_db::outflow_chats_write_gen(), sql_db::projects_live_write_gen(), sql_db::mesh_announcements_write_gen(), sql_db::thread_ws_write_gen(), sql_db::job_ws_write_gen(), sql_db::jobs_schedule_write_gen())
   debug_assert(now_gens == gens, "no shared write generation moved")
   let mark = reads.meter_mark()
   let _ = owned_live_project_and_tag_counts_at(reads, home, "w1", clock_now_ms(w))
@@ -283,8 +283,8 @@ test "comma-read-cache: a connection's settings move no shared write generation,
   let dir = occ_dir("rcc-gens")
   let writer = rcc_store(dir)
   let db = rcc_attach(dir)
-  let gens = fn() -> (Int, Int, Int, Int, Int) {
-    (sql_db::outflow_chats_write_gen(), sql_db::projects_live_write_gen(), sql_db::mesh_announcements_write_gen(), sql_db::thread_ws_write_gen(), sql_db::job_ws_write_gen())
+  let gens = fn() -> (Int, Int, Int, Int, Int, Int) {
+    (sql_db::outflow_chats_write_gen(), sql_db::projects_live_write_gen(), sql_db::mesh_announcements_write_gen(), sql_db::thread_ws_write_gen(), sql_db::job_ws_write_gen(), sql_db::jobs_schedule_write_gen())
   }
   // (a read of a pragma SQLite calls read-only moves nothing)
   for q in ["PRAGMA data_version", "PRAGMA schema_version", "PRAGMA busy_timeout", "PRAGMA cache_size"] {
@@ -314,9 +314,9 @@ test "comma-read-cache: a connection's settings move no shared write generation,
   debug_assert(gens() == quiet, "observed setters move nothing")
   let mid = gens()
   debug_assert(db.exec("PRAGMA user_version=1") is Ok(_), "user_version")
-  let (c0, p0, m0, t0g, j0) = mid
-  let (c1, p1, m1, t1g, j1) = gens()
-  debug_assert(c1 == c0 + 1 && p1 == p0 + 1 && m1 == m0 + 1 && t1g == t0g + 1 && j1 == j0 + 1 && db.table_generation("threads") > t0, "Db::exec moves them all")
+  let (c0, p0, m0, t0g, j0, s0) = mid
+  let (c1, p1, m1, t1g, j1, s1) = gens()
+  debug_assert(c1 == c0 + 1 && p1 == p0 + 1 && m1 == m0 + 1 && t1g == t0g + 1 && j1 == j0 + 1 && s1 == s0 + 1 && db.table_generation("threads") > t0, "Db::exec moves them all")
   db.close()
   debug_assert(db.set_read_pragmas() is Err(_) && db.set_busy_timeout_ms(1) is Err(_), "a closed connection is refused")
   writer.close()
