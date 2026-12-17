@@ -332,6 +332,13 @@ function profileStampsExactEqual(
   return true;
 }
 
+function profileStampsDiffer(a: readonly number[] | null | undefined, b: readonly number[] | null | undefined): boolean {
+  if (a === b) return false;
+  if (!a || !b || a.length !== b.length) return true;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return true;
+  return false;
+}
+
 function profilesStampsDifferNearNow(
   a: readonly (readonly number[] | null)[] | null,
   b: readonly (readonly number[] | null)[] | null,
@@ -529,9 +536,11 @@ type OverviewKeyMemo = {
   at: number;
 };
 
-/// Top-level overview keys stripped or normalized during change detection: always refreshed with their raw values in
-/// `overview-patch` so clients keep seeing fresh host/disk/process memory/copy progress on every push.
-const OVERVIEW_REFRESH_KEYS = ["machine", "disk", "processes", "copies"] as const;
+/// Top-level overview keys stripped or normalized during change detection (`machine` never compared, `disk` by its
+/// step, `processes` without `rssMb`, `copies` without progress): a patch carries one, raw, only where what is compared
+/// of it moved (or `machine` came), as the Pion station's `overview_delta.pion` does. Riding along on every `counts` tick
+/// cost each device ~2.6 KB a push.
+const OVERVIEW_READING_KEYS = new Set(["machine", "disk", "processes", "copies"]);
 
 function buildOverviewKeyMemo(value: unknown, prevDisk: DiskBucket | null, cache: OverviewJsonCache, at: number): OverviewKeyMemo {
   if (value === null || typeof value !== "object" || Array.isArray(value)) {
@@ -632,10 +641,12 @@ export function serializeRawOverview(value: unknown, memo?: OverviewKeyMemo, cac
   return `{${parts.join(",")}}`;
 }
 
-/// Serializes a top-level `overview-patch` (`{"set":{...},"del":[...]}`) between `prevMemo` and `nextMemo`.
-/// Reuses serialized key values already produced for `nextMemo` and `cache`, and always refreshes the raw values of
-/// normalized/stripped keys (`machine`, `disk`, `processes`, `copies`) so clients never drift on sub-bucket telemetry.
-/// Returns null when a top-level patch cannot represent the value (caller falls back to full `overview`).
+/// Serializes a top-level `overview-patch` (`{"set":{...},"del":[...]}`) between `prevMemo` and `nextMemo`: only the
+/// keys in `changedKeys` (and `machine` where it came), reusing key values already serialized for `nextMemo` and
+/// `cache`; a reading key (`OVERVIEW_READING_KEYS`) goes raw. With `profilePatch`, `profiles` goes as the rows that
+/// moved (`profilesPatch`); `exactRows` counts a row's raw reset stamps moving anywhere, not only near `now`, so the
+/// stream ends on the same rows as a sibling told `set.profiles`. Returns null when a top-level patch cannot represent
+/// the value (caller falls back to full `overview`).
 export function serializeOverviewPatch(
   value: unknown,
   prevMemo: OverviewKeyMemo,
@@ -644,6 +655,7 @@ export function serializeOverviewPatch(
   cache?: OverviewJsonCache,
   profilePatch = false,
   now = nextMemo.at,
+  exactRows = false,
 ): string | null {
   if (value === null || typeof value !== "object" || Array.isArray(value)) return null;
   const src = value as Record<string, unknown>;
@@ -655,9 +667,7 @@ export function serializeOverviewPatch(
 
   const setKeySet = new Set<string>();
   for (const key of changedKeys) if (nextMemo.keyValues.has(key)) setKeySet.add(key);
-  for (const key of OVERVIEW_REFRESH_KEYS) {
-    if (Object.hasOwn(src, key) && src[key] !== undefined) setKeySet.add(key);
-  }
+  if (!prevMemo.hasMachine && nextMemo.hasMachine) setKeySet.add("machine");
   let profilesPatchJson: string | null = null;
   if (
     profilePatch &&
@@ -685,7 +695,9 @@ export function serializeOverviewPatch(
       for (let i = 0; i < nextMemo.profileIds.length; i++) {
         if (
           prevMemo.profileNorms[i] !== nextMemo.profileNorms[i] ||
-          profileStampsDifferNearNow(prevMemo.profileStamps?.[i], nextMemo.profileStamps?.[i], now)
+          (exactRows
+            ? profileStampsDiffer(prevMemo.profileStamps?.[i], nextMemo.profileStamps?.[i])
+            : profileStampsDifferNearNow(prevMemo.profileStamps?.[i], nextMemo.profileStamps?.[i], now))
         ) {
           // If a profile's runtime/service/access visibility signature changed, fall back to full `set.profiles` so
           // runtime-compat projection can cleanly remove profiles that became unsupported for older clients.
@@ -705,7 +717,7 @@ export function serializeOverviewPatch(
   const setParts: string[] = [];
   for (const key of [...setKeySet].sort()) {
     let serialized: string | undefined;
-    if (key === "machine" || key === "disk" || key === "processes" || key === "copies" || key === "profiles") {
+    if (OVERVIEW_READING_KEYS.has(key) || key === "profiles") {
       serialized = stringifyCached(src[key], cache?.raw);
     } else {
       serialized = nextMemo.keyValues.get(key);
@@ -2059,9 +2071,11 @@ export class Events {
           fullClients.push(c);
         }
       }
-      // When a device has both full-overview and overview-patch streams and raw profile reset stamps drifted on an
-      // otherwise non-profiles update, include `profiles` in the patch too so every stream on this device stays on one
-      // identical baseline without breaking opted-in streams' `overview-patch` delivery.
+      // Raw profile reset stamps that drifted alone (never a frame of their own) go to every stream of a device that
+      // also has a full one, so all its streams stay on one baseline: a plain patch stream as `set.profiles`, a
+      // `profilePatch=1` one as just the rows that moved. Another stream of its device (one opening, one told it
+      // `missed`, an older app) never turns a `profilePatch=1` stream's patch into the whole table.
+      const mixed = fullClients.length > 0 || (plainPatchClients.length > 0 && profilePatchClients.length > 0);
       const patchChangedKeys =
         fullClients.length > 0 &&
         canPatch &&
@@ -2077,7 +2091,7 @@ export class Events {
       const emittedPatchJsons = new Set<string>();
       const queuePatch = (clients: Client[], allowProfilePatch: boolean) => {
         if (clients.length === 0) return;
-        const patchJson = serializeOverviewPatch(item.value, item.prevMemo!, item.nextMemo, patchChangedKeys!, cache, allowProfilePatch, roundNow);
+        const patchJson = serializeOverviewPatch(item.value, item.prevMemo!, item.nextMemo, patchChangedKeys!, cache, allowProfilePatch, roundNow, mixed);
         if (patchJson !== null) {
           if (allowProfilePatch && patchJson.includes('"profilesPatch":')) sentPartialProfiles = true;
           else if (patchChangedKeys!.includes("profiles")) sentFullProfiles = true;
@@ -2093,10 +2107,7 @@ export class Events {
           for (const c of clients) fullClients.push(c);
         }
       };
-      // Keep one consistent per-device profile baseline: only use partial `profilesPatch` when every stream on this
-      // device receives it (mixed `profilePatch=1` + `profilePatch=0`/full streams on one device share full `set.profiles`).
-      const allowDeviceProfilePatch = plainPatchClients.length === 0 && fullClients.length === 0;
-      queuePatch(profilePatchClients, allowDeviceProfilePatch);
+      queuePatch(profilePatchClients, true);
       queuePatch(plainPatchClients, false);
       if (devicePatched) patched++;
       if (fullClients.length > 0) {
@@ -2107,12 +2118,14 @@ export class Events {
         group.push({ ok: item.ok, clients: fullClients });
         bytes += Buffer.byteLength(rawJson);
       }
-      // Update memo profileStamps according to what was actually sent: partial `profilesPatch` keeps old stamps for
-      // untouched profiles; non-profiles patches keep old stamps; full `set.profiles` / full `overview` advances all.
+      // Update memo profileStamps according to what was actually sent: a partial `profilesPatch` on a device of one
+      // kind of stream keeps old stamps for untouched profiles (on a mixed one it carried every row whose stamps
+      // moved, so all advance); non-profiles patches keep old stamps; full `set.profiles` / full `overview` advances all.
       let storedMemo = item.nextMemo;
       if (canPatch && item.prevMemo !== undefined) {
         if (
           sentPartialProfiles &&
+          !mixed &&
           item.prevMemo.profileIds !== null &&
           item.nextMemo.profileIds !== null &&
           item.prevMemo.profileNorms !== null &&

@@ -2280,7 +2280,7 @@ test("legacy device-less handover keys are used on first compare and dropped on 
   await back.close();
 });
 
-test("overviewPatch=1 emits full overview on baseline, then overview-patch with refreshed normalized fields, del, and null values", async () => {
+test("overviewPatch=1 emits full overview on baseline, then overview-patch with only what moved comparably, del, and null values", async () => {
   const { events } = setup(testClock().clock);
   const GiB = 1024 ** 3;
   const state: Record<string, any> = {
@@ -2323,16 +2323,25 @@ test("overviewPatch=1 emits full overview on baseline, then overview-patch with 
   assert.deepEqual(patches[0]!.data.set.counts, { sessions: 3, running: 2, warm: 2 });
   assert.equal(patches[0]!.data.set.profiles, undefined, "unchanged large keys omitted from patch");
   assert.deepEqual(patches[0]!.data.del, ["interrupted"]);
-  assert.equal(patches[0]!.data.set.processes[0].rssMb, 345, "processes[].rssMb refreshed with latest raw value");
-  assert.equal(patches[0]!.data.set.disk.freeBytes, 49 * GiB, "disk.freeBytes refreshed with latest raw value");
-  assert.equal(patches[0]!.data.set.copies.to, 12, "copies progress refreshed with latest raw value");
-  assert.equal(patches[0]!.data.set.machine.cpu, 77, "machine refreshed with latest raw value");
+  // Readings that moved within their step ride along no more (the Pion station's `overview_delta.pion` alike).
+  assert.deepEqual(Object.keys(patches[0]!.data.set), ["counts"], "readings moving within their step stay out of a counts tick");
+  assert.ok(patches[0]!.raw.endsWith('data: {"set":{"counts":{"sessions":3,"running":2,"warm":2}},"del":["interrupted"]}\n\n'));
+
+  // A reading whose compared form moves goes raw: the disk across its step, a process come.
+  state.disk.freeBytes = 5 * GiB;
+  state.processes.push({ pgid: 43, runtime: "codex", rssMb: 80 });
+  events.overviewChanged();
+  await settle();
+  const moved = optedIn.got.filter((e) => e.event === "overview-patch")[1]!;
+  assert.deepEqual(Object.keys(moved.data.set).sort(), ["disk", "processes"]);
+  assert.equal(moved.data.set.disk.freeBytes, 5 * GiB);
+  assert.equal(moved.data.set.processes[0].rssMb, 345, "a reading that goes is sent raw");
 
   // Legitimate top-level `null` value goes into `set`, never `del`.
   state.disk = null;
   events.overviewChanged();
   await settle();
-  const patch2 = optedIn.got.filter((e) => e.event === "overview-patch")[1]!;
+  const patch2 = optedIn.got.filter((e) => e.event === "overview-patch")[2]!;
   assert.equal(patch2.data.set.disk, null);
   assert.equal(patch2.data.del, undefined);
 
@@ -3563,7 +3572,10 @@ test("mixed profilePatch=1 and profilePatch=0 streams on the same device share o
     const s0p2 = s0.got.filter((e) => e.event === "overview-patch");
     assert.equal(s1p2.length, 2, "profilePatch=1 stream must receive bounce-back to t-410");
     assert.equal(s0p2.length, 2, "profilePatch=0 stream must receive bounce-back to t-410");
-    assert.equal(s1p2[1]!.data.set.profiles[0].quota.windows[0].resetsAt, targetT - 410);
+    // The profilePatch=1 stream gets the one row, whatever its sibling takes.
+    assert.equal(s1p2[1]!.data.set?.profiles, undefined);
+    assert.deepEqual(s1p2[1]!.data.profilesPatch.set.map((p: any) => p.id), ["p1"]);
+    assert.equal(s1p2[1]!.data.profilesPatch.set[0].quota.windows[0].resetsAt, targetT - 410);
     assert.equal(s0p2[1]!.data.set.profiles[0].quota.windows[0].resetsAt, targetT - 410);
   } finally {
     await s1.close();
@@ -4146,4 +4158,110 @@ test("a shared watermark waits through the right read and fails open on a lost b
   readers.read = async () => { throw new Error("reader failed"); };
   assert.equal(await given(write("C"), "failed diff"), null);
   await stream.close();
+});
+
+/// A station's `overview` as a busy one says it, in miniature: readings the size a real station's are, and `n` accounts.
+function busyOverview(n: number) {
+  const GiB = 1024 ** 3;
+  return {
+    counts: { sessions: 40, running: 3, warm: 5 },
+    profiles: Array.from({ length: n }, (_, i) => ({
+      id: `p${i}`,
+      name: `account ${i}`,
+      runtime: i % 2 === 0 ? "claude" : "agy",
+      models: ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "gemini-4-neon"],
+      usage: { turns: 10 * i, lastUsed: 1_700_000_000_000 + i },
+      quota: { state: "ok", checkedAt: 1_700_000_000_000, windows: [{ label: "5h", usedPercent: i, resetsAt: 1_900_000_000_000 + i * 1_000 }] },
+    })),
+    machine: { cpu: 12.5, cores: 24, memory: 128 * GiB, freeMemory: 40 * GiB, load: [3.1, 2.9, 2.7], os: "darwin", arch: "arm64", host: "station-0" },
+    disk: { freeBytes: 500 * GiB, totalBytes: 2000 * GiB, path: "/" },
+    processes: Array.from({ length: 12 }, (_, i) => ({ pgid: 4000 + i, startedAt: 1_700_000_000_000 + i, runtime: "claude", label: `chat ${i} of the station`, rssMb: 300 + i })),
+    copies: { to: 3, chats: 120, keepers: [{ id: "k1", to: 3, at: 60_000 }, { id: "k2", to: 3, at: 60_000 }] },
+  };
+}
+
+test("a counts tick on a busy station is told as its counts alone, the readings moving within their step left out", async () => {
+  const { events } = setup(testClock().clock);
+  const state = busyOverview(8);
+  events.follow({ overview: async () => structuredClone(state) });
+  const s = reader((await events.open({ ...viewer("a@x"), device: "dev-c" }, "zh", false, [], [], null, false, [], false, null, true, { profilePatch: true })).body as AsyncIterable<Buffer>);
+  try {
+    events.overviewChanged();
+    await settle();
+    state.counts.running = 4;
+    state.machine.cpu = 47.25;
+    state.machine.freeMemory -= 1024 ** 3;
+    for (const p of state.processes) p.rssMb += 7;
+    state.disk.freeBytes -= 1024 ** 2;
+    events.overviewChanged();
+    await settle();
+    const patch = s.got.find((e) => e.event === "overview-patch")!;
+    const after = JSON.stringify(patch.data);
+    // What the station told before: the same counts and every reading again, raw.
+    const before = JSON.stringify({ set: { copies: state.copies, counts: state.counts, disk: state.disk, machine: state.machine, processes: state.processes } });
+    assert.equal(after, '{"set":{"counts":{"sessions":40,"running":4,"warm":5}}}');
+    assert.equal(Buffer.byteLength(after), 55);
+    assert.equal(Buffer.byteLength(before), 1632);
+  } finally {
+    await s.close();
+  }
+});
+
+test("a profilePatch stream beside a full stream of its device is told one account that moved, not the whole table", async () => {
+  const time = testClock();
+  const { events } = setup(time.clock);
+  const state = busyOverview(77);
+  events.follow({ overview: async () => structuredClone(state) });
+  const device = { ...viewer("a@x"), device: "dev-mixed" };
+  const rows = reader((await events.open(device, "zh", false, [], [], null, false, [], false, null, true, { profilePatch: true })).body as AsyncIterable<Buffer>);
+  // A stream of the same device whose overview is told whole (an older app, or one opening as the round runs).
+  const whole = reader((await events.open(device, "zh", false, [], [], null, false, [], false, null, false)).body as AsyncIterable<Buffer>);
+  const applied = (got: readonly { event?: string; data?: any }[]) => {
+    let cur: any = null;
+    for (const f of got) {
+      if (f.event === "overview") cur = structuredClone(f.data);
+      else if (f.event === "overview-patch" && cur) {
+        if (f.data.set) Object.assign(cur, f.data.set);
+        if (f.data.del) for (const k of f.data.del) delete cur[k];
+        if (f.data.profilesPatch?.set) {
+          const byId = new Map(f.data.profilesPatch.set.map((p: any) => [p.id, p]));
+          cur.profiles = cur.profiles.map((p: any) => byId.get(p.id) ?? p);
+        }
+      }
+    }
+    return cur;
+  };
+  try {
+    events.overviewChanged();
+    await settle();
+    state.profiles[5]!.usage.lastUsed += 60_000;
+    state.profiles[5]!.usage.turns += 1;
+    events.overviewChanged();
+    await settle();
+    const patch = rows.got.filter((e) => e.event === "overview-patch")[0]!;
+    assert.equal(patch.data.set, undefined);
+    assert.deepEqual(patch.data.profilesPatch.set.map((p: any) => p.id), ["p5"]);
+    const after = Buffer.byteLength(JSON.stringify(patch.data));
+    const before = Buffer.byteLength(JSON.stringify({ set: { profiles: state.profiles } }));
+    assert.equal(after, 321);
+    assert.equal(before, 23_044);
+
+    // Reset stamps far from now drift on one account alone while counts move: the whole stream takes them, the rows
+    // stream the one row, so both end on the station's bytes and a later bounce back reaches both.
+    state.counts.running = 9;
+    state.profiles[7]!.quota.windows[0]!.resetsAt += 5_000;
+    events.overviewChanged();
+    await settle();
+    const drift = rows.got.filter((e) => e.event === "overview-patch")[1]!;
+    assert.deepEqual(drift.data.profilesPatch.set.map((p: any) => p.id), ["p7"]);
+    state.profiles[7]!.quota.windows[0]!.resetsAt -= 5_000;
+    state.counts.running = 10;
+    events.overviewChanged();
+    await settle();
+    assert.deepEqual(applied(rows.got), state);
+    assert.deepEqual(applied(whole.got), state);
+  } finally {
+    await rows.close();
+    await whole.close();
+  }
 });
