@@ -73,6 +73,7 @@ fn codex_live_new() -> parse_codex::Live {
   parse_codex::Live::new()
 }
 
+// Project step metadata only for live events; full tool arguments, outputs, and reasoning stay in the transcript timeline.
 fn codex_live_params(method : String, params : base_codec::Json) -> Option[base_codec::Json] {
   if method == "turn/started" {
     return Some(base_codec::json_obj([]))
