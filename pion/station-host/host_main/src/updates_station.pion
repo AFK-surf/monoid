@@ -114,7 +114,7 @@ fn Updates::update_station(self : Updates, w : World, s : Scope, to : Option[Str
   spawn(s, fn() -> Unit {
     let outcome = match to {
       None => start_update(w, stop, data, app, base, channel, installed, override_meta, lang, product, at, works, door)
-      Some(v) => start_back(w, stop, data, app, channel, v, lang, at, was_auto)
+      Some(v) => start_back(w, stop, data, app, channel, v, lang, at, was_auto, works, door)
     }
     works.put(door, Work::Started(at, outcome))
   })
@@ -144,15 +144,45 @@ fn start_update(w : World, stop : host_runtime::CancelToken, data : String, app 
 }
 
 // `backStation`: the release to go back to planned and its archive downloaded and checked (host_upkeep `install_back`,
-// which holds updating by itself as it goes back and starts its installer).
-fn start_back(w : World, stop : host_runtime::CancelToken, data : String, app : String, channel : String, version : String, lang : station_ops::Lang, at : Int64, _was_auto : Bool) -> Result[StartedUpdate, host_upkeep::Said] {
+// which holds updating by itself as it goes back and starts its installer). The asker is answered once the plan is made
+// (`Planned`, as `start_update` does and updates.ts `backStation` returns): a download slower than its wait, or one that
+// fails, is the station's state to show, never the asker's refusal.
+fn start_back(w : World, stop : host_runtime::CancelToken, data : String, app : String, channel : String, version : String, lang : station_ops::Lang, at : Int64, _was_auto : Bool, works : Works, door : host_upkeep::UpdatesDoor) -> Result[StartedUpdate, host_upkeep::Said] {
+  let planned : Array[host_upkeep::BackPlan] = []
+  back_in_order(
+    stop,
+    version,
+    at,
+    fn() -> Option[host_upkeep::Said] {
+      let src = match host_upkeep::release_source(w, data, app, channel) { Some(x) => x; None => return Some(said("station.updates.notJoined", [])) }
+      match host_upkeep::plan_back_coded(w, src, stop, app, version, station_ops::installer_lang_code(lang)) {
+        Ok(p) => { planned.push(p); None }
+        Err((e, code)) => Some(host_upkeep::Said::coded(e, code))
+      }
+    },
+    fn() -> Unit { works.put(door, Work::Planned(at)) },
+    fn() -> Result[Option[String], String] {
+      let from = station_version_in(w, app)
+      match host_upkeep::install_back(w, data, planned[0], stop) { Ok(_) => Ok(from); Err(e) => Err(e) }
+    },
+  )
+}
+
+/// `start_back`'s order: planned, the asker told, then downloaded and started (`install` says the release it went from).
+fn back_in_order(
+  stop : host_runtime::CancelToken,
+  version : String,
+  at : Int64,
+  plan : () -> Option[host_upkeep::Said],
+  told : () -> Unit,
+  install : () -> Result[Option[String], String],
+) -> Result[StartedUpdate, host_upkeep::Said] {
   if host_runtime::cancelled(stop) { return Err(said("station.updates.couldNotStart", [])) }
-  let src = match host_upkeep::release_source(w, data, app, channel) { Some(x) => x; None => return Err(said("station.updates.notJoined", [])) }
-  let plan = match host_upkeep::plan_back_coded(w, src, stop, app, version, station_ops::installer_lang_code(lang)) { Ok(p) => p; Err((e, code)) => return Err(host_upkeep::Said::coded(e, code)) }
+  match plan() { Some(e) => return Err(e); None => () }
   if host_runtime::cancelled(stop) { return Err(said("station.updates.couldNotStart", [])) }
-  let from = station_version_in(w, app)
-  match host_upkeep::install_back(w, data, plan, stop) {
-    Ok(_) => Ok(StartedUpdate::{ version: version, from: from, at: at })
+  told()
+  match install() {
+    Ok(from) => Ok(StartedUpdate::{ version: version, from: from, at: at })
     Err(e) => Err(said("station.updates.backNotDownloaded", [("version", version), ("why", e)]))
   }
 }
