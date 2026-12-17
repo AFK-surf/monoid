@@ -35,17 +35,19 @@ struct TranscriptLengthsGatherer {
   counts : Map[String, Int64]
   versions : Map[String, Int64]
   reader : TranscriptLengthsReader
+  on_written : (Array[String]) -> Unit
   mut due_at : Option[Int64]
   mut last_error : Option[String]
 }
 
-fn TranscriptLengthsGatherer::new(sep~ : String = transcript_path_sep()) -> TranscriptLengthsGatherer {
+fn TranscriptLengthsGatherer::new(sep~ : String = transcript_path_sep(), on_written~ : (Array[String]) -> Unit = fn(_ : Array[String]) -> Unit { () }) -> TranscriptLengthsGatherer {
   TranscriptLengthsGatherer::{
     pending: Map::new(),
     written_value: Map::new(),
     counts: Map::new(),
     versions: Map::new(),
     reader: TranscriptLengthsReader::new(sep=sep),
+    on_written: on_written,
     due_at: None,
     last_error: None,
   }
@@ -61,22 +63,27 @@ fn TranscriptLengthsGatherer::bump_version(self : TranscriptLengthsGatherer, key
   next
 }
 
-fn write_transcript_lengths(db : sql_db::Db, pairs : Array[(String, Int64)], try_write : Bool) -> Result[Unit, sql_db::SqlError] {
-  if pairs.length() == 0 { return Ok(()) }
+fn write_transcript_lengths(db : sql_db::Db, pairs : Array[(String, Int64)], try_write : Bool) -> Result[Array[String], sql_db::SqlError] {
+  if pairs.length() == 0 { return Ok([]) }
   let arr : Array[base_codec::Json] = []
   for pair in pairs {
     arr.push(base_codec::json_arr([base_codec::json_str(pair.0), sql_db::int64_to_json(pair.1)]))
   }
   let payload = base_codec::json_stringify(base_codec::json_arr(arr))
-  let sql = "INSERT INTO transcript_lengths (session, n) SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]') FROM json_each(?1) WHERE true ON CONFLICT(session) DO UPDATE SET n = excluded.n"
+  let sql = "INSERT INTO transcript_lengths (session, n) SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]') FROM json_each(?1) WHERE true ON CONFLICT(session) DO UPDATE SET n = excluded.n WHERE transcript_lengths.n <> excluded.n RETURNING session"
+  let run_upsert = fn() -> Result[Array[String], sql_db::SqlError] {
+    let rows = db.all(sql, [base_codec::json_str(payload)])?
+    let changed : Array[String] = []
+    for r in rows {
+      let key = text_column(r, "session")
+      if key != "" { changed.push(key) }
+    }
+    Ok(changed)
+  }
   if try_write {
-    station_store::try_now_db(db, fn() -> Result[Unit, sql_db::SqlError] {
-      let _ = db.run(sql, [base_codec::json_str(payload)])?
-      Ok(())
-    })
+    station_store::try_now_db(db, run_upsert)
   } else {
-    let _ = db.run(sql, [base_codec::json_str(payload)])?
-    Ok(())
+    run_upsert()
   }
 }
 
@@ -105,9 +112,10 @@ fn TranscriptLengthsGatherer::note_inner(self : TranscriptLengthsGatherer, db : 
   if !self.written_value.contains(key) && !was_pending {
     let _ = self.pending.remove(key)
     match write_transcript_lengths(db, [(key, count)], true) {
-      Ok(_) => {
+      Ok(changed) => {
         self.written_value.set(key, count)
         self.last_error = None
+        if changed.length() > 0 { (self.on_written)(changed) }
       }
       Err(e) if sql_db::is_busy(e) => {
         if !self.pending.contains(key) { self.pending.set(key, count) }
@@ -144,9 +152,10 @@ fn TranscriptLengthsGatherer::flush(self : TranscriptLengthsGatherer, db : sql_d
   }
   self.pending.clear()
   match write_transcript_lengths(db, pairs, !blocking) {
-    Ok(_) => {
+    Ok(changed) => {
       for pair in pairs { self.written_value.set(pair.0, pair.1) }
       self.last_error = None
+      if changed.length() > 0 { (self.on_written)(changed) }
     }
     Err(e) if !blocking && sql_db::is_busy(e) => {
       for pair in pairs {

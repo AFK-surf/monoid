@@ -141,7 +141,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     if startup_stall > 0L { sleep_ms(w, startup_stall.to_int()) }
     // (each home's transcripts in the one shared place, before a turn writes any: agenthome/module.ts)
     link_transcripts(data,host_native::station_text(w, data + "/config.json").unwrap_or(""),fn(said : String) -> Unit { io_eprintln(w,said) })
-    let counter = UsageCounter::new(); let lengths = TranscriptLengthsGatherer::new(); let skills_sync = AgentSkillsSyncer::new()
+    let counter = UsageCounter::new(); let lengths = TranscriptLengthsGatherer::new(on_written=fn(keys : Array[String]) -> Unit { remoting.events.tell_sessions(keys) }); let skills_sync = AgentSkillsSyncer::new()
     let traces_cfg = telemetry_traces_cfg(w, data)
     let traces_enabled = !(traces_cfg is Some(Bool(false)))
     let traces_tail = !(traces_cfg is Some(Bool(true)))

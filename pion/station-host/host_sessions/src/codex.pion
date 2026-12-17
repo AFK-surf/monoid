@@ -66,6 +66,67 @@ struct ThreadTurn {
   mut last_event_ms : Int64
   mut retry_count : Int
   mut last_retry_error : String
+  live : parse_codex::Live
+}
+
+fn codex_live_new() -> parse_codex::Live {
+  parse_codex::Live::new()
+}
+
+fn codex_live_params(method : String, params : base_codec::Json) -> Option[base_codec::Json] {
+  if method == "turn/started" {
+    return Some(base_codec::json_obj([]))
+  }
+  if method == "item/completed" {
+    let item = prop(params, "item")
+    return Some(base_codec::json_obj([
+      ("item", base_codec::json_obj([
+        ("type", prop(item, "type")),
+        ("id", prop(item, "id")),
+      ])),
+    ]))
+  }
+  if method == "item/started" {
+    let item = prop(params, "item")
+    let fields : Array[(String, base_codec::Json)] = [
+      ("type", prop(item, "type")),
+      ("id", prop(item, "id")),
+    ]
+    let server = prop(item, "server")
+    if !(server is Null) { fields.push(("server", server)) }
+    let tool = prop(item, "tool")
+    if !(tool is Null) { fields.push(("tool", tool)) }
+    let duration_ms = prop(item, "durationMs")
+    if !(duration_ms is Null) { fields.push(("durationMs", duration_ms)) }
+    return Some(base_codec::json_obj([("item", base_codec::json_obj(fields))]))
+  }
+  if method == "item/agentMessage/delta" {
+    return Some(base_codec::json_obj([
+      ("itemId", prop(params, "itemId")),
+      ("delta", prop(params, "delta")),
+    ]))
+  }
+  if method == "item/reasoning/textDelta" || method == "item/reasoning/summaryTextDelta" {
+    return Some(base_codec::json_obj([
+      ("itemId", prop(params, "itemId")),
+      ("delta", base_codec::json_str("")),
+    ]))
+  }
+  None
+}
+
+fn codex_emit_live(turn : ThreadTurn, method : String, params : base_codec::Json) -> Unit {
+  let projected = match codex_live_params(method, params) {
+    Some(p) => p
+    None => return
+  }
+  let events = turn.live.feed(method, js_json::jval_from_json(projected))
+  if events.length() == 0 { return }
+  let redact : Array[String] = []
+  if turn.request.input.credential != "" { redact.push(turn.request.input.credential) }
+  for i in 0..<events.length() {
+    let _ = bridge_emit_live(turn.request.input, js_json::stringify(events[i]), redact)
+  }
 }
 
 enum Answer {
@@ -285,6 +346,9 @@ fn codex_handle_notification(state : CodexState, frame : base_codec::Json, on_lo
           if turn.turn_id == "" { turn.turn_id = turn_id }
           if turn.started_ms <= 0L { turn.started_ms = now }
           turn.last_event_ms = now
+          if turn.turn_id == turn_id {
+            codex_emit_live(turn, method, params)
+          }
           break
         }
       }
@@ -296,6 +360,9 @@ fn codex_handle_notification(state : CodexState, frame : base_codec::Json, on_lo
     return true
   }
   let notif_tid = field(params, "threadId")
+  let notif_turn_id = field(params, "turnId")
+  let is_item_lifecycle = method == "item/started" || method == "item/completed"
+  let mut matched_live_turn : Option[ThreadTurn] = None
   if notif_tid != "" {
     let now = now_ms()
     let is_out = codex_diag_is_output_notification(method, params)
@@ -304,18 +371,14 @@ fn codex_handle_notification(state : CodexState, frame : base_codec::Json, on_lo
       if t.thread_id == notif_tid {
         t.last_event_ms = now
         if is_out && t.first_output_ms < 0L { t.first_output_ms = now }
-      }
-    }
-  }
-  // Older handovers can lack the turn id. Learn it from the next live item
-  // on a followed thread only. A new turn waits for its own turn/start.
-  if method == "item/started" || method == "item/completed" {
-    let tid = field(params, "threadId")
-    let remote = field(params, "turnId")
-    if tid != "" && remote != "" {
-      for key in state.turns.keys() {
-        let t = state.turns[key]
-        if t.thread_id == tid && t.turn_id == "" && t.request.options == "" { t.turn_id = remote }
+        // Older handovers can lack the turn id. Learn it from the next live item
+        // on a followed thread only. A new turn waits for its own turn/start.
+        if is_item_lifecycle && notif_turn_id != "" && t.turn_id == "" && t.request.options == "" {
+          t.turn_id = notif_turn_id
+        }
+        if matched_live_turn.is_none() && notif_turn_id != "" && t.turn_id != "" && t.turn_id == notif_turn_id {
+          matched_live_turn = Some(t)
+        }
       }
     }
   }
@@ -331,6 +394,10 @@ fn codex_handle_notification(state : CodexState, frame : base_codec::Json, on_lo
       }
     }
     return false
+  }
+  match matched_live_turn {
+    Some(turn) => codex_emit_live(turn, method, params)
+    None => ()
   }
   false
 }
@@ -513,7 +580,7 @@ fn codex_actor_loop_on(io : AgentIo, account : AccountRunner, state : CodexState
           let input = t.input
           let key = input.key
           let strikes = state.refused.get(key).unwrap_or(0)
-          let turn = ThreadTurn::{request:t,turn_id:"",cancel_at:-1L,interrupt_sent:false,thread_id:input.resume,restarting:strikes>0,fresh:strikes>=2,started_ms:0L,first_output_ms:-1L,last_event_ms:0L,retry_count:0,last_retry_error:""}
+          let turn = ThreadTurn::{request:t,turn_id:"",cancel_at:-1L,interrupt_sent:false,thread_id:input.resume,restarting:strikes>0,fresh:strikes>=2,started_ms:0L,first_output_ms:-1L,last_event_ms:0L,retry_count:0,last_retry_error:"",live:codex_live_new()}
           state.turns.set(key,turn)
           run.from.set(key,codex_from_now(run))
           if host_runtime::cancelled(t.stop) { codex_finish(state,turn,Some("agent stopped")) }
