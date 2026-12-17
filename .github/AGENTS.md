@@ -7,7 +7,7 @@
 - Every job sets `timeout-minutes` <= 5 except `scripts/ci-timeouts.py`'s `LONGER` (10m; 15m: `prebuild.yml` `build`,
   `security-checks.yml` `codeql`). Pion workflows (`pion-*.yml`, `PION_WORKFLOWS`) cap jobs at 3m (`PION_LIMIT`),
   total slots at `MAX_PION_WORKFLOW_SLOTS` (`DYNAMIC_SLOTS` for dynamic matrices; caps only fall), and warn `> 60s`
-  (`if: always()`). Speed up slow jobs instead of spanning pushes/reruns (on `main`/`workflow_dispatch` only, a cut Windows Pion build or `pion-client-core-test` may save partial CAS as `<prefix>-<run_id>-<attempt>` (`chk cache-prune`'s `kind_of` of the full key) against cold-cache starvation, leaving `main` red; branches never save). Minutes are whole (the runner cuts 3.8 to 3): steps needing trailing cache saves run under `scripts/with-timeout.sh`
+  (`if: always()`). Speed up slow jobs, never span pushes/reruns (on `main`/`workflow_dispatch` only, a cut Windows Pion build, `pion-client-core-test` or hosted Mac Rust native may save partial CAS/target as `<prefix>-<run_id>-<attempt>` (`chk cache-prune`'s `kind_of` of the full key) against cold-cache starvation, leaving `main` red; branches never save). Minutes are whole (the runner cuts 3.8 to 3): steps needing trailing cache saves run under `scripts/with-timeout.sh`
   `@$((JOB_END - 35))` (by what follows it), `JOB_END` set by the first step minus 5 s setup (preview ios/windows 8). Linux and iOS (`xcode-27`) unit stores
   key on compiler (`IMG`: `cc`, 12 hex of clang `--version`, preprocessed C standard headers, plus iOS SDK build — not
   `linux-libc-dev` or `ImageVersion`) to avoid mixed-compiler overwrites and same-compiler store splits.
@@ -36,9 +36,9 @@
 - Keep Apple natives, Xcode, and simulators on Mac pools. `check-mac`, `station-host-macos*`, and `desktop-build`
   use `macos-26` in the queue (`macos-ci` on main unless `vars.MINI1 = 'off'`). Stable keeps R2 `--hand` on hosted Macs.
   `workflows/macos-pion-cache.yml` alone may save hosted CAS on `release/*` after a manual warm. Keep the four `natives-mac*` builds separate
-  so readers and the station shell can finish within five minutes. Main's hosted Macs use `--publish`. Main's self-hosted
+  to fit 5m; hosted ones give each heavy Rust part a VM (`scripts/mac-natives-matrix.sh`). Main's hosted Macs use `--publish`. Main's self-hosted
   Macs and stable's `station-natives-*` use `--publish-store` when the production token is available. This avoids
-  slow uploads from Shanghai and keeps stable parts for reruns after main replaces the newest 10 in native-artifacts.
+  slow Shanghai uploads and keeps stable's parts for reruns past native-artifacts' newest 10.
   Android builds use `ubuntu-24.04`. Mac signing uses `macos-26`.
 - A job that needs another job's output says that job's result in its `if:` (`contains(fromJSON('["success","skipped"]'),
   needs.natives.result)`): one cut at its `timeout-minutes` is `cancelled`, not `failure`, so `!cancelled() && !failure()`
