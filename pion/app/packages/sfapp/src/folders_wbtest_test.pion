@@ -393,7 +393,7 @@ test "folders: 4 viewports draw the folders with no corner faults" {
 test "folders: 4 viewports in Comma's look draw the folders, the tidy-up card and the prompt panel with no corner faults" {
   let bad : Array[String] = []
   for v in [(320.0, 568.0, 2), (390.0, 844.0, 2), (768.0, 1024.0, 0), (1280.0, 800.0, 0)] {
-    for mode in ["projects-arc", "projects-arc-compact", "projects-arc-organize", "projects-arc-prompt"] {
+    for mode in ["projects-arc", "projects-arc-compact", "projects-arc-organize", "projects-arc-prompt", "projects-arc-new"] {
       new_run()
       let kept : signals::Ref[Option[sfbase::Source]] = signals::ref_new(Option::None)
       // (the fixture made once the Tester's env is in: STILLFAIL_LOOK is read as a fixture is made)
@@ -1626,6 +1626,135 @@ test "folders: the icon editor waits for the complete project, then saves the pi
   if sffixture::fx_arc_infos.length() != 1 { panic("expected one save") }
   let call = Some(sffixture::fx_arc_infos[0])
   if settings::field(call, "icon") != Some(codec::Json::String("")) || settings::field(call, "note") is Some(_) || settings::field(call, "refs") is Some(_) { panic("expected only the picked icon to change") }
+}
+
+///|
+/// A new folder's panel opened in a window `w` by `h` (`platform`; `look` "comma" in Comma's), its words `lang`'s
+/// (STILLFAIL_LOCALE, as the made-up core's prefs then say it; None: the default), at `scale`: its name's field and its
+/// mark's key, once it has come.
+fn folder_new_panel(w : Double, h : Double, platform : Int, look? : String, lang? : String, scale? : Double) -> (ui::Tester, sfbase::Source, ui::SemNode, ui::SemNode) {
+  new_run()
+  let kept : signals::Ref[Option[sfbase::Source]] = signals::ref_new(Option::None)
+  // (the fixture made once the Tester's env is in: STILLFAIL_LOOK is read as a fixture is made)
+  let made = fn() {
+    match kept.v {
+      Some(s) => s
+      Option::None => {
+        let s = fixture_app("projects-arc-new")
+        kept.v = Some(s)
+        s
+      }
+    }
+  }
+  let env : Array[(String, String)] = []
+  if look is Some(l) { env.push(("STILLFAIL_LOOK", l)) }
+  if lang is Some(l) { env.push(("STILLFAIL_LOCALE", l)) }
+  let t = ui::Tester::new(fn(c) { view(c, made()) }, tree=fn(root) { app_tree(made())(root) }, w=w, h=h, platform=platform, corners_held=false, env=env, loc="src/sfapp/folders_wbtest_test.pion:1640@stillfail")
+  match scale {
+    Some(k) => t.set_font_scale(k)
+    None => ()
+  }
+  t.run_for(first_page_ms + ui::move_most_ms * 2.0)
+  let name = t.get(.TextField, label=sf::t("web-main.folders.name_placeholder"))
+  let key = t.get(.Button, label=sf::t("web-main.folders.change_icon"))
+  (t, made(), name, key)
+}
+
+///|
+test "folders: a new folder's mark keyed at the end of its name's line, as high as its field, in a dialog's width" {
+  let bad : Array[String] = []
+  for c in [(1280.0, 800.0, 0, "", "", 1.0), (1280.0, 800.0, 0, "comma", "", 1.0), (768.0, 1024.0, 0, "comma", "", 1.0), (320.0, 568.0, 2, "", "", 1.0), (390.0, 844.0, 2, "comma", "", 1.0), (1280.0, 800.0, 0, "", "en", 1.0), (390.0, 844.0, 2, "", "en", 1.3), (1280.0, 800.0, 0, "comma", "", 1.3)] {
+    let (w, h, platform, look, lang, scale) = c
+    let (t, _, name, key) = folder_new_panel(w, h, platform, look?=if look == "" { None } else { Some(look) }, lang?=if lang == "" { None } else { Some(lang) }, scale=scale)
+    let at = "\{w}x\{h} \{look} \{lang} \{scale}"
+    // (in English as shown, not only as sf::t says it now)
+    if lang == "en" && (t.query(.Button, label="Change icon") is None || t.query(.TextField, label="Enter project name…") is None || t.find("Project name") is None) { bad.push("\{at}: its words English") }
+    let (nx, ny, nw, nh) = name.rect
+    let (kx, ky, kw, kh) = key.rect
+    // (the name's field the frame's editor: its frame round it, the key as high as that frame, square, S2 after it)
+    if (ky + kh / 2.0 - (ny + nh / 2.0)).abs() > 0.5 { bad.push("\{at}: the key's middle the name's: \{ky + kh / 2.0} vs \{ny + nh / 2.0}") }
+    if (kh - sf::theme().control_h).abs() > 0.5 || (kw - kh).abs() > 0.5 { bad.push("\{at}: the key a field's height square: \{kw}x\{kh}") }
+    if !(kx > nx + nw) || kx - (nx + nw) > ui::Space::px(.S2) + 16.5 { bad.push("\{at}: the key right after the name: \{nx + nw} \{kx}") }
+    if t.find(sf::t("web-main.folders.icon_label")) is Some(_) { bad.push("\{at}: no label of its own for the mark") }
+    // (the line as wide as the panel gives a field: a dialog's 520 on a desktop, the window's on a phone)
+    let line = kx + kw - nx
+    if platform == 0 && !(line > 400.0) { bad.push("\{at}: a dialog's width: \{line}") }
+    if platform == 2 && !(nx >= 0.0 && kx + kw <= w && nw >= 120.0) { bad.push("\{at}: in the window, the name roomy: \{nx} \{nw} \{kx + kw}") }
+    // (the prompt's field under the name's line)
+    match t.find(sf::t("web-main.folders.prompt_label")) {
+      Some((_, py)) => if !(py > ky + kh) { bad.push("\{at}: the prompt under the name's line") }
+      None => bad.push("\{at}: the prompt asked")
+    }
+    // (opened on the name where a panel takes the focus as it opens, never on the key)
+    let focused = collections::opt_map(t.focused(), fn(s) { s.label })
+    if !(focused == Some(sf::t("web-main.folders.name_placeholder")) || (platform == 2 && focused is None)) { bad.push("\{at}: opened on the name: \{focused.unwrap_or("none")}") }
+    sf::set_comma_look(false)
+  }
+  sf::set_language(Option::None)
+  if !bad.is_empty() { panic(bad.join("\n")) }
+}
+
+///|
+test "folders: a new folder's label gives its name the focus, Enter makes it, a mark picked by its key made with it" {
+  let (t, src, _, _) = folder_new_panel(1280.0, 800.0, 0)
+  // (the focus elsewhere, then its label pressed: to the name, never the key beside it)
+  t.click(.TextField, label=sf::t("web-main.folders.prompt_placeholder"))
+  t.run_for(50.0)
+  let (lx, ly) = collections::opt_unwrap(t.find(sf::t("web-main.folders.name_label")))
+  t.tap(lx, ly)
+  t.run_for(50.0)
+  if !(collections::opt_map(t.focused(), fn(s) { s.label }) == Some(sf::t("web-main.folders.name_placeholder"))) { panic("its label gives the name the focus") }
+  // (its key: the picker, a mark picked, the panel still there)
+  t.click(.Button, label="更改图标")
+  t.run_for(ui::move_most_ms)
+  let cell = collections::opt_unwrap(collections::arr_iter(mark_cells(t)).find_first(fn(b) { b.label != "不使用图标" }))
+  t.click(.Button, label=cell.label)
+  t.run_for(ui::move_most_ms)
+  if t.query(.Button, label="创建") is None { panic("the panel stays open") }
+  t.click(.TextField, label=sf::t("web-main.folders.name_placeholder"))
+  t.type_text("设计稿")
+  t.run_for(50.0)
+  t.key(ui::key_enter)
+  t.run_for(ui::move_most_ms * 2.0)
+  if !folder_keys(src).contains("project:设计稿") { panic("Enter makes the folder: \{folder_keys(src).join(",")}") }
+  if sffixture::fx_arc_infos.length() != 1 { panic("expected one create") }
+  match settings::field(Some(sffixture::fx_arc_infos[0]), "icon") {
+    Some(codec::Json::String(ic)) => if !ic.contains(cell.label) { panic("made with its mark: \{ic}") }
+    _ => panic("made with its mark")
+  }
+  // (an existing folder's editor as it was: its mark under a label of its own)
+  sfpages::open_folder_editor(src, "ws1", Some("design-review"), from=.Unanchored)
+  t.run_for(ui::move_most_ms * 2.0)
+  if t.find(sf::t("web-main.folders.icon_label")) is None { panic("an existing folder's mark under its own label") }
+}
+
+///|
+test "folders: a new folder's mark key lit and named in a tip under the mouse, gone as it leaves, never over the picker" {
+  for look in ["", "comma"] {
+    let (t, _, _, key) = folder_new_panel(1280.0, 800.0, 0, look?=if look == "" { None } else { Some(look) })
+    let tip = "更改图标"
+    if t.find(tip) is Some(_) { panic("\{look}: no tip before the mouse is on it") }
+    let (x, y, w, h) = key.rect
+    t.move_to(x + w / 2.0, y + h / 2.0)
+    t.run_for(sf::tip_delay_ms + ui::move_most_ms)
+    if t.find(tip) is None { panic("\{look}: its tip under the mouse") }
+    t.move_to(x + w / 2.0, y + h * 6.0)
+    t.run_for(ui::move_most_ms * 2.0)
+    if t.find(tip) is Some(_) { panic("\{look}: its tip gone as the mouse leaves") }
+    // (pressed with the mouse on it: the picker, its cells pressable, no tip over them)
+    t.move_to(x + w / 2.0, y + h / 2.0)
+    t.run_for(sf::tip_delay_ms + ui::move_most_ms)
+    t.click(.Button, label=tip)
+    t.run_for(ui::move_most_ms * 2.0)
+    let cells = mark_cells(t)
+    if cells.is_empty() { panic("\{look}: the picker opened") }
+    if t.find(tip) is Some(_) { panic("\{look}: no tip over the picker") }
+    let cell = collections::opt_unwrap(collections::arr_iter(cells).find_first(fn(b) { b.label != "不使用图标" }))
+    t.click(.Button, label=cell.label)
+    t.run_for(ui::move_most_ms)
+    if t.query(.Button, label="创建") is None { panic("\{look}: picked, the panel still there") }
+    sf::set_comma_look(false)
+  }
 }
 
 ///|
