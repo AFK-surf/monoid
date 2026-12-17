@@ -1,4 +1,4 @@
-// A large shared delta keeps the scheduler lane until its last savepoint.
+// A large shared delta, or a whole shared list (`listing`), keeps the scheduler lane until its last savepoint.
 // The account's other work, including live events, can run between savepoints.
 import "base_codec"
 import "effect"
@@ -28,7 +28,37 @@ struct SharedDeltaSlice {
   mut count : Int
   events : Array[String]
   queued : Map[String, Bool]
+  listing : Option[SharedListing]
   done : (effect::Exit[Int]) -> Unit
+}
+
+/// A whole `GET /chats?shared` list told a slice at a time, as `apply_snapshot` writes it in one: the sidecars it no
+/// longer lists are `gone`, the rows kept as they are (`dirty_listing`) are only confirmed (`skipped`, by place in
+/// `rows`) and take no room in a slice, and the station is marked listed with the last slice alone (`first`).
+struct SharedListing {
+  skipped : Array[Bool]
+  mut first : Bool
+  // (a confirmation moved other chat rows: what is left is written whole, as `write_chat_listing_in_burst` stops skipping;
+  // those a slice had no room for are `carry`, written by the slices after it)
+  mut unskip : Bool
+  carry : Array[base_codec::Json]
+  mut carried : Int
+  mut told : Bool
+}
+
+fn SharedListing::new() -> SharedListing {
+  SharedListing::{ skipped: [], first: false, unskip: false, carry: [], carried: 0, told: false }
+}
+
+/// The rows of a whole list sliced: a top-level array of shared rows alone, longer than a slice. Anything else
+/// (the legacy `{chats, ...}` object, a viewer-shaped row) is written whole by `apply_snapshot`.
+fn shared_listing_rows(j : base_codec::Json) -> Option[Array[base_codec::Json]] {
+  guard j is base_codec::Json::Arr(xs) else { return None }
+  if xs.length() <= SHARED_DELTA_SLICE_ROWS || !is_valid_chats_snapshot_payload(j) { return None }
+  for row in xs {
+    if !is_shared_chat_row(row) { return None }
+  }
+  Some(xs)
 }
 
 fn StationEvents::touch_shared_slice(self : StationEvents, id : String) -> Unit {
@@ -75,6 +105,16 @@ fn SyncScheduler::start_shared_slice(self : SyncScheduler, s : SharedDeltaSlice)
   }
   let ev = self.events
   ev.cancel_shared_slice()
+  if s.listing is Some(listing) {
+    match ev.mirror_in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] { ev.shared_listing_prep_in_burst(b, s.rows, s.viewer, s.gone, listing) }) {
+      sql::SqlResult::Err(e) => {
+        ev.burst_rolled_back()
+        (s.done)(effect::Exit::Failed(effect::EffectError::Custom(e.to_string())))
+        return
+      }
+      sql::SqlResult::Ok(_) => ev.burst_committed()
+    }
+  }
   ev.woke.shared_slice_touched = Some(s.touched)
   if let Some(box) = ev.woke.archive_outbox {
     let slices = match box.shared_slices {
@@ -94,7 +134,7 @@ fn StationEvents::abort_shared_slice(self : StationEvents, s : SharedDeltaSlice,
   if gen == self.woke.shared_slice_gen { self.cancel_shared_slice() }
   if !self.stopped && s.affected.length() > 0 {
     self.rows_told_clear()
-    self.publish_changed_rows(s.affected, false)
+    self.publish_changed_rows(s.affected, s.listing is Some(l) && l.first)
   }
   (s.done)(ex)
 }
@@ -110,6 +150,16 @@ fn SyncScheduler::shared_slice_k(self : SyncScheduler, s : SharedDeltaSlice, gen
   }
   let rows : Array[base_codec::Json] = []
   let gone : Array[String] = []
+  // (rows of a list kept as they are: confirmed alone, in no slice's room)
+  let kept : Array[base_codec::Json] = []
+  if s.listing is Some(l) {
+    while l.carried < l.carry.length() && rows.length() < SHARED_DELTA_SLICE_ROWS {
+      let row = l.carry[l.carried]
+      l.carried += 1
+      let id = j_str(row, "id")
+      if s.touched.get(id).is_none() && ev.shared_events.get(id).is_none() { rows.push(row) }
+    }
+  }
   let total = s.gone.length() + s.rows.length()
   let mut end = start
   while end < total && gone.length() + rows.length() < SHARED_DELTA_SLICE_ROWS {
@@ -117,9 +167,15 @@ fn SyncScheduler::shared_slice_k(self : SyncScheduler, s : SharedDeltaSlice, gen
       let id = s.gone[end]
       if s.touched.get(id).is_none() && ev.shared_events.get(id).is_none() { gone.push(id) }
     } else {
-      let row = s.rows[end - s.gone.length()]
+      let at = end - s.gone.length()
+      let row = s.rows[at]
       let id = j_str(row, "id")
-      if s.touched.get(id).is_none() && ev.shared_events.get(id).is_none() { rows.push(row) }
+      if s.touched.get(id).is_none() && ev.shared_events.get(id).is_none() {
+        match s.listing {
+          Some(l) if !l.unskip && at < l.skipped.length() && l.skipped[at] => kept.push(row)
+          _ => rows.push(row)
+        }
+      }
     }
     end += 1
   }
@@ -146,9 +202,11 @@ fn SyncScheduler::shared_slice_k(self : SyncScheduler, s : SharedDeltaSlice, gen
       }
       end += 1
     }
-    last = end - total == ids.length()
+    last = end - total == ids.length() && (match s.listing { Some(l) => l.carried == l.carry.length(); None => true })
   }
+  let room = SHARED_DELTA_SLICE_ROWS - gone.length() - rows.length() - concurrent.length()
   let affected : Array[String] = []
+  let fin = [last]
   ev.rows_told_clear()
   ev.woke.shared_slice_applying = true
   let result = ev.mirror_in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
@@ -156,11 +214,25 @@ fn SyncScheduler::shared_slice_k(self : SyncScheduler, s : SharedDeltaSlice, gen
     if start == 0 {
       if ev.drop_shared_tag_in_burst(b) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
     }
-    let n = match ev.apply_shared_delta_in_burst(b, rows, gone, s.viewer, affected, concurrent=Some(concurrent)) {
+    let moved = [false]
+    let mut n = match ev.apply_shared_delta_in_burst(b, rows, gone, s.viewer, affected, concurrent=Some(concurrent), moved~) {
       sql::SqlResult::Ok(count) => count
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     }
-    if last {
+    if s.listing is Some(l) {
+      match ev.confirm_kept_listing_in_burst(b, kept, s.viewer, affected, l, moved[0], room) {
+        sql::SqlResult::Ok(count) => n += count
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      }
+      // (rows carried to the slices after this one: it is not the last)
+      if l.carried < l.carry.length() { fin[0] = false }
+      if fin[0] {
+        if ev.mark_chats_listed_in_burst(b, l.told || ev.rows_told.length() > 0) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+      } else if ev.rows_told.length() > 0 {
+        l.told = true
+      }
+    }
+    if fin[0] {
       let tag = if ev.woke.shared_dirty_gen == s.dirty && ev.shared_events.length() == 0 && s.touched.length() == 0 { s.tag } else { None }
       if write_sync_tag_in_burst(b, ev.station, "shared", tag) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
       if ev.put_shared_meta(b, s.viewer) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
@@ -181,13 +253,20 @@ fn SyncScheduler::shared_slice_k(self : SyncScheduler, s : SharedDeltaSlice, gen
       for id in affected { s.affected.push(id) }
     }
   }
-  if last {
+  if fin[0] {
     ev.cancel_shared_slice()
     ev.shared_refetch = false
     ev.staged_shared = None
     ev.shared_events.clear()
     ev.clear_staged_delta()
-    ev.publish_changed_rows(s.affected, false)
+    let first = match s.listing {
+      Some(l) => {
+        ev.woke.staged_shared_tag = None
+        l.first
+      }
+      None => false
+    }
+    ev.publish_changed_rows(s.affected, first)
     ev.read_committed(OverlayDomain::Shared, s.archive)
     self.pending_refresh.remove(s.key)
     self.completed_order.push("snapshot")
@@ -197,7 +276,7 @@ fn SyncScheduler::shared_slice_k(self : SyncScheduler, s : SharedDeltaSlice, gen
   }
   // Cache observers must see this exact write interval before a different
   // burst borrows rows_told. The frame still gets one RowsCommitted.
-  ev.take_rows_told(false)
+  ev.take_rows_told(s.listing is Some(l) && l.first)
   effect::pause_k(fn(ex : effect::Exit[Unit]) -> Unit {
     match ex {
       effect::Exit::Succeeded(_) => self.shared_slice_k(s, gen, end)
