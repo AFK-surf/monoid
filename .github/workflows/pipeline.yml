@@ -3774,6 +3774,7 @@ jobs:
           if [ -n "$monoid" ]; then
             ms=0; wait "$monoid" || ms=$?
             if [ "$ms" = 0 ]; then
+              echo "built=1" >> "$GITHUB_OUTPUT"
               echo "::group::monoid's beta Android app"; cat "$RUNNER_TEMP/monoid.log"; echo "::endgroup::"
               if [ "$(( $(date +%s) - JOB_BEGAN ))" -le 220 ]; then
                 echo "packed=1" >> "$GITHUB_OUTPUT"
@@ -3817,6 +3818,9 @@ jobs:
           if (( left >= 45 )); then echo "apk=true" >> "$GITHUB_OUTPUT"; fi
           if (( left >= 70 )); then echo "save=true" >> "$GITHUB_OUTPUT"; fi
       # Keep m2/aar/flat/dex/delta. Both builds used strip here, but each commit adds another ~45 MB stripped .so.
+      # The exact key only once both brands' dex is in (an exact hit never saves again, so a cache missing monoid's
+      # rebuilt it at every release: r8 alone 57 s, run 50090345724); one missing it goes under the version's prefix
+      # by run (cache-prune's kind of the exact key's), for the next release to restore, finish and save exact.
       - if: steps.budget.outputs.apk == 'true' && steps.sdk.outputs.apk-hit != 'true'
         continue-on-error: true
         run: rm -rf ~/.cache/stillfail-apk/strip
@@ -3826,7 +3830,7 @@ jobs:
         timeout-minutes: 1
         with:
           path: ~/.cache/stillfail-apk
-          key: ${{ steps.sdk.outputs.apk-key }}
+          key: "${{ (vars.MONOID_CI != 'on' || steps.hand.outputs.built == '1') && steps.sdk.outputs.apk-key || format('android-apk-linux-x64-v3-{0}-{1}', github.run_id, github.run_attempt) }}"
       - if: steps.budget.outputs.save == 'true'
         uses: ./.github/actions/pion-ui
         continue-on-error: true
