@@ -10,7 +10,8 @@
 # longer (2026-10-22: an iOS job hung 25 minutes on a PR). Only those in LONGER may exceed 5, up to their listed limits:
 # runs of the day's or by hand, which hold no push back, and two not yet made faster. A job whose own runs differ says
 # `${{ github.event_name == 'push' && A || B }}`: A for a push (5 at most), B for the others (its LONGER); or
-# `!= 'schedule'`: A for all but the day's run (a push's, the merge queue's). A job that calls a workflow (`uses:`) is
+# `!= 'schedule'`: A for all but the day's run (a push's, the merge queue's); or `(== 'schedule' || == 'workflow_dispatch')
+# && B || A`: B for the warm run and one by hand alone. A job that calls a workflow (`uses:`) is
 # that workflow's jobs, checked there. Prints each violation and fails.
 from __future__ import annotations
 import glob, os, re, sys, tempfile
@@ -501,6 +502,10 @@ def check_workflow_file(path: str, root_dir: str) -> list[str]:
         base_limit = PION_LIMIT if wf in PION_WORKFLOWS else LIMIT
         most = LONGER.get((wf, j["name"]), base_limit)
         m = re.match(r"^\$\{\{ *github\.event_name *(?:== *'push'|!= *'(?:schedule|workflow_dispatch)') *&& *(\d+) *\|\| *(\d+) *\}\}$", t or "")
+        # (`(== 'schedule' || == 'workflow_dispatch') && B || A`: B for the warm run and one by hand, A for the rest)
+        w = re.match(r"^\$\{\{ *\( *github\.event_name *== *'schedule' *\|\| *github\.event_name *== *'workflow_dispatch' *\) *&& *(\d+) *\|\| *(\d+) *\}\}$", t or "")
+        if w:
+            m = re.match(r"^(\d+) (\d+)$", f"{w.group(2)} {w.group(1)}")
         if t is None:
             bad.append(f"{name}: {j['name']}: no timeout-minutes")
         elif m:
