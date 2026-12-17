@@ -90,11 +90,16 @@ fn CmftState::submit(self : CmftState, conn : CmftMcpConn, work : CmftMcpWork, d
     Call(_, _, _, _) => match self.mcp_call_pool { Some(p) => Some(p); None => self.pool }
     Handshake | Relist | Close => match self.mcp_pool { Some(p) => Some(p); None => self.pool }
   }
-  let job = CmftMcpJob::{ conn, work, done }
-  match target { Some(p) => p.submit(Job::CmftMcp(job)); None => { job.refuse(); false } }
+  let job = CmftMcpJob::new(conn, work, done)
+  // (a job the pool did not take is answered by its caller, never run: its count taken out here)
+  match target { Some(p) => { if p.submit(Job::CmftMcp(job)) { true } else { job.uncount(); false } }; None => { job.refuse(); false } }
 }
 
 fn CmftState::mounted(self : CmftState, key : String) -> Bool { self.servers.contains(key) }
+
+/// Session `key`'s own servers could not be read and none is mounted: which of the global managed tools it shadows is
+/// unknown, so none of them is listed for it (`cmft_unreadable_reply` refuses their calls alike).
+fn CmftState::hides_global_managed(self : CmftState, key : String) -> Bool { self.unreadable.contains(key) && !self.mounted(key) }
 
 fn CmftState::is_settling_mcp(self : CmftState, key : String) -> Bool {
   match self.servers.get(key) {
@@ -195,8 +200,13 @@ fn CmftState::mount(self : CmftState, key : String, specs : Array[CmftMcpSpec], 
     for name in next.keys() { if !had.contains(name) { renamed = true } }
     if renamed && !self.reopen_pending.contains(key) { self.reopen_pending.push(key) }
   }
-  if next.length() == 0 { let _ = self.servers.remove(key) } else { self.servers.set(key, next) }
-  self.last_used.set(key, now_mono)
+  if next.length() == 0 {
+    let _ = self.servers.remove(key)
+    let _ = self.last_used.remove(key)
+  } else {
+    self.servers.set(key, next)
+    self.last_used.set(key, now_mono)
+  }
   if waits { self.waking.set(key, now_mono + CMFT_MCP_WAKE_MS) } else { let _ = self.waking.remove(key) }
 }
 

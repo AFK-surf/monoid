@@ -145,3 +145,93 @@ test "cmft idle: servers let go are mounted again from what Cue said last as the
   owner.cmft.stop_all()
   db.close()
 }
+
+// The next call job queued on `pool`, taken off it as its thread would.
+fn ci_take_call(pool : WaitPool) -> CmftMcpJob {
+  match pool.queue.try_recv() {
+    Ok(Some(Job::CmftMcp(j))) => { let _ = pool.held.fetch_add(-1); j }
+    _ => panic("expected a queued CMFT call")
+  }
+}
+
+test "cmft idle: never let go while a tools/call of its servers is queued or running, each counted out once" (w : World) {
+  let key = "channel:c:cm-1:cmft:worker:idle-6"
+  let st = ci_mounted(key, 0L)
+  let conn = st.servers[key]["cft"].conn
+  // (a call pool not started: what is handed to it waits in its queue)
+  let pool = WaitPool::new(1, 2)
+  st.mcp_call_pool = Some(pool)
+  let clock : Array[Int64] = [0L]
+  let sweep = fn() -> Int64 {
+    clock[0] = clock[0] + CMFT_IDLE_SERVER_GRACE_MS * 2L
+    st.sweep_idle_servers(clock[0], ci_never_busy)
+  }
+  let call = fn(done : host_http::Pending) -> Bool { st.submit(conn, CmftMcpWork::Call("reply", "{}", None, "1"), Some(done)) }
+  // (room for every answer below: a full one would hold its sender)
+  let ch : Channel[host_http::Reply] = Channel::new(16)
+  // (queued)
+  debug_assert(call(host_http::Pending::waiting(ch)), "handed to the call pool")
+  debug_assert(conn.inflight_calls.load() == 1 && st.has_inflight_call(key), "counted while queued")
+  debug_assert(sweep() == -1L && st.mounted(key), "kept while its call is queued")
+  // (running: taken off the queue, not yet answered)
+  let running = ci_take_call(pool)
+  debug_assert(sweep() == -1L && st.mounted(key), "kept while its call runs")
+  // (answered: its server closed meanwhile, so the call ends at once)
+  conn.dead.store(1)
+  scope(w, fn(s : Scope) -> Unit { running.run(w, s) })
+  conn.dead.store(0)
+  debug_assert(conn.inflight_calls.load() == 0, "counted out as it was answered")
+  debug_assert(match ch.try_recv() { Ok(Some(_)) => true; _ => false }, "its answer sent")
+  running.refuse()
+  debug_assert(conn.inflight_calls.load() == 0, "never counted out twice")
+  // (refused as the pool stops)
+  debug_assert(call(host_http::Pending::waiting(ch)), "queued again")
+  let refused = ci_take_call(pool)
+  debug_assert(conn.inflight_calls.load() == 1, "counted")
+  refused.refuse()
+  refused.refuse()
+  debug_assert(conn.inflight_calls.load() == 0, "counted out once as refused")
+  // (its caller gone before it ran: never made)
+  let gone = AtomicInt::new(1)
+  debug_assert(call(host_http::Pending::waiting_with_gone(ch, gone)), "queued for a caller already gone")
+  let left = ci_take_call(pool)
+  scope(w, fn(s : Scope) -> Unit { left.run(w, s) })
+  debug_assert(conn.inflight_calls.load() == 0, "counted out as its caller had gone")
+  // (the pool full: not taken, answered by its caller, never counted)
+  debug_assert(call(host_http::Pending::waiting(ch)) && call(host_http::Pending::waiting(ch)), "the pool filled")
+  debug_assert(!call(host_http::Pending::waiting(ch)), "a third refused")
+  debug_assert(conn.inflight_calls.load() == 2, "only those taken counted")
+  debug_assert(sweep() == -1L && st.mounted(key), "kept while two are queued")
+  let last = clock[0]
+  ci_take_call(pool).refuse()
+  ci_take_call(pool).refuse()
+  // (stopped: refused at once)
+  pool.stop()
+  debug_assert(!call(host_http::Pending::waiting(ch)) && conn.inflight_calls.load() == 0, "none counted once stopped")
+  // (none left: let go a whole grace after the last look that found one)
+  debug_assert(st.sweep_idle_servers(last + CMFT_IDLE_SERVER_GRACE_MS - 1000L, ci_never_busy) == 1000L && st.mounted(key), "kept under the grace")
+  let _ = st.sweep_idle_servers(last + CMFT_IDLE_SERVER_GRACE_MS, ci_never_busy)
+  debug_assert(!st.mounted(key), "let go once idle its grace with no call left")
+}
+
+test "cmft idle: at most a batch of sessions let go a sweep, the rest a second on" {
+  let st = CmftState::new()
+  let n = CMFT_IDLE_SWEEP_BATCH + 3
+  for i in 0..<n {
+    st.mount("channel:c:cm-1:cmft:worker:batch-" + i.to_string(), [CmftMcpSpec::{ name: "cft", kind: "http", url: "https://comma.example/mcp", headers: [] }], 0L)
+  }
+  let due = st.sweep_idle_servers(CMFT_IDLE_SERVER_GRACE_MS, ci_never_busy)
+  debug_assert(st.servers.length() == 3, "a batch let go: " + st.servers.length().to_string())
+  debug_assert(due == CMFT_IDLE_SWEEP_MS, "the rest looked at again a second on")
+  debug_assert(st.sweep_idle_servers(CMFT_IDLE_SERVER_GRACE_MS + CMFT_IDLE_SWEEP_MS, ci_never_busy) == -1L && st.servers.length() == 0, "the rest let go")
+  st.stop_all()
+}
+
+test "cmft idle: a mount with no server keeps no idle time" {
+  let key = "channel:c:cm-1:cmft:worker:idle-7"
+  let st = ci_mounted(key, 0L)
+  debug_assert(st.last_used.contains(key), "timed while mounted")
+  st.mount(key, [], 10L)
+  debug_assert(!st.mounted(key) && !st.last_used.contains(key), "none kept once it has no server")
+  st.stop_all()
+}

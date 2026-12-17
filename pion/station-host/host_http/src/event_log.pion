@@ -121,6 +121,7 @@ fn EventLog::from_kept_with_keeps(
     let logged = Logged::{ n: n, to: base_codec::json_get(e, "to").unwrap_or(base_codec::json_null()), text: text, at: at, of: of }
     log.kept.push(logged)
     log.bytes += text.length()
+    if text == "" { log.dead += 1 }
     match of { Some(o) => log.latest.set(o, logged); None => () }
   }
   log.let_go(now)
@@ -183,6 +184,26 @@ fn EventLog::kept_count(self : EventLog) -> Int {
 fn EventLog::compact_dead(self : EventLog) -> Unit {
   if self.dead < DEAD_COMPACT_MOST || self.dead * 2 < self.kept.length() - self.head { return }
   let rest : Array[Logged] = []
+  // (those cut out now all after the ones already gone, as they mostly are: added on in place, never the whole copied)
+  let mut first = -1L
+  for i in self.head..<self.kept.length() { if self.kept[i].text == "" { first = self.kept[i].n; break } }
+  if self.gone_head == self.gone_n.length() || first > self.gone_n[self.gone_n.length() - 1] {
+    if self.gone_head == self.gone_n.length() && self.gone_head > 0 {
+      self.gone_n = []
+      self.gone_at = []
+      self.gone_head = 0
+    }
+    for i in self.head..<self.kept.length() {
+      let e = self.kept[i]
+      if e.text != "" { rest.push(e); continue }
+      self.gone_n.push(e.n)
+      self.gone_at.push(e.at)
+    }
+    self.kept = rest
+    self.head = 0
+    self.dead = 0
+    return
+  }
   let gn : Array[Int64] = []
   let ga : Array[Int64] = []
   let mut g = self.gone_head

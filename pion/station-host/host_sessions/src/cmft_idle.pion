@@ -10,6 +10,9 @@ import "host_runtime"
 let CMFT_IDLE_SERVER_GRACE_MS : Int64 = 60000L
 // The sweep looks at most this often: each look asks the owner of each session's turns and processes.
 let CMFT_IDLE_SWEEP_MS : Int64 = 1000L
+// At most this many sessions let go a sweep, each one's closings handed to the 64-place `mcp_pool`: a crowd falling due
+// together goes over the next sweeps, leaving room for new handshakes.
+let CMFT_IDLE_SWEEP_BATCH : Int = 8
 
 /// Session `key`'s servers are of use now (an `/mcp` ask): its idle time starts over.
 fn CmftState::touch(self : CmftState, key : String, now_mono : Int64) -> Unit {
@@ -20,6 +23,14 @@ fn CmftState::touch(self : CmftState, key : String, now_mono : Int64) -> Unit {
 fn CmftState::has_mcp_waiter(self : CmftState, key : String) -> Bool {
   for w in self.mcp_waiters { if w.key == key && !w.done.is_gone() { return true } }
   false
+}
+
+/// Whether a `tools/call` of one of session `key`'s servers is queued or running on the call pool (up to 900 s).
+fn CmftState::has_inflight_call(self : CmftState, key : String) -> Bool {
+  match self.servers.get(key) {
+    Some(m) => { for name in m.keys() { if m[name].conn.inflight_calls.load() > 0 { return true } }; false }
+    None => false
+  }
 }
 
 /// Lets go of session `key`'s servers and what was noted of mounting them, keeping all else of it. Whether it had any.
@@ -60,16 +71,22 @@ fn CmftState::sweep_idle_servers(self : CmftState, now_mono : Int64, is_busy : (
     for k in m { if !seen.contains(k) { seen.set(k, true); keys.push(k) } }
   }
   let mut next_due = -1L
+  let mut released = 0
   for key in keys {
     if self.turns.contains(key) || self.has_settling(key) || self.waking.contains(key) || self.is_settling_mcp(key) ||
-    self.reopen_pending.contains(key) || self.has_mcp_waiter(key) || is_busy(key) {
+    self.reopen_pending.contains(key) || self.has_mcp_waiter(key) || self.has_inflight_call(key) || is_busy(key) {
       self.last_used.set(key, now_mono)
       continue
     }
     let used = match self.last_used.get(key) { Some(u) => u; None => { self.last_used.set(key, now_mono); now_mono } }
     let idle = now_mono - used
     if idle >= grace_ms {
+      if released >= CMFT_IDLE_SWEEP_BATCH {
+        next_due = CMFT_IDLE_SWEEP_MS
+        continue
+      }
       let _ = self.release_idle_servers(key)
+      released = released + 1
     } else {
       let left = grace_ms - idle
       if next_due < 0L || left < next_due { next_due = left }
