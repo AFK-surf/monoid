@@ -166,7 +166,7 @@ fn memory_conflicts_node(v : view::View, core : settings::Core, address : String
             }
           }, loc="src/sfpages/memory_conflict.pion@stillfail")
           |> ignore
-          col.show(fn() { state.open.get() }, fn(t) {
+          sf::fold_part_node(col, fn() { state.open.get() }, fn(t) {
             sf::style_node(t, fn() { mc_text() }, loc="src/sfpages/memory_conflict.pion@stillfail")
             sf::markdown_node(t, fn() {
               let b = field("body")

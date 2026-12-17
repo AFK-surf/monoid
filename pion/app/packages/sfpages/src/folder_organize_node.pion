@@ -638,7 +638,7 @@ fn organize_group_node(g : view::View, t : () -> (String, Bool), src : sfbase::S
           open.set(!open.untracked())
         }
       }, chevron=true, loc="src/sfpages/folder_organize_node.pion@stillfail") |> ignore
-      hint.show(at_once=true, fn() { open.get() }, fn(detail) {
+      sf::fold_part_node(hint, fn() { open.get() }, fn(detail) {
         sf::words_node(detail, fn() { note().unwrap_or("") }, fn() { sf::theme().rows.note }, loc="src/sfpages/folder_organize_node.pion@stillfail") |> ignore
       }, loc="src/sfpages/folder_organize_node.pion@stillfail")
     }, loc="src/sfpages/folder_organize_node.pion@stillfail")

@@ -1494,7 +1494,7 @@ fn station_system_node(b : view::View, core : settings::Core, address : String, 
             station_env_open.put(address, now)
             env_open.set(now)
           }, note=fn() { station_env_summary(env_list()) }, folds=fn() { env_open.get() }, loc="src/sfpages/station_node.pion@stillfail")
-          gr.show(fn() { env_open.get() }, fn(ed) {
+          sf::fold_part_node(gr, fn() { env_open.get() }, fn(ed) {
             ed.pick(fn() { manager && online() }, fn(p, editable) {
               if editable {
                 p.padding(.Is((sf::text_in, 8.0, sf::text_in, 12.0)), loc="src/sfpages/station_node.pion@stillfail") |> ignore
@@ -1973,7 +1973,7 @@ fn station_context_node(b : view::View, core : settings::Core, address : String,
               if agy() { shown.push(settings::runtime_label("agy")) }
               if shown.length() == 0 { sf::t("web-pages.stations.context.off") } else { settings::join(shown, match sf::language() { "zh" | "zh-TW" | "ja" => "、"; _ => ", " }) }
             }, note=note, folds=fn() { afresh_open.get() }, loc="src/sfpages/station_node.pion:afresh-runtimes@stillfail")
-            gr.show(fn() { afresh_open.get() }, fn(ed) {
+            sf::fold_part_node(gr, fn() { afresh_open.get() }, fn(ed) {
               // (Claude Code's switch is every runtime's but Antigravity CLI's, which has its own)
               sf::switch_row_node(ed, fn() { sf::t("web-pages.stations.context.afreshOthers", args=[("runtime", settings::runtime_label("claude"))]) }, on, fn(now) { set("afreshWhenCold", now) }, disabled=fn() { !manager }, busy=busy, loc="src/sfpages/station_node.pion:afresh-claude@stillfail")
               sf::switch_row_node(ed, fn() { settings::runtime_label("agy") }, agy, fn(now) { set("agyColdAfterHour", now) }, note=fn() { sf::t("web-pages.stations.context.agyLine") }, disabled=fn() { !manager }, busy=busy, loc="src/sfpages/station_node.pion:afresh-agy@stillfail")
@@ -2035,7 +2035,7 @@ fn station_network_node(b : view::View, core : settings::Core, address : String,
       settings::station_network_open.set(address, now)
       open.set(now)
     }, folds=fn() { open.get() }, loc="src/sfpages/station_node.pion@stillfail")
-    g.show(fn() { open.get() }, fn(o) {
+    sf::fold_part_node(g, fn() { open.get() }, fn(o) {
       sf::setting_node(o, fn() { sf::t("web-pages.stations.network.algorithm") }, note=fn() { sf::t("web-pages.stations.network.note") }, in_card=true, fn(c) {
         let busy = fn() { settings::is_doing(core, ["network.setCongestion"], [("station", address)]) }
         sf::select_node(c, fn() { settings::text(network(), "congestion") }, fn() { collections::arr_map(["cubic", "bbr"], fn(algorithm) { (algorithm, sf::t("web-pages.stations.network." + algorithm)) }) }, fn(algorithm) {

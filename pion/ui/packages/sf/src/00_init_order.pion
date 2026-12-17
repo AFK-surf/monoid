@@ -177,6 +177,11 @@ pub let fold_zoom : Double = 0.96
 /// And this far (points) up shut, in its place open.
 pub let fold_rise : Double = 8.0
 
+///|
+/// How far (points) the Move that opens and shuts a control's part is timed by, whatever it holds: as long opening as
+/// closing, the first time as every time after.
+pub let fold_far : Double = 240.0
+
 // origin: align.mbt:112:5:29:29
 pub let columns : Columns = Columns::{
   model_control: 11.0,

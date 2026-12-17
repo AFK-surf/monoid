@@ -242,4 +242,16 @@ test "what folds open: nothing of it while shut; opening, out of focus on its wa
   if !(t.rect_of("折起来的内容") is Option::None) { panic("shut again: let go") }
   if !(below() == y0) { panic("shut again: what is under it back, \{dmath::format_double_shortest(below())}") }
   if !(t.audit() == []) { panic("shut: \{t.audit().join("; ")}") }
+  // (opened again it is as far on its way at the same moment as the first time: one Move, however tall it was found)
+  open.set(true)
+  t.run_for(48.0)
+  if !((below() - y_in).abs() < 0.01 && (u13_blur(t) - b_in).abs() < 0.01) { panic("opened again, as the first time: \{dmath::format_double_shortest(below())} for \{dmath::format_double_shortest(y_in)}, \{dmath::format_double_shortest(u13_blur(t))} for \{dmath::format_double_shortest(b_in)}") }
+  // (and turned back on its way it goes on from where it is, its look with it: no start again from either end)
+  let (y_turn, b_turn) = (below(), u13_blur(t))
+  open.set(false)
+  t.run_for(ui::frame_period_default)
+  let (y_after, b_after) = (below(), u13_blur(t))
+  if !((y_after - y_turn).abs() < (y1 - y0) / 4.0 && y_after > y0 && (b_after - b_turn).abs() < fold_blur / 4.0 && b_after > 0.0) { panic("turned back on its way: \{dmath::format_double_shortest(y_turn)} to \{dmath::format_double_shortest(y_after)}, \{dmath::format_double_shortest(b_turn)} to \{dmath::format_double_shortest(b_after)}") }
+  t.run_for(ui::move_most_ms)
+  if !(t.rect_of("折起来的内容") is Option::None && below() == y0 && u13_blur(t) == 0.0) { panic("turned back: shut at rest") }
 }

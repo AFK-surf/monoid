@@ -395,7 +395,7 @@ fn first_folded_steps_node(v : view::View, core : Core, here : Here, label : () 
     sf::style_node(l, fn() { centered_line() }, loc="src/sfapp/settings/station_add.pion@stillfail")
     sf::tap_text_node(l, label, fn() { adding.others.set(!adding.others.untracked()) }, size=14.0, loc="src/sfapp/settings/station_add.pion@stillfail")
   }, loc="src/sfapp/settings/station_add.pion@stillfail")
-  v.show(open, fn(s) {
+  sf::fold_part_node(v, open, fn(s) {
     sf::style_node(s, fn() { steps_column() }, loc="src/sfapp/settings/station_add.pion@stillfail")
     first_command_steps_node(s, core, here)
   }, loc="src/sfapp/settings/station_add.pion@stillfail")

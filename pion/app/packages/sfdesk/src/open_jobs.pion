@@ -410,7 +410,7 @@ fn open_jobs_node(v : view::View, src : sfbase::Source, w : sfbase::Workspace, c
       |> ignore
     }, loc="src/sfdesk/open_jobs.pion@stillfail")
     |> ignore
-    o.show(open, fn(g) { open_jobs_groups_node(g, src, w, "otherGroups", close, alone) }, loc="src/sfdesk/open_jobs.pion@stillfail")
+    sf::fold_part_node(o, open, fn(g) { open_jobs_groups_node(g, src, w, "otherGroups", close, alone) }, loc="src/sfdesk/open_jobs.pion@stillfail")
   }, loc="src/sfdesk/open_jobs.pion@stillfail")
 }
 

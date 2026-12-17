@@ -221,7 +221,7 @@ fn speech_key_row_node(b : view::View, core : settings::Core, ws : () -> String,
         sf::t("web-pages.plugins.ws.speech.notSet")
       }
     }, note=fn() { sf::t("web-pages.plugins.ws.speech.hosts", args=[("hosts", key().2.split(",").join(sf::t("web-pages.plugins.ws.sep")))]) }, folds=fn() { open.get() }, loc="src/sfpages/plugin_workspace_speech.pion@stillfail")
-    gr.show(fn() { open.get() }, fn(u) {
+    sf::fold_part_node(gr, fn() { open.get() }, fn(u) {
       u
       .padding(.Is((sf::card_pad, 0.0, sf::card_pad, ui::Space::px(.S3))), loc="src/sfpages/plugin_workspace_speech.pion@stillfail")
       .gap(.Is(ui::Space::px(.S2)), loc="src/sfpages/plugin_workspace_speech.pion@stillfail")
