@@ -202,3 +202,57 @@ test "parity(event-log): clear invalidates prior ids, keeps numbering, and survi
   debug_assert(cleared.seq_of("1f2e3d4c.2").is_none(), "cleared handover rejects .2")
   debug_assert(cleared.append("thread", "{}", base_codec::json_str("all"), 0L, None).n == 4L, "cleared handover continues at n=4")
 }
+
+test "event log: an event said again lets go of whom it is for and what it says at once" {
+  let log = EventLog::new("1f2e3d4c")
+  let first = log.append("overview", "{\"running\":1}", base_codec::json_obj([("sees", base_codec::json_arr([base_codec::json_str("a")]))]), 0L, Some("overview\u{00}a"))
+  let second = log.append("overview", "{\"running\":2}", base_codec::json_str("a"), 0L, Some("overview\u{00}a"))
+  debug_assert(first.text == "" && base_codec::json_eq(first.to, base_codec::json_null()) && first.of is None, "the one said again is let go of")
+  debug_assert(second.text != "" && second.of == Some("overview\u{00}a"), "the latest kept whole")
+  debug_assert(log.dead == 1 && log.bytes == second.text.length(), "one dead, bytes of the latest alone")
+}
+
+// The same appends to a log that never cuts its said-again events out (`dead` held below the bound by hand), for
+// comparing what each says.
+fn el_same(a : EventLog, b : EventLog, at : Int64) -> Bool {
+  if a.seq != b.seq || a.forgotten != b.forgotten || a.bytes != b.bytes || a.kept_count() != b.kept_count() { return false }
+  if base_codec::json_stringify(a.kept_json()) != base_codec::json_stringify(b.kept_json()) { return false }
+  let mut n = a.forgotten - 1L
+  if n < 0L { n = 0L }
+  while n <= a.seq + 1L {
+    let since = a.run + "." + n.to_string()
+    if a.seq_of(since) != b.seq_of(since) { return false }
+    let xa = a.after(since)
+    let xb = b.after(since)
+    if xa.length() != xb.length() { return false }
+    for i in 0..<xa.length() { if xa[i].n != xb[i].n || xa[i].text != xb[i].text { return false } }
+    n += 1L
+  }
+  let _ = at
+  true
+}
+
+test "event log: said-again events cut out of its slots, all it says, keeps and lets go unchanged" {
+  // (the count bound low enough that said-again events still counted are let go in their turn)
+  let cut = EventLog::new_with_keeps("1f2e3d4c", 100000L, 700, 1000000000)
+  let whole = EventLog::new_with_keeps("1f2e3d4c", 100000L, 700, 1000000000)
+  let mut t = 0L
+  for i in 0..<2000 {
+    t += 37L
+    let of = if i % 5 == 4 { None } else { Some("overview\u{00}" + (i % 3).to_string()) }
+    let data = "{\"i\":" + i.to_string() + "}"
+    let _ = cut.append("overview", data, base_codec::json_obj([("sees", base_codec::json_arr([base_codec::json_str("a")]))]), t, of)
+    let _ = whole.append("overview", data, base_codec::json_obj([("sees", base_codec::json_arr([base_codec::json_str("a")]))]), t, of)
+    whole.dead = 0
+    if i % 97 == 0 || i >= 1990 { debug_assert(el_same(cut, whole, t), "the same at " + i.to_string()) }
+  }
+  debug_assert(cut.kept.length() < whole.kept.length() / 2, "slots cut: " + cut.kept.length().to_string() + " of " + whole.kept.length().to_string())
+  debug_assert(cut.dead < DEAD_COMPACT_MOST, "dead bounded")
+  // (by age: what was cut out lets go in its turn too)
+  let _ = cut.append("x", "{}", base_codec::json_str("all"), t + 99000L, None)
+  let _ = whole.append("x", "{}", base_codec::json_str("all"), t + 99000L, None)
+  debug_assert(el_same(cut, whole, t + 99000L), "the same as time passes")
+  let _ = cut.append("x", "{}", base_codec::json_str("all"), t + 300000L, None)
+  let _ = whole.append("x", "{}", base_codec::json_str("all"), t + 300000L, None)
+  debug_assert(el_same(cut, whole, t + 300000L) && cut.kept_count() == 1, "all but the last let go")
+}

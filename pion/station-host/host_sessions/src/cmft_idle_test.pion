@@ -1,0 +1,147 @@
+// A CMFT session's own MCP servers let go once idle past their grace (cmft_idle.pion): never while anything of the
+// session is under way, what its turns told Comma and what is owed it kept, and mounted again as it is asked.
+
+import "base_codec"
+import "host_http"
+import "host_runtime"
+import "station_sys"
+
+fn ci_tools_json() -> String {
+  "[{\"name\":\"reply\",\"description\":\"Reply\",\"inputSchema\":{\"type\":\"object\"}}]"
+}
+
+// A state with session `key`'s one server mounted at `at` and answered with a tool.
+fn ci_mounted(key : String, at : Int64) -> CmftState {
+  let st = CmftState::new()
+  st.mount(key, [CmftMcpSpec::{ name: "cft", kind: "http", url: "https://comma.example/mcp", headers: [] }], at)
+  st.servers[key]["cft"].conn.set_outcome(Some(Ok(ci_tools_json())))
+  let _ = st.settle_outcomes(at)
+  st
+}
+
+fn ci_never_busy(_ : String) -> Bool { false }
+
+test "cmft idle: a session's servers kept while idle under the grace, the next due said exactly" {
+  let key = "channel:c:cm-1:cmft:worker:idle-1"
+  let st = ci_mounted(key, 1000L)
+  debug_assert(st.tools(key).length() == 1, "mounted with its tool")
+  debug_assert(st.sweep_idle_servers(1000L + 15000L, ci_never_busy) == CMFT_IDLE_SERVER_GRACE_MS - 15000L, "due when its grace ends")
+  debug_assert(st.mounted(key), "kept under the grace")
+  // (the sweep looks again only a second on: the time left till then)
+  debug_assert(st.sweep_idle_servers(1000L + 15500L, ci_never_busy) == 500L, "not looked at again within the second")
+  debug_assert(st.sweep_idle_servers(1000L + 40000L, ci_never_busy) == CMFT_IDLE_SERVER_GRACE_MS - 40000L, "less left")
+  // (an `/mcp` ask: its idle time starts over)
+  st.touch(key, 1000L + 50000L)
+  debug_assert(st.sweep_idle_servers(1000L + 70000L, ci_never_busy) == CMFT_IDLE_SERVER_GRACE_MS - 20000L, "from the ask on")
+  debug_assert(st.mounted(key), "still kept")
+}
+
+test "cmft idle: never let go while a turn, a process, a hold or a waiting ask of the session is under way" {
+  let key = "channel:c:cm-1:cmft:worker:idle-2"
+  let st = ci_mounted(key, 0L)
+  let clock : Array[Int64] = [0L]
+  let step = fn(busy : (String) -> Bool) -> Int64 {
+    clock[0] = clock[0] + CMFT_IDLE_SERVER_GRACE_MS * 2L
+    st.sweep_idle_servers(clock[0], busy)
+  }
+  // (the owner says it is busy: a turn, a warm, left or stopping process, a room, a suspended turn)
+  debug_assert(step(fn(k : String) -> Bool { k == key }) == -1L && st.mounted(key), "kept while the owner has it busy")
+  debug_assert(st.last_used.get(key) == Some(clock[0]), "its idle time starts as it stops being busy")
+  // (a CMFT turn under way)
+  st.turns.set(key, cmft_test_turn(1L, key))
+  debug_assert(step(ci_never_busy) == -1L && st.mounted(key), "kept through its turn")
+  let _ = st.turns.remove(key)
+  // (its delivery held for its servers)
+  st.waking.set(key, clock[0] + 1L)
+  let _ = step(ci_never_busy)
+  debug_assert(st.mounted(key), "kept while its turn waits for them")
+  let _ = st.waking.remove(key)
+  // (an `/mcp` ask parked for them)
+  let ch : Channel[host_http::Reply] = Channel::new(1)
+  st.mcp_waiters.push(CmftMcpWaiter::{ key, target: "", deadline_mono: clock[0], auth: "", raw: "", mcp_scope: "", done: host_http::Pending::waiting(ch) })
+  let _ = step(ci_never_busy)
+  debug_assert(st.mounted(key), "kept while an ask waits")
+  st.mcp_waiters.clear()
+  // (a reopen owed its warm process)
+  st.reopen_pending.push(key)
+  let _ = step(ci_never_busy)
+  debug_assert(st.mounted(key), "kept while a reopen is owed")
+  let _ = st.take_reopen()
+  // (nothing under way since the last look: a whole grace from it)
+  let last = clock[0]
+  debug_assert(st.sweep_idle_servers(last + 1000L, ci_never_busy) == CMFT_IDLE_SERVER_GRACE_MS - 1000L, "idle from the last look")
+  let _ = st.sweep_idle_servers(last + CMFT_IDLE_SERVER_GRACE_MS, ci_never_busy)
+  debug_assert(!st.mounted(key), "let go once idle its grace")
+}
+
+test "cmft idle: let go, its connections stopped, what its turns told and what is owed kept" {
+  let key = "channel:c:cm-1:cmft:worker:idle-3"
+  let other = "channel:c:cm-1:cmft:worker:idle-3b"
+  let st = ci_mounted(key, 0L)
+  st.mount(other, [CmftMcpSpec::{ name: "cft", kind: "http", url: "https://comma.example/mcp", headers: [] }], 50000L)
+  let conn = st.servers[key]["cft"].conn
+  st.reported.set(key, CmftUsage::{ input: 5L, output: 6L, cache_read: 0L, cache_write: 0L, cache_write_long: 0L })
+  st.reported_buckets.set(key, Map::new())
+  st.last_delivered.set(key, (7L, 8L))
+  st.pending_idle.set(key, ("cm-1", "{\"draft\":1}"))
+  st.pending_usage.set("cm-1", ["{}"])
+  st.reopen_on_end.set(key, true)
+  st.stale_marked.set(key, "stamp")
+  st.declared.set(key, ["cft"])
+  let due = st.sweep_idle_servers(CMFT_IDLE_SERVER_GRACE_MS, ci_never_busy)
+  debug_assert(!st.mounted(key) && st.servers.get(key) is None, "its servers let go")
+  debug_assert(host_runtime::cancelled(conn.stop), "its connection stopped")
+  debug_assert(!st.declared.contains(key) && !st.last_used.contains(key), "what was noted of mounting them let go")
+  debug_assert((match st.reported.get(key) { Some(u) => u.input == 5L; None => false }) && st.reported_buckets.contains(key), "what its turns told Comma kept")
+  debug_assert(st.last_delivered.get(key) == Some((7L, 8L)), "its watermark kept")
+  debug_assert(st.pending_idle.contains(key) && st.pending_usage.contains("cm-1"), "what is owed kept")
+  debug_assert(st.reopen_on_end.contains(key) && st.stale_marked.get(key) == Some("stamp"), "its reopen and stale mark kept")
+  debug_assert(st.mounted(other) && due == 50000L, "the other session's kept, due when its own grace ends")
+  let _ = st.sweep_idle_servers(50000L + CMFT_IDLE_SERVER_GRACE_MS, ci_never_busy)
+  debug_assert(st.servers.length() == 0 && st.last_used.length() == 0, "all let go")
+  debug_assert(st.sweep_idle_servers(10L * CMFT_IDLE_SERVER_GRACE_MS, ci_never_busy) == -1L, "nothing due with none mounted")
+}
+
+test "cmft idle: the owner's turns, processes and holds keep a session busy" (w : World) {
+  station_sys::set_world(w)
+  let dir = lrm_tmp_dir("sf-cmft-idle-busy")
+  let owner = wt_test_owner(dir)
+  let key = "channel:c:cm-1:cmft:worker:idle-4"
+  debug_assert(!cmft_session_busy(owner, key), "nothing of it")
+  owner.left.set("r1", LeftRunner::{ due: 1L, key, agent: "" })
+  debug_assert(cmft_session_busy(owner, key), "a runner left running")
+  let _ = owner.left.remove("r1")
+  owner.stopping.set(key, "t1")
+  debug_assert(cmft_session_busy(owner, key), "a turn stopping")
+  let _ = owner.stopping.remove(key)
+  owner.waiting.set(key, WaitingTimer::{ due_mono_ms: 1L, seconds: 1L })
+  debug_assert(cmft_session_busy(owner, key), "a turn waiting")
+  let _ = owner.waiting.remove(key)
+  debug_assert(!cmft_session_busy(owner, key), "none again")
+}
+
+test "cmft idle: servers let go are mounted again from what Cue said last as the session is asked" (w : World) {
+  station_sys::set_world(w)
+  let dir = lrm_tmp_dir("sf-cmft-idle-rehydrate")
+  let db = cmft_iso_seed_db()
+  let owner = wt_test_owner(dir)
+  let cfg_str = "{\"connects\":[{\"id\":\"cm-1\",\"kind\":\"comma\",\"enabled\":true,\"comma\":{\"server\":\"https://comma.example\",\"token\":\"tok\"}}]}"
+  let _ = station_sys::write_file_atomic(dir + "/config.json", cfg_str.to_bytes(), mode=420)
+  let key = "channel:c:cm-1:cmft:worker:idle-5"
+  debug_assert(db.run(
+    "INSERT INTO cloud_channel_sessions(chat_key,thread_key,outbound_mode,context_rev,system_instructions,session_mcp_json,meta_json,transport,connect_id,updated_at) VALUES(?1,'cmft:worker:idle-5','channel_outbound',1,'','{\"cft\":{\"type\":\"http\",\"url\":\"https://comma.example/mcp\",\"auth\":\"bearer\",\"token\":\"t1\"}}','{}','connect','cm-1',100)",
+    [base_codec::json_str(key)],
+  ).is_ok(), "seed its session_mcp_json")
+  let _ = cmft_hydrate_from_db(db, owner, key, 1000L)
+  debug_assert(owner.cmft.mounted(key), "mounted")
+  let _ = owner.cmft.waking.remove(key)
+  for name in owner.cmft.servers[key].keys() { owner.cmft.servers[key][name].settled = true }
+  let _ = owner.cmft.sweep_idle_servers(1000L + CMFT_IDLE_SERVER_GRACE_MS, fn(k : String) -> Bool { cmft_session_busy(owner, k) })
+  debug_assert(!owner.cmft.mounted(key), "let go idle")
+  // (its next delivery: mounted again before its turn)
+  let _ = cmft_ready(db, owner, key, 2000L + CMFT_IDLE_SERVER_GRACE_MS)
+  debug_assert(owner.cmft.mounted(key) && owner.cmft.shadowed_servers(key).length() == 1 && owner.cmft.shadowed_servers(key)[0] == "cft", "mounted again from the store")
+  debug_assert(owner.cmft.last_used.get(key) == Some(2000L + CMFT_IDLE_SERVER_GRACE_MS), "its idle time from the mount")
+  owner.cmft.stop_all()
+  db.close()
+}

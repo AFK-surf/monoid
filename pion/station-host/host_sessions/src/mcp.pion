@@ -309,6 +309,7 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
     if (!owner.cmft.mounted(session) && !owner.cmft.hydrated_empty.contains(session)) || (owner.cmft.has_failed(session) && !owner.cmft.holds(session, now_mono)) {
       let _ = cmft_hydrate_from_db(db, owner, session, now_mono)
     }
+    owner.cmft.touch(session, now_mono)
     // (`/mcp/x/<server>` waits for that session server alone, and for none where it names no server of the session's)
     let target : Option[String] = if mcp_scope.starts_with("x:") { cmft_session_server_of(owner.cmft.shadowed_servers(session), mcp_scope.slice(2, mcp_scope.length())) } else { Some("") }
     match target { Some(t) if owner.cmft.is_settling_for(session, t) => {
