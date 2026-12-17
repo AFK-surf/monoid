@@ -25,24 +25,33 @@ fn aft_read(i : Int, title : String) -> codec::Json {
 }
 
 ///|
+/// aft_source's rows of workspace ws1.
+fn aft_rows() -> Array[codec::Json] {
+  [apv_item(0, "出错的"), apv_item(1, "等你的"), apv_item(2, "未读的"), aft_read(3, "读过的")]
+}
+
+///|
+/// The core's marks of the spaces `keep` names, of ws1 (家: aft_rows, one snoozed), ws2 (公司: 别处的) and ws3 (实验,
+/// turned off, nothing in it).
+fn aft_marks(keep : Array[String]) -> codec::Json {
+  let all = [
+    ("ws1", apv_obj([("workspaceName", apv_s("家")), ("items", codec::Json::Array(aft_rows())), ("snoozedItems", codec::Json::Array([apv_item(6, "延后的")]))])),
+    ("ws2", apv_obj([("workspaceName", apv_s("公司")), ("items", codec::Json::Array([apv_item(5, "别处的")])), ("snoozedItems", codec::Json::Array([]))])),
+    ("ws3", apv_obj([("workspaceName", apv_s("实验")), ("muted", codec::Json::True), ("items", codec::Json::Array([])), ("snoozedItems", codec::Json::Array([]))])),
+  ]
+  apv_obj([("workspaces", apv_obj(collections::arr_filter(all, fn(x) { collections::arr_iter(keep).any(fn(k) { k == x.0 }) })))])
+}
+
+///|
 /// A failure, a card, an unread chat and one read and kept, one snoozed, and a notice: of workspace ws1 alone, or of a
 /// second (`two`) too (its row 别处的), and a third turned off (`muted`, 实验).
 fn aft_source(two~ : Bool = false, muted~ : Bool = false) -> ApvSource {
-  let items = [apv_item(0, "出错的"), apv_item(1, "等你的"), apv_item(2, "未读的"), aft_read(3, "读过的")]
+  let items = aft_rows()
   let s = apv_source(items)
-  let snoozed = [apv_item(6, "延后的")]
   if two {
-    let other = [apv_item(5, "别处的")]
-    let spaces = [
-      ("ws1", apv_obj([("workspaceName", apv_s("家")), ("items", codec::Json::Array(items)), ("snoozedItems", codec::Json::Array(snoozed))])),
-      ("ws2", apv_obj([("workspaceName", apv_s("公司")), ("items", codec::Json::Array(other)), ("snoozedItems", codec::Json::Array([]))])),
-    ]
-    if muted {
-      spaces.push(("ws3", apv_obj([("workspaceName", apv_s("实验")), ("muted", codec::Json::True), ("items", codec::Json::Array([])), ("snoozedItems", codec::Json::Array([]))])))
-    }
-    s.marks.set(apv_obj([("workspaces", apv_obj(spaces))]))
+    s.marks.set(aft_marks(if muted { ["ws1", "ws2", "ws3"] } else { ["ws1", "ws2"] }))
   } else {
-    s.marks.set(apv_marks(items, snoozed=snoozed))
+    s.marks.set(apv_marks(items, snoozed=[apv_item(6, "延后的")]))
   }
   s.notices.set(apv_obj([("items", codec::Json::Array([
     apv_obj([("id", apv_s("n1")), ("kind", apv_s("done")), ("title", apv_s("通知里的一条")), ("body", apv_s("说了什么")), ("station", apv_s("ws1/st1")), ("session", apv_s("s-n1")), ("seq", apv_n(3.0)), ("at", apv_n(-60000.0))]),
@@ -233,6 +242,15 @@ fn aft_space_key(t : ui::Tester) -> Option[(Double, Double, Double, Double)] {
 }
 
 ///|
+/// How the filter panel's 最近通知记录 row is read out checked.
+fn aft_history_check(t : ui::Tester) -> Option[view::Check] {
+  match collections::arr_iter(t.semantics()).filter(fn(x) { x.label == "最近通知记录" && x.role == .Button }).last() {
+    Some(x) => x.check
+    Option::None => panic("no 最近通知记录 row")
+  }
+}
+
+///|
 /// The spaces offered once the space control is pressed: all of them, the one in view by its name as the current one,
 /// the one turned off as 已静音, none said 当前空间 alone.
 fn aft_spaces_offered(t : ui::Tester, at : String) -> Unit {
@@ -286,11 +304,15 @@ test "收件箱's filter panel on desktop, both looks: state and space set in on
     for chip in ["全部", "仅未读", "仅需处理"] {
       if t.get(.Radio, label=chip).check != Some(view::Check::Off) { panic(look + ": " + chip + " chosen under 最近通知记录") }
     }
+    if aft_history_check(t) != Some(view::Check::On) { panic(look + ": 最近通知记录 not read out checked while shown") }
     aft_faults(t, look + " history")
     guard aft_item(t, "最近通知记录") is Some((hx, hy, hw, hh)) else { panic(look + ": no 最近通知记录 row") }
     t.tap(hx + hw / 2.0, hy + hh / 2.0)
     t.run_for(ui::move_most_ms)
     if wide.attention_tab.get() != "all" || aft_panel_open(t) { panic(look + ": 最近通知记录 again left " + wide.attention_tab.get()) }
+    aft_menu(t)
+    if aft_history_check(t) != Some(view::Check::Off) { panic(look + ": 最近通知记录 read out checked while not shown") }
+    aft_close(t)
     // (a state's chip under 最近通知记录: straight to it)
     wide.attention_tab.set("history")
     t.run_for(ui::move_most_ms)
@@ -595,4 +617,56 @@ test "收件箱's filter panel at 60, 120, 24 and 7 FPS: opened, a state and a s
     aft_close(t)
     apv_done()
   }
+}
+
+///|
+test "收件箱: a space picked then gone from the core's spaces is let go of, its state kept; one left, or two; kept while none is known yet" {
+  for keep in [["ws1", "ws3"], ["ws1"]] {
+    let at = "keeping " + keep.join("+")
+    let s = aft_source(two=true, muted=true)
+    let t = apv_side_open(s, win_w=1280.0)
+    wide.attention_tab.set("action")
+    wide.attention_ws.set("ws2")
+    t.run_for(ui::move_most_ms)
+    if !aft_shows(t, "别处的") || aft_shows(t, "出错的") || !aft_shows(t, "公司") { panic(at + ": 公司 not the one shown") }
+    // (公司 gone from the core's spaces)
+    s.marks.set(aft_marks(keep))
+    t.run_for(ui::move_most_ms)
+    if wide.attention_ws.get() != "" || wide.attention_tab.get() != "action" { panic(at + ": left " + wide.attention_tab.get() + "/" + wide.attention_ws.get()) }
+    if !aft_shows(t, "出错的") || !aft_shows(t, "等你的") || aft_shows(t, "别处的") { panic(at + ": 家's rows not back") }
+    if aft_shows(t, "公司") { panic(at + ": 公司's pill left") }
+    if attention_history_items(s.src, apv_ws()).length() != 1 || attention_effective_ws(s.src, apv_ws()) != "" { panic(at + ": the history still asks for 公司") }
+    aft_menu(t)
+    if keep.length() > 1 {
+      if !collections::arr_iter(t.semantics()).any(fn(x) { x.role == .Button && x.label == sf::t("web-main.attention.space.label") + ": 全部空间" }) { panic(at + ": the select says not 全部空间") }
+    } else if aft_space_key(t) is Some(_) {
+      panic(at + ": a space control with one space left")
+    }
+    aft_faults(t, at)
+    aft_close(t)
+    apv_done()
+  }
+  // (on a phone: its space row says 全部空间 too, a step further in 全部空间 chosen)
+  let s = aft_source(two=true, muted=true)
+  let t = apv_open(s)
+  wide.attention_ws.set("ws2")
+  t.run_for(ui::move_most_ms)
+  s.marks.set(aft_marks(["ws1", "ws3"]))
+  t.run_for(ui::move_most_ms)
+  aft_menu(t)
+  guard aft_space_key(t) is Some((x, y, w, h)) else { panic("phone: no space row") }
+  if !collections::arr_iter(t.semantics()).any(fn(o) { o.label == sf::t("web-main.attention.space.label") + ", 全部空间" }) { panic("phone: the space row says not 全部空间") }
+  t.tap(x + w / 2.0, y + h / 2.0)
+  t.run_for(ui::move_most_ms)
+  if !collections::arr_iter(t.semantics()).any(fn(o) { o.label == "全部空间" && o.selected == Some(true) }) { panic("phone: 全部空间 not the one chosen a step further in") }
+  aft_close(t)
+  apv_done()
+  // (no space known yet, as the core's marks come: the space asked for kept)
+  let s0 = aft_source(two=true)
+  let t0 = apv_side_open(s0, win_w=1280.0)
+  s0.marks.set(apv_obj([]))
+  wide.attention_ws.set("ws2")
+  t0.run_for(ui::move_most_ms)
+  if wide.attention_ws.get() != "ws2" { panic("no space known yet: let go of ws2") }
+  apv_done()
 }

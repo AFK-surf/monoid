@@ -551,10 +551,11 @@ fn cvp_scope_grid_node(parent : view::View, scope_now : () -> String, on_pick : 
 
 ///|
 /// A filter panel's bottom row that leads to a view of its own (`chats_view_panel`'s 已隐藏 / 已归档, the inbox's
-/// 最近通知记录): its icon, its words, and at its end a check while `checked()` (that view shown), a chevron otherwise.
+/// 最近通知记录): its icon, its words, and at its end a check while `checked()` (that view shown, read out checked too), a
+/// chevron otherwise.
 pub fn filter_panel_nav_row_node(parent : view::View, icon : String, label : () -> String, checked : () -> Bool, on_press : () -> Unit, comma? : Bool) -> Unit {
   let comma = match comma { Some(x) => x, None => false }
-  sf::action_box_node(parent, label, fn(_) { on_press() }, fn(row) {
+  sf::action_box_node(parent, label, fn(_) { on_press() }, check=fn() { if checked() { view::Check::On } else { view::Check::Off } }, fn(row) {
     let px = if comma { if sf::in_small_panel_node(row) { 6.0 } else { 0.0 } } else { 8.0 }
     row
     .row(.Is(true), loc="src/sfpages/sidebar.pion@stillfail")

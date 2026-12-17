@@ -6,6 +6,7 @@ import "sf"
 import "sfbase"
 import "signals"
 import "ui"
+import "view"
 
 // 待处理 as an inbox of its own (收件箱: attention_side_node's on 中屏 and 大屏, attention_page_node's on a phone), one
 // stream Linear's way: what it lists as this window filters it (its filter: 全部, 仅未读 what lights the bell alone,
@@ -100,7 +101,7 @@ fn attention_snooze_item(src : sfbase::Source, ws : String, i : codec::Json, unt
 fn attention_snoozed_items(src : sfbase::Source, w : sfbase::Workspace) -> Array[(String, String, codec::Json)] {
   let marks = src.topic("workspaceMarks", sfbase::marks_items_asked()).get().value
   let out : Array[(String, String, codec::Json)] = []
-  let only = wide.attention_ws.get()
+  let only = attention_effective_ws(src, w)
   match settings::field(marks, "workspaces") {
     Some(codec::Json::Object(by)) => {
       let it = collections::ordered_map_iter_lazy(by)
@@ -127,13 +128,12 @@ fn attention_snoozed_items(src : sfbase::Source, w : sfbase::Workspace) -> Array
 /// beside the inbox. A station's own notices (an account to sign in again, a connect failing, a billed fallback) lead to
 /// a settings page, and the inbox never leads away, so they are kept for the notifications they were, not listed here.
 fn attention_history_items(src : sfbase::Source, w : sfbase::Workspace) -> Array[codec::Json] {
-  let ws_filter = wide.attention_ws.get()
+  let ws_filter = attention_effective_ws(src, w)
   let params = if ws_filter != "" {
     collections::ordered_map_from_array([("workspace", codec::Json::String(ws_filter))])
   } else {
     collections::ordered_map_new()
   }
-  let _ = w
   let raw = src.topic("notices", params).get().value
   let items = settings::items(raw, "items")
   let out : Array[codec::Json] = []
@@ -231,7 +231,7 @@ fn attention_open_history(src : sfbase::Source, w : sfbase::Workspace, notice : 
 /// Each workspace's chats in 待处理 as this window's space shows them (wide.attention_ws: "" every workspace heard of,
 /// else that one), every filter's.
 fn attention_spaced(src : sfbase::Source, w : sfbase::Workspace) -> Array[(String, String, Array[codec::Json])] {
-  let ws = wide.attention_ws.get()
+  let ws = attention_effective_ws(src, w)
   if ws == "" {
     attention_groups(src, w, true)
   } else {
@@ -372,10 +372,39 @@ fn attention_spaces(src : sfbase::Source, w : sfbase::Workspace) -> Array[(Strin
 }
 
 ///|
+/// The space the inbox is narrowed to, as everything it shows reads it (wide.attention_ws): "" for every space, and
+/// for one no longer heard of once the spaces are known (a workspace left or deleted); kept while none is known yet
+/// (the marks still coming), so a cold start never lets go of what was asked.
+fn attention_effective_ws(src : sfbase::Source, w : sfbase::Workspace) -> String {
+  let ws = wide.attention_ws.get()
+  if ws == "" {
+    return ""
+  }
+  let spaces = attention_spaces(src, w)
+  if spaces.is_empty() || collections::arr_iter(spaces).any(fn(s) { s.0 == ws }) { ws } else { "" }
+}
+
+///|
+/// Whether wide.attention_ws names a space no longer heard of while others are (attention_let_go_stale_ws).
+fn attention_ws_stale(src : sfbase::Source, w : sfbase::Workspace) -> Bool {
+  wide.attention_ws.get() != "" && attention_effective_ws(src, w) == ""
+}
+
+///|
+/// In `v`, the space asked for let go (back to every space, its state kept) as soon as it is no longer heard of.
+fn attention_let_go_stale_ws(v : view::View, src : sfbase::Source, w : sfbase::Workspace) -> Unit {
+  v.reacts(fn() { attention_ws_stale(src, w) }, fn(stale) {
+    if stale {
+      wide.attention_ws.set("")
+    }
+  })
+}
+
+///|
 /// What the space pill says now: 全部空间, or the space asked for by its name (the one in view's too; 已静音 where it is
 /// turned off).
 fn attention_space_words(src : sfbase::Source, w : sfbase::Workspace) -> String {
-  let ws = wide.attention_ws.get()
+  let ws = attention_effective_ws(src, w)
   if ws == "" {
     return sf::t("web-main.attention.space.all")
   }

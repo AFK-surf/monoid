@@ -94,21 +94,19 @@ pub fn filter_choice_sheet(from : sf::Anchor, along : view::Along, title : Strin
       Some(f) => pv.owns(f) |> ignore
       None => ()
     }
+    // (its options read once a change, shared by every row: a row comes, goes or is said anew only as its option does)
+    let opts_c = signals::computed(fn(_) { options() })
     pv.box(fn(list) {
       list.row(.Is(false)).width_share(.Is(1.0)) |> ignore
-      for item in signals::untracked(options) {
-        let key = item.0
-        let words = item.1
-        // (its words as they are said now, in whatever language)
-        let said = fn() {
-          for o in options() { if o.0 == key { return o.1 } }
-          words
-        }
-        sf::choice_row_node(list, said, fn() { current() == key }, press=fn() {
+      list.each(fn() { opts_c.get() }, fn(o) { o.0 }, at_once=true, fn(slot, opt) {
+        let key = signals::untracked(fn() { opt.get().0 })
+        sf::choice_row_node(slot, fn() { opt.get().1 }, fn() { current() == key }, press=fn() {
+          // (an option gone by the press: nothing chosen)
+          if !collections::arr_iter(signals::untracked(fn() { opts_c.get() })).any(fn(o) { o.0 == key }) { return }
           select(key)
           if sf::panel_depth() > 1 { sf::panel_back() |> ignore } else { close() }
         }, loc="src/sfpages/arc_filter_list.pion@stillfail")
-      }
+      })
     }) |> ignore
   }, from=from, w=cvp_panel_w, along=along, hugs=true)
 }
