@@ -2,27 +2,44 @@
 // written as delta.ts writes it (read that file for the why of every step), deflating the records in 1 MiB chunks.
 // delta.ts compiles it once (ensureNativeDelta) and hands it the old and made bytes and the runs it found, falling
 // back to its own search where there is no C compiler or zlib. Where zlib's header is not installed (no zlib1g-dev),
-// it compiles with -DDELTA_DLOPEN_ZLIB and loads the system's libz at run time (load_zlib).
-//   delta-fast [--verify] OLD MADE RUNS OUT
-//   delta-fast --files [--verify] OLD MADE FILES OUT
-//   delta-fast --check-only OLD MADE CHUNKS
+// it compiles with -DDELTA_DLOPEN_ZLIB and loads the system's libz at run time (load_zlib). Where there is no libz at all
+// (Windows), it compiles with -DDELTA_NO_ZLIB and only takes --raw-out: OUT (and CHUNKS) is then the records alone,
+// undeflated, which delta.ts deflates in the same 1 MiB chunks (nativeChunksFiles). On Windows the files are read into
+// memory rather than mapped, so none is held open once read (a mapped file can be neither deleted nor replaced there).
+//   delta-fast [--raw-out] [--verify] OLD MADE RUNS OUT
+//   delta-fast --files [--raw-out] [--verify] OLD MADE FILES OUT
+//   delta-fast --check-only [--raw-out] OLD MADE CHUNKS
 // RUNS: the runs found (wholeFiles, sameBlocks), in delta.ts's order (by made, but for a block sameBlocks followed back
 // over a run found before it, which the search takes as delta.ts's does), 12 bytes each, little-endian
 // { u32 made; u32 old; u32 len }; empty: none (the whole old blob sorted).
 // FILES: the old blob's file ranges, 8 bytes each, little-endian { u32 at; u32 len } (empty: no wholeFiles, only
 // sameBlocks); delta-fast computes wholeFiles and sameBlocks itself in C before sorting and searching.
-// OUT: the delta's chunks { u32 raw_len; u32 packed_len; raw deflate }, without the header or the end chunk.
+// OUT: the delta's chunks { u32 raw_len; u32 packed_len; raw deflate }, without the header or the end chunk; with
+// --raw-out, the records those chunks would inflate to, one after another.
+#ifdef _WIN32
+#define _CRT_SECURE_NO_WARNINGS
+#endif
 #define _POSIX_C_SOURCE 200809L
 #include <errno.h>
-#include <fcntl.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifndef _WIN32
+#include <fcntl.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
-#ifndef DELTA_DLOPEN_ZLIB
+#endif
+#if defined(DELTA_NO_ZLIB)
+// (no zlib: only the stream's fields the code names, every zlib call refused (no_zlib) as main takes only --raw-out)
+typedef unsigned char Bytef;
+typedef unsigned int uInt;
+typedef struct { const Bytef *next_in; uInt avail_in; Bytef *next_out; uInt avail_out; } z_stream;
+#define Z_OK 0
+#define Z_STREAM_END 1
+#define Z_FINISH 4
+#elif !defined(DELTA_DLOPEN_ZLIB)
 #include <zlib.h>
 #else
 // zlib's ABI (1.2 and 1.3), without its header: deflateInit2_/inflateInit2_ are given ZLIB_VERSION and
@@ -70,6 +87,32 @@ static void die(const char *what) {
   fprintf(stderr, "delta-fast: %s%s%s\n", what, errno ? ": " : "", errno ? strerror(errno) : "");
   exit(1);
 }
+
+// (a file gone: unlink, as remove on Windows, where unlink is not C's)
+static void drop_file(const char *path) {
+#ifdef _WIN32
+  remove(path);
+#else
+  unlink(path);
+#endif
+}
+
+#ifdef DELTA_NO_ZLIB
+static int no_zlib(void) {
+  errno = 0;
+  die("built without zlib (-DDELTA_NO_ZLIB): only --raw-out");
+  return -1;
+}
+#define deflateInit2(s, level, method, bits, mem, strategy) ((void)(s), no_zlib())
+#define inflateInit2(s, bits) ((void)(s), no_zlib())
+#define deflateBound(s, n) ((void)(s), (size_t)(n))
+#define deflateReset(s) ((void)(s), no_zlib())
+#define deflate(s, f) ((void)(s), no_zlib())
+#define deflateEnd(s) ((void)(s), no_zlib())
+#define inflateReset(s) ((void)(s), no_zlib())
+#define inflate(s, f) ((void)(s), no_zlib())
+#define inflateEnd(s) ((void)(s), no_zlib())
+#endif
 
 #ifdef DELTA_DLOPEN_ZLIB
 static struct {
@@ -136,6 +179,34 @@ static void *zalloc(size_t n) {
 
 typedef struct { const uint8_t *p; size_t n; } Mapped;
 
+#ifdef _WIN32
+// The whole file read into memory (0: none), or unlink_path dropped and exit.
+static Mapped read_whole(const char *path, const char *unlink_path) {
+  Mapped m = { NULL, 0 };
+  FILE *f = fopen(path, "rb");
+  int saved = 0;
+  if (!f) { saved = errno; goto fail; }
+  if (_fseeki64(f, 0, SEEK_END) != 0) { saved = errno; goto fail; }
+  long long n = _ftelli64(f);
+  if (n < 0) { saved = errno; goto fail; }
+  if (n > 0x7ffffffe) { saved = EFBIG; goto fail; }
+  if (_fseeki64(f, 0, SEEK_SET) != 0) { saved = errno; goto fail; }
+  uint8_t *p = alloc((size_t)n);
+  if (fread(p, 1, (size_t)n, f) != (size_t)n) { saved = ferror(f) ? errno : EIO; free(p); goto fail; }
+  fclose(f);
+  m.p = p;
+  m.n = (size_t)n;
+  return m;
+fail:
+  if (f) fclose(f);
+  if (unlink_path) drop_file(unlink_path);
+  errno = saved;
+  die(path);
+  return m;
+}
+
+static Mapped map(const char *path) { return read_whole(path, NULL); }
+#else
 static Mapped map(const char *path) {
   Mapped m = { NULL, 0 };
   int fd = open(path, O_RDONLY);
@@ -155,6 +226,7 @@ static Mapped map(const char *path) {
   close(fd);
   return m;
 }
+#endif
 
 // --- the suffix array: SA-IS, as delta.ts's sais, for bytes and for the names of its recursion ---
 
@@ -476,12 +548,18 @@ typedef struct {
   uint8_t *buf, *packed;
   size_t fill, bound;
   z_stream zs;
+  int raw;
 } Chunker;
 
 static void put_u32(uint8_t *b, uint32_t v) { b[0] = v; b[1] = v >> 8; b[2] = v >> 16; b[3] = v >> 24; }
 
 static void flush(Chunker *c) {
   if (c->fill == 0) return;
+  if (c->raw) {
+    if (fwrite(c->buf, 1, c->fill, c->out) != c->fill) die("writing the records");
+    c->fill = 0;
+    return;
+  }
   if (deflateReset(&c->zs) != Z_OK) die("deflateReset");
   c->zs.next_in = c->buf;
   c->zs.avail_in = (uInt)c->fill;
@@ -668,13 +746,13 @@ static uint32_t get_u32(const uint8_t *b) {
 }
 
 static void verify_fail(const char *unlink_path, const char *what) {
-  if (unlink_path) unlink(unlink_path);
+  if (unlink_path) drop_file(unlink_path);
   errno = 0;
   die(what);
 }
 
 static void verify_fail_at(const char *unlink_path, const char *what, int64_t offset) {
-  if (unlink_path) unlink(unlink_path);
+  if (unlink_path) drop_file(unlink_path);
   fprintf(stderr, "delta-fast: %s at %lld\n", what, (long long)offset);
   exit(1);
 }
@@ -686,10 +764,20 @@ typedef struct {
   size_t buf_len, pos;
   z_stream is;
   const char *unlink_path;
+  int raw;
 } VerifyReader;
 
 static int vr_next_chunk(VerifyReader *vr) {
   if (vr->at == vr->total) return 0;
+  if (vr->raw) {
+    // (the records undeflated: read where they are, a chunk's worth at a time)
+    size_t k = vr->total - vr->at < CHUNK ? vr->total - vr->at : CHUNK;
+    vr->buf = (uint8_t *)(uintptr_t)(vr->data + vr->at);
+    vr->at += k;
+    vr->buf_len = k;
+    vr->pos = 0;
+    return 1;
+  }
   if (vr->total - vr->at < 8) verify_fail(vr->unlink_path, "a chunk header is cut short");
   uint32_t raw_len = get_u32(vr->data + vr->at);
   uint32_t packed_len = get_u32(vr->data + vr->at + 4);
@@ -728,12 +816,17 @@ static int64_t read_i64_checked(const uint8_t *b, const char *unlink_path) {
 }
 
 static void verify_chunks(const uint8_t *old, int64_t oldsize, const uint8_t *made, int64_t newsize,
-                          const char *chunks_path, int unlink_on_fail) {
+                          const char *chunks_path, int unlink_on_fail, int raw) {
   const char *unlink_path = unlink_on_fail ? chunks_path : NULL;
+#ifdef _WIN32
+  Mapped whole = read_whole(chunks_path, unlink_path);
+  size_t total = whole.n;
+  const uint8_t *data = whole.p;
+#else
   int fd = open(chunks_path, O_RDONLY);
   if (fd < 0) {
     int saved = errno;
-    if (unlink_path) unlink(unlink_path);
+    if (unlink_path) drop_file(unlink_path);
     errno = saved;
     die(chunks_path);
   }
@@ -741,13 +834,13 @@ static void verify_chunks(const uint8_t *old, int64_t oldsize, const uint8_t *ma
   if (fstat(fd, &st) != 0) {
     int saved = errno;
     close(fd);
-    if (unlink_path) unlink(unlink_path);
+    if (unlink_path) drop_file(unlink_path);
     errno = saved;
     die(chunks_path);
   }
   if (st.st_size > 0x7ffffffe) {
     close(fd);
-    if (unlink_path) unlink(unlink_path);
+    if (unlink_path) drop_file(unlink_path);
     errno = EFBIG;
     die(chunks_path);
   }
@@ -759,7 +852,7 @@ static void verify_chunks(const uint8_t *old, int64_t oldsize, const uint8_t *ma
     if (mp == MAP_FAILED) {
       int saved = errno;
       close(fd);
-      if (unlink_path) unlink(unlink_path);
+      if (unlink_path) drop_file(unlink_path);
       errno = saved;
       die(chunks_path);
     }
@@ -767,12 +860,17 @@ static void verify_chunks(const uint8_t *old, int64_t oldsize, const uint8_t *ma
   }
   close(fd);
 
+#endif
+
   VerifyReader vr = { 0 };
   vr.data = data;
   vr.total = total;
-  vr.buf = alloc(CHUNK);
   vr.unlink_path = unlink_path;
-  if (inflateInit2(&vr.is, -15) != Z_OK) verify_fail(unlink_path, "inflateInit2");
+  vr.raw = raw;
+  if (!raw) {
+    vr.buf = alloc(CHUNK);
+    if (inflateInit2(&vr.is, -15) != Z_OK) verify_fail(unlink_path, "inflateInit2");
+  }
 
   int64_t o = 0, p = 0;
   uint8_t ctrl[24];
@@ -830,34 +928,47 @@ static void verify_chunks(const uint8_t *old, int64_t oldsize, const uint8_t *ma
   if (vr.pos != vr.buf_len || vr.at != vr.total) {
     verify_fail(unlink_path, "the delta's stream goes on past made_size");
   }
-  inflateEnd(&vr.is);
-  free(vr.buf);
+  if (!raw) {
+    inflateEnd(&vr.is);
+    free(vr.buf);
+  }
+#ifdef _WIN32
+  free((void *)whole.p);
+#else
   if (total > 0) munmap((void *)data, total);
+#endif
 }
 
 int main(int argc, char **argv) {
-  int files_mode = 0, verify_mode = 0, check_only = 0;
+  int files_mode = 0, verify_mode = 0, check_only = 0, raw_out = 0;
   int argi = 1;
   while (argi < argc && argv[argi][0] == '-') {
     if (strcmp(argv[argi], "--files") == 0) files_mode = 1;
     else if (strcmp(argv[argi], "--verify") == 0) verify_mode = 1;
     else if (strcmp(argv[argi], "--check-only") == 0) check_only = 1;
+    else if (strcmp(argv[argi], "--raw-out") == 0) raw_out = 1;
     else break;
     argi++;
   }
   int rest = argc - argi;
+#ifdef DELTA_NO_ZLIB
+  if (!raw_out) {
+    fprintf(stderr, "delta-fast: built without zlib (-DDELTA_NO_ZLIB): only --raw-out\n");
+    return 2;
+  }
+#endif
   if (check_only) {
     if (files_mode || verify_mode || rest != 3) {
-      fprintf(stderr, "usage: delta-fast [--verify] OLD MADE RUNS OUT | delta-fast --files [--verify] OLD MADE FILES OUT | delta-fast --check-only OLD MADE CHUNKS\n");
+      fprintf(stderr, "usage: delta-fast [--raw-out] [--verify] OLD MADE RUNS OUT | delta-fast --files [--raw-out] [--verify] OLD MADE FILES OUT | delta-fast --check-only [--raw-out] OLD MADE CHUNKS\n");
       return 2;
     }
     errno = 0;
     Mapped old = map(argv[argi]), made = map(argv[argi + 1]);
-    verify_chunks(old.p, (int64_t)old.n, made.p, (int64_t)made.n, argv[argi + 2], 0);
+    verify_chunks(old.p, (int64_t)old.n, made.p, (int64_t)made.n, argv[argi + 2], 0, raw_out);
     return 0;
   }
   if (rest != 4) {
-    fprintf(stderr, "usage: delta-fast [--verify] OLD MADE RUNS OUT | delta-fast --files [--verify] OLD MADE FILES OUT | delta-fast --check-only OLD MADE CHUNKS\n");
+    fprintf(stderr, "usage: delta-fast [--raw-out] [--verify] OLD MADE RUNS OUT | delta-fast --files [--raw-out] [--verify] OLD MADE FILES OUT | delta-fast --check-only [--raw-out] OLD MADE CHUNKS\n");
     return 2;
   }
   errno = 0;
@@ -939,22 +1050,30 @@ int main(int argc, char **argv) {
   Chunker c = { 0 };
   c.out = fopen(out_path, "wb");
   if (!c.out) die(out_path);
-  if (deflateInit2(&c.zs, 6, Z_DEFLATED, -15, 8, Z_DEFAULT_STRATEGY) != Z_OK) { errno = 0; die("deflateInit2"); }
-  c.bound = deflateBound(&c.zs, CHUNK);
+  c.raw = raw_out;
+  if (!raw_out) {
+    if (deflateInit2(&c.zs, 6, Z_DEFLATED, -15, 8, Z_DEFAULT_STRATEGY) != Z_OK) { errno = 0; die("deflateInit2"); }
+    c.bound = deflateBound(&c.zs, CHUNK);
+    c.packed = alloc(c.bound);
+  }
   c.buf = alloc(CHUNK);
-  c.packed = alloc(c.bound);
 
   // (the whole old blob sorted: searched without the runs, as delta.ts's bsdiff(old, made))
   Search S = { old.p, made.p, oldsize, (int64_t)made.n, I, In, starts, runs, sparse ? nruns : 0, 0 };
   bsdiff(&S, &c);
   flush(&c);
-  deflateEnd(&c.zs);
+  if (!raw_out) deflateEnd(&c.zs);
   if (fflush(c.out) != 0 || fclose(c.out) != 0) die("writing the chunks");
   free(c.buf);
   free(c.packed);
   free(I);
   free(starts);
   free(runs);
-  if (verify_mode) verify_chunks(old.p, oldsize, made.p, (int64_t)made.n, out_path, 1);
+  if (verify_mode) verify_chunks(old.p, oldsize, made.p, (int64_t)made.n, out_path, 1, raw_out);
+#ifdef _WIN32
+  free((void *)old.p);
+  free((void *)made.p);
+  free((void *)third.p);
+#endif
   return 0;
 }
