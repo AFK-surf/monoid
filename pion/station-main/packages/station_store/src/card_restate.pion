@@ -59,9 +59,9 @@ pub fn try_now_db[T](
     Some(r) => row_i64(r, "timeout", 5000L).to_int()
     None => 5000
   }
-  db.exec("PRAGMA busy_timeout = 0")?
+  db.set_busy_timeout_ms(0)?
   let res = body()
-  let _ = db.exec("PRAGMA busy_timeout = " + prev.to_string())
+  let _ = db.set_busy_timeout_ms(if prev < 0 { 0 } else { prev })
   res
 }
 

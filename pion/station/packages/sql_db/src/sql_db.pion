@@ -1017,6 +1017,68 @@ pub fn Db::exec(self : Db, sql : String) -> Result[Unit, SqlError] {
   }
 }
 
+/// Runs `sql`, connection-local `PRAGMA`s alone, straight on SQLite as `open_db` its `synchronous`: they change no
+/// table, so neither a table's generation nor the process's shared write generations move (`Db::exec` takes a statement
+/// naming no table as a write to every one, and every cache of the process kept by them would be let go).
+fn Db::conn_pragmas(self : Db, sql : String) -> Result[Unit, SqlError] {
+  if self.closed {
+    return Err(sql_error(21, "pragma on a closed connection"))
+  }
+  if self.sticky || self.stop_said() {
+    return Err(preempted_error())
+  }
+  // (told the query observer as `Db::exec` tells it: a test's account of what ran)
+  match self.observer {
+    Some(cb) => cb(sql, [], 0, 0)
+    None => ()
+  }
+  match self.raw.exec(sql) {
+    Ok(_) => Ok(())
+    Err(e) => Err(SqlError::{ code: e.code, message: self.errmsg() })
+  }
+}
+
+/// A long-lived read connection's page cache and temporary b-trees (`READ_CONN_PRAGMAS`), and with `query_only` its
+/// writes refused (`PRAGMA query_only = ON`), moving no write generation (`Db::conn_pragmas`).
+pub fn Db::set_read_pragmas(self : Db, query_only~ : Bool = false) -> Result[Unit, SqlError] {
+  if query_only {
+    self.conn_pragmas("PRAGMA query_only = ON; " + READ_CONN_PRAGMAS)
+  } else {
+    self.conn_pragmas(READ_CONN_PRAGMAS)
+  }
+}
+
+/// The resident writer's `WRITER_CONN_PRAGMAS`, moving no write generation (`Db::conn_pragmas`).
+pub fn Db::set_writer_pragmas(self : Db) -> Result[Unit, SqlError] {
+  self.conn_pragmas(WRITER_CONN_PRAGMAS)
+}
+
+/// A page cache of at most `kib` KiB (`PRAGMA cache_size = -kib`, above 0), moving no write generation.
+pub fn Db::set_cache_size_kib(self : Db, kib : Int) -> Result[Unit, SqlError] {
+  if kib <= 0 {
+    return Err(sql_error(1, "cache size must be above 0 KiB"))
+  }
+  self.conn_pragmas("PRAGMA cache_size = -" + kib.to_string())
+}
+
+/// Waits for another's lock up to `ms` (`PRAGMA busy_timeout`, 0 none), moving no write generation.
+pub fn Db::set_busy_timeout_ms(self : Db, ms : Int) -> Result[Unit, SqlError] {
+  if ms < 0 {
+    return Err(sql_error(1, "busy timeout must not be below 0 ms"))
+  }
+  self.conn_pragmas("PRAGMA busy_timeout = " + ms.to_string())
+}
+
+/// The file's journal a write-ahead log (`PRAGMA journal_mode = WAL`, kept in the file), moving no write generation.
+pub fn Db::set_journal_wal(self : Db) -> Result[Unit, SqlError] {
+  self.conn_pragmas("PRAGMA journal_mode = WAL")
+}
+
+/// Refuses (`on`) or lets again this connection's writes (`PRAGMA query_only`), moving no write generation.
+pub fn Db::set_query_only(self : Db, on : Bool) -> Result[Unit, SqlError] {
+  self.conn_pragmas(if on { "PRAGMA query_only = ON" } else { "PRAGMA query_only = OFF" })
+}
+
 // Matches `station/mb/src/sql/sql.mbt:286-302` 1:1.
 // Bound JSON values must come from `sql_db::parse_json`, `int64_to_json`, or explicit
 // `json_int`/`json_num` constructors; passing raw un-normalized `base_codec::json_parse`

@@ -21,7 +21,7 @@ fn ccb_text(n : Int) -> String {
 }
 
 fn ccb_chats(key : String, size : Int) -> ChatsKept {
-  ChatsKept::{ chat_gen: 0, at_ms: 0L, key, version: 0L, aux: "", answer: "a", size }
+  ChatsKept::{ path: "", conn_id: 0L, chat_gen: 0, at_ms: 0L, key, version: 0L, aux: "", answer: "a", size }
 }
 
 fn ccb_keys_chats(c : ChatsCache) -> Array[String] {
@@ -31,7 +31,7 @@ fn ccb_keys_chats(c : ChatsCache) -> Array[String] {
 }
 
 fn ccb_usage(key : String, tail : String) -> UsageKept {
-  UsageKept::{ key, version: 0L, aux: "", to: 0L, max_at: None, tail, sig: None }
+  UsageKept::{ key, path: "", conn_id: 0L, version: 0L, aux: "", to: 0L, max_at: None, tail, sig: None }
 }
 
 fn ccb_keys_usage(c : UsageCache) -> Array[String] {

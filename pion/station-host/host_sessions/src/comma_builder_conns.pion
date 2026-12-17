@@ -84,11 +84,17 @@ fn BuilderConns::count(self : BuilderConns, reused : Bool) -> Unit {
   if reused { self.reused = self.reused + 1 } else { self.opened = self.opened + 1 }
 }
 
-// `f` on a read connection to `<data>/stillfail.db`.
+// `f` on a read connection to `<data>/stillfail.db`, kept with its read pragmas.
 fn BuilderConns::with_store[T](self : BuilderConns, data : String, f : (sql_db::Db) -> Result[T, String]) -> Result[T, String] {
   self.tick = self.tick + 1L
   let path = data + "/stillfail.db"
-  builder_with(self.store, path, self.tick, fn() -> Result[sql_db::Db, String] { ix(sql_db::Db::attach(path, wait_ms=5000)) }, f, fn(k : Option[KeptDb]) -> Unit { self.store = k }, fn(r : Bool) -> Unit { self.count(r) })
+  builder_with(self.store, path, self.tick, fn() -> Result[sql_db::Db, String] {
+    let db = ix(sql_db::Db::attach(path, wait_ms=5000))?
+    // (a long-lived read connection's page cache and temporary b-trees: `sql_db::READ_CONN_PRAGMAS`; never `query_only`,
+    // as a store from before has a read make `usage_span` or the chat order on it first)
+    let _ = db.set_read_pragmas()
+    Ok(db)
+  }, f, fn(k : Option[KeptDb]) -> Unit { self.store = k }, fn(r : Bool) -> Unit { self.count(r) })
 }
 
 // `f` on an index database opened for writes (`comma_open_index_db`); past `BUILDER_INDEX_DBS` the one used longest
