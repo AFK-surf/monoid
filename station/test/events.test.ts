@@ -4265,3 +4265,142 @@ test("a profilePatch stream beside a full stream of its device is told one accou
     await whole.close();
   }
 });
+
+/// What a stream holds after the frames it was told, as a core applies them.
+function appliedOverview(got: readonly { event?: string; data?: any }[]) {
+  let cur: any = null;
+  for (const f of got) {
+    if (f.event === "overview") cur = structuredClone(f.data);
+    else if (f.event === "overview-patch" && cur) {
+      if (f.data.set) Object.assign(cur, f.data.set);
+      if (f.data.del) for (const k of f.data.del) delete cur[k];
+      if (f.data.profilesPatch?.set) {
+        const byId = new Map(f.data.profilesPatch.set.map((p: any) => [p.id, p]));
+        cur.profiles = cur.profiles.map((p: any) => byId.get(p.id) ?? p);
+      }
+    }
+  }
+  return cur;
+}
+
+for (const bounce of [true, false]) {
+  test(`a stream coming back is told whole while its sibling takes the row that drifted, so ${bounce ? "a bounce back" : "a stamp kept"} near the reset reaches both`, async () => {
+    const time = testClock();
+    const T = 1_800_000_600_000;
+    await time.adjust(T - 600_000);
+    const { events, change } = setup(time.clock);
+    const state: any = {
+      counts: { running: 0 },
+      profiles: [
+        { id: "p1", runtime: "claude", quota: { state: "ok", checkedAt: T - 600_000, windows: [{ label: "5h", usedPercent: 50, resetsAt: T }] } },
+        { id: "p2", runtime: "claude", quota: { state: "ok", checkedAt: T - 600_000, windows: [{ label: "5h", usedPercent: 5, resetsAt: T + 7_200_000 }] } },
+      ],
+    };
+    events.follow({ overview: async () => structuredClone(state) });
+    const device = { ...viewer("a@x"), device: "dev-back" };
+    const open = async (since: string | null) =>
+      reader((await events.open(device, "zh", false, [], [], since, false, [], false, null, true, { profilePatch: true })).body as AsyncIterable<Buffer>);
+    const stay = await open(null);
+    let away = await open(null);
+    try {
+      events.overviewChanged();
+      await settle();
+      change({ type: "session", key: "s1" });
+      await settle();
+      const heard = away.got.findLast((e) => e.id)!.id!;
+      await away.close();
+      // While it is away: a patch it misses.
+      state.counts.running = 1;
+      events.overviewChanged();
+      await settle();
+      // It comes back as the reset drifts within its minute, far from now (nothing moves as compared).
+      state.profiles[0].quota.windows[0].resetsAt = T + 20_000;
+      away = await open(heard);
+      await settle();
+      assert.equal(away.got.filter((e) => e.event === "overview").length, 1, "told whole as it came back");
+      const row = stay.got.filter((e) => e.event === "overview-patch").at(-1)!;
+      assert.deepEqual(row.data.profilesPatch?.set.map((p: any) => p.id), ["p1"], "the sibling takes the drifted row");
+      assert.deepEqual(appliedOverview(stay.got), state);
+      assert.deepEqual(appliedOverview(away.got), state);
+      // Near the reset: the provider bounces it back, or keeps it.
+      await time.adjust(590_000);
+      if (bounce) state.profiles[0].quota.windows[0].resetsAt = T;
+      state.counts.running = 2;
+      events.overviewChanged();
+      await settle();
+      assert.deepEqual(appliedOverview(stay.got), state);
+      assert.deepEqual(appliedOverview(away.got), state);
+      await time.adjust(60_000);
+      events.overviewChanged();
+      await settle();
+      assert.deepEqual(appliedOverview(stay.got), state);
+      assert.deepEqual(appliedOverview(away.got), state);
+    } finally {
+      await stay.close();
+      await away.close();
+    }
+  });
+}
+
+for (const whole of [false, true]) {
+  test(`row and ${whole ? "whole" : "table patch"} streams of one device both take a row whose bytes alone moved`, async () => {
+    const { events } = setup(testClock().clock);
+    const state: any = {
+      counts: { running: 0 },
+      profiles: [
+        { id: "p1", runtime: "claude", usage: { turns: 1 }, quota: { state: "ok", checkedAt: 1_000, windows: [] } },
+        { id: "p2", runtime: "claude", usage: { turns: 1 }, quota: { state: "ok", checkedAt: 1_000, windows: [] } },
+        { id: "p3", runtime: "claude", usage: { turns: 1 }, quota: { state: "ok", checkedAt: 1_000, windows: [] } },
+      ],
+    };
+    events.follow({ overview: async () => structuredClone(state) });
+    const device = { ...viewer("a@x"), device: "dev-two" };
+    const rows = reader((await events.open(device, "zh", false, [], [], null, false, [], false, null, true, { profilePatch: true })).body as AsyncIterable<Buffer>);
+    const other = reader((await events.open(device, "zh", false, [], [], null, false, [], false, null, !whole)).body as AsyncIterable<Buffer>);
+    try {
+      events.overviewChanged();
+      await settle();
+      // Counts move while p2's `checkedAt` moves alone (compared as nothing).
+      state.counts.running = 1;
+      state.profiles[1].quota.checkedAt = 2_000;
+      events.overviewChanged();
+      await settle();
+      assert.deepEqual(rows.got.filter((e) => e.event === "overview-patch").at(-1)!.data.profilesPatch.set.map((p: any) => p.id), ["p2"]);
+      assert.deepEqual(appliedOverview(rows.got), state);
+      assert.deepEqual(appliedOverview(other.got), state);
+      // An account's use moves beside another's `checkedAt`: both rows.
+      state.profiles[0].usage.turns = 2;
+      state.profiles[2].quota.checkedAt = 3_000;
+      events.overviewChanged();
+      await settle();
+      assert.deepEqual(rows.got.filter((e) => e.event === "overview-patch").at(-1)!.data.profilesPatch.set.map((p: any) => p.id), ["p1", "p3"]);
+      assert.deepEqual(appliedOverview(rows.got), state);
+      assert.deepEqual(appliedOverview(other.got), state);
+    } finally {
+      await rows.close();
+      await other.close();
+    }
+  });
+}
+
+test("machine coming or going alone is told as a patch, never lost", async () => {
+  const { events } = setup(testClock().clock);
+  const state: any = { counts: { running: 0 } };
+  events.follow({ overview: async () => structuredClone(state) });
+  const s = reader((await events.open({ ...viewer("a@x"), device: "dev-m" }, "zh", false, [], [], null, false, [], false, null, true, { profilePatch: true })).body as AsyncIterable<Buffer>);
+  try {
+    events.overviewChanged();
+    await settle();
+    state.machine = { cores: 8 };
+    events.overviewChanged();
+    await settle();
+    assert.deepEqual(s.got.filter((e) => e.event === "overview-patch").at(-1)!.data, { set: { machine: { cores: 8 } } });
+    delete state.machine;
+    events.overviewChanged();
+    await settle();
+    assert.deepEqual(s.got.filter((e) => e.event === "overview-patch").at(-1)!.data, { del: ["machine"] });
+    assert.deepEqual(appliedOverview(s.got), state);
+  } finally {
+    await s.close();
+  }
+});

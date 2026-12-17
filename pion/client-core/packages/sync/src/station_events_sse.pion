@@ -1130,8 +1130,8 @@ fn StationEvents::apply_overview_patch(self : StationEvents, b : sql::Burst, pay
       }
     }
   }
-  // (a station tells its machine's, disk's, processes' and copies' raw values with every patch: where they and the rest
-  // are as held, nothing is written nor told, `data.ts` `patchOverview`)
+  // (a station tells its machine's, disk's, processes' and copies' raw values in a patch where what it compares of them
+  // moved: where they and the rest are as held, nothing is written nor told, `data.ts` `patchOverview`)
   match live_moves {
     Some(seen) if edits.contains("move") => seen[0] = true
     _ => ()

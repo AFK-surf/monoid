@@ -83,4 +83,42 @@ test "inbox_state etag: the echo read of a device's own write asks if-none-match
   let _ = rt.run_ready()
   bp_must(core.inbox_state_shown(OPS_WS).dismissed.contains(key), "what it wrote stands")
   bp_must(st.count("PUT /inbox-state") == 1, "nothing written again")
+  // Another device writes: the old tag is answered 200 with what is there now, taken in.
+  let other = "fail:" + OPS_WS + "/st1/s2@2"
+  let _ = ev.apply_sse_batch([wire::Event::{ id: Some("a1.6"), name: "inboxState", data: "{\"workspace\":\"" + OPS_WS + "\"}" }])
+  let _ = rt.run_ready()
+  bp_must(st.asked_if_none_match("GET /inbox-state") == Some("\"written\""), "asked as last held")
+  st.answer("GET /inbox-state", 200, [("etag", "\"other\"")], "{\"state\":{\"v\":1,\"dismissed\":{\"" + key + "\":{\"at\":1000000},\"" + other + "\":{\"at\":1000001}},\"snoozed\":{}}}")
+  let _ = rt.run_ready()
+  bp_must(core.inbox_state_shown(OPS_WS).dismissed.contains(other), "the other device's write taken in")
+}
+
+fn ie_core(rt : effect::Runtime, st : EchoStation) -> (ClientCore, StationEvents) {
+  let core = ops_core(rt, SimAccountDb::new(rt), HeldStation::new())
+  dt_put_workspace(core)
+  core.attach_station_transport(OPS_WS + "/st1", st.transport(), workspace=OPS_WS)
+  core.set_choose_host(fn(_a : String) -> Bool { true }, fn() -> Int64 { 1000000L })
+  let ev = match core.station_events(OPS_WS + "/st1") { Some(e) => e; None => panic("no events of st1") }
+  (core, ev)
+}
+
+test "inbox_state etag: a write answered without a tag, or with no JSON, is never kept as the read's" {
+  for answer in [("no tag", [], true), ("no JSON", [("etag", "\"bad\"")], false)] {
+    let (what, headers, json) = answer
+    let rt = effect::Runtime::new()
+    let st = EchoStation::{ seen: [], held: [], done: [] }
+    let (core, ev) = ie_core(rt, st)
+    let key = "fail:" + OPS_WS + "/st1/s1@1"
+    match core.handle_wire("{\"id\":1,\"call\":\"inbox.dismiss\",\"params\":{\"workspace\":\"" + OPS_WS + "\",\"key\":\"" + key + "\"}}") { _ => () }
+    let _ = rt.run_ready()
+    st.answer("GET /inbox-state", 200, [("etag", "\"empty\"")], "{\"state\":null}")
+    let _ = rt.run_ready()
+    bp_must(st.count("PUT /inbox-state") == 1, what + ": brought")
+    let body = if json { "{\"state\":{\"v\":1,\"dismissed\":{\"" + key + "\":{\"at\":1000000}},\"snoozed\":{}}}" } else { "<html>" }
+    st.answer("PUT /inbox-state", 200, headers, body)
+    let _ = rt.run_ready()
+    let _ = ev.apply_sse_batch([wire::Event::{ id: Some("a1.5"), name: "inboxState", data: "{\"workspace\":\"" + OPS_WS + "\"}" }])
+    let _ = rt.run_ready()
+    bp_must(st.asked_if_none_match("GET /inbox-state") == Some("\"empty\""), what + ": the read asks as it last read, never the write's")
+  }
 }

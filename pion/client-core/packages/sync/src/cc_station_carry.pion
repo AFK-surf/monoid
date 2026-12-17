@@ -170,6 +170,8 @@ fn ClientCore::station_send_k(
   let gen = self.auth.workspace_auth_gen(ws)
   let epoch = self.account_epoch
   // (`bare`: no body, as `requests.call` sends a `null` one)
+  // (where the `GET` a `seed_get` answer is kept as lives: the station as it was named as this was sent)
+  let seed_key = if seed_get { Some(etag_cache_key(self.membership.canonicalize(st, fallback_ws=self.workspace), gen.to_int64(), path)) } else { None }
   let bytes = if bare { Bytes::new(0) } else { base_codec::json_stringify(body).to_bytes() }
   let headers = if bare { [("accept", "application/json")] } else { [("accept", "application/json"), ("content-type", "application/json")] }
   // (`reads`: said as a read, as `requests.call` with `READS` says one: never waking a sleeping station, never kept as
@@ -199,12 +201,18 @@ fn ClientCore::station_send_k(
                 base_codec::JsonParseResult::Err(_) => if ok && require_json { None } else { Some(base_codec::json_obj([("error", base_codec::json_str(bytes_to_str(reply.body)))])) }
               }
             }
-            // (`seed_get`: a write answered with what a `GET` of its path would say, tagged as that `GET` is: kept as
-            // that `GET`'s, so the read its own event brings on is answered 304, `inbox_carry`)
-            match (said, etag_header_of(reply.headers)) {
-              (Some(s), Some(tag)) if seed_get && ok && reply.body.length() > 0 => {
-                let key = etag_cache_key(self.membership.canonicalize(st, fallback_ws=self.workspace), gen.to_int64(), path)
-                let _ = self.etag_cache.put(key, EtagCacheEntry::{ etag: tag, raw: bytes_to_str(reply.body), json: s, bytes: reply.body.length() })
+            // (`seed_get`: a write answered 200 with what a `GET` of its path would say, tagged as that `GET` is: kept as
+            // that `GET`'s, so the read its own event brings on is answered 304, `inbox_carry`; only an answer that is
+            // JSON, under the station named as it was sent)
+            match (seed_key, etag_header_of(reply.headers)) {
+              (Some(key), Some(tag)) if reply.status == 200 && reply.body.length() > 0 && etag_cache_key(self.membership.canonicalize(st, fallback_ws=self.workspace), gen.to_int64(), path) == key => {
+                let raw = bytes_to_str(reply.body)
+                match base_codec::json_parse(raw) {
+                  base_codec::JsonParseResult::Ok(j) => {
+                    let _ = self.etag_cache.put(key, EtagCacheEntry::{ etag: tag, raw, json: j, bytes: reply.body.length() })
+                  }
+                  base_codec::JsonParseResult::Err(_) => ()
+                }
               }
               _ => ()
             }

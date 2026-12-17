@@ -237,6 +237,8 @@ type NormalizedProfiles = {
   norms: string[] | null;
   vis: string[] | null;
   stamps: (readonly number[] | null)[] | null;
+  /// Each row's bytes as told (`overview_delta.pion` compares rows so).
+  raws: string[] | null;
 };
 
 function profileVisibilitySignature(p: unknown): string {
@@ -316,25 +318,11 @@ function profileStampsDifferNearNow(a: readonly number[] | null | undefined, b: 
   return false;
 }
 
-function profileStampsExactEqual(
-  a: readonly (readonly number[] | null)[] | null,
-  b: readonly (readonly number[] | null)[] | null,
-): boolean {
-  if (a === b) return true;
-  if (a === null || b === null || a.length !== b.length) return false;
-  for (let i = 0; i < a.length; i++) {
-    const x = a[i];
-    const y = b[i];
-    if (x === y) continue;
-    if (!x || !y || x.length !== y.length) return false;
-    for (let j = 0; j < x.length; j++) if (x[j] !== y[j]) return false;
-  }
-  return true;
-}
 
-function profileStampsDiffer(a: readonly number[] | null | undefined, b: readonly number[] | null | undefined): boolean {
+/// Whether any profile row's bytes differ (a table of another shape counts as differing).
+function profileRawsDiffer(a: readonly string[] | null, b: readonly string[] | null): boolean {
   if (a === b) return false;
-  if (!a || !b || a.length !== b.length) return true;
+  if (a === null || b === null || a.length !== b.length) return true;
   for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return true;
   return false;
 }
@@ -488,7 +476,7 @@ function normalizeCopiesComparable(copies: unknown, cache?: OverviewJsonCache): 
 
 function normalizeProfilesComparable(profiles: unknown, cache?: OverviewJsonCache): NormalizedProfiles {
   if (!Array.isArray(profiles)) {
-    return { json: stringifyCached(profiles, cache?.raw), ids: null, norms: null, vis: null, stamps: null };
+    return { json: stringifyCached(profiles, cache?.raw), ids: null, norms: null, vis: null, stamps: null, raws: null };
   }
   if (cache?.normProfiles.has(profiles)) return cache.normProfiles.get(profiles)!;
   const ids: string[] = [];
@@ -496,8 +484,10 @@ function normalizeProfilesComparable(profiles: unknown, cache?: OverviewJsonCach
   const norms: string[] = [];
   const vis: string[] = [];
   const stamps: (readonly number[] | null)[] = [];
+  const raws: string[] = [];
   let valid = profiles.length > 0;
   for (const item of profiles) {
+    raws.push(stringifyCached(item, cache?.raw) ?? "null");
     const itemStamps: number[] = [];
     const normJson = JSON.stringify(normalizeProfileComparable(item, itemStamps)) ?? "null";
     norms.push(normJson);
@@ -516,7 +506,7 @@ function normalizeProfilesComparable(profiles: unknown, cache?: OverviewJsonCach
     }
   }
   const json = `[${norms.join(",")}]`;
-  const res: NormalizedProfiles = valid ? { json, ids, norms, vis, stamps } : { json, ids: null, norms: null, vis: null, stamps };
+  const res: NormalizedProfiles = valid ? { json, ids, norms, vis, stamps, raws } : { json, ids: null, norms: null, vis: null, stamps, raws };
   if (cache !== undefined) cache.normProfiles.set(profiles, res);
   return res;
 }
@@ -533,6 +523,8 @@ type OverviewKeyMemo = {
   profileNorms: string[] | null;
   profileVis: string[] | null;
   profileStamps: (readonly number[] | null)[] | null;
+  /// Each profile row's bytes as the device's streams hold them (what was told, not what is: `emitOverviewBatch`).
+  profileRaws: string[] | null;
   at: number;
 };
 
@@ -544,12 +536,12 @@ const OVERVIEW_READING_KEYS = new Set(["machine", "disk", "processes", "copies"]
 
 function buildOverviewKeyMemo(value: unknown, prevDisk: DiskBucket | null, cache: OverviewJsonCache, at: number): OverviewKeyMemo {
   if (value === null || typeof value !== "object" || Array.isArray(value)) {
-    return { keyValues: null, order: [], whole: JSON.stringify(value), disk: null, hasMachine: false, profileIds: null, profileNorms: null, profileVis: null, profileStamps: null, at };
+    return { keyValues: null, order: [], whole: JSON.stringify(value), disk: null, hasMachine: false, profileIds: null, profileNorms: null, profileVis: null, profileStamps: null, profileRaws: null, at };
   }
   const src = value as Record<string, unknown>;
   if (typeof src.toJSON === "function") {
     const memo = overviewComparableMemo(value, prevDisk);
-    return { keyValues: null, order: [], whole: memo.text, disk: memo.disk, hasMachine: false, profileIds: null, profileNorms: null, profileVis: null, profileStamps: null, at };
+    return { keyValues: null, order: [], whole: memo.text, disk: memo.disk, hasMachine: false, profileIds: null, profileNorms: null, profileVis: null, profileStamps: null, profileRaws: null, at };
   }
   const keyValues = new Map<string, string>();
   const order: string[] = [];
@@ -559,6 +551,7 @@ function buildOverviewKeyMemo(value: unknown, prevDisk: DiskBucket | null, cache
   let profileNorms: string[] | null = null;
   let profileVis: string[] | null = null;
   let profileStamps: (readonly number[] | null)[] | null = null;
+  let profileRaws: string[] | null = null;
   for (const key of Object.keys(src)) {
     if (key === "machine") {
       if (src.machine !== undefined && stringifyCached(src.machine, cache.raw) !== undefined) hasMachine = true;
@@ -580,6 +573,7 @@ function buildOverviewKeyMemo(value: unknown, prevDisk: DiskBucket | null, cache
       profileNorms = p.norms;
       profileVis = p.vis;
       profileStamps = p.stamps;
+      profileRaws = p.raws;
     } else {
       serialized = stringifyCached(src[key], cache.raw);
     }
@@ -587,7 +581,7 @@ function buildOverviewKeyMemo(value: unknown, prevDisk: DiskBucket | null, cache
     keyValues.set(key, serialized);
     order.push(key);
   }
-  return { keyValues, order, whole: null, disk: told, hasMachine, profileIds, profileNorms, profileVis, profileStamps, at };
+  return { keyValues, order, whole: null, disk: told, hasMachine, profileIds, profileNorms, profileVis, profileStamps, profileRaws, at };
 }
 
 function memoToText(memo: OverviewKeyMemo): string {
@@ -599,7 +593,7 @@ function memoToText(memo: OverviewKeyMemo): string {
 
 function memosEqual(a: OverviewKeyMemo, b: OverviewKeyMemo, now: number): boolean {
   if (a.keyValues === null || b.keyValues === null) return memoToText(a) === memoToText(b);
-  if (a.order.length !== b.order.length) return false;
+  if (a.order.length !== b.order.length || a.hasMachine !== b.hasMachine) return false;
   for (let i = 0; i < a.order.length; i++) {
     const key = a.order[i]!;
     if (key !== b.order[i] || a.keyValues.get(key) !== b.keyValues.get(key)) return false;
@@ -617,6 +611,7 @@ function changedKeysFromKeyMemos(prev: OverviewKeyMemo, next: OverviewKeyMemo, n
     }
   }
   for (const key of next.keyValues.keys()) if (!prev.keyValues.has(key)) changed.push(key);
+  if (prev.hasMachine !== next.hasMachine) changed.push("machine");
   return changed.sort();
 }
 
@@ -644,8 +639,8 @@ export function serializeRawOverview(value: unknown, memo?: OverviewKeyMemo, cac
 /// Serializes a top-level `overview-patch` (`{"set":{...},"del":[...]}`) between `prevMemo` and `nextMemo`: only the
 /// keys in `changedKeys` (and `machine` where it came), reusing key values already serialized for `nextMemo` and
 /// `cache`; a reading key (`OVERVIEW_READING_KEYS`) goes raw. With `profilePatch`, `profiles` goes as the rows that
-/// moved (`profilesPatch`); `exactRows` counts a row's raw reset stamps moving anywhere, not only near `now`, so the
-/// stream ends on the same rows as a sibling told `set.profiles`. Returns null when a top-level patch cannot represent
+/// moved (`profilesPatch`); `exactRows` counts every row whose bytes moved (`profileRaws`), not only reset stamps near
+/// `now`, so the stream ends on the same rows as a sibling told `set.profiles` (`overview_delta.pion` `raw_items`). Returns null when a top-level patch cannot represent
 /// the value (caller falls back to full `overview`).
 export function serializeOverviewPatch(
   value: unknown,
@@ -696,7 +691,7 @@ export function serializeOverviewPatch(
         if (
           prevMemo.profileNorms[i] !== nextMemo.profileNorms[i] ||
           (exactRows
-            ? profileStampsDiffer(prevMemo.profileStamps?.[i], nextMemo.profileStamps?.[i])
+            ? prevMemo.profileRaws?.[i] === undefined || prevMemo.profileRaws[i] !== nextMemo.profileRaws?.[i]
             : profileStampsDifferNearNow(prevMemo.profileStamps?.[i], nextMemo.profileStamps?.[i], now))
         ) {
           // If a profile's runtime/service/access visibility signature changed, fall back to full `set.profiles` so
@@ -2039,6 +2034,8 @@ export class Events {
       vk: string;
       device: string;
       missed?: readonly Client[];
+      /// Nothing moved as compared: only `missed` streams come back to be told whole (`overviewMissed`).
+      resumeOnly?: boolean;
     }[],
     cache: OverviewJsonCache,
     roundNow: number,
@@ -2062,6 +2059,8 @@ export class Events {
       const fullClients: Client[] = [];
       for (const c of this.overviewClients.get(item.ok) ?? []) {
         if (!isFor(to, c, this.deps)) continue;
+        // (a whole stream is told only what moved as compared: a sibling coming back moves nothing for it)
+        if (item.resumeOnly === true && !c.overviewPatch && !missedSet?.has(c)) continue;
         // Only streams with an unconsumed *full* overview queued stay on full overview (replacing it); streams with a
         // queued `overview-patch` merge consecutive patches instead of amplifying healthy bursts to full snapshots.
         if (canPatch && c.overviewPatch && !(missedSet?.has(c)) && !c.hasPendingFullOverview()) {
@@ -2071,23 +2070,25 @@ export class Events {
           fullClients.push(c);
         }
       }
-      // Raw profile reset stamps that drifted alone (never a frame of their own) go to every stream of a device that
-      // also has a full one, so all its streams stay on one baseline: a plain patch stream as `set.profiles`, a
-      // `profilePatch=1` one as just the rows that moved. Another stream of its device (one opening, one told it
-      // `missed`, an older app) never turns a `profilePatch=1` stream's patch into the whole table.
+      // A device with streams of different kinds (a whole one, or row and table patch streams together) keeps one
+      // baseline: every stream of it takes each profile row whose bytes moved, raw reset stamps far from now and
+      // `checkedAt` too (a table stream as `set.profiles`, a `profilePatch=1` one as those rows), as the Pion station's
+      // `overview_delta.pion` does. Another stream of its device (one opening, one told it `missed`, an older app)
+      // never turns a `profilePatch=1` stream's patch into the whole table.
       const mixed = fullClients.length > 0 || (plainPatchClients.length > 0 && profilePatchClients.length > 0);
       const patchChangedKeys =
-        fullClients.length > 0 &&
+        mixed &&
         canPatch &&
         item.prevMemo !== undefined &&
         !item.changedKeys!.includes("profiles") &&
-        !profileStampsExactEqual(item.prevMemo.profileStamps, item.nextMemo.profileStamps)
+        profileRawsDiffer(item.prevMemo.profileRaws, item.nextMemo.profileRaws)
           ? [...item.changedKeys!, "profiles"]
           : item.changedKeys;
       pushed++;
       let devicePatched = false;
       let sentPartialProfiles = false;
       let sentFullProfiles = false;
+      let sentNoProfiles = false;
       const emittedPatchJsons = new Set<string>();
       const queuePatch = (clients: Client[], allowProfilePatch: boolean) => {
         if (clients.length === 0) return;
@@ -2095,6 +2096,7 @@ export class Events {
         if (patchJson !== null) {
           if (allowProfilePatch && patchJson.includes('"profilesPatch":')) sentPartialProfiles = true;
           else if (patchChangedKeys!.includes("profiles")) sentFullProfiles = true;
+          else sentNoProfiles = true;
           let group = patchGroups.get(patchJson);
           if (group === undefined) patchGroups.set(patchJson, (group = []));
           group.push({ ok: item.ok, clients });
@@ -2103,6 +2105,9 @@ export class Events {
             bytes += Buffer.byteLength(patchJson);
           }
           devicePatched = true;
+        } else if (patchChangedKeys!.length === 0 && item.prevMemo!.keyValues !== null && item.nextMemo.keyValues !== null) {
+          // (nothing moved for these: a sibling came back and is told whole, `overviewMissed`)
+          sentNoProfiles = true;
         } else {
           for (const c of clients) fullClients.push(c);
         }
@@ -2118,32 +2123,36 @@ export class Events {
         group.push({ ok: item.ok, clients: fullClients });
         bytes += Buffer.byteLength(rawJson);
       }
-      // Update memo profileStamps according to what was actually sent: a partial `profilesPatch` on a device of one
-      // kind of stream keeps old stamps for untouched profiles (on a mixed one it carried every row whose stamps
-      // moved, so all advance); non-profiles patches keep old stamps; full `set.profiles` / full `overview` advances all.
+      // The memo keeps the profile rows' stamps and bytes as the device's streams hold them: on a mixed device every
+      // stream took every moved row, or none did; a device of `profilePatch=1` streams alone took the rows that moved as
+      // compared (`profilesPatch`), the rest staying as they were told.
       let storedMemo = item.nextMemo;
       if (canPatch && item.prevMemo !== undefined) {
-        if (
+        const prev = item.prevMemo;
+        const next = item.nextMemo;
+        if (sentNoProfiles || (!sentPartialProfiles && !sentFullProfiles)) {
+          storedMemo = { ...next, profileStamps: prev.profileStamps, profileRaws: prev.profileRaws };
+        } else if (
           sentPartialProfiles &&
           !mixed &&
-          item.prevMemo.profileIds !== null &&
-          item.nextMemo.profileIds !== null &&
-          item.prevMemo.profileNorms !== null &&
-          item.nextMemo.profileNorms !== null &&
-          item.prevMemo.profileStamps !== null &&
-          item.nextMemo.profileStamps !== null &&
-          item.prevMemo.profileIds.length === item.nextMemo.profileIds.length &&
-          item.prevMemo.profileIds.every((id, idx) => id === item.nextMemo.profileIds![idx])
+          prev.profileIds !== null &&
+          next.profileIds !== null &&
+          prev.profileNorms !== null &&
+          next.profileNorms !== null &&
+          prev.profileStamps !== null &&
+          next.profileStamps !== null &&
+          prev.profileRaws !== null &&
+          next.profileRaws !== null &&
+          prev.profileIds.length === next.profileIds.length &&
+          prev.profileIds.every((id, idx) => id === next.profileIds![idx])
         ) {
-          const mergedStamps = item.nextMemo.profileStamps.map((st, idx) =>
-            item.prevMemo!.profileNorms![idx] !== item.nextMemo.profileNorms![idx] ||
-            profileStampsDifferNearNow(item.prevMemo!.profileStamps![idx], st, roundNow)
-              ? st
-              : item.prevMemo!.profileStamps![idx]!,
-          );
-          storedMemo = { ...item.nextMemo, profileStamps: mergedStamps };
-        } else if (!sentPartialProfiles && !sentFullProfiles) {
-          storedMemo = { ...item.nextMemo, profileStamps: item.prevMemo.profileStamps };
+          const told = next.profileIds.map((_, idx) =>
+            prev.profileNorms![idx] !== next.profileNorms![idx] || profileStampsDifferNearNow(prev.profileStamps![idx], next.profileStamps![idx], roundNow));
+          storedMemo = {
+            ...next,
+            profileStamps: next.profileStamps.map((st, idx) => (told[idx] ? st : prev.profileStamps![idx]!)),
+            profileRaws: next.profileRaws.map((raw, idx) => (told[idx] ? raw : prev.profileRaws![idx]!)),
+          };
         }
       }
       this.overviewMemo.set(item.ok, storedMemo);
@@ -2461,6 +2470,7 @@ export class Events {
         vk: string;
         device: string;
         missed?: readonly Client[];
+        resumeOnly?: boolean;
       }[] = [];
       let suppressed = 0;
       let initial = 0;
@@ -2492,23 +2502,28 @@ export class Events {
                 unchanged = prevText === nextText;
               }
               if (unchanged) {
-                this.overviewMemo.set(ok, prevMemo !== undefined ? { ...next, profileStamps: prevMemo.profileStamps } : next);
+                const missed = dirty.overviewMissed.get(ok);
+                const toldSeq = this.overviewToldSeq.get(ok);
+                const active = missed !== undefined && toldSeq !== undefined ? missed.filter((c) => this.clients.has(c)) : [];
+                if (prevMemo !== undefined && active.length > 0) {
+                  // A stream that came back is told whole, as it is now: its device's other streams take what of the
+                  // profile rows moved since in the same round (`emitOverviewBatch`, mixed), so all of them, and the
+                  // memo, stay on one baseline, under a fresh id above what was replayed.
+                  prepared.push({ value, prevMemo, nextMemo: next, changedKeys: [], ok, vk, device: viewer.device, missed: active, resumeOnly: true });
+                  return;
+                }
+                this.overviewMemo.set(ok, prevMemo !== undefined ? { ...next, profileStamps: prevMemo.profileStamps, profileRaws: prevMemo.profileRaws } : next);
                 this.overviewTold.delete(ok);
                 this.clearOverviewCountsLater(ok);
                 suppressed++;
-                const missed = dirty.overviewMissed.get(ok);
-                const toldSeq = this.overviewToldSeq.get(ok);
-                if (missed !== undefined && missed.length > 0 && toldSeq !== undefined) {
-                  const active = missed.filter((c) => this.clients.has(c));
-                  if (active.length > 0) {
-                    // Allocate a fresh monotonic id (above any `log.after(since)` events already sent to `active`) so
-                    // clients' `Last-Event-ID` cursor never rewinds back to `toldSeq`.
-                    const n = this.log.nextSeq();
-                    const rawJson = serializeRawOverview(value, next, jsonCache);
-                    const sse = `id: ${this.log.run}.${n}\nevent: overview\ndata: ${rawJson}\n\n`;
-                    for (const c of active) c.rawOverview(sse, true);
-                    this.overviewFullSentAt.set(ok, now);
-                  }
+                if (active.length > 0) {
+                  // Allocate a fresh monotonic id (above any `log.after(since)` events already sent to `active`) so
+                  // clients' `Last-Event-ID` cursor never rewinds back to `toldSeq`.
+                  const n = this.log.nextSeq();
+                  const rawJson = serializeRawOverview(value, next, jsonCache);
+                  const sse = `id: ${this.log.run}.${n}\nevent: overview\ndata: ${rawJson}\n\n`;
+                  for (const c of active) c.rawOverview(sse, true);
+                  this.overviewFullSentAt.set(ok, now);
                 }
                 return;
               }
