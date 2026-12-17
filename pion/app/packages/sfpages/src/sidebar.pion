@@ -833,6 +833,22 @@ fn chats_view_panel(src : sfbase::Source, ws : String, from : sf::Anchor, shown 
           }
         }
         if comma {
+          let add_collapse_icon = fn(row : view::View) {
+            row.show(at_once=true, fn() { effective_project() && sfbase::has_grouped_collapse_hook(ws) }, fn(btn_slot) {
+              let is_all_collapsed = fn() { sfbase::grouped_collapse_all_collapsed(src, ws) }
+              let btn_label = fn() {
+                if is_all_collapsed() {
+                  sf::t("web-main.projects.expand_all")
+                } else {
+                  sf::t("web-main.projects.collapse_all")
+                }
+              }
+              sf::icon_button_node(btn_slot, "shrink", btn_label, fn() {
+                sfbase::trigger_all_groups_collapse(src, ws, !signals::untracked(is_all_collapsed))
+              }, size=sf::theme().items.least, icon_size=15.0, icon_now=fn() { if is_all_collapsed() { "expand" } else { "shrink" } }, ink=fn() { sf::theme().p.muted }, radius=fn() { sf::comma_menu_row_corner }, grounded=false, loc="src/sfpages/sidebar.pion@stillfail")
+              |> ignore
+            }, loc="src/sfpages/sidebar.pion@stillfail")
+          }
           col.box(fn(sec) {
             sec.row(.Is(false), loc="src/sfpages/sidebar.pion@stillfail").gap(.Is(4.0), loc="src/sfpages/sidebar.pion@stillfail").padding(.Is((body_px, 0.0, body_px, 0.0)), loc="src/sfpages/sidebar.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
             if !arc_on {
@@ -841,7 +857,7 @@ fn chats_view_panel(src : sfbase::Source, ws : String, from : sf::Anchor, shown 
                 .row(.Is(true), loc="src/sfpages/sidebar.pion@stillfail")
                 .lines_up(.Is(Some(.Middle)), loc="src/sfpages/sidebar.pion@stillfail")
                 .min_height(.By(fn() { Some(sf::theme().items.least) }), loc="src/sfpages/sidebar.pion@stillfail")
-                .gap(.Is(8.0), loc="src/sfpages/sidebar.pion@stillfail")
+                .gap(.Is(6.0), loc="src/sfpages/sidebar.pion@stillfail")
                 .width_share(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail")
                 |> ignore
                 sf::words_node(row, fn() { sf::t("web-main.board.group_by") }, fn() { cvp_nav_words }, loc="src/sfpages/sidebar.pion@stillfail")
@@ -852,6 +868,7 @@ fn chats_view_panel(src : sfbase::Source, ws : String, from : sf::Anchor, shown 
                 .cuts(.Is(true), loc="src/sfpages/sidebar.pion@stillfail")
                 .allow_ellipsis(.Is(true), loc="src/sfpages/sidebar.pion@stillfail")
                 |> ignore
+                add_collapse_icon(row)
                 sf::seg_node(row, fn() { [sf::t("web-main.folders.view_time"), sf::t("web-main.folders.view_folders")] }, fn() { if sfbase::list_group_by(src, ws) == "project" { 1 } else { 0 } }, pick_group_by, item_w=56.0, said=sf::t("web-main.board.group_by"), loc="src/sfpages/sidebar.pion@stillfail")
                 |> ignore
               }, loc="src/sfpages/sidebar.pion@stillfail")
@@ -866,7 +883,7 @@ fn chats_view_panel(src : sfbase::Source, ws : String, from : sf::Anchor, shown 
               .row(.Is(true), loc="src/sfpages/sidebar.pion@stillfail")
               .lines_up(.Is(Some(.Middle)), loc="src/sfpages/sidebar.pion@stillfail")
               .min_height(.By(fn() { Some(sf::theme().items.least) }), loc="src/sfpages/sidebar.pion@stillfail")
-              .gap(.Is(8.0), loc="src/sfpages/sidebar.pion@stillfail")
+              .gap(.Is(6.0), loc="src/sfpages/sidebar.pion@stillfail")
               .width_share(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail")
               |> ignore
               sf::words_node(row, fn() { sf::t("web-main.folders.display") }, fn() { cvp_nav_words }, loc="src/sfpages/sidebar.pion@stillfail")
@@ -877,25 +894,13 @@ fn chats_view_panel(src : sfbase::Source, ws : String, from : sf::Anchor, shown 
               .cuts(.Is(true), loc="src/sfpages/sidebar.pion@stillfail")
               .allow_ellipsis(.Is(true), loc="src/sfpages/sidebar.pion@stillfail")
               |> ignore
+              if arc_on {
+                add_collapse_icon(row)
+              }
               sf::seg_node(row, fn() { [sf::t("web-main.folders.display_standard"), sf::t("web-main.folders.display_compact")] }, fn() { if sfbase::list_compact(src) { 1 } else { 0 } }, fn(i) { sfbase::set_list_compact(src, i == 1) }, item_w=56.0, said=sf::t("web-main.folders.display"), loc="src/sfpages/sidebar.pion@stillfail")
               |> ignore
             }, loc="src/sfpages/sidebar.pion@stillfail")
             |> ignore
-            sec.show(at_once=true, fn() { effective_project() && sfbase::has_grouped_collapse_hook(ws) }, fn(btn_slot) {
-              btn_slot.row(.Is(true), loc="src/sfpages/sidebar.pion@stillfail").lies_along(.Is(.End), loc="src/sfpages/sidebar.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
-              let is_all_collapsed = fn() { sfbase::grouped_collapse_all_collapsed(src, ws) }
-              let btn_label = fn() {
-                if is_all_collapsed() {
-                  sf::t("web-main.projects.expand_all")
-                } else {
-                  sf::t("web-main.projects.collapse_all")
-                }
-              }
-              sf::panel_link_button_node(btn_slot, btn_label, fn() {
-                sfbase::trigger_all_groups_collapse(src, ws, !signals::untracked(is_all_collapsed))
-              }, tone=.Accent, loc="src/sfpages/sidebar.pion@stillfail")
-              |> ignore
-            }, loc="src/sfpages/sidebar.pion@stillfail")
           }, loc="src/sfpages/sidebar.pion@stillfail")
           |> ignore
         } else {
