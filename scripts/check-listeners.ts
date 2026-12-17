@@ -3,7 +3,8 @@
 // its arguments, never matched by a word somewhere on its line. TypeScript and JavaScript are read by TypeScript's
 // parser: an argument is what it is written as, or what the nearest const or function of its name says, scope by scope
 // outward from where it is read (a parameter typed as a function is one); anything else (a parameter, an import, a
-// member, a spread, two declarations of the name in one scope) is not known to be this machine's, and fails.
+// member, a spread, a destructured or loop's or catch's binding, two declarations of the name in one scope) is not
+// known to be this machine's, and fails.
 // - `.listen(…)` (`["listen"](…)` too): an object's `host` is the literal "127.0.0.1", "::1" or "localhost", or it has
 //   `fd`, `path` or `handle` (the launcher's descriptor, a Unix socket); a port's host is the next argument, that
 //   literal (whatever the port is). No host at all is every interface's, as is "0.0.0.0" or "::". A string first argument is a Unix socket's
@@ -27,7 +28,7 @@ import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
-import type { CallExpression, Expression, NewExpression, Node, ObjectLiteralExpression } from "typescript";
+import type { BindingName, CallExpression, Expression, NewExpression, Node, ObjectLiteralExpression } from "typescript";
 
 export const ROOTS = ["station/src", "station/native", "cloud/src"];
 
@@ -174,15 +175,21 @@ export function scanTs(file: string, raw: string, ownClasses: ReadonlySet<string
       // The name's nearest declaration, scope by scope outward from where it is read: a parameter (a function by its
       // written type), a const (read in), a function; anything else, or two of the name in one scope, is not known.
       const name = e.text;
+      /// Whether a binding (a name, or an object or array pattern of them at any depth, defaults too) binds `name`.
+      const binds = (b: BindingName): boolean =>
+        ts.isIdentifier(b) ? b.text === name : b.elements.some((el) => !ts.isOmittedExpression(el) && binds(el.name));
       for (let p: Node | undefined = e.parent; p; p = p.parent) {
         if (ts.isFunctionLike(p)) {
-          const param = p.parameters.find((q) => ts.isIdentifier(q.name) && q.name.text === name);
-          if (param) return param.type && ts.isFunctionTypeNode(param.type) ? { kind: "fn" } : { kind: "unknown" };
+          const param = p.parameters.find((q) => binds(q.name));
+          if (param) return ts.isIdentifier(param.name) && param.type && ts.isFunctionTypeNode(param.type) ? { kind: "fn" } : { kind: "unknown" };
         }
+        // a loop's or a catch's own binding
+        if ((ts.isForOfStatement(p) || ts.isForInStatement(p) || ts.isForStatement(p)) && p.initializer && ts.isVariableDeclarationList(p.initializer) && p.initializer.declarations.some((d) => binds(d.name))) return { kind: "unknown" };
+        if (ts.isCatchClause(p) && p.variableDeclaration && binds(p.variableDeclaration.name)) return { kind: "unknown" };
         if (!(ts.isBlock(p) || ts.isSourceFile(p) || ts.isModuleBlock(p) || ts.isCaseClause(p) || ts.isDefaultClause(p))) continue;
         const found: Node[] = [];
         for (const st of p.statements) {
-          if (ts.isVariableStatement(st)) for (const d of st.declarationList.declarations) { if (ts.isIdentifier(d.name) && d.name.text === name) found.push(d); }
+          if (ts.isVariableStatement(st)) for (const d of st.declarationList.declarations) { if (binds(d.name)) found.push(d); }
           else if ((ts.isFunctionDeclaration(st) || ts.isClassDeclaration(st)) && st.name?.text === name) found.push(st);
           else if (ts.isImportDeclaration(st) && st.importClause && st.importClause.getText(sf).match(new RegExp(`\\b${name}\\b`))) found.push(st);
         }
@@ -190,7 +197,7 @@ export function scanTs(file: string, raw: string, ownClasses: ReadonlySet<string
         if (found.length > 1) return { kind: "unknown" };
         const d = found[0]!;
         if (ts.isFunctionDeclaration(d)) return { kind: "fn" };
-        if (ts.isVariableDeclaration(d) && d.initializer && (ts.getCombinedNodeFlags(d) & ts.NodeFlags.Const) !== 0 && !seen.has(d)) return resolve(d.initializer, new Set([...seen, d]));
+        if (ts.isVariableDeclaration(d) && ts.isIdentifier(d.name) && d.initializer && (ts.getCombinedNodeFlags(d) & ts.NodeFlags.Const) !== 0 && !seen.has(d)) return resolve(d.initializer, new Set([...seen, d]));
         return { kind: "unknown" };
       }
     }

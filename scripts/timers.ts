@@ -3,9 +3,11 @@
 // after a failure, a timeout or deadline, a debounce, an outside system that tells nothing). A timer is any way to be
 // woken later or again: an interval, a repeat or a schedule of Effect's, a sleep or a tick of it, a Durable Object's
 // alarm, a setTimeout (one that sets itself again is a poll by another name). `.every(` with a time (a constant's name,
-// a number, `this.timing`): a list's is not one. Each line is read by TypeScript's parser, so a call in a string or a
-// comment is none and `setTimeout (f)` is one.
-//   <added lines> | node scripts/timers.ts      (prints each untold one with its number, and fails then)
+// a number, `this.timing`): a list's is not one. Each file a change touched is read whole by TypeScript's parser, and
+// each timer any of whose lines the change added is told (`timer:` on one of its lines): a call in a string or a
+// comment is none, `setTimeout (f)` is one, and so is one written over lines (`await Effect` / `.sleep(12)`).
+//   git diff -U0 <range> -- <paths> | node scripts/timers.ts [--at <rev>]   (prints each untold one, and fails then)
+import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import type { Expression, Node } from "typescript";
@@ -20,45 +22,88 @@ const EFFECT = new Set(["repeat", "forever", "sleep", "schedule"]);
 const STREAM = /^(tick|repeat|schedule|fromSchedule|repeatEffect\w*)$/;
 const SCHEDULE = new Set(["spaced", "fixed", "exponential", "windowed", "duration", "cron", "recurs", "forever"]);
 
-/// Whether the code sets a timer going.
-export function setsTimer(code: string): boolean {
-  if (!MAYBE.test(code)) return false;
+/// The timers set going in a source: each one's first and last line (from 1).
+export function timersIn(code: string): { from: number; to: number }[] {
+  if (!MAYBE.test(code)) return [];
   const ts = typescript();
   const sf = ts.createSourceFile("x.ts", code, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
   const named = (e: Expression, name: string) => ts.isIdentifier(e) && e.text === name;
-  let found = false;
+  const out: { from: number; to: number }[] = [];
+  const at = (n: Node) => out.push({ from: sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1, to: sf.getLineAndCharacterOfPosition(n.getEnd()).line + 1 });
   const visit = (n: Node): void => {
-    if (found) return;
-    if (ts.isPropertyAccessExpression(n) && named(n.expression, "Schedule") && SCHEDULE.has(n.name.text)) found = true;
+    let timer = false;
+    if (ts.isPropertyAccessExpression(n) && named(n.expression, "Schedule") && SCHEDULE.has(n.name.text)) timer = true;
     if (ts.isCallExpression(n)) {
       const e = n.expression;
-      if (ts.isIdentifier(e) && (e.text === "setInterval" || e.text === "setTimeout")) found = true;
+      if (ts.isIdentifier(e) && (e.text === "setInterval" || e.text === "setTimeout")) timer = true;
       if (ts.isPropertyAccessExpression(e)) {
         const name = e.name.text;
-        if (name === "setInterval" || name === "setTimeout" || name === "setAlarm") found = true;
-        if (named(e.expression, "Effect") && EFFECT.has(name)) found = true;
-        if (named(e.expression, "Stream") && STREAM.test(name)) found = true;
+        if (name === "setInterval" || name === "setTimeout" || name === "setAlarm") timer = true;
+        if (named(e.expression, "Effect") && EFFECT.has(name)) timer = true;
+        if (named(e.expression, "Stream") && STREAM.test(name)) timer = true;
         const first = n.arguments[0];
-        if (name === "every" && first && (/^[A-Z0-9]/.test(first.getText(sf)) || /^this\.timing\b/.test(first.getText(sf)))) found = true;
+        if (name === "every" && first && (/^[A-Z0-9]/.test(first.getText(sf)) || /^this\.timing\b/.test(first.getText(sf)))) timer = true;
       }
     }
+    if (timer) at(n);
     ts.forEachChild(n, visit);
   };
   visit(sf);
-  return found;
+  return out;
 }
 
-/// The lines (numbered from 1) that set a timer going without saying which it is.
+/// The timers a change touched (`added`: its lines, from 1) that say on none of their lines which they are, each as
+/// `<first line>:<its text>`.
+export function untoldIn(code: string, added: ReadonlySet<number>): string[] {
+  const lines = code.split("\n");
+  const out = new Set<string>();
+  for (const { from, to } of timersIn(code)) {
+    const span = Array.from({ length: to - from + 1 }, (_, k) => from + k);
+    if (!span.some((l) => added.has(l)) || span.some((l) => (lines[l - 1] ?? "").includes("timer:"))) continue;
+    out.add(`${from}:${lines[from - 1] ?? ""}`);
+  }
+  return [...out];
+}
+
+/// The lines (numbered from 1) that set a timer going without saying which it is, each line read alone.
 export function untold(lines: readonly string[]): string[] {
   const out: string[] = [];
   lines.forEach((line, i) => {
-    if (!line.includes("timer:") && setsTimer(line)) out.push(`${i + 1}:${line}`);
+    if (untoldIn(line, new Set([1])).length > 0) out.push(`${i + 1}:${line}`);
   });
   return out;
 }
 
+/// The lines a unified diff (`git diff -U0`) adds, by the file it adds them to (none for a file it deletes).
+export function addedLines(diff: string): Map<string, Set<number>> {
+  const out = new Map<string, Set<number>>();
+  let file: string | undefined;
+  for (const line of diff.split("\n")) {
+    if (line.startsWith("+++ ")) {
+      file = line === "+++ /dev/null" ? undefined : line.slice(4).replace(/^b\//, "");
+      continue;
+    }
+    const m = /^@@ -\S+ \+(\d+)(?:,(\d+))? @@/.exec(line);
+    if (m && file) {
+      const start = Number(m[1]);
+      const count = m[2] === undefined ? 1 : Number(m[2]);
+      const set = out.get(file) ?? new Set<number>();
+      for (let k = 0; k < count; k++) set.add(start + k);
+      if (count > 0) out.set(file, set);
+    }
+  }
+  return out;
+}
+
 if (import.meta.main) {
-  const found = untold(readFileSync(0, "utf8").split("\n"));
+  // A diff on stdin; each file read whole as the change left it (`--at <rev>`, `:` for the index; the work tree without).
+  const at = process.argv.indexOf("--at");
+  const rev = at >= 0 ? process.argv[at + 1] : undefined;
+  const found: string[] = [];
+  for (const [file, added] of addedLines(readFileSync(0, "utf8"))) {
+    const code = rev === undefined ? readFileSync(file, "utf8") : execFileSync("git", ["show", `${rev}:${file}`], { encoding: "utf8", maxBuffer: 1 << 28 });
+    for (const l of untoldIn(code, added)) found.push(`${file}:${l}`);
+  }
   for (const l of found) console.log(l);
   process.exit(found.length > 0 ? 1 : 0);
 }

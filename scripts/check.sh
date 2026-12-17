@@ -665,9 +665,13 @@ if part ts; then
     # No polling between still.fail's own parts (AGENTS.md): what a change adds to the station or the cloud sets
     # no timer that reads something of another part again; that part tells (an event, a stream). A timer that must be
     # says on its line which it is with "timer:" (scripts/timers.ts says what a timer is).
-    # (read by TypeScript's parser: after the root's packages, and failing should it not run)
-    added 'station/src/*.ts' 'cloud/src/*.ts' > "$tmp/timers.added"
-    parsed "no polling between still.fail's parts (in what this adds)" sh -c "node scripts/timers.ts < '$tmp/timers.added'"
+    # (each file read whole by TypeScript's parser, as the change left it)
+    case "$mode" in
+      commit) git diff --cached -U0 "$against" -- 'station/src/*.ts' 'cloud/src/*.ts' > "$tmp/timers.diff"; timers_at=":" ;;
+      push|full) git diff -U0 "$range" -- 'station/src/*.ts' 'cloud/src/*.ts' > "$tmp/timers.diff"; timers_at=${range##*..}; timers_at=${timers_at:-HEAD} ;;
+      *) : > "$tmp/timers.diff"; timers_at=HEAD ;;
+    esac
+    parsed "no polling between still.fail's parts (in what this adds)" sh -c "node scripts/timers.ts --at '$timers_at' < '$tmp/timers.diff'"
   fi
   if [ $tests_ran = 0 ] && touches '^scripts/timers\.ts$|^test/timers\.test\.ts$'; then
     parsed "timers check's own test" node --test test/timers.test.ts
