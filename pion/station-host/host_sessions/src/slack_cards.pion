@@ -838,6 +838,7 @@ struct SlackCardsShown {
   mut seen_data_version : Int64
   mut last_dv_check_ms : Int64
   mut dv_deferred : Bool
+  mut dv_throttled : Bool
   mut has_more : Bool
   // The cards followed: their entry's rowid, thread and number.
   open : Map[Int64, (Int64, Int64)]
@@ -852,6 +853,7 @@ fn SlackCardsShown::new() -> SlackCardsShown {
     seen_data_version: -1L,
     last_dv_check_ms: -1L,
     dv_deferred: false,
+    dv_throttled: false,
     has_more: false,
     open: Map::new(),
   }
@@ -886,8 +888,9 @@ fn SlackCardsShown::look(
   answered : SlackAnswered,
   transport_seq~ : Int64 = -1L,
   now_ms~ : Int64 = -1L,
+  tick~ : Option[CardShownTick] = None,
 ) -> Unit {
-  self.look_with_limit(Some(w), db, data, pool, answered, transport_seq=transport_seq, now_ms=now_ms, limit=500)
+  self.look_with_limit(Some(w), db, data, pool, answered, transport_seq=transport_seq, now_ms=now_ms, tick=tick, limit=500)
 }
 
 fn SlackCardsShown::look_with_limit(
@@ -899,21 +902,24 @@ fn SlackCardsShown::look_with_limit(
   answered : SlackAnswered,
   transport_seq~ : Int64 = -1L,
   now_ms~ : Int64 = -1L,
+  tick~ : Option[CardShownTick] = None,
   limit~ : Int = 500,
 ) -> Unit {
+  self.dv_throttled = false
   if !self.looked {
     let tc = db.total_changes()
-    let dv = match slack_data_version(db) {
+    let dv = match tick_data_version(db, tick) {
       Ok(v) => v
       Err(_) => {
+        self.last_dv_check_ms = now_ms
         self.dv_deferred = true
         return
       }
     }
-    let tip = match db.first("SELECT COALESCE(MAX(rowid), 0) AS m FROM entries", []) {
-      Ok(Some(r)) => slack_int(r, "m")
-      Ok(None) => 0L
+    let tip = match tick_entries_tip(db, tick) {
+      Ok(v) => v
       Err(_) => {
+        self.last_dv_check_ms = now_ms
         self.dv_deferred = true
         return
       }
@@ -921,6 +927,7 @@ fn SlackCardsShown::look_with_limit(
     let rows = match db.all("SELECT e.rowid AS id, p.thread AS thread, p.n AS n FROM pending_cards p JOIN threads t ON t.id=p.thread JOIN entries e ON e.thread=p.thread AND e.n=p.n WHERE t.surface LIKE 'slack:%'", []) {
       Ok(rows) => rows
       Err(_) => {
+        self.last_dv_check_ms = now_ms
         self.dv_deferred = true
         return
       }
@@ -939,13 +946,16 @@ fn SlackCardsShown::look_with_limit(
   let tc = db.total_changes()
   let mut dv_opt : Option[Int64] = None
   if !self.has_more && transport_seq >= 0L && tc == self.seen_total_changes && transport_seq == self.seen_transport_seq {
-    if now_ms >= 0L && self.last_dv_check_ms >= 0L && now_ms >= self.last_dv_check_ms && now_ms - self.last_dv_check_ms < SLACK_DV_POLL_MS {
+    let within_throttle = now_ms >= 0L && self.last_dv_check_ms >= 0L && now_ms >= self.last_dv_check_ms && now_ms - self.last_dv_check_ms < SLACK_DV_POLL_MS
+    if within_throttle && !tick_has_version(tick) {
+      self.dv_throttled = true
       self.dv_deferred = true
       return
     }
-    let dv = match slack_data_version(db) {
+    let dv = match tick_data_version(db, tick) {
       Ok(v) => v
       Err(_) => {
+        self.last_dv_check_ms = now_ms
         self.dv_deferred = true
         return
       }
@@ -961,18 +971,19 @@ fn SlackCardsShown::look_with_limit(
   // commit with `rowid > tip` is guaranteed to advance `data_version` past `dv_before` and trigger a rescan.
   let dv_before = match dv_opt {
     Some(v) => v
-    None => match slack_data_version(db) {
+    None => match tick_data_version(db, tick) {
       Ok(v) => v
       Err(_) => {
+        self.last_dv_check_ms = now_ms
         self.dv_deferred = true
         return
       }
     }
   }
-  let tip = match db.first("SELECT COALESCE(MAX(rowid), 0) AS m FROM entries", []) {
-    Ok(Some(r)) => slack_int(r, "m")
-    Ok(None) => 0L
+  let tip = match tick_entries_tip(db, tick) {
+    Ok(v) => v
     Err(_) => {
+      self.last_dv_check_ms = now_ms
       self.dv_deferred = true
       return
     }
@@ -995,6 +1006,7 @@ fn SlackCardsShown::look_with_limit(
         }
       }
       Err(_) => {
+        self.last_dv_check_ms = now_ms
         self.dv_deferred = true
         return
       }
@@ -1039,6 +1051,7 @@ fn SlackCardsShown::look_with_limit(
     self.dv_deferred = false
   } else {
     self.seen_transport_seq = -1L
+    self.last_dv_check_ms = now_ms
     self.dv_deferred = true
   }
 }

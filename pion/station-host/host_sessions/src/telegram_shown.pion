@@ -92,8 +92,9 @@ fn TelegramCardsShown::look(
   waits : WaitPool,
   transport_seq~ : Int64 = -1L,
   now_ms~ : Int64 = -1L,
+  tick~ : Option[CardShownTick] = None,
 ) -> Unit {
-  self.look_with_limit(db, data, pool, waits, transport_seq=transport_seq, now_ms=now_ms, limit=500)
+  self.look_with_limit(db, data, pool, waits, transport_seq=transport_seq, now_ms=now_ms, tick=tick, limit=500)
 }
 
 let TELEGRAM_CARD_PAGE_SQL : String = "SELECT e.rowid AS id, e.thread AS thread, e.n AS n FROM entries e JOIN threads t ON t.id = e.thread WHERE e.rowid > ?1 AND e.rowid <= ?2 AND e.kind = 'message' AND e.author_kind = 'agent' AND e.card IS NOT NULL AND t.surface LIKE 'telegram:%' ORDER BY e.rowid"
@@ -106,11 +107,12 @@ fn TelegramCardsShown::look_with_limit(
   waits : WaitPool,
   transport_seq~ : Int64 = -1L,
   now_ms~ : Int64 = -1L,
+  tick~ : Option[CardShownTick] = None,
   limit~ : Int = 500,
 ) -> Unit {
   if !self.looked {
     let tc = db.total_changes()
-    let dv = match slack_data_version(db) {
+    let dv = match tick_data_version(db, tick) {
       Ok(v) => v
       Err(_) => {
         self.last_dv_check_ms = now_ms
@@ -118,9 +120,8 @@ fn TelegramCardsShown::look_with_limit(
         return
       }
     }
-    let tip = match db.first("SELECT COALESCE(MAX(rowid), 0) AS m FROM entries", []) {
-      Ok(Some(r)) => slack_int(r, "m")
-      Ok(None) => 0L
+    let tip = match tick_entries_tip(db, tick) {
+      Ok(v) => v
       Err(_) => {
         self.last_dv_check_ms = now_ms
         self.dv_deferred = true
@@ -150,11 +151,11 @@ fn TelegramCardsShown::look_with_limit(
   let mut dv_snapshot : Option[Int64] = None
   if !self.has_more && transport_seq >= 0L && tc == self.seen_total_changes && transport_seq == self.seen_transport_seq {
     let within_throttle = now_ms >= 0L && self.last_dv_check_ms >= 0L && now_ms >= self.last_dv_check_ms && now_ms - self.last_dv_check_ms < SLACK_DV_POLL_MS
-    if within_throttle {
+    if within_throttle && !tick_has_version(tick) {
       self.dv_deferred = true
       return
     }
-    match slack_data_version(db) {
+    match tick_data_version(db, tick) {
       Ok(dv) => {
         self.last_dv_check_ms = now_ms
         if dv == self.seen_data_version {
@@ -172,7 +173,7 @@ fn TelegramCardsShown::look_with_limit(
   }
   let dv_before = match dv_snapshot {
     Some(v) => v
-    None => match slack_data_version(db) {
+    None => match tick_data_version(db, tick) {
       Ok(v) => v
       Err(_) => {
         self.last_dv_check_ms = now_ms
@@ -181,9 +182,8 @@ fn TelegramCardsShown::look_with_limit(
       }
     }
   }
-  let tip = match db.first("SELECT COALESCE(MAX(rowid), 0) AS m FROM entries", []) {
-    Ok(Some(r)) => slack_int(r, "m")
-    Ok(None) => 0L
+  let tip = match tick_entries_tip(db, tick) {
+    Ok(v) => v
     Err(_) => {
       self.last_dv_check_ms = now_ms
       self.dv_deferred = true
