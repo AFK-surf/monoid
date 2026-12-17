@@ -35,6 +35,7 @@ struct AdbOffer {
 pub fn ClientCore::set_adb_lend_host(self : ClientCore, host : AdbLendHost) -> Unit {
   self.adb.lend_host = Some(host)
   self.adb_sync()
+  self.adb_read_deferred()
 }
 
 fn ClientCore::adb_manual_share(self : ClientCore, st : String, params : base_codec::Json) -> Result[Unit, protocol::CoreError] {
