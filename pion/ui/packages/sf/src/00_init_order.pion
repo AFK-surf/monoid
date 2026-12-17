@@ -167,7 +167,8 @@ let quiet_chevron : Double = 14.0
 pub let reveal_least : Double = 44.0
 
 ///|
-/// What folds open and shut (a control's part: fold_part_node, a card's: reveal_part_node) comes into focus as
+/// What folds open and shut (a control's part: fold_part_node, a card's: reveal_part_node, a list's section under
+/// its curtain) comes into focus as
 /// it opens and goes out of it as it shuts, by how far open it is: blurred this far (points) shut, sharp open.
 pub let fold_blur : Double = 6.0
 
@@ -176,8 +177,8 @@ pub let fold_blur : Double = 6.0
 pub let fold_zoom : Double = 0.96
 
 ///|
-/// And this far (points) up shut, in its place open.
-pub let fold_rise : Double = 8.0
+/// And this far (points) up shut, in its place open: as far as a list's curtain slides its section.
+pub let fold_rise : Double = 10.0
 
 ///|
 /// How far (points) the Move that opens and shuts a control's part is timed by, whatever it holds: as long opening as

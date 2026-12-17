@@ -1283,7 +1283,7 @@ fn chats_pane_node(v : view::View, lane : view::View, src : sfbase::Source, id :
       }
       _ => false
     }
-  })
+  }, blur=sf::fold_blur, zoom=sf::fold_zoom)
   // Boundary heading keys & outgoing push-out state for desktop/medium docked stacks (updated only when the boundary
   // or single outgoing straddling heading changes so crisp 0.5pt hairlines and pre-clip fades ride with zero relayout
   // and O(1) signal fan-out).
