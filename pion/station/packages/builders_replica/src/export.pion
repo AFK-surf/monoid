@@ -410,6 +410,8 @@ pub struct Exporter {
   mut read : Int
   // Files and directories looked at for transcripts in this run (each lstat, listing and finder's ask): `looks`.
   mut looks : Int
+  // What the last pass spent its time on and counted (`pass_diag.pion`): telemetry, read by nothing here.
+  mut diag : PassDiag
 }
 
 pub fn Exporter::new(
@@ -559,6 +561,7 @@ pub fn Exporter::new(
     run: run_id,
     read: 0,
     looks: 0,
+    diag: PassDiag::new(),
   }
   // Check if source DB rolled back under its exporter.
   let at = match e.meta("entries") {
@@ -634,6 +637,11 @@ pub fn Exporter::tr_rows_asked(self : Exporter) -> Int {
 /// (`SealedTrRun`).
 pub fn Exporter::tr_runs_sealed_skipped(self : Exporter) -> Int {
   self.tr_runs_sealed_skipped
+}
+
+/// What the last pass spent its time on and counted (said beside its answer: run.pion `answer_envelope`).
+pub fn Exporter::last_diag(self : Exporter) -> PassDiag {
+  self.diag
 }
 
 /// How many runtime sessions are kept as found at rest (`SealedTrRun`).
@@ -1324,7 +1332,14 @@ pub fn Exporter::empty(self : Exporter) -> Result[Bool, String] {
 /// answered last, once nothing after can fail (an answer with no heads keeps none); a pass failed keeps none either, so
 /// what is kept is always what the runner was last given.
 pub fn Exporter::pass(self : Exporter, told : js_json::JValue) -> Result[js_json::JValue, String] {
-  match self.pass_whole(told) {
+  self.diag = PassDiag::new()
+  let (looks0, asked0, sealed0) = (self.looks, self.tr_rows_asked, self.tr_runs_sealed_skipped)
+  let whole = self.pass_whole(told)
+  self.diag.tr_looks = self.looks - looks0
+  self.diag.tr_rows_asked = self.tr_rows_asked - asked0
+  self.diag.tr_sealed_hits = self.tr_runs_sealed_skipped - sealed0
+  self.diag.tr_sealed_count = self.sealed_tr_runs.length()
+  match whole {
     Ok(passed) => if self.ipc_reuse_files { Ok(self.reuse_ipc_files(passed)) } else { Ok(passed) }
     Err(e) => {
       self.ipc_files_sent = Map::new()
@@ -1425,6 +1440,7 @@ fn Exporter::pass_whole(self : Exporter, told : js_json::JValue) -> Result[js_js
 }
 
 fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> Result[js_json::JValue, String] {
+  let t_db = host_shim::now_ms()
   self.pass_synced_root = None
   let names = self.places.workspaces
   let ws_of_session = fn(ws : Option[js_json::JValue]) -> String {
@@ -3368,6 +3384,8 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
   }
 
   // Transcripts (after releasing source DB snapshot).
+  let t_tr = host_shim::now_ms()
+  self.diag.db_ms = diag_span(t_db, t_tr)
   let mut sweep_completed = false
   // (a sweep under way before this pass, or one waiting on the logs: what the sessions told wrote may lie behind it)
   let swept_before = self.in_transcript_sweep() || more
@@ -3390,6 +3408,7 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
       // (none wanted: a sweep that finds nothing, so every one packed is let go of, as many a pass as ever)
       let tr_sess : Array[TrSession] = if self.no_transcripts { [] } else { sess_rows }
       let tr_runs : Map[String, Array[TrRun]] = if self.no_transcripts { Map::new() } else { run_rows }
+      self.diag.tr_mode = "sweep"
       let tr_more = match self.export_transcripts(out_keys, tr_sess, tr_runs, load_sessions, home, say, say_kept) {
         Ok(b) => b
         Err(e) => return Err(e)
@@ -3432,6 +3451,7 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
       let keys = self.pending_tr
       self.pending_tr = []
       self.pending_tr_set = Map::new()
+      self.diag.tr_mode = "sessions"
       match self.export_transcript_sessions(keys, out_keys, home, say, say_kept) {
         Ok(true) => {
           more = true
@@ -3446,6 +3466,7 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
     }
   }
 
+  self.diag.tr_discover_ms = diag_span(self.diag.tr_sql_ms + self.diag.tr_pack_ms, diag_since(t_tr))
   // When the last whole sweep ended: gone with a sweep owed (cut short, wanted again, a generation begun) or none wanted.
   // (whole milliseconds, read once: what is kept, the age said and the folds waiting by one time)
   let now_ms = floor_double((self.now)())
@@ -3485,6 +3506,7 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
     Err(e) => return Err(e)
   }
 
+  let t_write = host_shim::now_ms()
   let mut wrote = 0
   let heads : Array[(String, js_json::JValue)] = []
   for i in 0..<names.length() {
@@ -3508,7 +3530,10 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
       // further on, so no place holds another head of the same `to`)
       let dir = self.gen_dir(ws, text_or(jval_get(out.head, "gen"), ""))
       let next = if self.fold { self.head_further(out.head) } else { out.head }
-      match self.fold_gen(dir, next, true, ws, foreign_paths.get(ws), thread_roots, out.tf) {
+      let t_fold = host_shim::now_ms()
+      let folded = self.fold_gen(dir, next, true, ws, foreign_paths.get(ws), thread_roots, out.tf)
+      self.diag.fold_ms = self.diag.fold_ms + diag_since(t_fold)
+      match folded {
         Ok(h) => out.head = h
         Err(e) => return Err(e)
       }
@@ -3529,6 +3554,7 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
     }
     heads.push((ws, ipc_head))
   }
+  self.diag.write_ms = diag_span(self.diag.fold_ms, diag_since(t_write))
   if replay_done {
     match self.state.exec("DELETE FROM replaying; DELETE FROM meta WHERE k LIKE 'replay_defer:%';") {
       Ok(()) => ()
@@ -3536,6 +3562,7 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
     }
   }
 
+  let t_gc = host_shim::now_ms()
   if self.compact_heads {
     match self.gc_manifests(outs, out_keys) {
       Ok(()) => ()
@@ -3549,6 +3576,7 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
       Err(e) => return Err(e)
     }
   }
+  self.diag.gc_ms = diag_since(t_gc)
 
   let answer : Array[(String, js_json::JValue)] = [
     ("heads", jval_obj(heads)),
@@ -3977,7 +4005,10 @@ fn Exporter::write(self : Exporter, ws : String, out : Out, foreign : Option[Map
   }
   next = jval_set(next, "chats", jval_num(chats))
   next = jval_set(next, "messages", jval_num(num_of(jval_get(head, "messages")) + out.messages))
-  match self.fold_gen(dir, next, out.gone, ws, foreign, thread_roots, tf) {
+  let t_fold = host_shim::now_ms()
+  let folded = self.fold_gen(dir, next, out.gone, ws, foreign, thread_roots, tf)
+  self.diag.fold_ms = self.diag.fold_ms + diag_since(t_fold)
+  match folded {
     Ok(h) => {
       out.head = h
       out.tf = tf
@@ -5075,7 +5106,10 @@ fn Exporter::export_transcript_sessions(
   say : (String, js_json::JValue) -> Unit,
   say_kept : (String, js_json::JValue) -> Unit,
 ) -> Result[Bool, String] {
-  match self.chunk_refs() {
+  let t_refs = host_shim::now_ms()
+  let refs = self.chunk_refs()
+  self.diag.tr_sql_ms = self.diag.tr_sql_ms + diag_since(t_refs)
+  match refs {
     Ok(_) => ()
     Err(e) => return Err(e)
   }
@@ -5083,7 +5117,8 @@ fn Exporter::export_transcript_sessions(
   let rowids : Array[String] = []
   let run_rows : Map[String, Array[TrRun]] = Map::new()
   let mut older = false
-  match self.db.deferred_tx_err(
+  let t_sessions = host_shim::now_ms()
+  let sessions_read = self.db.deferred_tx_err(
     fn(e : sql_db::SqlError) -> String { e.message },
     fn() -> Result[Unit, String] {
       let mut at = 0
@@ -5155,7 +5190,9 @@ fn Exporter::export_transcript_sessions(
       }
       Ok(())
     },
-  ) {
+  )
+  self.diag.tr_sql_ms = self.diag.tr_sql_ms + diag_since(t_sessions)
+  match sessions_read {
     Ok(()) => ()
     Err(e) => return Err(e)
   }
@@ -5245,6 +5282,9 @@ fn Exporter::export_transcript_sessions(
       Some(r) => if r.ws == ws { Some(r) } else { None }
       None => None
     }
+    if resumed.is_some() {
+      self.diag.tr_resume = true
+    }
     let seals : Option[TrSeals] = match resumed {
       None => if sealing { Some(TrSeals::{ ws, recs: [] }) } else { None }
       Some(_) => None
@@ -5289,11 +5329,14 @@ fn Exporter::export_transcript_sessions(
       for i in at..<end {
         params.push(base_codec::json_str(asked[i]))
       }
-      match self.state.each_row(
+      let t_sql = host_shim::now_ms()
+      let rows = self.state.each_row(
         "SELECT path, room, size, mtime FROM transcript_files WHERE ws = ? AND path IN (" + placeholders(end - at) + ")",
         params,
         fn(c : sql_db::RowCursor) -> Unit { existing_by_path.set(c.str(0), (cursor_text(c, 1), cursor_num(c, 2), cursor_num(c, 3))) },
-      ) {
+      )
+      self.diag.tr_sql_ms = self.diag.tr_sql_ms + diag_since(t_sql)
+      match rows {
         Ok(()) => ()
         Err(e) => return Err(e.message)
       }
@@ -5350,31 +5393,39 @@ fn Exporter::export_transcript_sessions(
       }
       if done_files > 0 && (done_files >= self.transcript_pass_files || done_bytes >= self.transcript_pass_bytes.to_int64()) {
         truncated = true
+        self.diag.tr_trunc = true
         self.tr_sessions_resume = Some(TrSessionsResume::{ done_ws, ws, ws_st, agy, cursor: path })
         break
       }
-      match self.pack_transcript(ws, path, room, size, m, mtime_ms, existing_by_path.contains(path), pending_tf, say) {
+      let t_pack = host_shim::now_ms()
+      let packed = self.pack_transcript(ws, path, room, size, m, mtime_ms, existing_by_path.contains(path), pending_tf, say)
+      self.diag.tr_pack_ms = self.diag.tr_pack_ms + diag_since(t_pack)
+      match packed {
         Ok(Some(n)) => {
+          self.diag.tr_files_packed = self.diag.tr_files_packed + 1
           active.set(path, true)
           done_files = done_files + 1
           done_bytes = done_bytes + n
         }
         Ok(None) => {
+          self.diag.tr_pack_failed = self.diag.tr_pack_failed + 1
           ws_st.unreadable_paths.set(path, true)
           ws_st.pack_failed.set(path, true)
         }
         Err(e) => return Err(e)
       }
     }
-    match
-    insert_rows(
+    let t_rows = host_shim::now_ms()
+    let rows_put = insert_rows(
       self.state,
       "INSERT OR REPLACE INTO transcript_files (ws, path, room, size, mtime, mode, chunks_json) VALUES ",
       "(?, ?, ?, ?, ?, ?, ?)",
       "",
       pending_tf,
       100,
-    ) {
+    )
+    self.diag.tr_sql_ms = self.diag.tr_sql_ms + diag_since(t_rows)
+    match rows_put {
       Ok(()) => ()
       Err(e) => return Err(e)
     }
@@ -5391,11 +5442,14 @@ fn Exporter::export_transcript_sessions(
       if !self.wal_checkpointed(wal, active) {
         continue
       }
+      let t_del = host_shim::now_ms()
       let gone_chunks = match self.row_chunks(ws, wal) {
         Ok(cs) => cs
         Err(e) => return Err(e)
       }
-      match self.state.run("DELETE FROM transcript_files WHERE ws = ? AND path = ?", [base_codec::json_str(ws), base_codec::json_str(wal)]) {
+      let deleted = self.state.run("DELETE FROM transcript_files WHERE ws = ? AND path = ?", [base_codec::json_str(ws), base_codec::json_str(wal)])
+      self.diag.tr_sql_ms = self.diag.tr_sql_ms + diag_since(t_del)
+      match deleted {
         Ok(_) => ()
         Err(e) => return Err(e.message)
       }
@@ -5995,7 +6049,10 @@ fn Exporter::export_transcripts(
   }
   // One finder for the pass, keeping what each directory holds: each session's look through every Claude project or
   // Codex day reads them once in the pass, not once a session.
-  match self.chunk_refs() {
+  let t_refs = host_shim::now_ms()
+  let refs = self.chunk_refs()
+  self.diag.tr_sql_ms = self.diag.tr_sql_ms + diag_since(t_refs)
+  match refs {
     Ok(_) => ()
     Err(e) => return Err(e)
   }
@@ -6017,7 +6074,10 @@ fn Exporter::export_transcripts(
     }
     sessions_ready = true
     if load_sessions {
-      match self.transcript_sessions(sess_rows, run_rows) {
+      let t_sql = host_shim::now_ms()
+      let loaded = self.transcript_sessions(sess_rows, run_rows)
+      self.diag.tr_sql_ms = self.diag.tr_sql_ms + diag_since(t_sql)
+      match loaded {
         Ok(()) => ()
         Err(e) => return Err(e)
       }
@@ -6090,6 +6150,9 @@ fn Exporter::export_transcripts(
       None => None
     }
     let from_cache = cached.is_some()
+    if from_cache {
+      self.diag.tr_resume = true
+    }
     let ws_st = match cached {
       Some(st) => st
       None => {
@@ -6124,14 +6187,17 @@ fn Exporter::export_transcripts(
     let existing_by_path : Map[String, (Option[String], Double, Double)] = Map::new()
     let old_paths : Array[String] = []
     let pruned_old : Array[String] = []
-    match self.state.each_row("SELECT path, room, size, mtime FROM transcript_files WHERE ws = ?", [base_codec::json_str(ws)], fn(c : sql_db::RowCursor) -> Unit {
+    let t_sql = host_shim::now_ms()
+    let rows = self.state.each_row("SELECT path, room, size, mtime FROM transcript_files WHERE ws = ?", [base_codec::json_str(ws)], fn(c : sql_db::RowCursor) -> Unit {
       let p = c.str(0)
       existing_by_path.set(p, (cursor_text(c, 1), cursor_num(c, 2), cursor_num(c, 3)))
       old_paths.push(p)
       if self.files.is_pruned_brain_path(self.data_dir, p) {
         pruned_old.push(p)
       }
-    }) {
+    })
+    self.diag.tr_sql_ms = self.diag.tr_sql_ms + diag_since(t_sql)
+    match rows {
       Ok(()) => ()
       Err(e) => return Err(e.message)
     }
@@ -6201,33 +6267,41 @@ fn Exporter::export_transcripts(
       if done_files > 0 && (done_files >= self.transcript_pass_files || done_bytes >= self.transcript_pass_bytes.to_int64()) {
         truncated = true
         ws_truncated = true
+        self.diag.tr_trunc = true
         self.transcript_cursor.set(ws, path)
         self.transcript_cursor_keys.push(ws)
         break
       }
-      match self.pack_transcript(ws, path, room, size, m, mtime_ms, existing_by_path.contains(path), pending_tf, say) {
+      let t_pack = host_shim::now_ms()
+      let packed = self.pack_transcript(ws, path, room, size, m, mtime_ms, existing_by_path.contains(path), pending_tf, say)
+      self.diag.tr_pack_ms = self.diag.tr_pack_ms + diag_since(t_pack)
+      match packed {
         Ok(Some(n)) => {
+          self.diag.tr_files_packed = self.diag.tr_files_packed + 1
           active.set(path, true)
           ws_st.seen_files.set(path, true)
           done_files = done_files + 1
           done_bytes = done_bytes + n
         }
         Ok(None) => {
+          self.diag.tr_pack_failed = self.diag.tr_pack_failed + 1
           ws_st.unreadable_paths.set(path, true)
           ws_st.pack_failed.set(path, true)
         }
         Err(e) => return Err(e)
       }
     }
-    match
-    insert_rows(
+    let t_rows = host_shim::now_ms()
+    let rows_put = insert_rows(
       self.state,
       "INSERT OR REPLACE INTO transcript_files (ws, path, room, size, mtime, mode, chunks_json) VALUES ",
       "(?, ?, ?, ?, ?, ?, ?)",
       "",
       pending_tf,
       100,
-    ) {
+    )
+    self.diag.tr_sql_ms = self.diag.tr_sql_ms + diag_since(t_rows)
+    match rows_put {
       Ok(()) => ()
       Err(e) => return Err(e)
     }
@@ -6298,11 +6372,14 @@ fn Exporter::export_transcripts(
           if done_deletes >= self.transcript_pass_deletes {
             break
           }
+          let t_del = host_shim::now_ms()
           let gone_chunks = match self.row_chunks(ws, old_path) {
             Ok(cs) => cs
             Err(e) => return Err(e)
           }
-          match self.state.run("DELETE FROM transcript_files WHERE ws = ? AND path = ?", [base_codec::json_str(ws), base_codec::json_str(old_path)]) {
+          let deleted = self.state.run("DELETE FROM transcript_files WHERE ws = ? AND path = ?", [base_codec::json_str(ws), base_codec::json_str(old_path)])
+          self.diag.tr_sql_ms = self.diag.tr_sql_ms + diag_since(t_del)
+          match deleted {
             Ok(_) => ()
             Err(e) => return Err(e.message)
           }
@@ -6422,13 +6499,17 @@ fn Exporter::export_transcripts(
         if done_deletes >= self.transcript_pass_deletes {
           truncated = true
           deletes_cut = true
+          self.diag.tr_trunc = true
           break
         }
+        let t_del = host_shim::now_ms()
         let gone_chunks = match self.row_chunks(ws, old_path) {
           Ok(cs) => cs
           Err(e) => return Err(e)
         }
-        match self.state.run("DELETE FROM transcript_files WHERE ws = ? AND path = ?", [base_codec::json_str(ws), base_codec::json_str(old_path)]) {
+        let deleted = self.state.run("DELETE FROM transcript_files WHERE ws = ? AND path = ?", [base_codec::json_str(ws), base_codec::json_str(old_path)])
+        self.diag.tr_sql_ms = self.diag.tr_sql_ms + diag_since(t_del)
+        match deleted {
           Ok(_) => ()
           Err(e) => return Err(e.message)
         }
@@ -6502,6 +6583,7 @@ fn Exporter::pack_chunks(self : Exporter, path : String, total : Int64, reg : Op
         break
       }
     }
+    self.diag.tr_bytes_read = self.diag.tr_bytes_read + plain.length().to_int64()
     let already_zst = path.ends_with(".zst")
     let plain_hash = host_shim::sha256_hex(plain)
     let cache_key = if already_zst { "raw:" + plain_hash } else { plain_hash }
@@ -6513,6 +6595,7 @@ fn Exporter::pack_chunks(self : Exporter, path : String, total : Int64, reg : Op
     }
     let ch = match cached_ch {
       Some(c) => {
+        self.diag.tr_chunks_cached = self.diag.tr_chunks_cached + 1
         budget_bytes = budget_bytes + ((plain.length() + 7) / 8).to_int64()
         c
       }
@@ -6527,7 +6610,7 @@ fn Exporter::pack_chunks(self : Exporter, path : String, total : Int64, reg : Op
         let chunk_path = self.files.join([self.replica, "chunks", h])
         if !opt_str_is(self.files.kind(chunk_path), "file") {
           match self.files.client.write_atomic(chunk_path, stored, mode=420, sync=false, mkdir=true, sep=self.files.sep) {
-            Ok(()) => ()
+            Ok(()) => self.diag.tr_chunks_written = self.diag.tr_chunks_written + 1
             Err(e) => return Err(e.message)
           }
         }
