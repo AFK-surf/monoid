@@ -153,12 +153,17 @@ test("the marks' statements read by the chats' ids, through indexes", () => {
     for (const [name, args] of [
       ["MARKS_THREADS_SQL", ["[1,2,3]"]],
       ["DISMISSED_KEPT_SQL", ["pat@example.com", "[1,2,3]"]],
+      ["KEPT_OF_SQL", ["pat@example.com", "[1,2,3]"]],
+      ["DISMISSED_OF_SQL", ["pat@example.com", "[1,2,3]"]],
       ["CARDS_AT_ONCE_SQL", ["[1,2,3]"]],
+      ["CARDS_ONLY_AT_ONCE_SQL", ["[1,2,3]"]],
     ] as const) {
       const plan = (db.prepare(`EXPLAIN QUERY PLAN ${statement(source, name)}`).all(...args) as { detail: string }[]).map((r) => r.detail).join("\n");
       // (only the ids given, json_each's, are read through; every table by an index)
       for (const line of plan.split("\n")) assert.doesNotMatch(line, /^(?!.*\bVIRTUAL TABLE INDEX\b)SCAN (?!j\b)/, `${name}:\n${plan}`);
       assert.match(plan, /SEARCH/, `${name}:\n${plan}`);
+      // (in the chats' order as json_each gives them, each chat's rows as its index does: nothing sorted)
+      assert.doesNotMatch(plan, /TEMP B-TREE/, `${name}:\n${plan}`);
     }
   } finally {
     db.close();
