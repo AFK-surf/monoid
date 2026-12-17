@@ -51,6 +51,7 @@ function WorkspaceShown({ account, id, close, w, bones = false }: { account: Acc
   const remove = useAction(() => admin.deleteWorkspace(account.sub, id), () => toast(t("web-pages.settings.workspace.deleted")), { outlive: true });
   const unadd = useAction((email: string) => admin.removeAdded(account.sub, id, email), () => toast(t("web-pages.admin.ws.addedRemoved")));
   const setHub = useAction((enabled: boolean) => admin.workspaceSetHub(account.sub, id, enabled), (_r, enabled) => toast(t(enabled ? "web-pages.admin.ws.hubOn" : "web-pages.admin.ws.hubOff")));
+  const setMineOnly = useAction((on: boolean) => admin.workspaceSetUiConfig(account.sub, id, { chats_mine_only: on }), (_r, on) => toast(t(on ? "web-pages.admin.ws.chatsMineOnlyOn" : "web-pages.admin.ws.chatsMineOnlyOff")));
   const rigs = w.rigs ?? [];
   return (
     <Detail close={close} bones={bones} head={<>
@@ -72,6 +73,10 @@ function WorkspaceShown({ account, id, close, w, bones = false }: { account: Acc
       {w.hubEnabled !== undefined && (
         <SwitchRow compact title={t("web-pages.admin.ws.hub")} description={t("web-pages.admin.ws.hubHint")} label={t("web-pages.admin.ws.hub")}
           checked={setHub.busy ? Boolean(setHub.arg) : w.hubEnabled} disabled={setHub.busy} onChange={(on) => setHub.run(on)} />
+      )}
+      {w.uiConfig !== undefined && (
+        <SwitchRow compact title={t("web-pages.admin.ws.chatsMineOnly")} description={t("web-pages.admin.ws.chatsMineOnlyHint")} label={t("web-pages.admin.ws.chatsMineOnly")}
+          checked={setMineOnly.busy ? Boolean(setMineOnly.arg) : w.uiConfig.chatsMineOnly} disabled={setMineOnly.busy} onChange={(on) => setMineOnly.run(on)} />
       )}
       <div className={css.group}>{t("web-pages.admin.ws.members", { n: w.members.length })}</div>
       {w.members.map((m) => (

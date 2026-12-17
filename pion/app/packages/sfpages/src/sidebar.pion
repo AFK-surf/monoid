@@ -137,7 +137,7 @@ pub fn close_filter_menu() -> Unit {
 /// Checks in-memory list filters before `workspace_projects_on` so unfiltered views never subscribe to `chats_topic`.
 pub fn filter_narrowed(src : sfbase::Source, ws : String, shown : String, archive_filtered? : Bool) -> Bool {
   let archive_filtered = match archive_filtered { Some(v) => v, None => false }
-  let norm = if shown == "chats" { "all" } else { shown }
+  let norm = filter_shown_norm(ws, shown)
   if norm == "archive" {
     return archive_filtered
   }
@@ -148,6 +148,13 @@ pub fn filter_narrowed(src : sfbase::Source, ws : String, shown : String, archiv
     return false
   }
   sfbase::workspace_projects_on(src, ws)
+}
+
+///|
+/// The list `shown` as it counts against what workspace `ws` stands at: `chats` is `all`, and `mine` too where its lists
+/// are the person's own alone (`sfbase::workspace_chats_mine_only`), what nobody narrowed to there.
+fn filter_shown_norm(ws : String, shown : String) -> String {
+  if shown == "chats" || (shown == "mine" && sfbase::workspace_chats_mine_only(ws)) { "all" } else { shown }
 }
 
 ///|
@@ -169,7 +176,7 @@ pub fn filter_summary(src : sfbase::Source, ws : String, shown : String, archive
   let archive_project = match archive_project { Some(v) => v, None => Option::None }
   let archive_tag = match archive_tag { Some(v) => v, None => Option::None }
   let archive_include_subchats = match archive_include_subchats { Some(v) => v, None => false }
-  let norm = if shown == "chats" { "all" } else { shown }
+  let norm = filter_shown_norm(ws, shown)
   let parts : Array[String] = []
   match norm {
     "mine" => parts.push(sf::t("web-main.filter.chats.mine"))
@@ -242,15 +249,21 @@ pub fn filter_menu(from : sf::Beside, shown : String, go : (String) -> Unit, in_
   let item = fn(key : String, words : String) -> Option[sf::MenuItem] {
     Some(sf::menu_item_of(sf::t(words), chosen=shown == key, fn() { choose(key) }))
   }
+  // (a workspace whose lists are the person's own alone: no 全部会话, and the board no scope to pick at all)
+  let mine_only = ws != "" && signals::untracked(fn() { sfbase::workspace_chats_mine_only(ws) })
   let items : Array[Option[sf::MenuItem]] = []
   if in_board {
-    items.push(item("all", "web-main.filter.chats.all"))
-    items.push(item("mine", "web-main.filter.chats.mine"))
-    items.push(Option::None)
+    if !mine_only {
+      items.push(item("all", "web-main.filter.chats.all"))
+      items.push(item("mine", "web-main.filter.chats.mine"))
+      items.push(Option::None)
+    }
     items.push(item("hidden", "web-main.filter.hidden"))
     items.push(item("archive", "web-main.filter.archived"))
   } else {
-    items.push(item("all", "web-main.filter.chats.all"))
+    if !mine_only {
+      items.push(item("all", "web-main.filter.chats.all"))
+    }
     items.push(item("mine", "web-main.filter.chats.mine"))
     // (等我处理, where the frame has 待处理 as a page of its own: a phone's Home)
     if waiting {
@@ -550,6 +563,13 @@ fn cvp_scope_grid_node(parent : view::View, scope_now : () -> String, on_pick : 
 }
 
 ///|
+/// The scope of a workspace whose lists are the person's own alone (`sfbase::workspace_chats_mine_only`): `mine`,
+/// `watching` and `hidden` in one row, as the 2×2 grid would leave a hole where 全部会话 was.
+fn cvp_scope_mine_row_node(parent : view::View, scope_now : () -> String, on_pick : (String) -> Unit) -> Unit {
+  filter_radio_row_node(parent, fn() { sf::t("web-main.projects.scope") }, [("mine", fn() { sf::t("web-main.filter.chats.mine") }), ("watching", fn() { sf::t("web-main.filter.watching") }), ("hidden", fn() { sf::t("web-main.filter.hidden") })], scope_now, on_pick)
+}
+
+///|
 /// A filter panel's bottom row that leads to a view of its own (`chats_view_panel`'s 已隐藏 / 已归档, the inbox's
 /// 最近通知记录): its icon, its words, and at its end a check while `checked()` (that view shown, read out checked too), a
 /// chevron otherwise.
@@ -584,12 +604,16 @@ pub fn filter_panel_nav_row_node(parent : view::View, icon : String, label : () 
 ///|
 /// Compact left-right scope selector for Comma look: dropdown select on desktop popover (`in_pop`),
 /// stepped submenu row on mobile sheet (`!in_pop`).
-fn cvp_comma_scope_row_node(parent : view::View, scope_now : () -> String, in_pop : Bool, in_board : Bool, in_archive : Bool, from : sf::Anchor, along : view::Along, close : () -> Unit, go : (String) -> Unit) -> Unit {
-  let scopes : Array[(String, String)] = if in_board {
+fn cvp_comma_scope_row_node(parent : view::View, scope_now : () -> String, in_pop : Bool, in_board : Bool, in_archive : Bool, from : sf::Anchor, along : view::Along, close : () -> Unit, go : (String) -> Unit, mine_only? : Bool) -> Unit {
+  let mine_only = match mine_only { Some(x) => x, None => false }
+  let every : Array[(String, String)] = if in_board {
     [("all", "web-main.filter.chats.all"), ("mine", "web-main.filter.chats.mine")]
   } else {
     [("all", "web-main.filter.chats.all"), ("mine", "web-main.filter.chats.mine"), ("watching", "web-main.filter.watching"), ("hidden", "web-main.filter.hidden")]
   }
+  // (a workspace whose lists are the person's own alone offers no 全部会话)
+  let scopes = if mine_only { collections::arr_filter(every, fn(pair) { pair.0 != "all" }) } else { every }
+  let fallback = if mine_only { "web-main.filter.chats.mine" } else { "web-main.filter.chats.all" }
   let scope_label = fn() -> String {
     let cur = scope_now()
     if cur == "archive" {
@@ -600,7 +624,7 @@ fn cvp_comma_scope_row_node(parent : view::View, scope_now : () -> String, in_po
         return sf::t(pair.1)
       }
     }
-    sf::t("web-main.filter.chats.all")
+    sf::t(fallback)
   }
   if in_pop {
     parent.box(fn(row) {
@@ -680,6 +704,8 @@ fn chats_view_panel(src : sfbase::Source, ws : String, from : sf::Anchor, shown 
   let archive = match archive { Some(x) => x, None => Option::None }
 
   let in_archive = shown == "archive"
+  // (a workspace whose lists are the person's own alone: no 全部会话 to pick, and on the board no scope at all)
+  let mine_only = signals::untracked(fn() { sfbase::workspace_chats_mine_only(ws) })
   let arc_sheet = !in_archive && !in_board && ui::pointing() is .Finger && signals::untracked(fn() { sfbase::arc_sidebar_on(src) })
   let end : Option[(view::View) -> Unit] = if arc_sheet { Some(fn(h) { arc_filter_clear(h, ws) }) } else { None }
   sf::panel_nodes(sf::t("web-main.filter.chats"), fn(pv, close) {
@@ -706,17 +732,22 @@ fn chats_view_panel(src : sfbase::Source, ws : String, from : sf::Anchor, shown 
         col.box(fn(sec) {
           sec.row(.Is(false), loc="src/sfpages/sidebar.pion@stillfail").gap(.Is(6.0), loc="src/sfpages/sidebar.pion@stillfail").padding(.Is((body_px, 0.0, body_px, 0.0)), loc="src/sfpages/sidebar.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
           if comma {
-            cvp_comma_scope_row_node(sec, scope_now, in_pop, false, true, from, along, close, go)
+            cvp_comma_scope_row_node(sec, scope_now, in_pop, false, true, from, along, close, go, mine_only~)
           } else {
             sec.box(fn(t) {
               t.padding(.Is((cvp_in, 2.0, cvp_in, 2.0)), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
               sf::words_node(t, fn() { sf::t("web-main.projects.scope") }, fn() { cvp_head_look }, loc="src/sfpages/sidebar.pion@stillfail") |> ignore
             }, loc="src/sfpages/sidebar.pion@stillfail")
             |> ignore
-            cvp_scope_grid_node(sec, scope_now, fn(k) {
+            let pick = fn(k : String) {
               go(k)
               close()
-            })
+            }
+            if mine_only {
+              cvp_scope_mine_row_node(sec, scope_now, pick)
+            } else {
+              cvp_scope_grid_node(sec, scope_now, pick)
+            }
           }
         }, loc="src/sfpages/sidebar.pion@stillfail")
         |> ignore
@@ -1059,27 +1090,31 @@ fn chats_view_panel(src : sfbase::Source, ws : String, from : sf::Anchor, shown 
         }
         filter_panel_rule_node(col, bleed?=rule_bleed)
       }
-      // Section 2: Scope
-      col.box(fn(sec) {
-        sec.row(.Is(false), loc="src/sfpages/sidebar.pion@stillfail").gap(.Is(6.0), loc="src/sfpages/sidebar.pion@stillfail").padding(.Is((body_px, 0.0, body_px, 0.0)), loc="src/sfpages/sidebar.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
-        if comma {
-          cvp_comma_scope_row_node(sec, scope_now, in_pop, in_board, false, from, along, close, go)
-        } else {
-          sec.box(fn(t) {
-            t.padding(.Is((cvp_in, 2.0, cvp_in, 2.0)), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
-            sf::words_node(t, fn() { sf::t("web-main.projects.scope") }, fn() { cvp_head_look }, loc="src/sfpages/sidebar.pion@stillfail") |> ignore
-          }, loc="src/sfpages/sidebar.pion@stillfail")
-          |> ignore
-          if in_board {
-            sf::seg_fill_node(sec, fn() { [sf::t("web-main.filter.chats.all"), sf::t("web-main.filter.chats.mine")] }, fn() { if scope_now() == "mine" { 1 } else { 0 } }, fn(i) { go(if i == 1 { "mine" } else { "all" }) }, said=sf::t("web-main.projects.scope"), loc="src/sfpages/sidebar.pion@stillfail")
-            |> ignore
+      // Section 2: Scope (none on a board that has no scope to pick)
+      if !(in_board && mine_only) {
+        col.box(fn(sec) {
+          sec.row(.Is(false), loc="src/sfpages/sidebar.pion@stillfail").gap(.Is(6.0), loc="src/sfpages/sidebar.pion@stillfail").padding(.Is((body_px, 0.0, body_px, 0.0)), loc="src/sfpages/sidebar.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
+          if comma {
+            cvp_comma_scope_row_node(sec, scope_now, in_pop, in_board, false, from, along, close, go, mine_only~)
           } else {
-            cvp_scope_grid_node(sec, scope_now, fn(k) { go(k) })
+            sec.box(fn(t) {
+              t.padding(.Is((cvp_in, 2.0, cvp_in, 2.0)), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
+              sf::words_node(t, fn() { sf::t("web-main.projects.scope") }, fn() { cvp_head_look }, loc="src/sfpages/sidebar.pion@stillfail") |> ignore
+            }, loc="src/sfpages/sidebar.pion@stillfail")
+            |> ignore
+            if in_board {
+              sf::seg_fill_node(sec, fn() { [sf::t("web-main.filter.chats.all"), sf::t("web-main.filter.chats.mine")] }, fn() { if scope_now() == "mine" { 1 } else { 0 } }, fn(i) { go(if i == 1 { "mine" } else { "all" }) }, said=sf::t("web-main.projects.scope"), loc="src/sfpages/sidebar.pion@stillfail")
+              |> ignore
+            } else if mine_only {
+              cvp_scope_mine_row_node(sec, scope_now, fn(k) { go(k) })
+            } else {
+              cvp_scope_grid_node(sec, scope_now, fn(k) { go(k) })
+            }
           }
-        }
-      }, loc="src/sfpages/sidebar.pion@stillfail")
-      |> ignore
-      filter_panel_rule_node(col, bleed?=rule_bleed)
+        }, loc="src/sfpages/sidebar.pion@stillfail")
+        |> ignore
+        filter_panel_rule_node(col, bleed?=rule_bleed)
+      }
       // Section 3: Filters (Projects + Tags)
       col.box(fn(sec) {
         sec.row(.Is(false), loc="src/sfpages/sidebar.pion@stillfail").gap(.Is(0.0), loc="src/sfpages/sidebar.pion@stillfail").padding(.Is((body_px, 0.0, body_px, 0.0)), loc="src/sfpages/sidebar.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail") |> ignore

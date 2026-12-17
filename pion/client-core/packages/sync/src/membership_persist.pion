@@ -303,6 +303,7 @@ pub fn MembershipAuthority::load_from_db(self : MembershipAuthority, db : sql::S
             if is_valid_workspace_role(role) && self.ws_roles.get(r.id).is_none() {
               self.ws_roles.set(r.id, role)
             }
+            let _ = self.note_ui_config(r.id, j)
             let parsed = parse_cloud_workspace(r.id, j)
             for si in 0..<parsed.stations.length() {
               let _ = self.bind_station_checked(r.id, parsed.stations[si].id)
