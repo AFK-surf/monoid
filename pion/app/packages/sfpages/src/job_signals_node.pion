@@ -8,9 +8,10 @@ import "view"
 // What a running job says of itself beyond its name, each shown only where it has something to say, so a row says
 // whether it is worth keeping: how it is doing where that is not well (restarted, failed); what it last said, or when
 // it last wrote (still a long while: perhaps stuck, or forgotten); where it runs (its station, then its chat) and what
-// its chat is doing (its agent at work, or archived: a job left behind). Read off the core's `longJobs` row, no call
-// of its own. Shared by the sidebar foot's 运行中 list (sfdesk's open_jobs_alone_node) and 后台任务
-// (jobs_page.pion), in the same three lines.
+// its chat is doing is said once, on its chat's head (job_chats.pion), never again on each job's row. Read off the
+// core's `longJobs` row, no call of its own. Shared by the sidebar foot's 运行中 list (sfdesk's open_jobs_alone_node)
+// and 后台任务 (jobs_page.pion), in the same lines: a job of a chat its name, then what it last said where it says
+// anything worth reading; a job of no chat its name, then where it runs.
 
 ///|
 /// How it is doing where that is not well: its words and whether it failed (red) or is restarting or has restarted
@@ -39,8 +40,9 @@ pub fn job_troubled(job : Option[codec::Json]) -> Bool {
 ///|
 /// What it last said or did, its second line's words: its newest notice and how long ago; else when it last wrote,
 /// or how long it has been still where that is half an hour or more (`outputStale`), in amber for a job (perhaps stuck,
-/// or forgotten), quiet for a web service (idle, and may be closed); none where it says neither. The words, what is
-/// after them, and whether they are amber.
+/// or forgotten), quiet for a web service (idle, and may be closed); a web service well and writing says nothing (its
+/// output is what it serves, not news); none where it says neither. The words, what is after them, and whether they
+/// are amber.
 pub fn job_signal(job : Option[codec::Json]) -> (String, String, Bool) {
   let notices = settings::items(job, "notices")
   if notices.length() > 0 {
@@ -55,6 +57,7 @@ pub fn job_signal(job : Option[codec::Json]) -> (String, String, Bool) {
   }
   match settings::text(job, "outputAgo") {
     "" => ("", "", false)
+    _ if settings::flag(job, "service") => ("", "", false)
     ago => (sf::t("web-main.jobs.wrote", args=[("ago", ago)]), "", false)
   }
 }
@@ -98,34 +101,6 @@ pub fn job_source(job : Option[codec::Json]) -> (String, String, Bool) {
 }
 
 ///|
-/// What its chat is doing, at its source line's end: its agent at work now (green), or archived; none else.
-pub fn job_chat_said(job : Option[codec::Json]) -> (String, Bool) {
-  let chat = settings::field(job, "chat")
-  if settings::flag(chat, "working") {
-    (sf::t("web-main.jobs.chatWorking"), true)
-  } else if settings::flag(chat, "archived") {
-    (sf::t("web-main.jobs.archived"), false)
-  } else {
-    ("", false)
-  }
-}
-
-///|
-/// The icon a group of them is headed by, by the core's key: none for a kind this app does not know.
-pub fn job_kind_icon(key : String) -> String {
-  match key {
-    "services" => "web"
-    "jobs" => "terminal"
-    "watches" => "watch"
-    "simulators" => "phone"
-    "views" => "monitor"
-    "terminals" => "terminal"
-    "queued" => "wait"
-    _ => ""
-  }
-}
-
-///|
 /// What is after its name on its first line: how it is doing where that is not well, its words alone in amber or red
 /// (no ground: a tinted ground under them reads them below the contrast words need), as wide as they are, the name
 /// giving way first.
@@ -137,14 +112,35 @@ pub fn job_marks_node(line : view::View, job : () -> Option[codec::Json]) -> Uni
 }
 
 ///|
-/// Its second line in `parent`, only while it says something: what it last said or when it last wrote (job_signal),
-/// cut where it has not the room, how long ago after it.
-pub fn job_signal_node(parent : view::View, job : () -> Option[codec::Json]) -> Unit {
+/// The station a job of a chat runs on where it is not its chat's (`host`, job_chats'), none where it is (or the core
+/// names none).
+pub fn job_away(job : Option[codec::Json], host : String) -> String {
+  match settings::text(job, "stationName") {
+    "" => ""
+    name if name == host => ""
+    name => name
+  }
+}
+
+///|
+/// A job of a chat's second line in `parent`, only while it says something (its chat's head says the rest): the
+/// station it runs on where that is not its chat's (`host`, job_away's), with a server's icon; what it last said or
+/// when it last wrote (job_signal), cut where it has not the room, how long ago after it.
+pub fn job_child_line_node(parent : view::View, job : () -> Option[codec::Json], host : () -> String) -> Unit {
   parent.show(fn() {
     let (words, end, _) = job_signal(job())
-    words != "" || end != ""
+    words != "" || end != "" || job_away(job(), host()) != ""
   }, fn(l) {
     l.row(.Is(true), loc="src/sfpages/job_signals_node.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/job_signals_node.pion@stillfail").gap(.Is(6.0), loc="src/sfpages/job_signals_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/job_signals_node.pion@stillfail") |> ignore
+    l.show(fn() { job_away(job(), host()) != "" }, fn(t) {
+      t.row(.Is(true), loc="src/sfpages/job_signals_node.pion@stillfail").gap(.Is(4.0), loc="src/sfpages/job_signals_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/job_signals_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/job_signals_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/job_signals_node.pion@stillfail") |> ignore
+      sf::icon_node(t, "server", job_source_icon, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/job_signals_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/job_signals_node.pion@stillfail") |> ignore
+      sf::words_node(t, fn() { job_away(job(), host()) }, fn() { job_host_words }, loc="src/sfpages/job_signals_node.pion@stillfail")
+      .shrink(.Is(1.0), loc="src/sfpages/job_signals_node.pion@stillfail")
+      .min_width(.Is(Some(0.0)), loc="src/sfpages/job_signals_node.pion@stillfail")
+      .allow_ellipsis(.Is(true), loc="src/sfpages/job_signals_node.pion@stillfail")
+      |> ignore
+    }, loc="src/sfpages/job_signals_node.pion@stillfail")
     l.show(fn() { job_signal(job()).0 != "" }, fn(w) {
       w.shrink(.Is(1.0), loc="src/sfpages/job_signals_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/job_signals_node.pion@stillfail") |> ignore
       sf::words_node(w, fn() { job_signal(job()).0 }, fn() { if job_signal(job()).2 { job_signal_warn } else { job_signal_words } }, loc="src/sfpages/job_signals_node.pion@stillfail")
@@ -160,40 +156,29 @@ pub fn job_signal_node(parent : view::View, job : () -> Option[codec::Json]) -> 
 }
 
 ///|
-/// Where it runs (job_source's), in `parent`: its station's name with a server's icon, its chat's title after it (cut
-/// where it has not the room; none where it says none); at the line's end what its chat is doing (job_chat_said).
+/// Where a job of no chat runs (job_source's), in `parent`: its station's name with a server's icon, what else the core
+/// says of it after it (a simulator's kind, a connection's who and device), cut where it has not the room; none where it
+/// says none.
 pub fn job_source_node(parent : view::View, job : () -> Option[codec::Json]) -> Unit {
   parent.show(fn() {
-    let (host, chat, _) = job_source(job())
-    host != "" || chat != "" || job_chat_said(job()).0 != ""
+    let (host, rest, _) = job_source(job())
+    host != "" || rest != ""
   }, fn(l) {
     l.row(.Is(true), loc="src/sfpages/job_signals_node.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/job_signals_node.pion@stillfail").gap(.Is(8.0), loc="src/sfpages/job_signals_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/job_signals_node.pion@stillfail") |> ignore
-    l.box(fn(left) {
-      left.row(.Is(true), loc="src/sfpages/job_signals_node.pion@stillfail").gap(.Is(8.0), loc="src/sfpages/job_signals_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/job_signals_node.pion@stillfail").grow(.Is(1.0), loc="src/sfpages/job_signals_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/job_signals_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/job_signals_node.pion@stillfail") |> ignore
-      left.show(fn() { job_source(job()).0 != "" }, fn(t) {
-        // (a long name cut as the chat's title is, never pushing what its chat is doing off the line)
-        t.row(.Is(true), loc="src/sfpages/job_signals_node.pion@stillfail").gap(.Is(4.0), loc="src/sfpages/job_signals_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/job_signals_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/job_signals_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/job_signals_node.pion@stillfail") |> ignore
-        sf::icon_node(t, "server", job_source_icon, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/job_signals_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/job_signals_node.pion@stillfail") |> ignore
-        sf::words_node(t, fn() { job_source(job()).0 }, fn() { job_host_words }, loc="src/sfpages/job_signals_node.pion@stillfail")
-        .shrink(.Is(1.0), loc="src/sfpages/job_signals_node.pion@stillfail")
-        .min_width(.Is(Some(0.0)), loc="src/sfpages/job_signals_node.pion@stillfail")
-        .allow_ellipsis(.Is(true), loc="src/sfpages/job_signals_node.pion@stillfail")
-        |> ignore
-      }, loc="src/sfpages/job_signals_node.pion@stillfail")
-      left.show(fn() { job_source(job()).1 != "" }, fn(c) {
-        c.shrink(.Is(1.0), loc="src/sfpages/job_signals_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/job_signals_node.pion@stillfail") |> ignore
-        sf::words_node(c, fn() { job_source(job()).1 }, fn() { job_source_words }, loc="src/sfpages/job_signals_node.pion@stillfail")
-        .min_width(.Is(Some(0.0)), loc="src/sfpages/job_signals_node.pion@stillfail")
-        .allow_ellipsis(.Is(true), loc="src/sfpages/job_signals_node.pion@stillfail")
-        |> ignore
-      }, loc="src/sfpages/job_signals_node.pion@stillfail")
+    l.show(fn() { job_source(job()).0 != "" }, fn(t) {
+      t.row(.Is(true), loc="src/sfpages/job_signals_node.pion@stillfail").gap(.Is(4.0), loc="src/sfpages/job_signals_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/job_signals_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/job_signals_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/job_signals_node.pion@stillfail") |> ignore
+      sf::icon_node(t, "server", job_source_icon, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/job_signals_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/job_signals_node.pion@stillfail") |> ignore
+      sf::words_node(t, fn() { job_source(job()).0 }, fn() { job_host_words }, loc="src/sfpages/job_signals_node.pion@stillfail")
+      .shrink(.Is(1.0), loc="src/sfpages/job_signals_node.pion@stillfail")
+      .min_width(.Is(Some(0.0)), loc="src/sfpages/job_signals_node.pion@stillfail")
+      .allow_ellipsis(.Is(true), loc="src/sfpages/job_signals_node.pion@stillfail")
+      |> ignore
     }, loc="src/sfpages/job_signals_node.pion@stillfail")
-    |> ignore
-    l.show(fn() { job_chat_said(job()).0 != "" }, fn(s) {
-      s.shrink(.Is(0.0), loc="src/sfpages/job_signals_node.pion@stillfail") |> ignore
-      // (its agent at work in the palette's green for words, archived as quiet as the line)
-      sf::words_node(s, fn() { job_chat_said(job()).0 }, fn() { job_chat_idle }, loc="src/sfpages/job_signals_node.pion@stillfail")
-      .ink(.By(fn() { let p = sf::theme().p; if job_chat_said(job()).1 { p.green_ink } else { p.muted } }), loc="src/sfpages/job_signals_node.pion@stillfail")
+    l.show(fn() { job_source(job()).1 != "" }, fn(c) {
+      c.shrink(.Is(1.0), loc="src/sfpages/job_signals_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/job_signals_node.pion@stillfail") |> ignore
+      sf::words_node(c, fn() { job_source(job()).1 }, fn() { job_source_words }, loc="src/sfpages/job_signals_node.pion@stillfail")
+      .min_width(.Is(Some(0.0)), loc="src/sfpages/job_signals_node.pion@stillfail")
+      .allow_ellipsis(.Is(true), loc="src/sfpages/job_signals_node.pion@stillfail")
       |> ignore
     }, loc="src/sfpages/job_signals_node.pion@stillfail")
   }, loc="src/sfpages/job_signals_node.pion@stillfail")
@@ -207,7 +192,7 @@ let job_restart_words : ui::TextStyle = ui::text_style(size=.Meta, weight=.Mediu
 let job_failed_words : ui::TextStyle = ui::text_style(size=.Meta, weight=.Medium, color=.Danger, wrap=false)
 
 ///|
-/// Its second line's words (job_signal_node's): the meta's, muted, on one line, cut; amber where it may be stuck.
+/// Its second line's words (job_child_line_node's): the meta's, muted, on one line, cut; amber where it may be stuck.
 let job_signal_words : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, wrap=false, max_lines=1, w=.Cut)
 
 ///|
@@ -218,16 +203,12 @@ let job_signal_warn : ui::TextStyle = ui::text_style(size=.Meta, weight=.Medium,
 let job_signal_end : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, wrap=false, tabular=true)
 
 ///|
-/// Its chat's title after its station's name: the meta's, muted, on one line, cut.
+/// What else is said of where a job of no chat runs, after its station's name: the meta's, muted, on one line, cut.
 let job_source_words : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, wrap=false, max_lines=1, w=.Cut)
 
 ///|
 /// Its station's name: the meta's, medium, muted.
 let job_host_words : ui::TextStyle = ui::text_style(size=.Meta, weight=.Medium, color=.Muted, wrap=false, max_lines=1, w=.Cut)
-
-///|
-/// What its chat is doing: the meta's, medium (its ink green while its agent is at work).
-let job_chat_idle : ui::TextStyle = ui::text_style(size=.Meta, weight=.Medium, color=.Muted, wrap=false)
 
 ///|
 /// The server's icon before its station's name.

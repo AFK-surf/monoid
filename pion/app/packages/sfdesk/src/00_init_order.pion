@@ -1332,9 +1332,9 @@ fn open_job_row_alone() -> ui::Style {
   css_kept("row w=Full px=S3 py=S1_5 gap=S2 radius=Inner align=AStart")
 }
 
-// The 运行中 list alone (open_jobs_alone_node): one column of marks (a heading's icon, a row's dot, the foot's icon), 16
-// wide, each in its middle, 8 before the words; the words of headings, rows and the foot on one line down, their ends on
-// another; the kinds' chips over it out to the panel's own padding, a hairline under them across the panel.
+// The 运行中 list alone (open_jobs_alone_node): one column of marks (a chat head's icon, the foot's icon), 16 wide, each in
+// its middle, 8 before the words; the words of heads and the foot on one line down, a chat's jobs' dots on it too, their
+// ends on another; the states' chips over it out to the panel's own padding, a hairline under them across the panel.
 let open_job_dot_alone : Double = 6.0
 
 fn open_job_mark_alone() -> ui::Style {
@@ -1351,13 +1351,44 @@ fn open_job_name_alone() -> ui::Style {
   style_kept("open_job_name_alone", fn() { ui::css("row gap=S1_5 align=ACenter").then(ui::style(w=sf::grow)) })
 }
 
-let open_job_name_medium : ui::TextStyle = ui::text_style(size=.Ui, weight=.Semibold, color=.Fg, wrap=false, max_lines=1, w=.Cut)
+// A chat's head (open_chat_head_node): its title the ui's size, medium, the ink, the list's anchor over its jobs' names
+// (the ui's, regular); where it runs and what it is doing the meta's, muted (green at work, open_chat_state's ink).
+let open_chat_title : ui::TextStyle = ui::text_style(size=.Ui, weight=.Medium, color=.Fg, wrap=false, max_lines=1, w=.Cut)
 
-fn open_jobs_head_alone() -> ui::Style {
-  css_kept("row w=Full px=S3 pt=S2 pb=S1 gap=S2 align=ACenter")
+let open_chat_host : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, wrap=false, max_lines=1, w=.Cut)
+
+// (a station's name at most so wide on a chat's head, cut there: its title the head's to keep)
+let open_chat_host_most : Double = 120.0
+
+let open_chat_state : ui::TextStyle = ui::text_style(size=.Meta, weight=.Medium, color=.Muted, wrap=false)
+
+// A chat's head and its jobs' rows in the 运行中 list alone: open_job_row_alone's room. A head's corner concentric with
+// the panel's (a popover's, r_menu as the look has it) its padding in, and as tall as twice that corner at least (a
+// corner is never more than half a box's height): a head first in the list stands in the panel's top corners.
+fn open_chat_row() -> ui::Style {
+  css_kept("row w=Full px=S3 py=S1_5 gap=S2 align=AStart")
 }
 
-let open_jobs_head_words : ui::TextStyle = ui::text_style(size=.Meta, weight=.Medium, color=.Muted, wrap=false, max_lines=1, w=.Cut)
+fn open_chat_head_row() -> ui::Style {
+  style_kept("open_chat_head_row", fn() {
+    let r = open_chat_head_corner()
+    ui::css("row w=Full px=S3 gap=S2 align=ACenter").then(ui::style(radius=.Exact(r)))
+  })
+}
+
+fn open_chat_head_corner() -> Double {
+  sf::small_panel_inner(sf::look_corner(sf::r_menu))
+}
+
+// (how tall a chat's head and a row of one line are: twice the head's corner, as least as a press needs)
+fn open_chat_head_h() -> Double {
+  sf::dmax(2.0 * open_chat_head_corner(), sf::theme().items.least)
+}
+
+// A job's dot under its chat's head: as wide as the dot, at the start of its column, where the head's title starts.
+fn open_job_dot_col() -> ui::Style {
+  css_kept("align=AStart justify=JCenter")
+}
 
 let open_jobs_count_words : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, wrap=false, tabular=true)
 

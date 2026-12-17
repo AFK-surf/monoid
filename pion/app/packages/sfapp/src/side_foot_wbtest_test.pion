@@ -132,10 +132,11 @@ test "wide: with no bell in the rail the sidebar's foot says what is wrong with 
   t.tap(bx + bw / 2.0, by + bh / 2.0)
   t.run_for(ui::move_most_ms)
   if !(sfdesk::wide.jobs_open.get()) { panic("the chip pressed: its list not said open") }
-  // (its group headed by its kind alone, how many at its end; its row how long it has been up, where it is in parts)
-  let (hx, _, _, _) = match t.rect_of("网页服务") {
-    Some(r) => r
-    _ => panic("no 网页服务 heading: " + collections::arr_map(t.words(), fn(w) { w.0 }).join("|"))
+  // (its chat's head over it (the list over the foot, the sidebar's row of that chat far over it); its row how long it
+  // has been up)
+  let (hx, _, _, _) = match collections::arr_iter(t.words()).find_first(fn(w) { w.0 == "整理发布清单" && w.2 > 500.0 }) {
+    Some(w) => (w.1, w.2, w.3, w.4)
+    _ => panic("no chat's head: " + collections::arr_map(t.words(), fn(w) { w.0 }).join("|"))
   }
   for x in ["3 小时", "Willow", "整理发布清单", "查看全部后台任务"] {
     if t.find(x) is Option::None { panic("no " + x + " in the list: " + collections::arr_map(t.words(), fn(w) { w.0 }).join("|")) }
@@ -149,8 +150,7 @@ test "wide: with no bell in the rail the sidebar's foot says what is wrong with 
     _ => panic("no name")
   }
   let name_mid = ny + nh / 2.0
-  // (its dot on its name's line, across that line's middle, never across the middle of its two lines; its left edge
-  // where the group's heading's words start)
+  // (its dot on its name's line, across that line's middle, never across the middle of its two lines)
   let mut dot : Option[ui::Laid] = Option::None
   for b in t.boxes_held() {
     if b.kind != "text" && b.bg == ui::tree_theme().color(ui::Color::Positive) && b.w == 6.0 && b.h == 6.0 && (b.y + b.h / 2.0 - name_mid).abs() <= 1.0 {
@@ -159,8 +159,8 @@ test "wide: with no bell in the rail the sidebar's foot says what is wrong with 
     }
   }
   match dot {
-    // (in the marks' column, 16 wide and 8 before the words, as the heading's icon is: its middle 16 before them)
-    Some(d) => if !((d.x + d.w / 2.0 - (hx - 16.0)).abs() <= 0.5) { panic("the dot's middle at \{dmath::format_double_shortest(d.x + d.w / 2.0)}, the marks' column's at \{dmath::format_double_shortest(hx - 16.0)}") }
+    // (under its chat's head, its left edge where the head's title starts)
+    Some(d) => if !((d.x - hx).abs() <= 0.5) { panic("the dot at \{dmath::format_double_shortest(d.x)}, its chat's title at \{dmath::format_double_shortest(hx)}") }
     _ => panic("no 6-wide dot on the name's line")
   }
   // pointed at: its stop where its time was, on its name's line's middle
@@ -179,7 +179,7 @@ test "wide: with no bell in the rail the sidebar's foot says what is wrong with 
   t.tap(bx + bw / 2.0, by + bh / 2.0)
   t.run_for(ui::move_most_ms)
   if sfdesk::wide.jobs_open.get() { panic("pressed again: still open") }
-  if !(t.find("网页服务") is Option::None) { panic("pressed again: its rows still drawn") }
+  if !(t.find("查看全部后台任务") is Option::None) { panic("pressed again: its rows still drawn") }
   // the trouble pressed: the stations
   t.tap_text("Maple 离线")
   t.run_for(ui::move_most_ms)
@@ -231,22 +231,21 @@ test "wide: what is left up long past the panel's room scrolls in the 运行中 
     Some(p) => p.1
     _ => panic("no foot under the list")
   }
-  match (at("服务 1"), at("服务 11")) {
+  match (at("服务 1"), at("服务 16")) {
     (Some((x, y0)), Some((_, last0))) => {
-      if !(last0 - y0 > 420.0) { panic("服务 11 at \{dmath::format_double_shortest(last0)}, 服务 1 at \{dmath::format_double_shortest(y0)}") }
-      if !(last0 > foot0) { panic("服务 11 over the foot unscrolled: the list not past its room") }
+      if !(last0 > foot0) { panic("服务 16 over the foot unscrolled: the list not past its room") }
       t.wheel(x + 20.0, y0 + 10.0, 2000.0)
       t.run_for(ui::move_most_ms * 2.0)
-      match (at("服务 11"), at("查看全部后台任务")) {
+      match (at("服务 16"), at("查看全部后台任务")) {
         (Some((_, last1)), Some((_, foot1))) => {
-          if !(last1 < last0 - 100.0) { panic("服务 11 at \{dmath::format_double_shortest(last1)}, was \{dmath::format_double_shortest(last0)}") }
+          if !(last1 < last0 - 40.0) { panic("服务 16 at \{dmath::format_double_shortest(last1)}, was \{dmath::format_double_shortest(last0)}") }
           if !((foot1 - foot0).abs() < 0.5) { panic("the foot scrolled with the list: \{dmath::format_double_shortest(foot1)}, was \{dmath::format_double_shortest(foot0)}") }
           if !(t.corner_faults() == []) { panic("corner faults scrolled") }
         }
-        _ => panic("服务 11 or the foot gone scrolled")
+        _ => panic("服务 16 or the foot gone scrolled")
       }
     }
-    _ => panic("no 服务 1 or 服务 11: " + collections::arr_map(collections::arr_filter(t.words(), fn(w) { w.0.contains("服务") }), fn(w) { w.0 + "@" + dmath::format_double_shortest(w.2) }).join("|"))
+    _ => panic("no 服务 1 or 服务 16: " + collections::arr_map(collections::arr_filter(t.words(), fn(w) { w.0.contains("服务") }), fn(w) { w.0 + "@" + dmath::format_double_shortest(w.2) }).join("|"))
   }
 }
 
@@ -370,6 +369,15 @@ fn foot_jobs_opened(t : ui::Tester) -> ((Double, Double, Double, Double), ui::La
   match collections::arr_iter(t.boxes_held()).find_first(fn(b) { b.kind != "text" && (b.bg != 0L || b.glass) && b.w >= 240.0 && b.w <= 360.5 && b.y + b.h >= chip.1 - 12.0 && b.y + b.h <= chip.1 }) {
     Some(p) => (chip, p)
     _ => panic("abort: no 360-wide panel over the chip")
+  }
+}
+
+///|
+/// Where `words` are drawn in the 运行中 panel `pop` (not the sidebar's list under it), the first such.
+fn foot_pop_rect(t : ui::Tester, pop : ui::Laid, words : String) -> Option[(Double, Double, Double, Double)] {
+  match collections::arr_iter(t.words()).find_first(fn(w) { w.0 == words && w.5 > 0.0 && w.1 >= pop.x && w.1 < pop.x + pop.w && w.2 >= pop.y && w.2 < pop.y + pop.h }) {
+    Some(w) => Some((w.1, w.2, w.3, w.4))
+    _ => Option::None
   }
 }
 
@@ -610,17 +618,9 @@ test "wide: trouble and 运行中 chip share exact 32pt height and symmetric 8pt
 }
 
 ///|
-test "wide, many of the viewer's own beside the others': the list alone is theirs whole, headed by kind and count, no middle dot, its time at each row's end, its foot counting all and leading to 后台任务, in both looks" {
+test "wide, many of the viewer's own beside the others': the list alone is theirs whole by their chats, each chat's head over its jobs, no middle dot, its time at each row's end, its foot counting all and leading to 后台任务, in both looks" {
   let view = sffixture::long_dense_view(false)
-  // (every job's name the view gives: a name may hold a middle dot of its own)
-  let names : Array[String] = []
-  for of in ["groups", "otherGroups"] {
-    for g in settings::items(Some(view), of) {
-      for j in settings::items(Some(g), "jobs") {
-        names.push(settings::text(Some(j), "name"))
-      }
-    }
-  }
+  let heads = ["整理发布清单", "新官网首页改版与多语言落地页", "安卓测试版回归", "用量日报", "支付回调排查", "设计系统令牌迁移", "独立运行"]
   for comma in [false, true] {
     let at = "comma=\{comma}"
     let t = foot_jobs_tester(view, true, false, comma=comma)
@@ -628,26 +628,25 @@ test "wide, many of the viewer's own beside the others': the list alone is their
     let (_, pop) = foot_jobs_opened(t)
     if !((pop.w - 360.0).abs() <= 0.5) { panic(at + ": the list \{dmath::format_double_shortest(pop.w)} wide") }
     let rect = fn(s : String) -> (Double, Double, Double, Double) {
-      match t.rect_of(s) {
+      match foot_pop_rect(t, pop, s) {
         Some(r) => r
         _ => panic(at + ": no " + s + ": " + collections::arr_map(t.words(), fn(w) { w.0 }).join("|"))
       }
     }
-    // (headed by its kind, how many at the end of the rows' line; their dots where the heading starts)
-    let (hwx, hy, _, hh) = match collections::arr_iter(t.words()).find_first(fn(w) { w.0 == "网页服务" }) {
+    // (a chat's head: its mark, its title, where it runs and what it is doing at its end; its jobs under it, their dots
+    // where its title starts)
+    let (hx, hy, _, hh) = rect("整理发布清单")
+    let (wx, wy, ww, wh) = match collections::arr_iter(t.words()).find_first(fn(w) { w.0 == "进行中" && (w.2 + w.4 / 2.0 - (hy + hh / 2.0)).abs() <= 1.0 }) {
       Some(w) => (w.1, w.2, w.3, w.4)
-      _ => panic(at + ": no 网页服务 heading")
+      _ => panic(at + ": no 进行中 on its head's line")
     }
-    let (cx, cy, cw, ch) = match collections::arr_iter(t.words()).find_first(fn(w) { w.0 == "7" && w.1 > hwx && (w.2 + w.4 / 2.0 - (hy + hh / 2.0)).abs() <= 1.0 }) {
-      Some(w) => (w.1, w.2, w.3, w.4)
-      _ => panic(at + ": no count on 网页服务's line")
-    }
+    if !(foot_pop_rect(t, pop, "Willow") is Some(_)) { panic(at + ": no station on its head") }
     let (ax, ay, aw, ah) = rect("3 分钟")
     let (rx, ry, _, rh) = rect("发布清单预览")
     let (fx, fy, fw, fh) = rect("查看全部后台任务")
     let (nx, ny, nw, nh) = rect("97")
-    if !((cy + ch / 2.0 - (hy + hh / 2.0)).abs() <= 0.5) { panic(at + ": the count off its heading's line") }
     if !((ny + nh / 2.0 - (fy + fh / 2.0)).abs() <= 1.0 && nx > fx + fw) { panic(at + ": 97 not at the foot's end") }
+    if !(ry > hy + hh && (wy + wh / 2.0 - (hy + hh / 2.0)).abs() <= 0.5) { panic(at + ": the head not over its first job") }
     // (the marks on a line's middle in the list: what is `across` wide and high there)
     let mark = fn(across : Double, line_mid : Double) -> ui::Laid {
       match collections::arr_iter(t.boxes_held()).find_first(fn(b) { b.kind != "text" && b.x >= pop.x && b.x + b.w <= pop.x + pop.w && (b.w - across).abs() < 0.01 && (b.h - across).abs() < 0.01 && (b.y + b.h / 2.0 - line_mid).abs() <= 1.0 }) {
@@ -660,77 +659,106 @@ test "wide, many of the viewer's own beside the others': the list alone is their
     let foot_icon = mark(15.0, fy + fh / 2.0)
     let chevron = mark(14.0, fy + fh / 2.0)
     let mid = fn(b : ui::Laid) { b.x + b.w / 2.0 }
-    // (one column of marks: the heading's icon, a row's dot and the foot's icon about one middle)
-    if !((mid(head_icon) - mid(dot)).abs() <= 0.5 && (mid(foot_icon) - mid(dot)).abs() <= 0.5) { panic(at + ": marks' middles " + collections::arr_map([mid(head_icon), mid(dot), mid(foot_icon)], dmath::format_double_shortest).join(" / ")) }
-    // (one line of words: the heading's, a row's name and its source's icon, the foot's)
-    let source_icon = collections::arr_iter(t.boxes_held()).find_first(fn(b) { b.kind != "text" && b.w == 11.0 && b.y > ry + rh && b.y < ry + rh + 30.0 && b.x >= pop.x && b.x < pop.x + pop.w })
-    let sx = match source_icon { Some(b) => b.x; _ => panic(at + ": no station's icon under the first row") }
-    if !((hwx - rx).abs() <= 0.5 && (fx - rx).abs() <= 0.5 && (sx - rx).abs() <= 0.5) { panic(at + ": words' starts " + collections::arr_map([hwx, rx, sx, fx], dmath::format_double_shortest).join(" / ")) }
-    // (one line of ends: the heading's count, a row's time, the foot's chevron)
-    // (the chevron's stroke's end, 3 in from its box's, sfdesk's open_jobs_chevron_in)
-    if !((cx + cw - (ax + aw)).abs() <= 0.5 && (chevron.x + chevron.w - sfdesk::open_jobs_chevron_in - (ax + aw)).abs() <= 0.5) { panic(at + ": ends " + collections::arr_map([cx + cw, ax + aw, chevron.x + chevron.w], dmath::format_double_shortest).join(" / ")) }
-    // (the kinds' chips out to the panel's own padding, at its top corners)
-    let chips = collections::arr_filter(t.semantics(), fn(c) { !c.hidden && c.rect.1 < hy && c.rect.0 >= pop.x && c.rect.0 + c.rect.2 <= pop.x + pop.w + 0.5 && (c.label.starts_with("全部 19") || c.label.starts_with("模拟器 3")) })
-    let first = collections::arr_iter(chips).find_first(fn(c) { c.label.starts_with("全部 19") })
-    let last = collections::arr_iter(chips).find_first(fn(c) { c.label.starts_with("模拟器 3") })
+    // (one column of marks: a head's icon and the foot's about one middle)
+    if !((mid(head_icon) - mid(foot_icon)).abs() <= 0.5) { panic(at + ": marks' middles " + collections::arr_map([mid(head_icon), mid(foot_icon)], dmath::format_double_shortest).join(" / ")) }
+    // (one line of words: a head's title, the foot's, and its jobs' dots on it; a job's name and its lines under it on
+    // another, past its dot)
+    if !((hx - fx).abs() <= 0.5 && (dot.x - hx).abs() <= 0.5) { panic(at + ": words' starts " + collections::arr_map([hx, fx, dot.x], dmath::format_double_shortest).join(" / ")) }
+    let (sx, _, _, _) = rect("已通过 142/160 用例")
+    if !(rx > dot.x + dot.w && (sx - rx).abs() <= 0.5) { panic(at + ": a job's lines start at " + collections::arr_map([rx, sx], dmath::format_double_shortest).join(" / ")) }
+    // (one line of ends: a head's state, a row's time, the foot's chevron's stroke, 3 in from its box's)
+    if !((wx + ww - (ax + aw)).abs() <= 0.5 && (chevron.x + chevron.w - sfdesk::open_jobs_chevron_in - (ax + aw)).abs() <= 0.5) { panic(at + ": ends " + collections::arr_map([wx + ww, ax + aw, chevron.x + chevron.w], dmath::format_double_shortest).join(" / ")) }
+    if !((ay + ah / 2.0 - (ry + rh / 2.0)).abs() <= 0.5) { panic(at + ": a row's time off its name's line") }
+    // (the states' chips out to the panel's own padding, at its top corners)
+    let chips = collections::arr_filter(t.semantics(), fn(c) { !c.hidden && c.rect.1 < hy && c.rect.0 >= pop.x && c.rect.0 + c.rect.2 <= pop.x + pop.w + 0.5 && (c.label.starts_with("全部") || c.label.starts_with("独立运行 3")) })
+    let first = collections::arr_iter(chips).find_first(fn(c) { c.label.starts_with("全部") })
+    let last = collections::arr_iter(chips).find_first(fn(c) { c.label.starts_with("独立运行 3") })
     match (first, last) {
       (Some(a), Some(b)) => {
         if !(a.rect.0 - pop.x <= 6.5 && a.rect.1 - pop.y <= 6.5 && pop.x + pop.w - (b.rect.0 + b.rect.2) <= 6.5) { panic(at + ": the chips \{dmath::format_double_shortest(a.rect.0 - pop.x)}, \{dmath::format_double_shortest(a.rect.1 - pop.y)} in, \{dmath::format_double_shortest(pop.x + pop.w - (b.rect.0 + b.rect.2))} from the end") }
       }
       _ => panic(at + ": no chips: " + collections::arr_map(collections::arr_filter(t.semantics(), fn(c) { c.rect.1 < hy && c.rect.1 > pop.y - 2.0 }), fn(c) { c.label }).join("|"))
     }
-    // (the others' never folded under it, nothing folded at all, no middle dot of the list's own)
+    // (the others' never folded under it, nothing folded at all, no middle dot, a chat's title once: its head's alone)
+    let seen_heads : Array[(String, Double)] = []
     let walk = fn() {
-      for w in collections::arr_filter(t.words(), fn(w) { w.1 >= pop.x && w.1 < pop.x + pop.w && w.2 >= pop.y && w.2 < pop.y + pop.h }) {
+      let titles : collections::OrderedMap[String, Int] = collections::ordered_map_new()
+      for w in collections::arr_filter(t.words(), fn(w) { w.1 >= pop.x && w.1 < pop.x + pop.w && w.2 >= pop.y && w.2 < pop.y + pop.h && w.5 > 0.0 }) {
         if w.0.starts_with("其他运行中") || w.0.starts_with("还有") { panic(at + ": " + w.0 + " in the list alone") }
-        if w.0.contains("·") && !names.contains(w.0) { panic(at + ": a middle dot drawn: " + w.0) }
+        if w.0.contains("·") { panic(at + ": a middle dot drawn: " + w.0) }
+        if heads.contains(w.0) {
+          titles.set(w.0, collections::ordered_map_get_mapkey(titles, w.0).unwrap_or(0) + 1)
+          if !collections::arr_iter(seen_heads).any(fn(h) { h.0 == w.0 }) {
+            seen_heads.push((w.0, w.2))
+          }
+        }
+      }
+      for k in titles.keys() {
+        if collections::ordered_map_get_mapkey(titles, k).unwrap_or(0) > 1 { panic(at + ": " + k + " said more than once") }
       }
     }
     walk()
-    // (what each says beyond its name, only where it says it: a web service's port, a restart, its chat archived,
-    // where it runs; a task's newest notice; no service's command beside its port)
-    for x in ["重启 2 次", "已归档", "对话进行中", "Willow", "刚刚有输出", "已 3 小时无输出", "已通过 142/160 用例", "4 分钟前"] {
-      if t.find(x) is Option::None {
-        // (scrolled into view where it is past the panel's room)
-        let (rx0, ry0, _, _) = rect("发布清单预览")
+    // (what each says beyond its name, only where it says it: a restart, a failure, a job still, its newest notice; a
+    // job on another station than its chat's says it; a well web service says nothing under its name)
+    let found = fn(x : String) -> Bool {
+      if t.find(x) is Some(_) {
+        return true
+      }
+      let (rx0, ry0, _, _) = rect("发布清单预览")
+      let mut got = false
+      for _ in 0..<8 {
         t.wheel(rx0 + 20.0, ry0, 200.0)
         t.run_for(ui::move_most_ms)
-        if t.find(x) is Option::None { panic(at + ": no " + x + ": " + collections::arr_map(t.words(), fn(w) { w.0 }).join("|")) }
-        t.wheel(rx0 + 20.0, ry0, -2000.0)
-        t.run_for(ui::move_most_ms)
+        walk()
+        if t.find(x) is Some(_) {
+          got = true
+          break
+        }
       }
+      t.wheel(rx0 + 20.0, ry0, -4000.0)
+      t.run_for(ui::move_most_ms)
+      got
     }
+    for x in ["重启 2 次", "已失败", "已归档", "已 3 小时无输出", "已通过 142/160 用例", "4 分钟前", "Aspen", "Demo iPhone", "独立运行"] {
+      if !found(x) { panic(at + ": no " + x + ": " + collections::arr_map(t.words(), fn(w) { w.0 }).join("|")) }
+    }
+    if t.find("刚刚有输出") is Some(_) { panic(at + ": a well web service says it wrote just now") }
+    // (every chat's head down the list, scrolled to)
+    let (rx1, ry1, _, _) = rect("发布清单预览")
+    for _ in 0..<12 {
+      t.wheel(rx1 + 20.0, ry1, 150.0)
+      t.run_for(ui::move_most_ms)
+      walk()
+    }
+    t.wheel(rx1 + 20.0, ry1, -4000.0)
+    t.run_for(ui::move_most_ms)
+    // (the chats in order: at work, archived, the rest (the troubled first), then what runs for no chat)
+    let order = collections::arr_map(seen_heads, fn(h) { h.0 })
+    if order != heads { panic(at + ": the chats in the order " + order.join(" / ")) }
     // (no port and no command in a row: what each says is what people keep or stop it by)
-    if collections::arr_iter(t.words()).any(fn(w) { w.0.starts_with(":") || w.0.starts_with("pnpm ") || w.0.starts_with("node ") }) { panic(at + ": a port or a command in a row") }
+    if collections::arr_iter(t.words()).any(fn(w) { w.0.starts_with(":") || w.0.contains(":5173") || w.0.starts_with("pnpm ") || w.0.starts_with("node ") }) { panic(at + ": a port or a command in a row") }
     // (nothing of what a job uses of its machine: its CPU or memory)
     if collections::arr_iter(t.words()).any(fn(w) { w.0.starts_with("CPU") || w.0.ends_with(" MB") || w.0.ends_with(" GB") }) { panic(at + ": a job's CPU or memory said") }
-    // (a chip a kind over the list: one pressed, that kind alone; 全部 all again)
-    for x in ["全部 19", "网页服务 7", "后台任务 9", "模拟器 3"] {
+    // (a chip a state over the list: one pressed, the chats in it alone; 全部 all again)
+    for x in ["全部", "进行中 2", "已归档 2", "独立运行 3"] {
       if t.find(x) is Option::None { panic(at + ": no chip " + x) }
     }
-    t.tap_text("模拟器 3")
+    t.tap_text("已归档 2")
     t.run_for(ui::move_most_ms)
-    if !(t.find("发布清单预览") is Option::None) || t.find("Pixel 11 · Android 16") is Option::None { panic(at + ": 模拟器 picked, not it alone") }
-    t.tap_text("全部 19")
+    if !(foot_pop_rect(t, pop, "整理发布清单") is Option::None) || foot_pop_rect(t, pop, "安卓测试版回归") is Option::None || foot_pop_rect(t, pop, "用量日报") is Option::None { panic(at + ": 已归档 picked, not its chats alone") }
+    t.tap_text("独立运行 3")
     t.run_for(ui::move_most_ms)
-    if t.find("发布清单预览") is Option::None { panic(at + ": 全部 picked, the services not back") }
+    if !(foot_pop_rect(t, pop, "安卓测试版回归") is Option::None) || foot_pop_rect(t, pop, "Pixel 11") is Option::None { panic(at + ": 独立运行 picked, not what runs for no chat alone") }
+    match collections::arr_iter(t.semantics()).find_first(fn(c) { !c.hidden && c.label == "全部" && c.rect.0 >= pop.x && c.rect.0 < pop.x + pop.w }) {
+      Some(c) => t.tap(c.rect.0 + c.rect.2 / 2.0, c.rect.1 + c.rect.3 / 2.0)
+      _ => panic(at + ": no 全部 chip")
+    }
+    t.run_for(ui::move_most_ms)
+    if foot_pop_rect(t, pop, "发布清单预览") is Option::None { panic(at + ": 全部 picked, the chats not back") }
     if !(t.corner_faults() == []) { panic(at + ": corners: " + t.corner_faults().join(" | ")) }
     let faults = collections::arr_filter(t.audit(), fn(f) { !f.starts_with("info:") })
     if !(faults.is_empty()) { panic(at + ": " + faults.join(" | ")) }
-    // (scrolled to its end: the viewer's own last there, the others' none of them)
-    let (rx, ry, _, _) = rect("发布清单预览")
-    let mut seen_sims = false
-    for _ in 0..<12 {
-      t.wheel(rx + 20.0, ry, 300.0)
-      t.run_for(ui::move_most_ms)
-      walk()
-      if t.find("模拟器") is Some(_) && t.find("Pixel 11 · Android 16") is Some(_) {
-        seen_sims = true
-        break
-      }
-    }
-    if !seen_sims { panic(at + ": the viewer's own simulators never scrolled to") }
-    if !(t.find("远程连接") is Option::None) { panic(at + ": the others' views in the list alone") }
+    if !(t.find("远程连接") is Option::None) || !(t.find("iPad mini 1") is Option::None) { panic(at + ": the others' in the list alone") }
     // (its foot not scrolled away: pressed, the list closed and 后台任务 opened; back where the viewer was)
     t.tap_text("查看全部后台任务")
     t.run_for(ui::move_most_ms)
@@ -742,12 +770,81 @@ test "wide, many of the viewer's own beside the others': the list alone is their
     t.tap_text("返回会话")
     t.run_for(ui::move_most_ms)
     if sfbase::app.nav.pages() != pages { panic(at + ": back did not come where the viewer was") }
+    foot_jobs_opened(t) |> ignore
+    // (a chat's head pressed: the list closed, the chat opened)
+    let (cx, cy, _, ch) = rect("新官网首页改版与多语言落地页")
+    t.tap(cx + 4.0, cy + ch / 2.0)
+    t.run_for(ui::move_most_ms)
+    if sfdesk::wide.jobs_open.get() { panic(at + ": the list still open as a chat's head was pressed") }
+    match sfbase::app.nav.top() {
+      .Chat(r) => if r.session != "s-site" || r.station != "ws1/Willow" { panic(at + ": its head opened " + r.station + "/" + r.session) }
+      _ => panic(at + ": a chat's head opened no chat")
+    }
     sf::set_comma_look(false)
   }
 }
 
 ///|
-test "wide, in English at 1.3 times the words' size: the list alone's headings, counts, times and its foot whole, only a long name cut, in both looks" {
+test "wide: a chat's 全部停止 in its head's end under the hand or the keyboard's focus stops every job of it at once, one refused back alone; a chat of one job has none" {
+  let asked : Array[String] = []
+  let t = foot_jobs_tester(sffixture::long_dense_view(false), true, false, asked~)
+  let (_, pop) = foot_jobs_opened(t)
+  let stop_all = fn() { collections::arr_iter(t.semantics()).find_first(fn(s) { s.role == view::Role::Button && !s.hidden && s.label == "停止「整理发布清单」的全部运行项" }) }
+  if stop_all() is Some(_) { panic("全部停止 pressable unseen") }
+  let (hx, hy, _, hh) = collections::opt_unwrap(foot_pop_rect(t, pop, "整理发布清单"))
+  let state_end = collections::arr_fold(collections::arr_filter(t.words(), fn(w) { w.0 == "进行中" && (w.2 + w.4 / 2.0 - (hy + hh / 2.0)).abs() < 2.0 }), 0.0, fn(m, w) { w.1 + w.3 })
+  t.move_to(hx + 4.0, hy + hh / 2.0)
+  t.run_for(ui::move_most_ms)
+  let k = match stop_all() {
+    Some(k) => k
+    _ => panic("no 全部停止 under the hand: " + collections::arr_map(t.words(), fn(w) { w.0 }).join("|"))
+  }
+  // (its word's end where what it is doing ended)
+  match collections::arr_iter(t.words()).find_first(fn(w) { w.0 == "全部停止" && (w.2 + w.4 / 2.0 - (hy + hh / 2.0)).abs() < 2.0 }) {
+    Some(w) => if !((w.1 + w.3 - state_end).abs() <= 0.5) { panic("全部停止 ends at \{dmath::format_double_shortest(w.1 + w.3)}, 进行中 ended at \{dmath::format_double_shortest(state_end)}") }
+    _ => panic("no 全部停止 on its head's line")
+  }
+  t.tap(k.rect.0 + k.rect.2 / 2.0, k.rect.1 + k.rect.3 / 2.0)
+  t.run_for(ui::move_most_ms)
+  let stops = collections::arr_filter(asked, fn(a) { a.starts_with("job.stop ") })
+  if stops.length() != 3 { panic("全部停止 asked \{stops.length()} stops: " + asked.join("|")) }
+  for x in ["发布清单预览", "全量回归测试", "打包 Android 测试版", "整理发布清单"] {
+    if foot_pop_rect(t, pop, x) is Some(_) { panic(x + " still shown once its chat's jobs were stopped") }
+  }
+  if t.find("运行中 16") is Option::None { panic("the foot's chip not counted 16 again") }
+  // (a chat of one job: no 全部停止 under the hand, its row's stop the one)
+  let one = foot_jobs_tester(foot_long(true), true, false)
+  let (_, one_pop) = foot_jobs_opened(one)
+  let (ox, oy, _, oh) = collections::opt_unwrap(foot_pop_rect(one, one_pop, "整理发布清单"))
+  one.move_to(ox + 4.0, oy + oh / 2.0)
+  one.run_for(ui::move_most_ms)
+  if collections::arr_iter(one.semantics()).any(fn(s) { s.role == view::Role::Button && !s.hidden && s.label.ends_with("的全部运行项") }) { panic("全部停止 on a chat of one job") }
+  if !(one.corner_faults() == []) { panic("corners: " + one.corner_faults().join(" | ")) }
+}
+
+///|
+test "wide: an archived chat's head is reached by the keyboard, Enter opening it, its 全部停止 after it by Tab" {
+  let asked : Array[String] = []
+  let t = foot_jobs_tester(sffixture::long_dense_view(false), true, false, asked~)
+  foot_jobs_opened(t) |> ignore
+  let mut n = 0
+  while !t.focus_said().contains("安卓测试版回归") && n < 60 {
+    t.key(ui::key_tab)
+    t.run_for(ui::move_most_ms)
+    n += 1
+  }
+  if !t.focus_said().contains("安卓测试版回归") { panic("the archived chat's head never taken by Tab: " + t.focus_said()) }
+  if collections::arr_iter(t.semantics()).find_first(fn(s) { s.role == view::Role::Button && !s.hidden && s.label == "停止「安卓测试版回归」的全部运行项" }) is Option::None { panic("its 全部停止 not shown with its head focused") }
+  t.key(ui::key_tab)
+  t.run_for(ui::move_most_ms)
+  t.key(ui::key_code_enter)
+  t.run_for(ui::move_most_ms)
+  let stops = collections::arr_filter(asked, fn(a) { a.starts_with("job.stop ") })
+  if stops.length() != 2 { panic("its 全部停止 by Enter asked \{stops.length()} stops: " + asked.join("|")) }
+}
+
+///|
+test "wide, in English at 1.3 times the words' size: the list alone's chips, chats' states, times and its foot whole, only a long name cut, in both looks" {
   for comma in [false, true] {
     let at = "comma=\{comma}"
     let t = foot_jobs_tester(sffixture::long_dense_view(false), true, false, comma=comma, locale="en")
@@ -759,12 +856,12 @@ test "wide, in English at 1.3 times the words' size: the list alone's headings, 
     }
     t.tap(chip.0 + chip.2 / 2.0, chip.1 + chip.3 / 2.0)
     t.run_for(ui::move_most_ms)
-    for x in ["Web services", "View all background jobs", "97", "7"] {
+    for x in ["Active", "Archived 2", "Standalone 3", "View all background jobs", "97", "Willow"] {
       if t.find(x) is Option::None { panic(at + ": no whole " + x + ": " + collections::arr_map(t.words(), fn(w) { w.0 }).join("|")) }
     }
-    // (what is cut is a job's name or where it is alone: never a heading, a count, a time or the foot)
+    // (what is cut is a job's or a chat's name alone: never a chip, a chat's state, a count, a time or the foot)
     for w in t.words() {
-      if w.0.contains("…") && (w.0.starts_with("Web") || w.0.starts_with("View") || w.0.contains("分钟") || w.0.contains("小时") || w.0.contains("天")) {
+      if w.0.contains("…") && (w.0.starts_with("Active") || w.0.starts_with("Archived") || w.0.starts_with("Standalone") || w.0.starts_with("View") || w.0.contains("分钟") || w.0.contains("小时") || w.0.contains("天")) {
         panic(at + ": cut: " + w.0)
       }
     }
@@ -811,7 +908,7 @@ test "wide: the list alone light and dark in both looks, every word of it as cle
       sf::set_dark(Some(dark))
       t.run_for(ui::move_most_ms)
       foot_jobs_opened(t) |> ignore
-      if t.find("对话进行中") is Option::None || t.find("已 3 小时无输出") is Option::None { panic(at + ": the chat at work or the job still not said") }
+      if t.find("进行中") is Option::None || t.find("已 3 小时无输出") is Option::None || t.find("已归档") is Option::None { panic(at + ": the chat at work, archived or the job still not said") }
       let faults = collections::arr_filter(t.audit(), fn(f) { !f.starts_with("info:") })
       if !(faults.is_empty()) {
         sf::set_dark(Some(false))
