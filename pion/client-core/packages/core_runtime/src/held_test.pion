@@ -62,6 +62,7 @@ test "a held turn asks the shell for its statements and says them, the window ta
   held_must(said.contains("\"stillfail.holder\":\"call:cache.usage\""), said)
   held_must(said.contains("\"stillfail.sql.turn\":" + base_codec::json_stringify(base_codec::json_str(want))), said)
   held_must(said.contains("\"stillfail.sql.window\":" + base_codec::json_stringify(base_codec::json_str(want))), said)
+  held_must(!said.contains("stillfail.sql.write_top"), said)
   held_must(asked.join(" | ") == "sql.turn {\"ms\":150} | sql.meter {\"take\":true}", asked.join(" | "))
   // (the next within the minute counted, not told, the meter not taken)
   held_must(held_count(h, sh, 200L, "wake").is_none(), "told twice in a minute")
@@ -359,4 +360,30 @@ test "held reports only the WAL counters from the worst turn" {
   h.sent_at = None
   let missing = report()
   held_must(!missing.contains("stillfail.sql.wal") && !missing.contains("stillfail.sql.commit"), missing)
+}
+
+test "held reports at most four write fingerprints and omits an empty list" {
+  let item = base_codec::json_obj([("fp", base_codec::json_str("a")), ("kb", base_codec::json_int(1)), ("bytes", base_codec::json_int(750)), ("private", base_codec::json_str("omit"))])
+  for items in [[], [item, item, item, item, item]] {
+    let sh = shell::Shell::stood_in(
+      effect::Runtime::new(),
+      fn(_id : Int64, _op : String, _args : base_codec::Json, _bytes : Option[Bytes]) -> Unit {},
+      fn(_op : String, _args : base_codec::Json) -> shell::AskResult {
+        shell::AskResult::Ok(base_codec::json_obj([("writeTop", base_codec::json_arr(items))]))
+      },
+      fn(n : Int) -> Bytes { Bytes::new(n) },
+    )
+    let told = match held_count(HeldTurns::new(), sh, 150L, "wake") { Some(a) => a; None => panic("held") }
+    let value = base_codec::json_get(base_codec::json_obj(told), "stillfail.sql.write_top")
+    if items.length() == 0 {
+      held_must(value.is_none(), "empty")
+    } else {
+      let row = "{\"fp\":\"a\",\"kb\":1,\"bytes\":750}"
+      let want = "[" + [row, row, row, row].join(",") + "]"
+      match value {
+        Some(base_codec::Json::Str(v)) => held_must(v == want, v)
+        _ => panic("missing write_top")
+      }
+    }
+  }
 }

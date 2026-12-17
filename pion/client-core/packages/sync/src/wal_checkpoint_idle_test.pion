@@ -587,7 +587,7 @@ fn wci_write_big(db : sql::Sql, n : Int, size : Int) -> Unit {
   }
 }
 
-test "few writes of many bytes are owed by their bytes: a hidden app's 2 MiB after 5 s, a shown app's 4 MiB after 30 s" {
+test "a hidden app drains 2 MiB after five quiet seconds" {
   let rt = effect::Runtime::new()
   let s = wci_shell(rt)
   let core = wci_core(rt, s)
@@ -599,25 +599,18 @@ test "few writes of many bytes are owed by their bytes: a hidden app's 2 MiB aft
   core.maint.asked = t0
   wci_write_big(db, 2, 1048576)
   wci_must(db.wal_dirty_writes() == 2L && db.wal_dirty_bytes() >= WAL_CKPT_HIDDEN_MIN_BYTES, "2 MiB in two writes: " + db.wal_dirty_bytes().to_string())
-  wci_must(core.wal_checkpoint_turn(t0 + 3600000L, false, false).is_none() && wci_ckpts(s) == c0, "shown, under 4 MiB: none")
+  wci_must(core.wal_checkpoint_turn(t0 + 3600000L, false, false).is_none() && wci_ckpts(s) == c0, "shown: none")
   wci_must(core.wal_checkpoint_hidden_ready(t0, false), "hidden: ready by its bytes")
   match core.wal_checkpoint_turn(t0 + 1000L, true, false) {
     Some(ms) => wci_must(ms == store::MAINT_IDLE_HIDDEN_MS - 1000L, "hidden: after 5 s of quiet " + ms.to_string())
     None => wci_must(false, "hidden: due")
   }
-  wci_write_big(db, 2, 1048576)
-  wci_must(db.wal_dirty_bytes() >= WAL_CKPT_SHOWN_MIN_BYTES && db.wal_dirty_bytes() < WAL_CKPT_URGENT_BYTES, "4 MiB")
-  match core.wal_checkpoint_turn(t0 + 10000L, false, false) {
-    Some(ms) => wci_must(ms == store::MAINT_IDLE_MS - 10000L, "shown: after 30 s of quiet " + ms.to_string())
-    None => wci_must(false, "shown: due")
-  }
-  wci_must(wci_ckpts(s) == c0, "not yet")
-  wci_must(core.wal_checkpoint_turn(t0 + store::MAINT_IDLE_MS, false, false).is_none() && wci_ckpts(s) == c0 + 1, "shown: made")
+  wci_must(core.wal_checkpoint_turn(t0 + 5000L, true, false).is_none() && wci_ckpts(s) == c0 + 1, "hidden: made")
   wci_must(db.wal_dirty_writes() == 0L && db.wal_dirty_bytes() == 0L, "nothing owed after")
   s.dispose()
 }
 
-test "a shown app's burst of half the WAL's limit is given back after 3 s of quiet, held by the urgent gap and a slow disk" {
+test "ten large writes wait until the app hides" {
   let rt = effect::Runtime::new()
   let s = wci_shell(rt)
   let core = wci_core(rt, s)
@@ -627,34 +620,36 @@ test "a shown app's burst of half the WAL's limit is given back after 3 s of qui
   let c0 = wci_ckpts(s)
   let t0 = 9000000L
   core.maint.asked = t0
-  wci_write_big(db, 8, 1048576)
-  wci_must(db.wal_dirty_writes() == 8L && db.wal_dirty_bytes() >= WAL_CKPT_URGENT_BYTES, "8 MiB in eight writes")
-  match core.wal_checkpoint_turn(t0 + 1000L, false, false) {
-    Some(ms) => wci_must(ms == WAL_CKPT_URGENT_IDLE_MS - 1000L, "urgent: after 3 s of quiet " + ms.to_string())
-    None => wci_must(false, "urgent: due")
+  wci_write_big(db, 10, 1048576)
+  wci_must(db.wal_dirty_writes() == 10L && db.wal_dirty_bytes() >= 10485760L, "10 MiB")
+  for quiet in [3000L, 10000L, 30000L, 3600000L] {
+    wci_must(core.wal_checkpoint_turn(t0 + quiet, false, false).is_none() && wci_ckpts(s) == c0, "shown: no checkpoint or wake")
   }
-  wci_must(wci_ckpts(s) == c0, "not before the quiet")
-  let at = t0 + WAL_CKPT_URGENT_IDLE_MS
-  wci_must(core.wal_checkpoint_turn(at, false, false, clock_ms=Some(wci_clock(1L))).is_none() && wci_ckpts(s) == c0 + 1, "urgent: made")
-  wci_must(db.wal_dirty_bytes() == 0L, "nothing owed after")
-  // (another burst at once: the urgent gap first, the steady one for less)
-  core.maint.asked = at
-  wci_write_big(db, 8, 1048576)
-  match core.wal_checkpoint_turn(at + WAL_CKPT_URGENT_IDLE_MS, false, false) {
-    Some(ms) => wci_must(ms == WAL_CKPT_URGENT_GAP_MS - WAL_CKPT_URGENT_IDLE_MS, "the urgent gap: " + ms.to_string())
-    None => wci_must(false, "the urgent gap: due")
+  let hide = t0 + 3600000L
+  wci_must(core.wal_checkpoint_hidden_now(hide + 200L, false, clock_ms=Some(wci_clock(1L))), "hide delay")
+  wci_must(wci_ckpts(s) == c0 + 1 && db.wal_dirty_bytes() == 0L, "drained")
+  wci_write_big(db, 10, 1048576)
+  wci_must(!core.wal_checkpoint_hidden_ready(hide + 30199L, false), "hidden: still cooling down")
+  wci_must(core.wal_checkpoint_hidden_ready(hide + 30200L, false), "hidden: urgent after 30 s")
+  wci_must(core.wal_checkpoint_turn(hide + 30200L, false, false).is_none() && wci_ckpts(s) == c0 + 1, "shown: no byte trigger")
+  wci_write(db, 502)
+  wci_must(core.wal_checkpoint_turn(hide + 30200L, false, false).unwrap_or(0L) == 150000L, "shown: full 180 s gap")
+  wci_must(core.wal_checkpoint_turn(hide + 30200L, true, false).is_none() && wci_ckpts(s) == c0 + 2, "hidden: urgent turn")
+  s.dispose()
+}
+
+test "even 1500 writes need 30 quiet seconds while shown" {
+  let rt = effect::Runtime::new()
+  let s = wci_shell(rt)
+  let core = wci_core(rt, s)
+  core.db.clear_wal_dirty_writes()
+  wci_write(core.db, 1500)
+  let t0 = 9000000L
+  core.maint.asked = t0
+  for quiet in [3000L, 29999L] {
+    wci_must(core.wal_checkpoint_turn(t0 + quiet, false, false).unwrap_or(0L) == 30000L - quiet && !core.wal_checkpoint_ran(), "full quiet interval")
   }
-  let at2 = at + WAL_CKPT_URGENT_GAP_MS
-  wci_must(core.wal_checkpoint_turn(at2, false, false, clock_ms=Some(wci_clock(2000L))).is_none() && wci_ckpts(s) == c0 + 2, "second burst made")
-  wci_must(core.maint.wal_ckpt_urgent_not_before == at2 + 240000L, "a slow disk holds the urgent path four minutes")
-  // (held by the slow disk: neither bytes nor writes go sooner)
-  core.maint.asked = at2
-  wci_write_big(db, 8, 1048576)
-  match core.wal_checkpoint_turn(at2 + 60000L, false, false) {
-    Some(ms) => wci_must(ms == 180000L, "slow disk: " + ms.to_string())
-    None => wci_must(false, "slow disk: due later")
-  }
-  wci_must(wci_ckpts(s) == c0 + 2, "held")
+  wci_must(core.wal_checkpoint_turn(t0 + 30000L, false, false).is_none() && core.wal_checkpoint_ran(), "due")
   s.dispose()
 }
 
@@ -670,10 +665,8 @@ test "a write of many rows with no parameters is owed by its rows" {
   }
   wci_must(db.wal_dirty_writes() == 1L && db.wal_dirty_bytes() == 16384L * sql::WAL_ROW_BYTES, "one write of 16384 rows: " + db.wal_dirty_bytes().to_string())
   core.maint.asked = 10000000L
-  match core.wal_checkpoint_turn(10000000L, false, false) {
-    Some(ms) => wci_must(ms == WAL_CKPT_URGENT_IDLE_MS, "urgent by its rows: " + ms.to_string())
-    None => wci_must(false, "urgent: due")
-  }
+  wci_must(core.wal_checkpoint_turn(10000000L, false, false).is_none(), "shown: one write")
+  wci_must(core.wal_checkpoint_hidden_ready(10000000L, false), "hidden: ready by row estimate")
   s.dispose()
 }
 
@@ -687,7 +680,7 @@ test "the trickle a desktop writes stays below every bytes threshold" {
   wci_must(db.wal_dirty_bytes() == 127L * sql::WAL_ROW_BYTES && db.wal_dirty_bytes() < WAL_CKPT_HIDDEN_MIN_BYTES, "127 writes")
   wci_must(!core.wal_checkpoint_hidden_ready(1000000L, false), "127 writes: not ready hidden")
   wci_write(db, 1372)
-  wci_must(db.wal_dirty_writes() == 1499L && db.wal_dirty_bytes() < WAL_CKPT_SHOWN_MIN_BYTES, "1499 writes")
+  wci_must(db.wal_dirty_writes() == 1499L, "1499 writes")
   core.maint.asked = 1000000L
   match core.wal_checkpoint_turn(1000000L, false, false) {
     Some(ms) => wci_must(ms == store::MAINT_IDLE_MS, "1499 writes shown: the steady 30 s " + ms.to_string())

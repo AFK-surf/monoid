@@ -1,8 +1,5 @@
-// The idle wake and the hide delay share the same checkpoint and cooldown. Count writes, and the least bytes they put in
-// the WAL (`Sql::wal_dirty_bytes`), as a hint of WAL growth: either one owed makes a checkpoint due. SQLite still applies
-// its own limit in pages (wal_autocheckpoint = 4000, 16 MiB), and the commit crossing it copies the WAL back while the
-// person waits; the bytes thresholds are its eighth, quarter and half. Only a burst of half of it shortens a shown app's
-// quiet, to `WAL_CKPT_URGENT_IDLE_MS`: the trickle a desktop writes counts far below every bytes threshold.
+// A checkpoint holds the same core as foreground requests. While shown, always wait for 30 quiet seconds.
+// Only a hidden app uses bound bytes to drain a few large writes or a WAL left from the previous run.
 
 import "sql"
 import "store"
@@ -18,9 +15,7 @@ pub let WAL_CKPT_SLOW_THRESHOLD_MS : Int64 = 250L
 pub let WAL_CKPT_SLOW_BACKOFF_MULT : Int64 = 120L
 pub let WAL_CKPT_SLOW_BACKOFF_MAX_MS : Int64 = 600000L
 pub let WAL_CKPT_HIDDEN_MIN_BYTES : Int64 = 2097152L
-pub let WAL_CKPT_SHOWN_MIN_BYTES : Int64 = 4194304L
-pub let WAL_CKPT_URGENT_BYTES : Int64 = 8388608L
-pub let WAL_CKPT_URGENT_IDLE_MS : Int64 = 3000L
+pub let WAL_CKPT_HIDDEN_URGENT_BYTES : Int64 = 8388608L
 
 fn wal_has_work(writes : Int64, bytes : Int64) -> Bool {
   writes > 0L || bytes > 0L
@@ -30,12 +25,12 @@ fn wal_hidden_ready_work(writes : Int64, bytes : Int64) -> Bool {
   writes >= WAL_CKPT_HIDDEN_MIN_WRITES || bytes >= WAL_CKPT_HIDDEN_MIN_BYTES
 }
 
-fn wal_shown_ready_work(writes : Int64, bytes : Int64) -> Bool {
-  writes >= WAL_CKPT_SHOWN_MIN_WRITES || bytes >= WAL_CKPT_SHOWN_MIN_BYTES
+fn wal_shown_ready_work(writes : Int64) -> Bool {
+  writes >= WAL_CKPT_SHOWN_MIN_WRITES
 }
 
-fn wal_urgent_work(writes : Int64, bytes : Int64) -> Bool {
-  writes >= WAL_CKPT_URGENT_WRITES || bytes >= WAL_CKPT_URGENT_BYTES
+fn wal_urgent_work(writes : Int64, bytes : Int64, hidden : Bool) -> Bool {
+  writes >= WAL_CKPT_URGENT_WRITES || (hidden && bytes >= WAL_CKPT_HIDDEN_URGENT_BYTES)
 }
 
 /// A slow sync also delays large bursts, which otherwise get a shorter wait.
@@ -49,8 +44,8 @@ fn wal_ckpt_cooldown_ms(elapsed_ms : Int64) -> (Int64, Int64) {
   (WAL_CKPT_GAP_MS, WAL_CKPT_URGENT_GAP_MS)
 }
 
-fn ClientCore::wal_ckpt_held_until(self : ClientCore, writes : Int64, bytes : Int64) -> Int64 {
-  if wal_urgent_work(writes, bytes) { self.maint.wal_ckpt_urgent_not_before } else { self.maint.wal_ckpt_not_before }
+fn ClientCore::wal_ckpt_held_until(self : ClientCore, writes : Int64, bytes : Int64, hidden : Bool) -> Int64 {
+  if wal_urgent_work(writes, bytes, hidden) { self.maint.wal_ckpt_urgent_not_before } else { self.maint.wal_ckpt_not_before }
 }
 
 pub fn ClientCore::wal_checkpoint_hidden_ready(self : ClientCore, now : Int64, web : Bool) -> Bool {
@@ -60,7 +55,7 @@ pub fn ClientCore::wal_checkpoint_hidden_ready(self : ClientCore, now : Int64, w
   }
   let writes = db.wal_dirty_writes()
   let bytes = db.wal_dirty_bytes()
-  wal_hidden_ready_work(writes, bytes) && now >= self.wal_ckpt_held_until(writes, bytes)
+  wal_hidden_ready_work(writes, bytes) && now >= self.wal_ckpt_held_until(writes, bytes, true)
 }
 
 /// One quiet checkpoint of the account's WAL where it is due (see the file's head): `None` nothing owed now (or one just
@@ -77,18 +72,16 @@ pub fn ClientCore::wal_checkpoint_turn(self : ClientCore, now : Int64, hidden : 
   if !wal_has_work(writes, bytes) {
     return None
   }
-  if !hidden && !wal_shown_ready_work(writes, bytes) {
+  if !hidden && !wal_shown_ready_work(writes) {
     return None
   }
   let idle_need = if hidden {
     if wal_hidden_ready_work(writes, bytes) { store::MAINT_IDLE_HIDDEN_MS } else { WAL_CKPT_TRICKLE_IDLE_MS }
-  } else if wal_urgent_work(writes, bytes) {
-    WAL_CKPT_URGENT_IDLE_MS
   } else {
     store::MAINT_IDLE_MS
   }
   let quiet_at = self.maint.asked + idle_need
-  let held = self.wal_ckpt_held_until(writes, bytes)
+  let held = self.wal_ckpt_held_until(writes, bytes, hidden)
   let due = if held > quiet_at { held } else { quiet_at }
   if now < due {
     // (a failed one's wait is no reason to wake: the next wake after it tries again)
