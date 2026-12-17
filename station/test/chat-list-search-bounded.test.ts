@@ -15,7 +15,6 @@ import { type ChatListFilter, type RecentChatList, searchChats, searchScan, ANY_
   SEARCH_SCAN_LIST, SEARCH_SCAN_LIST_DIRECT, SEARCH_SCAN_LIST_KEYS, SEARCH_SCAN_LIST_WIDE } from "../src/store/chat-list.ts";
 import { MERGED } from "../src/store/schema.ts";
 import { Store } from "../src/store/store.ts";
-import { readerSkip } from "./prereq.ts";
 
 const binary = pionBinary();
 
