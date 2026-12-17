@@ -178,11 +178,14 @@ pub struct ChatFindRecord {
   pub prev : ChatFindPrev
 }
 
+/// What `chat_find_unmade` reads: `chat_find_recent`'s two ranges either side of `?1`, each record by its key.
+let CHAT_FIND_UNMADE_READ : String = "SELECT f.station, f.id, c.thread, c.last_active, c.json, f.rowid, f.gram_made, f.title, f.rest FROM chat_find AS f LEFT JOIN chat AS c ON c.station = f.station AND c.archived = 0 AND c.id = f.id WHERE (f.key < ?1 OR f.key > ?1) LIMIT ?2"
+
 /// At most `most` rows not made under `key` (marked, or made under another), with their records and prior gram state.
 pub fn chat_find_unmade(db : sql::Sql, key : String, most : Int) -> sql::SqlResult[Array[ChatFindRecord]] {
   rows_typed(
     db,
-    "SELECT f.station, f.id, c.thread, c.last_active, c.json, f.rowid, f.gram_made, f.title, f.rest FROM chat_find AS f LEFT JOIN chat AS c ON c.station = f.station AND c.archived = 0 AND c.id = f.id WHERE (f.key < ?1 OR f.key > ?1) LIMIT ?2",
+    CHAT_FIND_UNMADE_READ,
     [sql::SqlParam::Text(key), sql::SqlParam::Int(most)],
     fn(r : sql::SqlRow) -> ChatFindRecord {
       ChatFindRecord::{
@@ -199,6 +202,48 @@ pub fn chat_find_unmade(db : sql::Sql, key : String, most : Int) -> sql::SqlResu
       }
     },
   )
+}
+
+/// `chat_find_unmade` as a step of the register reads it under `b` (outside its transaction): out of its time, or given
+/// way to the app's messages, as SQLite looks at its budget (every thousand VM steps at most); a budget of steps alone
+/// (a test's), none, or a shell whose SQL runs no budget (`MAINT_NO_BUDGETS`), read as `chat_find_unmade` reads it.
+pub fn chat_find_unmade_within(db : sql::Sql, b : Option[sql::Budget], key : String, most : Int) -> sql::Within[Array[ChatFindRecord]] {
+  let budget = match b {
+    Some(budget) if budget.ms.is_some() || budget.give_way => budget
+    _ => return chat_find_unmade_whole(db, key, most)
+  }
+  let read = sql::budget(steps=if budget.ms.is_some() { budget.steps } else { None }, ms=budget.ms, give_way=budget.give_way)
+  match db.all_within(read, CHAT_FIND_UNMADE_READ, [base_codec::json_str(key), base_codec::json_int(most)]) {
+    sql::Within::Done(rows) => {
+      let out : Array[ChatFindRecord] = Array::with_capacity(rows.length())
+      for r in rows {
+        out.push(ChatFindRecord::{
+          station: sql::col_text(r, 0), id: sql::col_text(r, 1),
+          thread: match sql::col_opt_int64(r, 2) { Some(t) => Some(t.to_int()); None => None },
+          last_active: sql::col_opt_int64(r, 3).unwrap_or(0L),
+          json: sql::col_opt_text(r, 4),
+          prev: ChatFindPrev::{
+            cid: sql::col_int64(r, 5),
+            gram_state: sql::col_int(r, 6),
+            title: sql::col_opt_text(r, 7).unwrap_or(""),
+            rest: sql::col_opt_text(r, 8).unwrap_or(""),
+          },
+        })
+      }
+      sql::Within::Done(out)
+    }
+    sql::Within::Refused(why) if why == MAINT_NO_BUDGETS => chat_find_unmade_whole(db, key, most)
+    sql::Within::Refused(why) => sql::Within::Refused(why)
+    sql::Within::Out(j) => sql::Within::Out(j)
+    sql::Within::Failed(e) => sql::Within::Failed(e)
+  }
+}
+
+fn chat_find_unmade_whole(db : sql::Sql, key : String, most : Int) -> sql::Within[Array[ChatFindRecord]] {
+  match chat_find_unmade(db, key, most) {
+    sql::SqlResult::Ok(rs) => sql::Within::Done(rs)
+    sql::SqlResult::Err(e) => sql::Within::Failed(e)
+  }
 }
 
 /// What finds one chat, as `views::listed_search_find` makes it of its record.
