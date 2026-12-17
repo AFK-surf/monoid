@@ -1568,7 +1568,7 @@ test("a personal folder pins for the creator and supplies only the launch instru
     r.store.db.prepare("UPDATE sessions SET ws=NULL WHERE key=?").run(made.key);
     assert.equal(r.store.initialFolder(made.key, viewer.workspace)?.id, "notes");
     assert.equal(r.store.db.prepare("SELECT folder FROM pins WHERE viewer=? AND session=?").get(viewer.email, made.key)?.folder, "notes");
-    assert.equal((await r.ask("POST", `/threads/${made.thread.id}/messages`, { text: "Please read" }))[0], 200);
+    assert.equal((await r.ask("POST", `/sessions/${made.key}/warm`))[0], 202);
     await settle();
     const started = r.claude.last();
     assert.equal(started.options.instructions.match(/<folder-instructions /g)?.length, 1);
@@ -1584,6 +1584,40 @@ test("a personal folder pins for the creator and supplies only the launch instru
     assert.equal(top.pinFolders?.[made.key], undefined);
     assert.equal(r.store.initialFolder(made.key, viewer.workspace)?.id, "notes");
     assert.doesNotMatch(started.prompts.join(" "), /folder-context-changed/);
+    r.store.startTurn("folder-turn", made.key, "input");
+    r.store.endTurn("folder-turn", "completed", null, null, null);
+    await r.hub.evict(made.key);
+    assert.ok(started.disposed);
+    assert.ok(r.store.hasTurns(made.key));
+    assert.equal((await r.ask("POST", `/sessions/${made.key}/warm`))[0], 202);
+    await settle();
+    const reopened = r.claude.last();
+    assert.notEqual(reopened, started);
+    assert.equal(reopened.options.instructions.match(/<folder-instructions /g)?.length, 1);
+    assert.match(reopened.options.instructions, /Write plainly/);
+    r.store.setToldNotes(made.key, 0);
+    assert.equal((await r.ask("POST", `/threads/${made.thread.id}/messages`, { text: "Please read" }))[0], 200);
+    await settle();
+    const full = join(r.store.getSession(made.key)!.workspace, ".stillfail-instructions.md");
+    assert.ok(reopened.prompts.some((prompt) => prompt.includes(full)));
+    assert.equal(readFileSync(full, "utf8"), reopened.options.instructions);
+    // A terminal session with its context cleared rebuilds the full instructions on launch.
+    const [, cleared] = await r.ask("POST", "/sessions", { runtime: "claude", folder: "notes" });
+    r.store.db.prepare("UPDATE sessions SET cwd=workspace WHERE key=?").run(cleared.key);
+    r.store.ranIn(cleared.key, "previous-runtime", null);
+    r.store.setRuntimeSessionId(cleared.key, null);
+    assert.equal((await r.ask("POST", `/sessions/${cleared.key}/warm`))[0], 202);
+    await settle();
+    const fresh = r.claude.last();
+    assert.notEqual(fresh, reopened);
+    assert.equal(fresh.options.instructions.match(/<folder-instructions /g)?.length, 1);
+    assert.match(fresh.options.instructions, /Write plainly/);
+    assert.ok(fresh.options.instructions.includes("chat_post"));
+    const [, outside] = await r.ask("POST", "/sessions", { runtime: "claude" });
+    assert.equal((await r.ask("PUT", `/sessions/${outside.key}/pin`, { folder: "notes" }))[0], 200);
+    assert.equal((await r.ask("POST", `/threads/${outside.thread.id}/messages`, { text: "Read" }))[0], 200);
+    await settle();
+    assert.doesNotMatch(r.claude.last().options.instructions, /folder-instructions|Write plainly/);
   } finally {
     await r.close();
   }

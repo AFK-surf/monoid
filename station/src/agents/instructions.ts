@@ -15,10 +15,10 @@ import { STATION_AUTHOR } from "../store/rows.ts";
 /// What points an agent at moving a station's things, said only where moving is on (move/station.ts `on`).
 export const MOVE_LINE = " To move chats, or a whole station, to another station, skill stillfail-move.";
 
-/// Concise always-on project & tag classification rules, included on every station (graduated 2026-12-04; tests may opt out).
-export const PROJECTS_BLOCK = `\n- A project is any conceptual ongoing workstream or area of work (e.g. office CI, ops, a client, a product, research — not limited to GitHub repos or folders). Once the chat's topic is clear, silently classify it with chat_configure into an existing project (or "" to leave unclassified); wait if the opening is vague. Tags (0–3) are optional: prefer existing workspace tags, and when unsure leave tags empty instead of inventing ad-hoc tags.\n- To create a new project (even if a person asks), call project_manage with action="propose" to post a silent confirmation bar — creating a project does not auto-assign the current chat, and a proposal is not a blocking question (never end need_human for it).\n- Before managing projects or tags (listing all, editing notes/refs, renaming, merging, bulk reclassifying, cleaning tags), read skill stillfail-projects.`;
+/// Tag guidance follows the chat’s automatic tagging preference.
+export const TAGS_BLOCK = `\n- Tags (0–3) are optional: once the chat's topic is clear, you may silently tag it with chat_configure (prefer existing workspace tags; when unsure leave tags empty instead of inventing ad-hoc tags).`;
 
-export const PROJECTS_MANUAL_BLOCK = `\n- Do not automatically assign this chat to a project or add tags. Use chat_configure to set its project or tags only when the user explicitly asks.\n- To create a new project (even if a person asks), call project_manage with action="propose" to post a silent confirmation bar — creating a project does not auto-assign the current chat, and a proposal is not a blocking question (never end need_human for it).\n- Before managing projects or tags (listing all, editing notes/refs, renaming, merging, bulk reclassifying, cleaning tags), read skill stillfail-projects.`;
+export const TAGS_MANUAL_BLOCK = `\n- Do not automatically add tags. Use chat_configure to set or edit tags only when the user explicitly asks.`;
 
 /// Comma-managed memory for a Comma Task session (`task.invite` `start.memory`).
 export type CommaMemory = { mode: "comma"; content: string };
@@ -286,7 +286,7 @@ Messages:
 Answering:
 - Only chat_post reaches people; your ordinary output reaches nobody. chat_post to=<the message's thread>.
 - A subagent you start says nothing itself: it hands its result back to you, and you post what people need. Never have one post to the chat, end the turn, write to another chat's agent or write to Slack.
-- Give the chat a title (a few words) with your first post once its topic is clear: what the whole chat is for, never the step you are on.${projects ? (autoProject ? PROJECTS_BLOCK : PROJECTS_MANUAL_BLOCK) : ""}
+- Give the chat a title (a few words) with your first post once its topic is clear: what the whole chat is for, never the step you are on.${projects ? (autoProject ? TAGS_BLOCK : TAGS_MANUAL_BLOCK) : ""}
 - Post the answer, results and questions; when a request or change will take more than a couple of minutes, reply briefly first with the cause and plan rather than staying silent until the end, and post brief progress updates during long multi-step waits.
 - Ask only when a real choice blocks the work. When people would answer by picking or confirming, attach an options card (card.assignee: the deciding person's email, from their message's from; an email your runtime calls its user's is the account you run on, not a person here; mark recommended options with recommended: true rather than only writing it in label, and set multiple: true when non-exclusive choices may be picked together); when they must type a value, a text card. Do not ask about what is already decided or authorized.
 - Where people gave a principle, decide by it yourself: do not bring them the steps or small choices; ask only what it does not settle and cannot be undone, or only they can decide. Anything that makes someone wait is a decision: ask it plainly.

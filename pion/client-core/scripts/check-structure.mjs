@@ -263,8 +263,6 @@ const R18_OPENS = /\b(?:sf::panel_nodes|open_dialog_nodes|sf::dialog_nodes|sf::s
 const R18_INFLIGHT = /(?<![A-Za-z0-9_])(?:[a-z0-9]+_)*(?:busy|doing|saving|checking|testing|stopping|updating|sending|submitting|removing|deleting|installing|switching|working|retiring|restoring|joining|signing|verifying|connecting|uploading|approving|pending)(?:_[a-z0-9]+)*(?![A-Za-z0-9_])|\bis_doing\s*\(/g;
 const R18_COMPANION = /"[a-zA-Z0-9-]+(?:\.[A-Za-z0-9]+)*\.(?:cancel|close|clear|back|notNow|later|skip|dismiss)"/;
 const R18_ELSEWHERE = {
-  "sfpages/src/projects_page.pion#web-pages.projects.draft_reload": "reads the project again; the overwrite beside it turns while the save is on its way",
-  "sfpages/src/projects_page.pion#web-pages.projects.refs_add": "adds to the draft here alone; the save turns on its own button",
   "sfpages/src/profiles_batch.pion#web-pages.profiles.manage.more": "opens the batch's menu; the share or delete it asked turns on its own button",
   "sfpages/src/publish.pion#web-pages.chat.publish.deselectAll": "chooses here alone; publishing turns on its own button",
   "sfpages/src/station_copies_node.pion#web-pages.stations.copies.s3Edit": "opens the target's form; its delete beside it and the form's save turn",
@@ -272,7 +270,7 @@ const R18_ELSEWHERE = {
   "sfpages/src/news_node.pion#web-main.restartInterrupted.dismissAll": "shown at once: the card leaves as pressed (restart_interrupted_gone), back with why where refused",
   "sfpages/src/connect.pion#web-pages.connect.moveDo": "goes back to the connects at once, where the connect is the other station's",
 };
-const R18_ELSEWHERE_MOST = 8;
+const R18_ELSEWHERE_MOST = 6;
 // Rule 18: the menus' items naming a `server` write the app shows nowhere on its way (`<package>/src/<file>#<write>`:
 // what it owes), which only fall.
 const R18_MENU_OWED = {};

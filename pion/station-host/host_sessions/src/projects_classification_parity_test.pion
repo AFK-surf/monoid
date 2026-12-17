@@ -121,7 +121,7 @@ test "parity(projects-classification): changed, thread, entries, and stateQuesti
   db.close()
 }
 
-test "parity(projects-classification): chat_list project filter, compact multi-thread reclassify, verbose tags, and offset pagination" (w : World) {
+test "parity(projects-classification): chat_list ignores retired filters, compact multi-thread reclassify, verbose tags, and offset pagination" (w : World) {
   host_shim::set_world(w)
   let dir = scratch("pc-chat-list")
   let home = dir + "/home"
@@ -148,7 +148,7 @@ test "parity(projects-classification): chat_list project filter, compact multi-t
     "seed chat_list fixture",
   )
 
-  // 1) project="" compact returns both NULL and "" unclassified + exact multi-thread addresses, excludes Named Monoid
+  // 1) project="" compact returns both NULL and "" unclassified + exact multi-thread addresses, includes Named Monoid
   let unclass_res = match peer_chat_list(db, cloud, "ws-1", base_codec::json_obj([
     ("project", base_codec::json_str("")),
     ("compact", base_codec::json_bool(true)),
@@ -162,7 +162,7 @@ test "parity(projects-classification): chat_list project filter, compact multi-t
   debug_assert(unclass.contains("Null Unclassified"), "unclass has Null Unclassified")
   debug_assert(unclass.contains("Empty Unclassified"), "unclass has Empty Unclassified")
   debug_assert(unclass.contains("Second Thread Same Session"), "unclass has Second Thread Same Session")
-  debug_assert(!unclass.contains("Named Monoid"), "unclass excludes Named Monoid")
+  debug_assert(unclass.contains("Named Monoid") && unclass.contains("[#bug]"), "unclass includes Named Monoid")
   debug_assert(unclass.contains("CHAT/2.1") && unclass.contains("CHAT/3.1") && unclass.contains("CMULTI01/1700000009.000100"), "compact emits exact thread addresses")
 
   // Round-trip: reclassify only the second Slack thread by address -> tNull stays NULL
@@ -184,13 +184,13 @@ test "parity(projects-classification): chat_list project filter, compact multi-t
   debug_assert(base_codec::json_stringify(base_codec::json_arr(told_rows_seen)) == "[{\"type\":\"thread\",\"id\":5}]", "the thread classified handed to told: " + base_codec::json_stringify(base_codec::json_arr(told_rows_seen)))
   debug_assert(ev.log.after(ev_at).length() == 0, "nothing told on the events from the pool's thread")
 
-  // 2) project="monoid" verbose output includes project & tags and excludes Null Unclassified
+  // 2) project="monoid" verbose output omits projects and includes Null Unclassified
   let named_res = match peer_chat_list(db, cloud, "ws-1", base_codec::json_obj([("project", base_codec::json_str("monoid"))])) {
     Ok(v) => v
     Err(e) => panic("peer_chat_list named: " + e)
   }
   let named = field(named_res, "text")
-  debug_assert(named.contains("Named Monoid") && named.contains("monoid") && named.contains("bug") && !named.contains("Null Unclassified"), "verbose monoid list: " + named)
+  debug_assert(named.contains("Named Monoid") && !named.contains("monoid") && named.contains("tags: bug") && named.contains("Null Unclassified"), "verbose monoid list: " + named)
 
   // 3) offset pagination slices cleanly and reports next offset=2 when more exist
   let p1 = field(match peer_chat_list(db, cloud, "ws-1", base_codec::json_obj([("compact", base_codec::json_bool(true)), ("limit", base_codec::json_int(2)), ("offset", base_codec::json_int(0))])) { Ok(v) => v; Err(e) => panic(e) }, "text")
@@ -270,7 +270,7 @@ test "parity(projects-classification): multi-station reclassify batching, legacy
 
   // 3) Mixed-version remote_chat_list_text rejects old peer omitting filtered:true when project/offset/compact is requested
   let legacy_ans = host_mesh::PeerAnswer::{ result: base_codec::json_stringify(base_codec::json_obj([("text", base_codec::json_str("- CHAT/y \"Unfiltered\""))])), raw: None }
-  debug_assert(remote_chat_list_text(legacy_ans, base_codec::json_obj([("project", base_codec::json_str("monoid"))])).is_err(), "legacy peer rejected for project filter")
+  debug_assert(remote_chat_list_text(legacy_ans, base_codec::json_obj([("project", base_codec::json_str("monoid"))])).is_ok(), "retired project filter has no effect")
   debug_assert(remote_chat_list_text(legacy_ans, base_codec::json_obj([("offset", base_codec::json_int(2))])).is_err(), "legacy peer rejected for offset")
   debug_assert(remote_chat_list_text(legacy_ans, base_codec::json_obj([("compact", base_codec::json_bool(true))])).is_err(), "legacy peer rejected for compact")
   let new_ans = host_mesh::PeerAnswer::{ result: base_codec::json_stringify(base_codec::json_obj([("text", base_codec::json_str("- CHAT/x \"Remote\"")), ("filtered", base_codec::json_bool(true))])), raw: None }

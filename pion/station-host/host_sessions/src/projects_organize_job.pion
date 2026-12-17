@@ -36,7 +36,7 @@ struct OrganizeJob {
 fn member_organize(w : World, _db : sql_db::Db, owner : TurnOwner, pool : WaitPool, ask : host_mesh::MemberAsk) -> Option[host_http::Reply] {
   if ask.body.to_bytes().length() > PROJECTS_BODY_MOST { return Some(said(413, "request too large")) }
   let body = match base_codec::json_parse(if ask.body == "" { "{}" } else { ask.body }) { Ok(Obj(fs)) => base_codec::json_obj(fs); _ => return Some(said(400, "invalid JSON body")) }
-  let input = match organize_input_of(body) { Ok(i) => i; Err(e) => return Some(said(400, e)) }
+  let input = match organize_input_of(body, personal=ask.path.split("?")[0] == "/folders/organize-plan") { Ok(i) => i; Err(e) => return Some(said(400, e)) }
   let me = match presets_at(w, owner.data, Some(ask.viewer.workspace)) { Ok(at) => at.me; Err(_) => "" }
   let ws = if ask.viewer.workspace != "" { ask.viewer.workspace } else { home_workspace(w, owner.data).unwrap_or("") }
   let job = OrganizeJob::{ data: owner.data, assets: owner.assets, stop: owner.stop, share: owner.borrow.share, ask, ws, me, input }

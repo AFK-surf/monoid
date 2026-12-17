@@ -1,3 +1,4 @@
+import "settings"
 import "codec"
 import "collections"
 import "sf"
@@ -17,10 +18,10 @@ fn est_matches(platform : Int, w : Double, scale : Double, at : sf::ListAt) -> U
   sf::set_words(sfbase::fill)
   let src = proj_test_source(fn(_, _) { Option::None })
   let day : sfbase::ChatDay = sfbase::ChatDay::{
-    key: "project:monoid",
+    key: "folder:monoid",
     label: "monoid",
-    group_kind: "project",
-    group_project: Some("monoid"),
+    group_kind: "folder",
+    group_folder: Some("monoid"),
     group_icon: "",
     chat_count: 12,
     running_count: 0,
@@ -50,7 +51,7 @@ fn est_matches(platform : Int, w : Double, scale : Double, at : sf::ListAt) -> U
     }
     line("sub", fn(l) { list_group_day_sub_heading_node(l, fn() { "今天" }, at) })
     line("head", fn(l) { sf::list_heading_node(l, fn() { "今天" }, at) })
-    line("group", fn(l) { list_day_or_group_heading_node(l, src, "ws-est", fn() { "project:monoid" }, fn() { [day] }, fn() { true }, at, tips, fn(_) { () }) })
+    line("group", fn(l) { list_day_or_group_heading_node(l, src, "ws-est", fn() { "folder:monoid" }, fn() { [day] }, fn() { true }, at, tips, fn(_) { () }) })
     line("more", fn(l) { list_group_more_node(l, fn() { sf::t("web-main.projects.group_more", args=[("n", "9")]) }, fn() { () }) })
     root.reacts(fn() { sf::list_line_in(at) + sf::list_row_start(at) }, fn(x) { row_start.v = x })
     root.reacts(fn() { (sidebar_est(false, root.words_scale(), at), sidebar_est(true, root.words_scale(), at)) }, fn(e) { est.v = Some(e) })
@@ -96,16 +97,16 @@ test "the chats' list counts a heading, a day under a project and 还有 N 个�
   // (by key: a chat's row and the rest as est_by counts them)
   let e = SidebarEst::{ head: 1.0, sub: 2.0, more: 3.0, sub_pad: 8.0, scale: 1.0, redone: 0 }
   let sub_of = fn(label : String) { if label == "今天" { 2.5 } else { 0.0 } }
-  if !(sidebar_est_of(e, "h/project:a", sub_of) == Some(1.0) &&
-    sidebar_est_of(e, "sub/project:a\u{1}今天", sub_of) == Some(2.5) &&
-    sidebar_est_of(e, "sub/project:a\u{1}今天\u{1}st1/c9", sub_of) == Some(2.5) &&
-    sidebar_est_of(e, "gmore/project:a", sub_of) == Some(3.0) &&
+  if !(sidebar_est_of(e, "h/folder:a", sub_of) == Some(1.0) &&
+    sidebar_est_of(e, "sub/folder:a\u{1}今天", sub_of) == Some(2.5) &&
+    sidebar_est_of(e, "sub/folder:a\u{1}今天\u{1}st1/c9", sub_of) == Some(2.5) &&
+    sidebar_est_of(e, "gmore/folder:a", sub_of) == Some(3.0) &&
     sidebar_est_of(e, "r/st1/c1", sub_of) is Option::None &&
     sidebar_est_of(e, "top", sub_of) is Option::None &&
     sidebar_est_of(e, "foot", sub_of) is Option::None) {
     panic("sidebar_est_of by key")
   }
-  if sub_heading_label("sub/project:a\u{1}昨天") != "昨天" || sub_heading_label("sub/project:a\u{1}昨天\u{1}st1/c9") != "昨天" {
+  if sub_heading_label("sub/folder:a\u{1}昨天") != "昨天" || sub_heading_label("sub/folder:a\u{1}昨天\u{1}st1/c9") != "昨天" {
     panic("sub_heading_label")
   }
   sfbase::reset()
@@ -129,20 +130,20 @@ test "the chats' list counts anew what it never measured as the tree measures wo
     Option::None => panic("no est kept")
   }
   let v0 = k.version()
-  let h0 = k.of("sub/project:a\u{1}今天")
+  let h0 = k.of("sub/folder:a\u{1}今天")
   if !(h0 is Some(_)) || k.sub_tall.length() != 1 || k.sub_tall_at.v != v0 { panic("a day measured once at \{v0}") }
   // (the tree's words measured anew (a face, a tuning): its number told on, what it measured let go and measured again)
   root.tree.words_again()
   t.run_for(ui::move_most_ms)
   let v1 = k.version()
   if v1 != v0 + 1 { panic("words measured anew: number \{v0} → \{v1}") }
-  if k.of("sub/project:a\u{1}昨天") is Option::None || k.sub_tall.length() != 1 || k.sub_tall_at.v != v1 || k.sub_tall.get("今天") is Some(_) {
+  if k.of("sub/folder:a\u{1}昨天") is Option::None || k.sub_tall.length() != 1 || k.sub_tall_at.v != v1 || k.sub_tall.get("今天") is Some(_) {
     panic("what was measured before let go: \{k.sub_tall.length()} kept at \{k.sub_tall_at.v}")
   }
-  if k.of("sub/project:a\u{1}昨天") != k.of("sub/project:b\u{1}昨天") { panic("one day's words one height") }
+  if k.of("sub/folder:a\u{1}昨天") != k.of("sub/folder:b\u{1}昨天") { panic("one day's words one height") }
   // (no more than sub_tall_most kept)
   for i in 0..<(sub_tall_most * 2 + 5) {
-    k.of("sub/project:a\u{1}day \{i}") |> ignore
+    k.of("sub/folder:a\u{1}day \{i}") |> ignore
     if k.sub_tall.length() > sub_tall_most { panic("\{k.sub_tall.length()} days kept") }
   }
   // (nothing changed: the number stays)
@@ -156,14 +157,14 @@ test "the chats' list counts anew what it never measured as the tree measures wo
 fn reuse_group(g : Int, n : Int) -> codec::Json {
   let items : Array[codec::Json] = []
   for i in 0..<n {
-    items.push(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("c-\{g}-\{i}")), ("session", codec::Json::String("c-\{g}-\{i}")), ("title", codec::Json::String("G\{g} Chat \{i}")), ("station", codec::Json::String("ws/s1")), ("stationName", codec::Json::String("S1")), ("project", codec::Json::String("p\{g}"))])))
+    items.push(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("c-\{g}-\{i}")), ("session", codec::Json::String("c-\{g}-\{i}")), ("title", codec::Json::String("G\{g} Chat \{i}")), ("station", codec::Json::String("ws/s1")), ("stationName", codec::Json::String("S1")), ("folder", codec::Json::String("p\{g}"))])))
   }
   let breaks : Array[codec::Json] = []
   for d in 0..<((n + 3) / 4) {
     breaks.push(codec::Json::Object(collections::ordered_map_from_array([("at", codec::Json::Number((d * 4).to_double(), Option::None)), ("label", codec::Json::String("G\{g}·\{d}"))])))
   }
   let zero = codec::Json::Number(0.0, Option::None)
-  codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("project:p\{g}")), ("kind", codec::Json::String("project")), ("label", codec::Json::String("p\{g}")), ("project", codec::Json::String("p\{g}")), ("chatCount", codec::Json::Number(n.to_double(), Option::None)), ("runningCount", zero), ("alertCount", zero), ("askingCount", zero), ("unreadCount", zero), ("dayBreaks", codec::Json::Array(breaks)), ("items", codec::Json::Array(items))]))
+  codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("folder:p\{g}")), ("kind", codec::Json::String("folder")), ("label", codec::Json::String("p\{g}")), ("folder", codec::Json::String("p\{g}")), ("chatCount", codec::Json::Number(n.to_double(), Option::None)), ("runningCount", zero), ("alertCount", zero), ("askingCount", zero), ("unreadCount", zero), ("dayBreaks", codec::Json::Array(breaks)), ("items", codec::Json::Array(items))]))
 }
 
 ///|
@@ -177,15 +178,15 @@ test "a grouped list scrolled both ways says each day under a project as its key
   for g in 0..<6 {
     groups.push(reuse_group(g, 10))
   }
-  let grouped = codec::Json::Object(collections::ordered_map_from_array([("stations", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws/s1")), ("state", codec::Json::String("online"))]))])), ("leading", codec::Json::String("agents")), ("projects", codec::Json::True), ("projectsWritable", codec::Json::True), ("days", codec::Json::Array([])), ("groups", codec::Json::Array(groups))]))
+  let grouped = codec::Json::Object(collections::ordered_map_from_array([("stations", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws/s1")), ("state", codec::Json::String("online"))]))])), ("leading", codec::Json::String("agents")), ("folders", codec::Json::True), ("projectsWritable", codec::Json::True), ("days", codec::Json::Array([])), ("groups", codec::Json::Array(groups))]))
   let src = proj_test_source(fn(name, params) {
     if name == "prefs" {
-      Some(codec::Json::Object(collections::ordered_map_from_array([("listGroups", codec::Json::Object(collections::ordered_map_from_array([(ws, codec::Json::String("project"))])))])))
+      Some(codec::Json::Object(collections::ordered_map_from_array([("features", settings::obj([("arcSidebar", codec::Json::True)])), ("listGroups", codec::Json::Object(collections::ordered_map_from_array([(ws, codec::Json::String("folder"))])))])))
     } else if name == "chats" {
-      if collections::ordered_map_get_mapkey(params, "groupBy") == Some(codec::Json::String("project")) {
+      if collections::ordered_map_get_mapkey(params, "groupBy") == Some(codec::Json::String("arc")) {
         Some(grouped)
       } else {
-        Some(codec::Json::Object(collections::ordered_map_from_array([("projects", codec::Json::True), ("projectsWritable", codec::Json::True), ("days", codec::Json::Array([]))])))
+        Some(codec::Json::Object(collections::ordered_map_from_array([("folders", codec::Json::True), ("projectsWritable", codec::Json::True), ("days", codec::Json::Array([]))])))
       }
     } else {
       Option::None

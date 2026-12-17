@@ -664,6 +664,8 @@ pub fn project_chats(
   let unread_only = filter.unread
   let store_filter = filter.to_store()
   // (grouped by project across its projects: paged group by group, `#chatsMade`'s `paging`)
+  // Personal Arc groups the flat window after this read. Keep its exact reader for focus changes.
+  let reader = paging
   let paging = match paging {
     Some(pg) if filter.group_by_project && filter.project.is_none() && !filter.unclassified => Some(pg)
     _ => None
@@ -683,7 +685,7 @@ pub fn project_chats(
   let whole_sig = workspace + "|" + marks.me + "|" + marks.members_key + "|" + multi_station.to_string() + "|" + stations.length().to_string() + "|" + lang + "|" + utc_offset_min.to_string() + "|" + archive_hint + fails_gone_sig(stations, fails_gone_by_station)
   let body_key = list_body_key(whole_sig,stations,filter,mine_only,hidden_mode,watching_only,local_day_index(now_ms,tz_offset_ms)) + arc_apart_sig(arc_apart)
   let list = if tag_changes.length() == 0 || filter.tag.is_none() { memo.list_for(body_key) } else { ListReads::new() }
-  if paging is Some(pg) { pg.reads = Some(list) }
+  if reader is Some(pg) { pg.reads = Some(list) }
   if list.db_id != db.id {
     list.drop_reads()
     list.db_id = db.id
@@ -698,7 +700,8 @@ pub fn project_chats(
     list.take_groups(db, gen, moved_gen, tag_gen, station_addrs, mine_only, hidden_mode, watching_only, store_filter)
   } else { None }
   // (a list of one group, not paged, is made again as its folders' order changes: `folder_order`)
-  list.shape_for(window_limit, match paging { Some(pg) => pg.key; None => if filter.group_by_project && folder_order.length() > 0 { "order:" + folder_order } else { "" } })
+  list.shape_for(window_limit, match reader { Some(pg) => pg.key; None => if filter.group_by_project && folder_order.length() > 0 { "order:" + folder_order } else { "" } })
+  if filter.group_by_project { list.note_project_info(db, workspace) }
   let outbox_empty = failed_sends.length() == 0 && going_firsts.length() == 0 && made_here.length() == 0
   let slack_changed = list.note_slack_users(station_addrs, marks.slack_by_station)
   // A list without a tag filter can reuse its window and counts. Its finished body includes the displayed tags.
@@ -1458,8 +1461,7 @@ pub fn project_chats(
   }
   // (the workspace's folders: those with no chat shown where nothing is filtered, each one's prompt marked)
   let folders = if filter.group_by_project {
-    let raw = match store::get_workspace_pref(db, workspace, "choice:projectsInfo") { sql::SqlResult::Ok(r) => r; _ => None }
-    folders_of(raw, filter.project.is_none() && !filter.unclassified && filter.tag.is_none() && !filter.unread && !mine_only)
+    folders_of(list.project_info, filter.project.is_none() && !filter.unclassified && filter.tag.is_none() && !filter.unread && !mine_only)
   } else { folders_none() }
   let day_rows = arc_shown(day_rows, totals, paging, arc_pins)
   match list.groups_made(day_rows, totals, lang, paging, filter.group_by_project, first, folders~, folder_order~) {

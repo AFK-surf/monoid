@@ -181,7 +181,7 @@ fn fdrag_at(x : Double, y : Double) -> Option[FTarget] {
     if x >= rx && x < rx + rw && y >= ry && y < ry + rh {
       let g = (fd().index.group)(k)
       if g == "" { continue }
-      let t = FTarget::{ key: k, group: g, folder: if g.starts_with("project:") { utf16::exact_view(g, start=8) } else { "" } }
+      let t = FTarget::{ key: k, group: g, folder: if g.starts_with("folder:") { utf16::exact_view(g, start=7) } else { "" } }
       if signals::untracked(docked) {
         docked_found = Some(t)
       } else {
@@ -199,7 +199,7 @@ fn fdrag_at(x : Double, y : Double) -> Option[FTarget] {
 /// A top-level insert after a project belongs below its last child, even when the pointer is on the heading.
 fn fdrag_line(key : String, above : Bool) -> Option[(Double, Double, Double)] {
   guard fd().scroll is Some((vp, _)) && vp.alive() else { return Option::None }
-  let k = if !above && key.starts_with("h/project:") { signals::untracked(fn() { (fd().index.tail)(key) }) } else { key }
+  let k = if !above && key.starts_with("h/folder:") { signals::untracked(fn() { (fd().index.tail)(key) }) } else { key }
   guard collections::ordered_map_get_mapkey(fl().lines, k) is Some((line, _)) && line.alive() && !line.shown_nowhere() else { return Option::None }
   let (x, y, w, h) = fdrag_rect(k, line)
   let seam = if above { y } else { y + h }
@@ -214,7 +214,7 @@ pub fn fdrag_said() -> String {
   // (among the top: a chat not pinned yet is pinned there)
   if fdrag_current() is Top(_, _) {
     return match fd().item.get() {
-      Some(i) if i.project.unwrap_or("") != "" => sf::t("web-main.folders.drop_pin")
+      Some(i) if i.pin_folder.unwrap_or("") != "" => sf::t("web-main.folders.drop_pin")
       Some(i) if i.pinned != Some(true) => sf::t("web-main.chat.pin")
       _ => ""
     }
@@ -223,10 +223,10 @@ pub fn fdrag_said() -> String {
   let g = t.group
   // (over its own folder: nowhere new to go, its seam saying where among them)
   let own = match fd().item.get() {
-    Some(i) if i.pinned == Some(true) && i.project.unwrap_or("") == "" => ""
+    Some(i) if i.pinned == Some(true) && i.pin_folder.unwrap_or("") == "" => ""
     Some(i) =>
-    match i.project {
-      Some(p) if p != "" => "project:" + p
+    match i.pin_folder {
+      Some(p) if p != "" => "folder:" + p
       _ => "unclassified"
     }
     Option::None => ""
@@ -236,7 +236,7 @@ pub fn fdrag_said() -> String {
   } else if g == "unclassified" {
     sf::t("web-main.folders.drop_unclassified")
   } else {
-    sf::t("web-main.folders.drop_to", args=[("name", utf16::exact_view(g, start=8))])
+    sf::t("web-main.folders.drop_to", args=[("name", match fd().src { Some(src) => folder_label(src, fd().ws, t.folder); None => "" })])
   }
 }
 
@@ -261,12 +261,12 @@ fn fdrag_stays(place : FDrop) -> Bool {
   match place {
     Outside => false
     Top(k, above) => {
-      if fd().folder.untracked() == "" && !(item is Some(i) && i.pinned == Some(true) && i.project.unwrap_or("") == "") { return false }
+      if fd().folder.untracked() == "" && !(item is Some(i) && i.pinned == Some(true) && i.pin_folder.unwrap_or("") == "") { return false }
       if k == "fsec" { before == "" } else { beside(k, above) }
     }
     Into(t, slot) => {
       guard item is Some(i) else { return false }
-      let from = i.project.unwrap_or("")
+      let from = i.pin_folder.unwrap_or("")
       if t.folder == "" { return from == "" && i.pinned != Some(true) }
       if from != t.folder { return false }
       match slot {
@@ -282,14 +282,13 @@ fn fdrag_aim(x : Double, y : Double) -> FDrop {
   let hit = fdrag_at(x, y)
   guard hit is Some(t) else { return .Outside }
   if fdrag_top_of(hit, y) is Some((k, above)) {
-    if fd().item.untracked() is Some(i) && i.project.unwrap_or("") != "" && i.thread.is_none() { return .Outside }
     if fdrag_line(k, above) is None { return .Outside }
     return .Top(k, above)
   }
   if fd().folder.untracked() != "" || fdrag_held_key(t.key) || t.group.starts_with("pin:") || t.key == "fsec" {
     return .Outside
   }
-  guard fd().item.untracked() is Some(i) && (i.thread is Some(_) || i.project.unwrap_or("") == t.folder) else { return .Outside }
+  guard fd().item.untracked() is Some(i) && i.session != "" else { return .Outside }
   let slot = fdrag_slot_of(hit, y)
   if slot is Some((k, above)) && fdrag_line(k, above) is None { return .Outside }
   .Into(t, slot)
@@ -306,7 +305,7 @@ fn fdrag_restore() -> Unit {
 ///|
 fn fdrag_closed(place : FDrop) -> String {
   match (place, fd().src) {
-    (Into(t, _), Some(src)) if t.key.starts_with("h/project:") && signals::untracked(fn() { sfbase::group_collapsed(src, fd().ws, t.group) }) => t.group
+    (Into(t, _), Some(src)) if t.key.starts_with("h/folder:") && signals::untracked(fn() { sfbase::group_collapsed(src, fd().ws, t.group) }) => t.group
     _ => ""
   }
 }
@@ -373,7 +372,7 @@ fn fdrag_release(v : view::View, src : sfbase::Source, ws : String, x : Double, 
       }
       let opened = fd().opened
       fd().opened = ""
-      fdrag_drop(v, src, ws, i, i.project.unwrap_or(""), t.folder, slot, opened)
+      fdrag_drop(v, src, ws, i, i.pin_folder.unwrap_or(""), t.folder, slot, opened)
     }
   }
 }
@@ -404,7 +403,7 @@ fn fdrag_top_of(t : Option[FTarget], y : Double) -> Option[(String, Bool)] {
   guard t is Some(t) else { return Option::None }
   let folder = fd().folder.untracked()
   let pinned = match fd().item.untracked() {
-    Some(i) => i.pinned == Some(true) && i.project.unwrap_or("") == ""
+    Some(i) => i.pinned == Some(true) && i.pin_folder.unwrap_or("") == ""
     Option::None => false
   }
   let half = fn(cut : Double) -> Option[Bool] {
@@ -428,7 +427,7 @@ fn fdrag_top_of(t : Option[FTarget], y : Double) -> Option[(String, Bool)] {
     if fdrag_held_key(t.key) { Option::None } else { collections::opt_map(half(0.5), fn(above) { (t.key, above) }) }
   } else if folder != "" && t.folder != "" && t.folder != folder && !t.key.starts_with("h/") {
     Some(("h/" + t.group, false))
-  } else if t.key.starts_with("h/project:") {
+  } else if t.key.starts_with("h/folder:") {
     if folder != "" {
       if t.folder == folder { Option::None } else { collections::opt_map(half(0.5), fn(above) { (t.key, above) }) }
     } else if pinned {
@@ -444,7 +443,7 @@ fn fdrag_top_of(t : Option[FTarget], y : Double) -> Option[(String, Bool)] {
 ///|
 /// The key line `key` of the Arc sidebar's top stands by among it (`pin:<station>/<id>`, `project:<name>`; "" none).
 fn fdrag_top_key(key : String) -> String {
-  if key.starts_with("h/project:") {
+  if key.starts_with("h/folder:") {
     return utf16::exact_view(key, start=2)
   }
   if key.starts_with("r/") {
@@ -458,7 +457,7 @@ fn fdrag_top_key(key : String) -> String {
 
 ///|
 /// What is held let go among the Arc sidebar's top beside line `key` (over it or not; `fsec`: first): a folder held, or a
-/// pinned chat, put there (`project.reorder` `top`); a chat not pinned, pinned (first, at once) then put there.
+/// pinned chat, put there (`folder.reorder` `top`); a chat not pinned, pinned (first, at once) then put there.
 fn fdrag_drop_top(v : view::View, src : sfbase::Source, ws : String, key : String, above : Bool) -> Unit {
   let anchor = if key == "fsec" { "" } else { fdrag_top_key(key) }
   let at = if anchor == "" { Some("first") } else { Option::None }
@@ -466,34 +465,21 @@ fn fdrag_drop_top(v : view::View, src : sfbase::Source, ws : String, key : Strin
   let after = if anchor != "" && !above { Some(anchor) } else { Option::None }
   let folder = fd().folder.untracked()
   if folder != "" {
-    let group = "project:" + folder
+    let group = "folder:" + folder
     let members = match folder_day_now(src, ws, folder) { Some(day) => day_keys([day], arc=true); None => ["h/" + group] }
     flip_arm_top(v, folder, members)
     let refuse = drop_requested(src, ws, "top", group, before, after)
-    sfbase::project_reorder(src, ws, "project:" + folder, at?=at, before?=before, after?=after, top=true, on_done=fn(r) { if r is Err(_) { refuse() } })
+    sfbase::folder_reorder(src, ws, "folder:" + folder, at?=at, before?=before, after?=after, on_done=fn(r) { if r is Err(_) { refuse() } })
     return
   }
   guard fd().item.untracked() is Some(i) else { return }
   let moved = sfbase::arc_pin_key(i)
-  let filed = i.project.unwrap_or("") != ""
-  if filed && i.thread.is_none() { return }
   flip_arm(v, [(sfbase::row_name(i), flip_pinned)], lines_go=!signals::untracked(ui::reduced_motion), reveal=["r/" + sfbase::row_name(i)])
   let refuse = drop_requested(src, ws, "top", moved, before, after)
-  // Rejection must leave both the pin and its order intact.
-  let place = fn() {
-    let reorder = fn() { sfbase::project_reorder(src, ws, moved, at?=at, before?=before, after?=after, top=true, on_done=fn(r) { if r is Err(_) { refuse() } }) }
-    if i.pinned == Some(true) {
-      reorder()
-    } else {
-      sfbase::chat_pin(src, i, true, on_done=fn(ok) { if !ok { refuse() } else if anchor != "" { reorder() } })
-    }
-  }
-  if filed && i.thread is Some(thread) {
-    sfbase::chat_classify(src, i.station, thread, project=Some(Some("")), on_done=fn(c) {
-      if c.ok { place() } else { refuse(); sfbase::toast_later(c.error) }
-    })
+  if i.pinned == Some(true) {
+    sfbase::folder_reorder(src, ws, moved, at?=at, before?=before, after?=after, on_done=fn(r) { if r is Err(_) { refuse() } })
   } else {
-    place()
+    sfbase::chat_pin(src, i, true, place=sfbase::FolderPlace::{ at, before, after }, on_done=fn(ok) { if !ok { refuse() } })
   }
 }
 
@@ -504,7 +490,7 @@ fn fdrag_held_line(d : FDrag) -> String {
     Some(i) => "r/" + sfbase::row_name(i)
     Option::None => {
       let f = d.folder.untracked()
-      if f == "" { "" } else { "h/project:" + f }
+      if f == "" { "" } else { "h/folder:" + f }
     }
   }
 }
@@ -545,26 +531,11 @@ fn folder_day_now(src : sfbase::Source, ws : String, folder : String) -> Option[
   guard folder != "" else { return None }
   let (view, _) = sfbase::chats_of_query(src, ws, sfbase::pane_list_query(src, ws, sfbase::filter_of(src, ws)))
   match view {
-    Some(v) if v.grouped => collections::arr_iter(v.days).find_first(fn(d) { d.group_project == Some(folder) })
+    Some(v) if v.grouped => collections::arr_iter(v.days).find_first(fn(d) { d.group_folder == Some(folder) })
     _ => None
   }
 }
 
-///|
-/// The keys an order may still say `items` by, their clientKeys (a new chat's, put first by its folder's + till its
-/// station named it) where those are not their ids: let go of as one of them is put in its place again, by its id.
-fn folder_aliases(items : Array[sfbase::ChatItem]) -> Array[String] {
-  let out : Array[String] = []
-  for it in items {
-    if it.client_key != "" && it.id != "" && it.client_key != it.id {
-      out.push(sfbase::folder_chat_key(it.station, it.client_key))
-    }
-  }
-  out
-}
-
-///|
-/// Where a chat let go goes among a folder's chats: before or after one of them (its item), else first.
 enum FSlot {
   First
   Before(sfbase::ChatItem)
@@ -572,7 +543,7 @@ enum FSlot {
 }
 
 ///|
-/// What `project.reorder` is asked of `slot`: (at, before, after).
+/// What `folder.reorder` is asked of `slot`: (at, before, after).
 fn fslot_anchor(slot : FSlot) -> (Option[String], Option[String], Option[String]) {
   match slot {
     First => (Some("first"), Option::None, Option::None)
@@ -583,9 +554,9 @@ fn fslot_anchor(slot : FSlot) -> (Option[String], Option[String], Option[String]
 
 ///|
 /// Chat `i` let go in folder `folder` ("" the unclassified) at `slot` among its chats, from its own folder `from` (""
-/// none), `v` the list's. Within its folder: put beside the chat it was let go by (`project.reorder`, the chats not
+/// none), `v` the list's. Within its folder: put beside the chat it was let go by (`folder.reorder`, the chats not
 /// shown left where they stand), nothing asked where that is where it stands. Into another: put in that folder with its
-/// place there (`chat.classify`'s `place`: the core's to make, and to let go of where it is refused; its own folder's
+/// place there (`chat.pin`'s `place`: the core's to make, and to let go of where it is refused; its own folder's
 /// order left till it is filed). Into none: put there.
 fn fdrag_drop(v : view::View, src : sfbase::Source, ws : String, i : sfbase::ChatItem, from : String, folder : String, slot : FSlot, opened : String) -> Unit {
   let name = sfbase::folder_chat_key_of(i)
@@ -621,40 +592,16 @@ fn fdrag_drop(v : view::View, src : sfbase::Source, ws : String, i : sfbase::Cha
       return
     }
     flip_arm(v, [(row, folder)], lines_go=!signals::untracked(ui::reduced_motion), reveal=["r/" + row])
-    let refuse = drop_requested(src, ws, "project:" + folder, name, before, after)
-    sfbase::project_reorder(src, ws, name, folder=folder, at?=at, before?=before, after?=after, aliases=folder_aliases([i]), on_done=fn(r) { if r is Err(_) { refuse() } })
+    let refuse = drop_requested(src, ws, "folder:" + folder, name, before, after)
+    sfbase::folder_reorder(src, ws, name, folder=folder, client_key=if i.client_key == "" { "" } else { i.station + "/" + i.client_key }, at?=at, before?=before, after?=after, on_done=fn(r) { if r is Err(_) { refuse() } })
     return
   }
-  let thread = match i.thread {
-    Some(t) => t
-    Option::None => return
-  }
-  let aliases = folder_aliases([i])
-  // (into none: put there alone, its folder's order letting it go as the core files it; refused, nothing moved)
-  if folder == "" {
-    flip_arm(v, [(row, "")], lines_go=!signals::untracked(ui::reduced_motion), reveal=["r/" + row])
-    let refuse = drop_requested(src, ws, "unclassified", name, None, None)
-    sfbase::chat_classify(src, i.station, thread, project=Some(Some("")), on_done=fn(c) {
-      if c.ok {
-        if i.pinned == Some(true) { sfbase::chat_pin(src, i, false) }
-      } else {
-        refuse()
-        sfbase::toast_later(c.error)
-      }
-    })
-    return
-  }
-  // (into another: put there with its place by hand there, one ask (the core makes the place with it and lets it go
-  // again where its station refuses it, its own folder's order never touched till it is filed))
   flip_arm(v, [(row, folder)], lines_go=!signals::untracked(ui::reduced_motion), reveal=["r/" + row])
-  let refuse = drop_requested(src, ws, "project:" + folder, name, before, after)
-  sfbase::chat_classify(src, i.station, thread, project=Some(Some(folder)), place=sfbase::FolderPlace::{ moved: name, at, before, after, aliases }, on_done=fn(c) {
-    if c.ok {
-      if from == "" && i.pinned == Some(true) { sfbase::chat_pin(src, i, false) }
-    } else {
+  let refuse = drop_requested(src, ws, if folder == "" { "unclassified" } else { "folder:" + folder }, name, before, after)
+  sfbase::chat_pin(src, i, folder != "", folder=folder, place=sfbase::FolderPlace::{ at, before, after }, on_done=fn(ok) {
+    if !ok {
       refuse()
       if opened != "" { sfbase::set_group_collapsed(src, ws, opened, true) }
-      sfbase::toast_later(c.error)
     }
   })
 }
@@ -708,7 +655,7 @@ fn fdrag_pane(pane : view::View, pickup : signals::Ref[Option[FPickup]], src : s
         if start.folder != "" {
           let (chats, _) = signals::untracked(fn() { sfbase::chats_of_query(src, ws, sfbase::active_list_query(src, ws)) })
           fd().icon = match chats {
-            Some(c) => collections::opt_map_or(collections::arr_iter(c.days).find_first(fn(day) { day.group_project == Some(start.folder) }), "", fn(day) { day.group_icon })
+            Some(c) => collections::opt_map_or(collections::arr_iter(c.days).find_first(fn(day) { day.group_folder == Some(start.folder) }), "", fn(day) { day.group_icon })
             None => ""
           }
           fd().folder.set(start.folder)
@@ -928,7 +875,7 @@ pub fn fdrag_layer_node(host : view::View) -> Unit {
       if folder != "" && icon != "" {
         sf::station_mark_node(card, fn() { if icon.starts_with("glyph:") { "" } else { icon } }, fn() { if icon.starts_with("glyph:") { icon } else { "" } }, folder_mark, fn() { sf::theme().p.muted }, fn() { 0 }, loc="src/sfpages/folder_drag.pion@stillfail")
       } else if folder != "" {
-        let closed = collections::opt_map_or(fd().src, false, fn(src) { signals::untracked(fn() { sfbase::group_collapsed(src, fd().ws, "project:" + folder) }) })
+        let closed = collections::opt_map_or(fd().src, false, fn(src) { signals::untracked(fn() { sfbase::group_collapsed(src, fd().ws, "folder:" + folder) }) })
         sf::icon_node(card, if closed { "folder" } else { "folder-open" }, folder_mark, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/folder_drag.pion@stillfail") |> ignore
       } else {
         sf::icon_node(card, "chat", folder_mark, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/folder_drag.pion@stillfail") |> ignore
@@ -963,7 +910,7 @@ pub fn fdrag_active() -> Bool {
 ///|
 /// Where chat `item` stands among its folder's chats as its list shows them (-1 none), and those chats.
 fn folder_place_of(src : sfbase::Source, item : sfbase::ChatItem) -> (Int, Array[sfbase::ChatItem]) {
-  let items = folder_items_now(src, settings::workspace_of(item.station), item.project.unwrap_or(""))
+  let items = folder_items_now(src, settings::workspace_of(item.station), item.pin_folder.unwrap_or(""))
   let row = sfbase::row_name(item)
   let mut at = -1
   for i, x in items {
@@ -984,7 +931,7 @@ pub fn folder_move_offered(src : sfbase::Source, item : sfbase::ChatItem, by : I
 
 ///|
 /// Chat `item` up (`by` -1) or down (1) among its folder's chats: put before the one over it, or after the one under it
-/// (`project.reorder`, by `station/id`, the clientKeys it was said by let go of), the list making its way (its rows'
+/// (`folder.reorder`, by `station/id`, the clientKeys it was said by let go of), the list making its way (its rows'
 /// own moves).
 pub fn folder_move(src : sfbase::Source, item : sfbase::ChatItem, by : Int) -> Unit {
   let (at, items) = folder_place_of(src, item)
@@ -997,11 +944,11 @@ fn folder_move_to(src : sfbase::Source, items : Array[sfbase::ChatItem], at : In
   guard at >= 0 && at < items.length() && to >= 0 && to < items.length() && at != to else { return done(false) }
   let item = items[at]
   let by = to - at
-  let folder = item.project.unwrap_or("")
+  let folder = item.pin_folder.unwrap_or("")
   let ws = settings::workspace_of(item.station)
   let next = sfbase::folder_chat_key_of(items[to])
   // (beside the chat it goes past, those not shown left where they stand)
-  sfbase::project_reorder(src, ws, sfbase::folder_chat_key_of(item), folder=folder, before?=if by < 0 { Some(next) } else { Option::None }, after?=if by > 0 { Some(next) } else { Option::None }, aliases=folder_aliases([item]), on_done=fn(r) { done(r is Ok(_)) })
+  sfbase::folder_reorder(src, ws, sfbase::folder_chat_key_of(item), folder=folder, client_key=if item.client_key == "" { "" } else { item.station + "/" + item.client_key }, before?=if by < 0 { Some(next) } else { Option::None }, after?=if by > 0 { Some(next) } else { Option::None }, on_done=fn(r) { done(r is Ok(_)) })
 }
 
 ///|

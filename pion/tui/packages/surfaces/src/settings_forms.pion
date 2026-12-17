@@ -267,14 +267,6 @@ fn Settings::rebuild_form(self : Settings) -> Unit {
       }
       panel.submit = Some(command("prefs.set", []))
     }
-    Route::Project(name) => {
-      let value = self.data("project")
-      let info = get(value, "info")
-      widgets.push(f(info, "description", "Description", FieldType::Text))
-      widgets.push(f(info, "repo", "Repository URL", FieldType::Text))
-      panel.note = name
-      panel.submit = Some(command("project.updateInfo", [("scope", str(ws)), ("name", str(name))]))
-    }
     Route::Workspace => {
       let value = self.data("workspace")
       widgets.push(form_field(value, ["name"], "Workspace name", FieldType::Text, true))

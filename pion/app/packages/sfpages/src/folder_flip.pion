@@ -160,7 +160,7 @@ pub fn flip_arm_pin(i : sfbase::ChatItem, pinned : Bool) -> Unit {
   match v {
     // (the list's own way: the row goes from where it stood to where it is shown, the rest making room, as a chat let go
     // there by a mouse does)
-    Some(line) => flip_arm(line, [(sfbase::row_name(i), if pinned && i.project.unwrap_or("") == "" { flip_pinned } else { i.project.unwrap_or("") })], lines_go=false)
+    Some(line) => flip_arm(line, [(sfbase::row_name(i), if pinned { flip_pinned } else { "" })], lines_go=false)
     Option::None => ()
   }
 }
@@ -189,7 +189,7 @@ fn drop_slot_shown(slot : DropSlot, days : Array[sfbase::ChatDay]) -> Bool {
   let mut hidden_arrival = false
   for day in days {
     if slot.group == "top" {
-      if day.group_kind == "pin" || day.group_kind == "project" { keys.push(day.key) }
+      if day.group_kind == "pin" || day.group_kind == "folder" { keys.push(day.key) }
     } else if day.key == slot.group {
       if slot.prior_count is Some(count) && day.chat_count > count {
         hidden_arrival = if day.key == "unclassified" { day.chat_count > day.items.length() } else { day.collapsed }
@@ -226,7 +226,7 @@ fn drop_follows_top(v : view::View, days : () -> Array[sfbase::ChatDay]) -> Bool
 fn drop_requested(src : sfbase::Source, ws : String, group : String, moved : String, before : Option[String], after : Option[String]) -> () -> Unit {
   let (shown, _) = sfbase::chats_of_query(src, ws, sfbase::pane_list_query(src, ws, sfbase::filter_of(src, ws)))
   let mut prior_count : Option[Int] = None
-  if before is None && after is None && (group == "unclassified" || group.starts_with("project:")) && shown is Some(chats) {
+  if before is None && after is None && (group == "unclassified" || group.starts_with("folder:")) && shown is Some(chats) {
     for day in chats.days {
       if day.key == group && (group == "unclassified" || day.collapsed) { prior_count = Some(day.chat_count); break }
     }
@@ -267,7 +267,7 @@ pub fn flip_watch(v : view::View, days : () -> Array[sfbase::ChatDay], collapsed
       let here = if d.group_kind == "pin" {
         flip_pinned
       } else {
-        match d.group_project {
+        match d.group_folder {
           Some(p) => p
           Option::None => ""
         }
@@ -275,7 +275,7 @@ pub fn flip_watch(v : view::View, days : () -> Array[sfbase::ChatDay], collapsed
       for it in d.items {
         let k = "r/" + sfbase::row_name(it)
         match collections::ordered_map_get_mapkey(wanted, k) {
-          Some(want) if want == here => wanted.remove(k)
+          Some(want) if want == here || (d.group_folder.is_some() && want == "label:" + d.label) => wanted.remove(k)
           _ => ()
         }
       }
@@ -285,7 +285,7 @@ pub fn flip_watch(v : view::View, days : () -> Array[sfbase::ChatDay], collapsed
         let gone : Array[String] = []
         while true {
           match (into.next)() {
-            Some((k, want)) => if want == here { gone.push(k) }
+            Some((k, want)) => if want == here || (d.group_folder.is_some() && want == "label:" + d.label) { gone.push(k) }
             None => break
           }
         }

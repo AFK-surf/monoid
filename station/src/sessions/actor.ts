@@ -249,12 +249,9 @@ export type SessionDeps = {
   starterEmail?(key: string): Promise<string | null>;
   /// Per-member Git commit identity resolved for a member email (null: use station default).
   gitIdentity?(person: string, key?: string): SessionGitIdentity | null | Promise<SessionGitIdentity | null>;
-  /// Compact (<= 1 KB) workspace projects/tags delta header for normal message delivery when first seen or changed.
-  untoldProjects?(key: string): Promise<{ text: string; markTold: () => void } | null>;
+  untoldTags?(key: string): Promise<{ text: string; markTold: () => void } | null>;
   /// What the agent of session `key` is told of its chat's folder as its process opens (projects/folder.ts), "" for none.
   folderInstructions?(key: string): Promise<string>;
-  /// The `<folder-context-changed>` head of the next message where its folder or that folder's prompt changed.
-  untoldFolder?(key: string): Promise<{ text: string; markTold: () => void } | null>;
   maxNudges(): number;
   /// The chat session `key` last heard from (its address), when it has no title and nobody is at work in it.
   untitled?(key: string): string | null;
@@ -639,7 +636,7 @@ export async function openAgent(deps: SessionDeps, key: string, how: OpenHow): P
     const cm = deps.commaMemory?.(key) ?? null;
     const extra = deps.extraInstructions?.(key)?.trim() ?? "";
     if (wasCleared && row.cwd && !isolatedOf(deps, key)) {
-      const baseInstr = sessionInstructions(row.workspace, row.cwd, deps.reposDir(), deps.memoryPath(key), memory, deps.siteInstructions?.(), deps.ownName?.(), deps.moveOn?.() ?? true, deps.projectsOn?.() ?? true, person, cm, deps.autoProject?.(key)) + (await folderBlock(deps, key));
+      const baseInstr = sessionInstructions(row.workspace, row.cwd, deps.reposDir(), deps.memoryPath(key), memory, deps.siteInstructions?.(), deps.ownName?.(), deps.moveOn?.() ?? true, deps.projectsOn?.() ?? true, person, cm, deps.autoProject?.(key)) + await folderBlock(deps, key);
       base.instructions = extra === "" ? baseInstr : `${baseInstr}\n\n${extra}`;
     }
     // A runtime started where the station may not read exits at once with nothing to say why (macOS privacy protection
@@ -743,7 +740,7 @@ export async function promptFor(deps: SessionDeps, key: string, now: number, han
   const cm = deps.commaMemory?.(key) ?? null;
   const isolated = isolatedOf(deps, key);
   // A session begun in a terminal and continued here: its first turn here says so, with how still.fail works.
-  const continued = row && row.cwd && !isolated && !store.hasTurns(key) ? continuedHere(sessionInstructions(row.workspace, row.cwd, deps.reposDir(), deps.memoryPath(key), await deps.linkSkills(row, await person()), deps.siteInstructions?.(), deps.ownName?.(), deps.moveOn?.() ?? true, deps.projectsOn?.() ?? true, await person(), cm, deps.autoProject?.(key)) + (await folderBlock(deps, key))) : null;
+  const continued = row && row.cwd && !isolated && !store.hasTurns(key) ? continuedHere(sessionInstructions(row.workspace, row.cwd, deps.reposDir(), deps.memoryPath(key), await deps.linkSkills(row, await person()), deps.siteInstructions?.(), deps.ownName?.(), deps.moveOn?.() ?? true, deps.projectsOn?.() ?? true, await person(), cm, deps.autoProject?.(key))) : null;
   let prompt = lost ? `${(await deps.resumeLost?.(key)) ?? resumeLost(key, [])}\n\n${handed}` : handed;
   if (stopped !== null) prompt = `${stopped}\n\n${prompt}`;
   // Gone on in a new conversation, or compacted: in a long chat, told to read back what people said in it.
@@ -762,8 +759,7 @@ export async function promptFor(deps: SessionDeps, key: string, now: number, han
       try {
         const preset = row.cwd ? null : await presetCopyOf(row.workspace);
         const memory = await deps.linkSkills(row, await person());
-        const folder = await folderBlock(deps, key);
-        await writeFile(full, sessionInstructions(row.workspace, row.cwd ?? null, deps.reposDir(), deps.memoryPath(key), memory, deps.siteInstructions?.(), deps.ownName?.(), deps.moveOn?.() ?? true, projectsOn, await person(), cm, deps.autoProject?.(key)) + folder + (preset ? presetInstructions(preset) : ""));
+        await writeFile(full, sessionInstructions(row.workspace, row.cwd ?? null, deps.reposDir(), deps.memoryPath(key), memory, deps.siteInstructions?.(), deps.ownName?.(), deps.moveOn?.() ?? true, projectsOn, await person(), cm, deps.autoProject?.(key)) + await folderBlock(deps, key) + (preset ? presetInstructions(preset) : ""));
       } catch {}
     }
     store.setToldNotes(key, nextTold(told, { projectsOn }));
@@ -887,33 +883,17 @@ export async function formatDelivery(deps: SessionDeps, key: string, said: any[]
 /// was sent then, so it has not heard: store.ts closeCard), and what marks those told once it has been handed.
 export async function handedWithChoices(deps: SessionDeps, key: string, now: number, text: string): Promise<[string, () => void]> {
   const store = deps.store;
-  const commaManaged = (deps.commaMemory?.(key) ?? null) !== null;
-  const projects = !commaManaged && !isolatedOf(deps, key) && (deps.projectsOn?.() ?? true) && deps.untoldProjects ? await deps.untoldProjects(key).catch(() => null) : null;
-  // (its folder's prompt where it changed, after the workspace's projects: projects/folder.ts)
-  const folder = !commaManaged && !isolatedOf(deps, key) && (deps.projectsOn?.() ?? true) && deps.untoldFolder ? await deps.untoldFolder(key).catch(() => null) : null;
-  const withProjects = (rest: string, told: () => void): [string, () => void] => {
-    let text = rest;
-    let all = told;
-    if (folder !== null) {
-      if (folder.text !== "") text = text === "" ? folder.text : `${folder.text}\n\n${text}`;
-      const before = all;
-      all = () => (before(), folder.markTold());
-    }
-    if (projects !== null) {
-      text = text === "" ? projects.text : `${projects.text}\n\n${text}`;
-      const before = all;
-      all = () => (before(), projects.markTold());
-    }
-    return [text, all];
-  };
-  // (its chat moved here from a station retired: said once, before the rest)
+  const delta = !deps.commaMemory?.(key) && !isolatedOf(deps, key) && (deps.projectsOn?.() ?? true)
+    && deps.untoldTags ? await deps.untoldTags(key).catch(() => null) : null;
+  // A steady turn with no new tags needs no policy lookup.
+  const tags = delta && (deps.autoProject?.(key) ?? true) ? delta : null;
   const moved = store.untoldMovedNote?.(key) ?? null;
-  if (moved !== null) {
-    const [rest, told] = await choicesWith(deps, key, now, text);
-    return withProjects(rest === "" ? moved : `${moved}\n\n${rest}`, () => (told(), store.markMovedNoteTold?.(key)));
-  }
   const [rest, told] = await choicesWith(deps, key, now, text);
-  return withProjects(rest, told);
+  return [[tags?.text, moved, rest].filter(Boolean).join("\n\n"), () => {
+    told();
+    if (moved !== null) store.markMovedNoteTold?.(key);
+    tags?.markTold();
+  }];
 }
 
 async function choicesWith(deps: SessionDeps, key: string, now: number, text: string): Promise<[string, () => void]> {

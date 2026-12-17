@@ -263,11 +263,16 @@ test "mcp parity: relays node validation, computer input params, and chat_config
   debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('s10','ember','s','claude','cc','/w','t10',1,1,'w1')", []).is_ok(), "s10")
   debug_assert(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(10,'s10','ember',1)", []).is_ok(), "join10")
   let cloud = base_codec::json_obj([("workspace", base_codec::json_str("w1")), ("station", base_codec::json_str("st1"))])
-  let ok_cls = classify_one(db, cloud, "w1", base_codec::json_obj([
+  debug_assert(db.run("UPDATE threads SET project='Legacy',project_locked=1 WHERE id=10", []).is_ok(), "member locked project")
+  let request = classified_request("s10", "s10", base_codec::json_obj([
     ("chat", base_codec::json_str("s10")),
     ("tags_add", base_codec::json_arr([base_codec::json_str("added")])),
     ("tags_remove", base_codec::json_arr([base_codec::json_str("old")])),
-  ]), [])
+  ]), tags_only=true)
+  let ok_cls = classify_one(db, cloud, "w1", request, [])
+  let saved = match db.first("SELECT project,project_locked,tags FROM threads WHERE id=10", []) { Ok(Some(r)) => r; _ => panic("missing locked thread") }
+  debug_assert(text_column(saved,"project") == "Legacy" && sql_db::row_val(saved,"project_locked") is Num(n,_) && n == 1.0 && text_column(saved,"tags") == "[\"added\"]", "tags change independently of locked project")
+  debug_assert(classify_one(db, cloud, "w1", base_codec::json_obj([("chat",base_codec::json_str("s10")),("project",base_codec::json_str("Other"))]), ["Other"]).is_err(), "member lock still protects project")
   match ok_cls {
     Ok(v) => debug_assert(base_codec::json_stringify(v).contains("added") && !base_codec::json_stringify(v).contains("\"old\""), base_codec::json_stringify(v))
     Err(e) => panic("classify_one tags_add/remove failed: " + e.message)

@@ -31,7 +31,7 @@ test "folders: a long title keeps its space as the destination changes on either
       fd().folder.set(title)
       fd().at.set((sx + 60.0, 200.0))
       for hint in [false, true] {
-        if hint { fdrag_set_place(.Into(FTarget::{ key: "h/project:Second", group: "project:" + folder, folder: folder }, None)) }
+        if hint { fdrag_set_place(.Into(FTarget::{ key: "h/folder:Second", group: "folder:" + folder, folder: folder }, None)) }
         t.draw()
         let card = collections::opt_unwrap(collections::arr_iter(t.drawn_rects()).find_first(fn(r) {
           r.4 == sf::theme().p.raised && r.2 <= room + 1.0 && (r.1 + r.3 / 2.0 - 200.0).abs() < 1.0
@@ -61,14 +61,14 @@ test "folders: closed drop: an unrelated list waits and the destination count co
     sfbase::reset()
     reset()
     let ws = "ws-closed-drop"
-    let (fixture, src) = hg_tester(ws, signals::signal(false), signals::signal(["project:mid"]), signals::signal(false), 2, arc=true, kept?=if keep_current { Some(0) } else { None })
+    let (fixture, src) = hg_tester(ws, signals::signal(false), signals::signal(["folder:mid"]), signals::signal(false), 2, arc=true, kept?=if keep_current { Some(0) } else { None })
     fixture.draw()
     let (chats, _) = sfbase::chats_of_query(src, ws, sfbase::pane_list_query(src, ws, sfbase::filter_of(src, ws)))
     guard chats is Some(list) else { panic("missing grouped fixture") }
     let day = fn(k : String) { collections::opt_unwrap(collections::arr_iter(list.days).find_first(fn(d) { d.key == k })) }
-    let origin = day("project:top")
-    let destination = day("project:mid")
-    let other = day("project:low")
+    let origin = day("folder:top")
+    let destination = day("folder:mid")
+    let other = day("folder:low")
     if !destination.collapsed || destination.items.length() != (if keep_current { 1 } else { 0 }) || origin.items.length() != 2 { panic("invalid closed fixture") }
     let moved = origin.items[1]
     let row = sfbase::row_name(moved)
@@ -112,16 +112,16 @@ fn paged_unclassified_drop(pinned : Bool) -> Unit {
   let project = if pinned { "" } else { "board" }
   let old_item = settings::obj([
     ("id", settings::str("old")), ("station", settings::str("s")), ("session", settings::str("old")),
-    ("thread", codec::Json::Number(1.0, None)), ("project", settings::str(project)),
+    ("thread", codec::Json::Number(1.0, None)), ("folder", settings::str(project)),
     ("pinned", if pinned { codec::Json::True } else { codec::Json::False }),
   ])
   let group = fn(key : String, kind : String, project : String, count : Int, items : Array[codec::Json]) {
-    settings::obj([("key", settings::str(key)), ("kind", settings::str(kind)), ("project", settings::str(project)), ("chatCount", codec::Json::Number(count.to_double(), None)), ("items", codec::Json::Array(items))])
+    settings::obj([("key", settings::str(key)), ("kind", settings::str(kind)), ("folder", settings::str(project)), ("chatCount", codec::Json::Number(count.to_double(), None)), ("items", codec::Json::Array(items))])
   }
-  let source_group = group(if pinned { "pin:s/old" } else { "project:board" }, if pinned { "pin" } else { "project" }, project, 1, [old_item])
+  let source_group = group(if pinned { "pin:s/old" } else { "folder:board" }, if pinned { "pin" } else { "folder" }, project, 1, [old_item])
   let recent = settings::obj([("id", settings::str("new")), ("session", settings::str("new")), ("station", settings::str("s"))])
   let page = group("unclassified", "unclassified", "", 8, [recent])
-  let raw = settings::obj([("projects", codec::Json::True), ("days", codec::Json::Array([])), ("groups", codec::Json::Array([source_group, page]))])
+  let raw = settings::obj([("folders", codec::Json::True), ("days", codec::Json::Array([])), ("groups", codec::Json::Array([source_group, page]))])
   let calls : Array[String] = []
   let src = proj_test_source(fn(name, _) { if name == "chats" { Some(raw) } else { None } }, call=fn(name, _, done) {
     calls.push(name)
@@ -138,7 +138,7 @@ fn paged_unclassified_drop(pinned : Bool) -> Unit {
   }, w=960.0, h=640.0, platform=0, loc="src/sfpages/folder_drag_space_test.pion:134@stillfail")
   t.draw()
   fdrag_drop(collections::opt_unwrap(owner.v), src, ws, source.items[0], project, "", .First, "")
-  if calls != [if pinned { "chat.pin" } else { "chat.classify" }] { panic("wrong write for the unclassified drop") }
+  if calls != ["chat.pin"] { panic("wrong write for the unclassified drop") }
   let counted = sfbase::ChatDay::{ ..dest, chat_count: dest.chat_count + 1 }
   let gone = sfbase::ChatDay::{ ..source, chat_count: 0, items: [] }
   let after_removal = fn(d : sfbase::ChatDay) { if pinned { [d] } else { [gone, d] } }
@@ -169,10 +169,10 @@ test "folders: paged unclassified confirms a chat unpinned at the top" {
 test "folders: a list's lines registered by key let go with flip_reset, their lifts too" {
   sfbase::reset()
   let t = ui::Tester::tree(fn(root) {
-    root.box(fn(line) { flip_line_node(line, fn() { "h/project:board" }, fn() { 0L }) }) |> ignore
+    root.box(fn(line) { flip_line_node(line, fn() { "h/folder:board" }, fn() { 0L }) }) |> ignore
   }, w=200.0, h=100.0, platform=0, loc="src/sfpages/folder_drag_space_test.pion:171@stillfail")
   t.draw()
-  if !collections::ordered_map_contains_mapkey(fl().lines, "h/project:board") || !collections::ordered_map_contains_mapkey(fl().lifts, "h/project:board") { panic("line not registered") }
+  if !collections::ordered_map_contains_mapkey(fl().lines, "h/folder:board") || !collections::ordered_map_contains_mapkey(fl().lifts, "h/folder:board") { panic("line not registered") }
   // (held, it is drawn at 0.4; let go, at 1)
   fd().folder.set("board")
   fdrag_lift(fdrag_lifted_alpha)

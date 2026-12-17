@@ -732,7 +732,7 @@ fn gp_icon_of(groups : Array[base_codec::Json], k : String) -> base_codec::Json 
   panic("no group " + k)
 }
 
-test "a folder's own icon: its group says it, an empty folder's too, grouped by project and in the Arc sidebar; none sends none" {
+test "a folder's own icon: its group says it, an empty folder's too, grouped by project; none sends none" {
   let rt = effect::Runtime::new()
   let core = gp_core(rt, FileStation::new())
   let put = fn(text : String) {
@@ -742,10 +742,9 @@ test "a folder's own icon: its group says it, an empty folder's too, grouped by 
     }
   }
   put("{\"alpha\":{\"note\":\"Deploy with care.\",\"icon\":\"glyph:rocket:blue\"},\"Empty\":{\"icon\":\"🚀\"},\"Docs\":{\"refs\":[\"https://example.com/style\"]}}")
-  let mut id = 1
-  for by in ["project", "arc"] {
-    let groups = gp_icon_groups(core, id, by)
-    id += 2
+  let by = "project"
+  {
+    let groups = gp_icon_groups(core, 1, by)
     let alpha = base_codec::json_stringify(gp_icon_of(groups, "project:alpha"))
     gp_must(alpha.contains("\"hasInfo\":true,\"icon\":\"glyph:rocket:blue\",\"items\":"), by + ": a folder with chats, after hasInfo: " + alpha)
     let empty = base_codec::json_stringify(gp_icon_of(groups, "project:Empty"))
@@ -758,7 +757,19 @@ test "a folder's own icon: its group says it, an empty folder's too, grouped by 
   }
   // (an icon changed or cleared shows at once)
   put("{\"alpha\":{\"note\":\"Deploy with care.\",\"icon\":\"glyph:book\"},\"Empty\":{},\"Docs\":{\"refs\":[\"https://example.com/style\"]}}")
-  let after = gp_icon_groups(core, id, "project")
+  let after = gp_icon_groups(core, 3, "project")
   gp_must(present::cj_string(gp_icon_of(after, "project:alpha"), "icon") == Some("glyph:book"), "changed")
   gp_must(base_codec::json_get(gp_icon_of(after, "project:Empty"), "icon").is_none(), "cleared")
+}
+
+test "Arc shows personal folder icons including empty folders" {
+  let rt = effect::Runtime::new()
+  let personal = personal_core(rt,FileStation::new(),[gp_chat("a",1,"alpha",1000L),gp_chat("b",2,"beta",999L)])
+  let _ = gp_call(personal,1,"folder.update","{\"scope\":\"" + OPS_WS + "\",\"id\":\"alpha\",\"icon\":\"glyph:rocket:blue\",\"prompt\":\"Deploy with care.\"}")
+  let _ = gp_call(personal,2,"folder.create","{\"scope\":\"" + OPS_WS + "\",\"id\":\"empty\",\"name\":\"Empty\",\"icon\":\"🚀\"}")
+  let shown = gp_icon_groups(personal,3,"arc")
+  let marked = gp_icon_of(shown,"folder:alpha")
+  gp_must(j_str(marked,"icon") == "glyph:rocket:blue" && j_bool(marked,"hasInfo"),base_codec::json_stringify(marked))
+  gp_must(j_str(gp_icon_of(shown,"folder:empty"),"icon") == "🚀","empty folder icon")
+  gp_must(!j_has(gp_icon_of(shown,"folder:beta"),"icon"),"no icon")
 }

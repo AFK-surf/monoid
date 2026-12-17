@@ -405,7 +405,7 @@ test "evict_idle_runner cancels idle warm runner without dropping pending notice
     stop: host_runtime::CancelToken::new(), copies: None, once: host_mesh::OnceBook::new(),
     names: Map::new(),
     connect_bots: Map::new(), people: None,
-    projects_told: Map::new(),
+    tags_told: Map::new(),
     failover: FailoverState::new(), chat_made: None, model_servers: ModelServersHub::new(),
   }
   debug_assert(owner.notices.push(db, skey, "pending job notice", 1000L) is Ok(true), "queue notice")

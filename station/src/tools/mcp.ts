@@ -9,7 +9,7 @@ import { mountDisplayName, mountOf, parseMount } from "./mcp-mounts.ts";
 /// people (chat_post, into still.fail chats and Slack, with its files), slack_api (as the workspace's Slack bot) and
 /// job_start, and the peer stations' tools (peer_forward too). The rest only read the station's own records, record the turn's state
 /// (chat_state) or stop something (job_stop), and stay open.
-export const OUTWARD = ["chat_post", "slack_api", "job_start", "station_list", "station_task", "station_file", "station_rescue", "peer_forward", "project_manage"];
+export const OUTWARD = ["chat_post", "slack_api", "job_start", "station_list", "station_task", "station_file", "station_rescue", "peer_forward"];
 
 /// What a refused outward call says.
 export const UNBOUND_REFUSAL =
@@ -84,13 +84,13 @@ const EVERY_TURN_SET: ReadonlySet<string> = new Set(EVERY_TURN);
 /// subagents from these (agents/claude.ts `SILENT_SUBAGENTS`). Not OUTWARD, which is where a call lands whoever makes
 /// it: a subagent starts a job or a task as its parent would, and chat_state lands nowhere outside the station.
 /// A new tool is sorted into these or out of them in test/speaks.test.ts.
-export const SPEAKS = ["chat_post", "chat_state", "session_send", "chat_create", "chat_leave", "chat_archive", "chat_configure", "project_manage"];
+export const SPEAKS = ["chat_post", "chat_state", "session_send", "chat_create", "chat_leave", "chat_archive", "chat_configure"];
 /// The tools for still.fail's own chats that a host-isolated session (comma/cmft.ts `hostIsolated`) is neither
-/// declared nor let call: posting, a chat's title, project and settings, and leaving or archiving a chat contradict the
+/// declared nor let call: posting, a chat's title and settings, and leaving or archiving a chat contradict the
 /// contract its owner gives it (it answers only through the owner's MCP tools). It keeps chat_state (how its turns
 /// end), chat_create and session_send (the owner's contract names the workspace's own chats) and the rest. Pion
 /// `speaks.pion` `host_chat_tools` is the same list.
-export const HOST_CHAT_TOOLS = ["chat_post", "chat_configure", "project_manage", "chat_leave", "chat_archive"];
+export const HOST_CHAT_TOOLS = ["chat_post", "chat_configure", "chat_leave", "chat_archive"];
 export const HOST_CHAT_TOOL_SET: ReadonlySet<string> = new Set(HOST_CHAT_TOOLS);
 
 /// The one that speaks only where its method writes (a post, an edit, a reaction, a direct message, as the session's

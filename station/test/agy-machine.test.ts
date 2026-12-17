@@ -146,7 +146,7 @@ test("deleting an imported Antigravity session removes its profile database so r
     dropActor: () => undefined,
     waitRestore: async () => {},
     forgetIdleMeasured: () => {},
-    clearProjectsTold: () => {},
+    clearTagsTold: () => {},
     closed: () => {},
     opened: () => {},
     now: () => 1_700_000_000_000,

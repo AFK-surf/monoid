@@ -563,11 +563,8 @@ fn chat_head_same(a : ChatView, b : ChatView) -> Bool {
   physical_equal(a.openers, b.openers) &&
   physical_equal(a.opened, b.opened) &&
   a.opened_text == b.opened_text &&
-  a.project == b.project &&
-  a.project_locked == b.project_locked &&
-  a.tags == b.tags &&
-  a.projects == b.projects &&
-  a.projects_writable == b.projects_writable
+  a.tags == b.tags && a.projects == b.projects && a.projects_writable == b.projects_writable &&
+  a.folders == b.folders && a.pin_folder == b.pin_folder && a.pinned == b.pinned
 }
 
 ///|

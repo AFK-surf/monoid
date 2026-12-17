@@ -308,14 +308,13 @@ fn append_chat_tools(out : Array[ToolDecl]) -> Unit {
   out.push(
     make_tool_decl(
       "chat_list",
-      "List chats on this or another/all stations, latest first, with title, agents, project, last message and link. Filter by query/model/created_by/archived/project; paginate with offset; compact for bulk scans.",
+      "List chats on this or another/all stations, latest first, with title, agents, tags, last message and link. Filter by query/model/created_by/archived; paginate with offset; compact for bulk scans.",
       s_obj(
         [
           ("query", s_str("Match title, last message or agents.")),
           ("model", s_str("Match agent model.")),
           ("created_by", s_str("Starter email or \"me\".")),
           ("archived", s_bool("false: active; true: archived; omit: both.")),
-          ("project", s_str("Project name, or \"\" for unclassified.")),
           ("station", s_str("Station name/id, \"all\", or omit for here.")),
           ("offset", s_int_range(Some(0), None, "Skip N chats (default 0).")),
           ("compact", s_bool("One-line summary (limit up to 500).")),
@@ -403,7 +402,6 @@ fn append_chat_tools(out : Array[ToolDecl]) -> Unit {
           ("preset", s_str("Apply a preset's model config from this station by name or id (not with runtime/model/effort/speed/fast/context).")),
           ("repick", s_bool("Hand account selection back to the station and repick now.")),
           ("for", s_str_enum(["me", "person"], "Change ownership: \"me\" to lead this chat as your sub-chat, \"person\" to hand it back to people.")),
-          ("project", s_str("Set chat project name (\"\" for unclassified). Silent; not with model/for changes.")),
           ("tags", s_str_arr("Replace chat tags (max 3).")),
           ("tags_add", s_str_arr("Add tags (max 3 total).")),
           ("tags_remove", s_str_arr("Remove tags.")),
@@ -438,19 +436,6 @@ fn append_chat_tools(out : Array[ToolDecl]) -> Unit {
 }
 
 fn append_ops_tools(out : Array[ToolDecl]) -> Unit {
-  out.push(
-    make_tool_decl(
-      "project_manage",
-      "Manage workspace projects and tags (propose new project, list, set_info, rename, merge, reclassify). Read skill stillfail-projects first.",
-      s_obj(
-        [
-          ("action", s_str_enum(["list", "propose", "set_info", "rename", "merge", "reclassify"], "")),
-          ("args", s_any_obj("", false)),
-        ],
-        ["action"],
-      ),
-    ),
-  )
   out.push(
     make_tool_decl(
       "station_list",

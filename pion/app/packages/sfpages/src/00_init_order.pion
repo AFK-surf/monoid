@@ -2838,8 +2838,6 @@ let refreshing_now : sf::LiveMap[String, Bool] = sf::LiveMap::new()
 let doing_busy_cache : Array[DoingBusyCache] = []
 
 // origin: files_page_node.mbt:17:5:50:70
-// origin: projects_page.pion (项目与标签's half shown: 项目 0, 标签 1; kept while the app runs, put back by reset)
-pub let projects_tab : signals::Signal[Int] = signals::signal(0)
 
 // origin: workspace.pion (the switcher's 用邀请链接加入: sfapp's invite sheet, said as the app starts)
 pub let invite_link_said : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
@@ -18381,7 +18379,6 @@ let finder : Finder = Finder::{
   archived: signals::signal(true),
   only_here: signals::signal(false),
   station: signals::signal(""),
-  project: signals::signal(Option::None),
   released: signals::signal(false),
   late_count: signals::signal(0, same=fn(a, b) { a == b }),
   apply_late: fn() { false },

@@ -330,6 +330,7 @@ test "wave2 memory-sync: multi-station convergence, offline merge, apart skills,
   mw_put(a.home, "MEMORY.md", "# Team\n- shared\n- only-a\n", mode=384) // 0600 MEMORY.md must still sync & become 0644!
   mw_put(b.home, "MEMORY.md", "# Team\n- shared\n- only-b\n")
   mw_put(a.home, "skills/stillfail-chats/SKILL.md", "---\nname: stillfail-chats\n---\nbuiltin\n")
+  mw_put(a.home, "skills/stillfail-projects/SKILL.md", "---\nname: stillfail-projects\n---\nbuiltin\n")
   mw_put(a.home, "skills/deploy/SKILL.md", "---\nname: deploy\ndescription: A deploy\n---\n" + mw_repeat("- deploy step A\n", 12))
   mw_put(a.home, "skills/deploy/secret.key", "top-secret\n", mode=384)
   mw_put(b.home, "skills/deploy/SKILL.md", "---\nname: deploy\ndescription: B local\n---\nonly b local\n")
@@ -347,6 +348,7 @@ test "wave2 memory-sync: multi-station convergence, offline merge, apart skills,
     None => panic("missing MEMORY.md on B")
   }
   debug_assert(mw_read(b.home, "skills/stillfail-chats/SKILL.md").is_none(), "builtin skill stays local")
+  debug_assert(mw_read(b.home, "skills/stillfail-projects/SKILL.md").is_none(), "builtin skill stays local")
   debug_assert(mw_read(b.home, "skills/deploy/secret.key").is_none(), "0600 secret.key stays on A")
   debug_assert(mw_read(a.home, "skills/deploy/local.key").is_none(), "0600 local.key stays on B")
   // B's smaller unrelated deploy skill moved aside as deploy-station-b and its private local.key copied beside it.

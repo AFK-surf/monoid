@@ -2,7 +2,6 @@
 // lightweight RPC handlers (`projects.names`, `thread.classify`).
 import { presetProjectsOf } from "../../../shared/preset-records.ts";
 import { randomUUID } from "node:crypto";
-import { stat } from "node:fs/promises";
 import { codedRefusal, Refused as HttpRefused, thrownRefusal } from "../api/request.ts";
 import { Refused } from "../jobs/remote.ts";
 import { wall } from "../ops/fibers.ts";
@@ -28,7 +27,6 @@ import {
   normalizeProject,
   normalizeTags,
 } from "../store/rows.ts";
-import { type FolderTold, folderContextDelta, folderInstructionsOf, hasFolderPrompts } from "../projects/folder.ts";
 import type { Args } from "./args.ts";
 import { hasProposalMarker, isNotice, markNotice } from "./chat.ts";
 export { hasProposalMarker };
@@ -86,13 +84,6 @@ function resolveStationInRoster(roster: Json, ref: string, selfId: string): { id
   }
   return null;
 }
-
-export type ProjectsToldState = {
-  names: Set<string>;
-  tags: Set<string>;
-  /// What it was last told of its own folder (`formatFolderContextDelta`).
-  folder?: FolderTold;
-};
 
 export type ClassificationInput = {
   project?: string;
@@ -716,179 +707,6 @@ export async function collectWorkspaceProjects(hub: Hub, key: string): Promise<{
     .map(([name, count]) => ({ name, count, ...(tagCapped.has(name) ? { countCapped: true } : {}) }));
 
   return { projects, tags, peers: peerReport };
-}
-
-/// Builds a compact (<= 1 KB, JSON-escaped) `<workspace-projects>` delta header for session `key`.
-/// NEVER awaits cross-station peer RPCs on the message delivery hot path: uses local DB + `PROJECTS.jsonl` +
-/// currently cached peer names, triggering a deduplicated background refresh on cache miss/expiry.
-/// Tracks emitted project names AND emitted tags individually so truncated items are delivered on subsequent turns.
-export async function formatWorkspaceProjectsDelta(
-  hub: Hub,
-  key: string,
-  toldMap: Map<string, ProjectsToldState>,
-): Promise<{ text: string; markTold: () => void } | null> {
-  if (!hub.projectsOn()) return null;
-  const ws = hub.store.sessionWs(key) ?? hub.workspaces()[0] ?? null;
-  const home = hub.homeWorkspace();
-  const wsKey = ws ?? home ?? "";
-  const now = hub.store.now();
-  let localSnap = hub.getLocalProjectsCache(wsKey);
-  if (localSnap === null) {
-    const infoPath = projectsInfoPath(hub.config().agentHome, ws, home);
-    const infoSt = await stat(infoPath).catch(() => null);
-    const infoMtime = infoSt ? infoSt.mtimeMs : -1;
-    const infoSize = infoSt ? infoSt.size : -1;
-    const local = hub.store.workspaceProjectNames(ws, home, 200);
-    const info = infoSt ? await readProjectsInfoBestEffort(hub.config().agentHome, ws, home) : { projects: {} };
-    localSnap = {
-      projectNames: local.projects.map((p) => p.name),
-      tagNames: local.tags.slice(0, 40).map((t) => t.name),
-      infoMtime,
-      infoSize,
-      infoNames: Object.keys(info.projects),
-      infoCheckedAt: now,
-    };
-    hub.setLocalProjectsCache(wsKey, localSnap);
-  } else if (now - localSnap.infoCheckedAt >= INFO_STAT_TTL_MS) {
-    const infoPath = projectsInfoPath(hub.config().agentHome, ws, home);
-    const infoSt = await stat(infoPath).catch(() => null);
-    const infoMtime = infoSt ? infoSt.mtimeMs : -1;
-    const infoSize = infoSt ? infoSt.size : -1;
-    if (localSnap.infoMtime !== infoMtime || localSnap.infoSize !== infoSize) {
-      const info = infoSt ? await readProjectsInfoBestEffort(hub.config().agentHome, ws, home) : { projects: {} };
-      localSnap = { ...localSnap, infoMtime, infoSize, infoNames: Object.keys(info.projects), infoCheckedAt: now };
-    } else {
-      localSnap = { ...localSnap, infoCheckedAt: now };
-    }
-    hub.setLocalProjectsCache(wsKey, localSnap);
-  }
-  const cachedPeers = hub.getPeerProjectsCache(wsKey, now, PEER_CACHE_TTL_MS);
-  if (cachedPeers === null) {
-    // Non-blocking background refresh so next delivery picks up peer projects without stalling this turn.
-    hub.triggerPeerProjectsRefresh(wsKey, () => fetchPeerProjectNames(hub, key, ws));
-  }
-  const peerNames = cachedPeers ?? [];
-
-  const allSet = new Set<string>(localSnap.projectNames);
-  for (const name of localSnap.infoNames) allSet.add(name);
-  for (const name of peerNames) allSet.add(name);
-
-  const sortedAll = [...allSet].sort();
-  const sortedTags = localSnap.tagNames;
-  if (sortedAll.length === 0 && sortedTags.length === 0) return null;
-
-  const state = toldMap.get(key) ?? { names: new Set<string>(), tags: new Set<string>() };
-  const unseen = sortedAll.filter((n) => !state.names.has(n));
-  const unseenTags = sortedTags.filter((t) => !state.tags.has(t));
-  const includeTags = unseenTags.length > 0;
-  if (unseen.length === 0 && !includeTags) return null;
-  if (!hub.store.sessionAutoProject(key)) return null;
-
-  const seen = sortedAll.filter((n) => state.names.has(n));
-  const ordered = [...unseen, ...seen];
-
-  const emittedNames: string[] = [];
-  const emittedTags: string[] = [];
-  const render = (pList: string[], tList: string[], more: boolean): string => {
-    const lines: string[] = [];
-    if (pList.length > 0) {
-      lines.push(`Projects: ${pList.map((n) => JSON.stringify(n)).join(", ")}${more ? ", ..." : ""}`);
-    }
-    if (tList.length > 0) {
-      lines.push(`Tags: ${tList.map((t) => JSON.stringify(t)).join(", ")}`);
-    }
-    return `<workspace-projects>\n${lines.join("\n")}\n</workspace-projects>`;
-  };
-
-  const tagReserve = includeTags ? 200 : 0;
-  const firstPassLimit = MAX_HEADER_BYTES - tagReserve;
-  let nextIdx = 0;
-  for (; nextIdx < ordered.length; nextIdx++) {
-    const name = ordered[nextIdx]!;
-    const candidate = render([...emittedNames, name], emittedTags, nextIdx + 1 < ordered.length);
-    if (Buffer.byteLength(candidate, "utf8") > firstPassLimit) break;
-    emittedNames.push(name);
-  }
-  if (includeTags) {
-    for (const tag of unseenTags) {
-      const candidate = render(emittedNames, [...emittedTags, tag], nextIdx < ordered.length);
-      if (Buffer.byteLength(candidate, "utf8") > MAX_HEADER_BYTES) break;
-      emittedTags.push(tag);
-    }
-    // Use any remaining budget below MAX_HEADER_BYTES for additional project names.
-    for (; nextIdx < ordered.length; nextIdx++) {
-      const name = ordered[nextIdx]!;
-      const candidate = render([...emittedNames, name], emittedTags, nextIdx + 1 < ordered.length);
-      if (Buffer.byteLength(candidate, "utf8") > MAX_HEADER_BYTES) break;
-      emittedNames.push(name);
-    }
-  }
-  if (emittedNames.length === 0 && emittedTags.length === 0) return null;
-
-  const text = render(emittedNames, emittedTags, emittedNames.length < ordered.length);
-  return {
-    text,
-    markTold: () => {
-      let cur = toldMap.get(key);
-      if (!cur) {
-        cur = { names: new Set<string>(), tags: new Set<string>() };
-        toldMap.set(key, cur);
-      }
-      for (const n of emittedNames) cur.names.add(n);
-      for (const t of emittedTags) cur.tags.add(t);
-    },
-  };
-}
-
-/// The folder of session `key` and what its agent is told of it (projects/folder.ts), "" for none or one without a
-/// prompt. `PROJECTS.jsonl` is read as `readProjectsInfoBestEffort` does.
-/// A workspace with no folder of a prompt says none without reading its chats (`hasFolderPrompts`), so a message's
-/// statements stay as they were where folders' prompts are not used.
-export async function sessionFolderInstructions(hub: Hub, key: string): Promise<{ name: string; text: string }> {
-  if (!hub.projectsOn()) return { name: "", text: "" };
-  const ws = hub.store.sessionWs(key) ?? hub.workspaces()[0] ?? null;
-  const doc = await projectsDocKept(projectsInfoPath(hub.config().agentHome, ws, hub.homeWorkspace()), () => readProjectsInfoBestEffort(hub.config().agentHome, ws, hub.homeWorkspace()));
-  if (!hasFolderPrompts(doc)) return { name: "", text: "" };
-  const name = hub.store.sessionFolder(key) ?? "";
-  return { name, text: name === "" ? "" : folderInstructionsOf(doc, name) };
-}
-
-/// Each `PROJECTS.jsonl` as last read, read again only as its size or time changes (one `stat` a message).
-const projectsDocs = new Map<string, { mtimeMs: number; size: number; doc: ProjectsInfoDoc }>();
-async function projectsDocKept(path: string, read: () => Promise<ProjectsInfoDoc>): Promise<ProjectsInfoDoc> {
-  const st = await stat(path).catch(() => null);
-  if (st === null) {
-    projectsDocs.delete(path);
-    return { projects: {} };
-  }
-  const kept = projectsDocs.get(path);
-  if (kept !== undefined && kept.mtimeMs === st.mtimeMs && kept.size === st.size) return kept.doc;
-  const doc = await read();
-  projectsDocs.set(path, { mtimeMs: st.mtimeMs, size: st.size, doc });
-  return doc;
-}
-
-/// The `<folder-context-changed>` head of the next message for session `key` where its folder or that folder's prompt
-/// changed since it was last told (projects/folder.ts `folderContextDelta`); null where nothing changed. Its first look
-/// takes what is now as told (`text` ""): its process opened with it in its instructions (`openOptions`). What is
-/// marked told is marked once the delivery went (`markTold`), a first look's too.
-export async function formatFolderContextDelta(
-  hub: Hub,
-  key: string,
-  toldMap: Map<string, ProjectsToldState>,
-): Promise<{ text: string; markTold: () => void } | null> {
-  const { name, text } = await sessionFolderInstructions(hub, key);
-  const delta = folderContextDelta(toldMap.get(key)?.folder, name, text);
-  if (delta === null) return null;
-  const markTold = () => {
-    let cur = toldMap.get(key);
-    if (!cur) {
-      cur = { names: new Set<string>(), tags: new Set<string>() };
-      toldMap.set(key, cur);
-    }
-    cur.folder = delta.now;
-  };
-  return { text: delta.text, markTold };
 }
 
 /// Resolves the target SessionThread for `project_manage(action="propose")`, enforcing membership and `leftAt === null`.
@@ -2003,4 +1821,25 @@ export async function projectManage(hub: Hub, key: string, raw: Args): Promise<s
           : `unknown action ${JSON.stringify(action)}: expected list, propose, set_info, rename, merge, or reclassify`,
       );
   }
+}
+
+/// Commit only after delivery. The local active-thread index supplies names in UTF-8 order.
+export function workspaceTagsDelta(hub: Hub, key: string, told: Map<string, Set<string>>) {
+  const ws = hub.store.sessionWs(key) ?? hub.workspaces()[0] ?? null;
+  const tags = hub.localTags(ws);
+  const emitted: string[] = [];
+  let text = "";
+  for (const name of tags) {
+    if (told.get(key)?.has(name)) continue;
+    const next = `<workspace-tags>\nTags: ${[...emitted, name].map(t => JSON.stringify(t)).join(", ")}\n</workspace-tags>`;
+    if (Buffer.byteLength(next) > 1024) break;
+    emitted.push(name);
+    text = next;
+  }
+  if (!text) return null;
+  return { text, markTold() {
+    const seen = told.get(key) ?? new Set<string>();
+    for (const tag of emitted) seen.add(tag);
+    told.set(key, seen);
+  } };
 }

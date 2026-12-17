@@ -101,6 +101,8 @@ pub struct ChatItem {
   pub agents : Array[RowAgent]
   pub people : Array[Person]
   pub creator : String
+  pub tags : Array[String]
+  pub pin_folder : Option[String]
   pub pinned : Option[Bool]
   pub kept : Bool
   pub hidden : Option[Bool]
@@ -124,9 +126,6 @@ pub struct ChatItem {
   pub subchats : String
   pub opener_led : Bool
   pub archive_read : Bool
-  pub project : Option[String]
-  pub project_locked : Bool
-  pub tags : Array[String]
 }
 
 ///|
@@ -294,7 +293,7 @@ pub struct ChatDay {
   pub key : String
   pub label : String
   pub group_kind : String
-  pub group_project : Option[String]
+  pub group_folder : Option[String]
   pub chat_count : Int
   pub running_count : Int
   pub alert_count : Int
@@ -354,6 +353,7 @@ pub struct ChatsView {
   pub interrupted : Array[InterruptedStation]
   pub projects : Bool
   pub projects_writable : Bool
+  pub folders : Bool
   pub grouped : Bool
 }
 
@@ -441,6 +441,13 @@ pub fn chat_item(v : codec::Json) -> ChatItem {
     agents: collections::arr_map(settings::items(s, "agents"), row_agent_of),
     people: collections::arr_map(settings::items(s, "people"), person_of),
     creator: settings::text(settings::field(s, "creator"), "id"),
+    tags: collections::arr_filter_map(settings::items(s, "tags"), fn(t) {
+      match t {
+        codec::Json::String(s) => Some(s)
+        _ => Option::None
+      }
+    }),
+    pin_folder: settings::opt_text(s, "pinFolder"),
     pinned: match settings::field(s, "pinned") {
       Some(codec::Json::True) => Some(true)
       Some(codec::Json::False) => Some(false)
@@ -478,17 +485,6 @@ pub fn chat_item(v : codec::Json) -> ChatItem {
     subchats: settings::text(s, "subchats"),
     opener_led: settings::flag(settings::field(s, "opener"), "led"),
     archive_read: settings::flag(s, "archiveRead"),
-    project: match settings::field(s, "project") {
-      Some(codec::Json::String(p)) => Some(p)
-      _ => Option::None
-    },
-    project_locked: settings::flag(s, "projectLocked"),
-    tags: collections::arr_filter_map(settings::items(s, "tags"), fn(t) {
-      match t {
-        codec::Json::String(s) => Some(s)
-        _ => Option::None
-      }
-    }),
   }
 }
 
@@ -584,10 +580,7 @@ fn chats_view_by(v : codec::Json, item : (codec::Json) -> ChatItem) -> ChatsView
         key: key,
         label: label,
         group_kind: settings::text(gs, "kind"),
-        group_project: match settings::field(gs, "project") {
-          Some(codec::Json::String(p)) => Some(p)
-          _ => Option::None
-        },
+        group_folder: folder_id_from_group(key),
         chat_count: match settings::field(gs, "chatCount") {
           Some(codec::Json::Number(n, _)) => n.to_int()
           _ => row_items.length()
@@ -610,7 +603,7 @@ fn chats_view_by(v : codec::Json, item : (codec::Json) -> ChatItem) -> ChatsView
         key: label,
         label: label,
         group_kind: "",
-        group_project: Option::None,
+        group_folder: Option::None,
         chat_count: row_items.length(),
         running_count: 0,
         alert_count: 0,
@@ -644,6 +637,7 @@ fn chats_view_by(v : codec::Json, item : (codec::Json) -> ChatItem) -> ChatsView
     }),
     projects: settings::flag(s, "projects"),
     projects_writable: settings::flag(s, "projectsWritable"),
+    folders: settings::flag(s, "folders"),
     grouped: grouped,
   }
 }
@@ -896,4 +890,9 @@ pub fn interrupted_chats_of(items : Array[codec::Json]) -> Array[InterruptedChat
     }
     Some(InterruptedChat::{ key: key, thread: thread, title: settings::text(cv, "title"), at: at, last: settings::text(cv, "last"), led: settings::flag(cv, "led") })
   })
+}
+
+///|
+pub fn folder_id_from_group(key : String) -> Option[String] {
+  if key.starts_with("folder:") { Some(utf16::exact_view(key, start=7)) } else { None }
 }

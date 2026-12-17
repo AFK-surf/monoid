@@ -268,7 +268,7 @@ test("peers serve chats, skills, search, load and queued tasks over QUIC", async
     assert.equal(directory.stations.find((row) => row.id === colabId).accounts, 1);
     assert.equal(JSON.parse(await call("station_list", { station: colabId })).gpu, "T4");
     const list = await call("chat_list", { station: "beta", compact: true });
-    assert.match(list, /CHAT\/[^ ]+ "Remote contract chat" \[unclassified\]/);
+    assert.match(list, /CHAT\/[^ ]+ "Remote contract chat"$/m);
     assert.doesNotMatch(list, /Private other workspace/);
     assert.match(await call("search", { station: "beta", query: "Remote contract chat", kinds: ["chat"] }), /Remote contract chat/);
     const allSearch = await call("search", { query: "Peer", kinds: ["chat", "message"] });
@@ -347,11 +347,12 @@ test("peers serve chats, skills, search, load and queued tasks over QUIC", async
     const visibleCount = () => row(alpha, "SELECT count(*) n FROM entries WHERE thread=?", parentThread).n;
     const visibleBeforeNotices = visibleCount();
     const prompts = () => readFixturePrompts(parentRoom);
-    const localClassified = JSON.parse(await call("chat_configure", { chat: "self", project: "Fixture Project", tags: ["local"] }));
+    const localClassified = JSON.parse(await call("chat_configure", { chat: "self", tags: ["local"] }));
     assert.ok(localClassified.updated);
     const localThread = row(alpha, "SELECT project,tags FROM threads WHERE id=?", parentThread);
-    assert.equal(localThread.project, "Fixture Project");
+    assert.equal(localThread.project, null);
     assert.deepEqual(JSON.parse(localThread.tags), ["local"]);
+    assert.match(await call("chat_list", { station: "alpha", compact: true }), /CHAT\/[^ ]+ "[^"]*" \[#local\]$/m);
     const file = join(sampleHome, "reference.txt");
     const staged = join(beta.dir, "remote", "staged");
     await mkdir(staged, { recursive: true });
@@ -420,14 +421,14 @@ test("peers serve chats, skills, search, load and queued tasks over QUIC", async
     await call("chat_configure", { chat: childLink, for: "person" });
     assert.equal(row(alpha, "SELECT led FROM opened_chats WHERE child=?", child.key).led, 0);
     assert.equal(row(beta, "SELECT led FROM opened_chats WHERE child=?", child.key).led, 0);
-    // (as chat-configure.ts: a chat's project and tags are set apart from who leads it)
-    await assert.rejects(call("chat_configure", { chat: childLink, for: "me", project: "Fixture Project", tags: ["remote", "old"] }), /project\/tags cannot be combined with runtime, model, preset, repick or for changes/);
+    // (as chat-configure.ts: a chat's tags are set apart from who leads it)
+    await assert.rejects(call("chat_configure", { chat: childLink, for: "me", tags: ["remote", "old"] }), /tags cannot be combined with runtime, model, preset, repick or for changes/);
     await call("chat_configure", { chat: childLink, for: "me" });
-    await call("chat_configure", { chat: childLink, project: "Fixture Project", tags: ["remote", "old"] });
+    await call("chat_configure", { chat: childLink, tags: ["remote", "old"] });
     const edited = JSON.parse(await call("chat_configure", { chat: childLink, tags_add: ["new"], tags_remove: ["old"] }));
     assert.deepEqual(edited.tags, ["remote", "new"]);
     const remoteThread = row(beta, "SELECT project,tags FROM threads WHERE id=?", childThread);
-    assert.equal(remoteThread.project, "Fixture Project");
+    assert.equal(remoteThread.project, null);
     assert.deepEqual(JSON.parse(remoteThread.tags), ["remote", "new"]);
     assert.equal(row(alpha, "SELECT led FROM opened_chats WHERE child=?", child.key).led, 1);
     assert.equal(row(beta, "SELECT led FROM opened_chats WHERE child=?", child.key).led, 1);

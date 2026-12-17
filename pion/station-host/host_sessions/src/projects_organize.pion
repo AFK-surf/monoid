@@ -151,7 +151,7 @@ fn organize_plan_json(plan : OrganizePlan) -> String {
 }
 
 // The body of `POST /projects/organize-plan` checked (`organizeInputOf`): Err says why it is refused.
-fn organize_input_of(body : base_codec::Json) -> Result[OrganizeInput, String] {
+fn organize_input_of(body : base_codec::Json, personal : Bool = false) -> Result[OrganizeInput, String] {
   let raw_folders = match base_codec::json_get(body, "folders") { None | Some(Null) => []; Some(Arr(xs)) => xs; Some(_) => return Err("folders must be an array") }
   let raw_chats = match base_codec::json_get(body, "chats") { Some(Arr(xs)) => xs; _ => return Err("chats must be an array") }
   if raw_folders.length() > ORGANIZE_FOLDERS_MOST { return Err("at most " + ORGANIZE_FOLDERS_MOST.to_string() + " folders are allowed") }
@@ -159,7 +159,7 @@ fn organize_input_of(body : base_codec::Json) -> Result[OrganizeInput, String] {
   let folders : Array[OrganizeFolder] = []
   for f in raw_folders {
     let name = match f { Obj(_) => match prop(f, "name") { Str(s) => s; _ => return Err("each folder needs a name") }; _ => return Err("each folder needs a name") }
-    let note = match base_codec::json_get(f, "note") { None | Some(Null) => ""; Some(Str(s)) => s; Some(_) => return Err("a folder's note must be a string") }
+    let note = if personal { "" } else { match base_codec::json_get(f, "note") { None | Some(Null) => ""; Some(Str(s)) => s; Some(_) => return Err("a folder's note must be a string") } }
     folders.push(OrganizeFolder::{ name, note })
   }
   let chats : Array[OrganizeChat] = []

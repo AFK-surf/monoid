@@ -367,17 +367,11 @@ fn new_send_go(src : sfbase::Source, sent : (sfbase::ChatRef) -> Unit, v : Optio
     if stays is Option::None {
       sfbase::new_chat_folder_into(folder_ws, made_params)
     }
-    let in_folder = made_params.contains("project")
+    let in_folder = made_params.contains("folder")
     (src.call)("newChat.create", codec::Json::Object(made_params), fn(res) {
       match res {
         Ok(_) => {
           made.v = true
-          // (first in its folder automatically, by its clientKey (the core keys it by its id once its station names it),
-          // only once it is made: one refused leaves no key there)
-          match collections::ordered_map_get_mapkey(made_params, "project") {
-            Some(codec::Json::String(folder)) if folder != "" => sfbase::project_reorder(src, folder_ws, sfbase::folder_chat_key(station, key), folder=folder, at="first", automatic=true)
-            _ => ()
-          }
           if in_folder {
             sfbase::set_new_chat_folder(folder_ws, Option::None)
           }

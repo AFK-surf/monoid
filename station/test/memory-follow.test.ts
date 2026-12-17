@@ -31,6 +31,8 @@ function home(): string {
   dir("skills/a/.git/objects/00");
   dir("skills/a/__pycache__");
   dir("skills/stillfail-chats");
+  dir("skills/stillfail-projects");
+  file("skills/stillfail-projects/SKILL.md");
   dir("workspaces/W1/skills/b/lib");
   dir("workspaces/W1/junk/deep");
   file("workspaces/W1/MEMORY.md");

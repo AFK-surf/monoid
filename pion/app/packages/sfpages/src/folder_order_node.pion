@@ -9,7 +9,7 @@ import "view"
 ///|
 fn folder_top_keys(days : Array[sfbase::ChatDay]) -> Array[String] {
   collections::arr_filter_map(days, fn(d) {
-    if (d.group_kind == "project" && d.group_project.unwrap_or("") != "") || (d.group_kind == "pin" && !d.items.is_empty()) { Some(d.key) } else { None }
+    if (d.group_kind == "folder" && d.group_folder.unwrap_or("") != "") || (d.group_kind == "pin" && !d.items.is_empty()) { Some(d.key) } else { None }
   })
 }
 
@@ -25,7 +25,7 @@ fn folder_top_offered(src : sfbase::Source, ws : String, key : String) -> Bool {
 ///|
 fn folder_order_sheet(src : sfbase::Source, item : sfbase::ChatItem, begin : () -> (String) -> Unit) -> Unit {
   let ws = settings::workspace_of(item.station)
-  let folder = item.project.unwrap_or("")
+  let folder = item.pin_folder.unwrap_or("")
   folder_sort(src, ws, folder, if folder == "" { sfbase::arc_pin_key(item) } else { sfbase::row_name(item) }, begin)
 }
 
@@ -40,7 +40,7 @@ fn folder_sort(src : sfbase::Source, ws : String, folder : String, initial : Str
   let days = fn() { match read() { Some(v) if v.grouped => v.days, _ => [] } }
   let heading = fn(id : String) { collections::arr_iter(days()).find_first(fn(d) { d.key == id }) }
   let group = signals::computed(fn(_) {
-    if top { None } else { heading("project:" + folder) }
+    if top { None } else { heading("folder:" + folder) }
   }, loc="src/sfpages/folder_order_node.pion@stillfail")
   let rows = fn() { match group.get() { Some(day) => day.items, None => [] } }
   let order = signals::computed(fn(_) { if top { folder_top_keys(days()) } else { collections::arr_map(rows(), sfbase::row_name) } }, loc="src/sfpages/folder_order_node.pion@stillfail")
@@ -49,7 +49,7 @@ fn folder_sort(src : sfbase::Source, ws : String, folder : String, initial : Str
   let name = fn(id : String) {
     if top {
       match heading(id) {
-        Some(d) if d.group_kind == "project" => d.group_project.unwrap_or("")
+        Some(d) if d.group_kind == "folder" => d.label
         Some(d) if !d.items.is_empty() => d.items[0].title
         _ => ""
       }
@@ -60,7 +60,7 @@ fn folder_sort(src : sfbase::Source, ws : String, folder : String, initial : Str
   let line_key = fn(id : String) {
     if !top { return "r/" + id }
     match heading(id) {
-      Some(d) if d.group_kind == "project" => "h/" + id
+      Some(d) if d.group_kind == "folder" => "h/" + id
       Some(d) if !d.items.is_empty() => "r/" + sfbase::row_name(d.items[0])
       _ => ""
     }
@@ -84,7 +84,7 @@ fn folder_sort(src : sfbase::Source, ws : String, folder : String, initial : Str
     guard folders_writable(src, ws) && sfbase::arc_sidebar_on(src) && collections::arr_search(keys(), id) is Some(at) else { return done(false) }
     if top {
       guard to != at && collections::arr_get(keys(), to) is Some(anchor) else { return done(false) }
-      sfbase::project_reorder(src, ws, id, top=true, before?=if to < at { Some(anchor) } else { None }, after?=if to > at { Some(anchor) } else { None }, on_done=fn(res) { done(res is Ok(_)) })
+      sfbase::folder_reorder(src, ws, id, before?=if to < at { Some(anchor) } else { None }, after?=if to > at { Some(anchor) } else { None }, on_done=fn(res) { done(res is Ok(_)) })
     } else {
       folder_move_to(src, rows(), at, to, done)
     }
@@ -138,7 +138,7 @@ fn folder_sort(src : sfbase::Source, ws : String, folder : String, initial : Str
             b.grow(.Is(1.0), loc="src/sfpages/folder_order_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/folder_order_node.pion@stillfail") |> ignore
             if top {
               b.gap(.Is(10.0), loc="src/sfpages/folder_order_node.pion@stillfail") |> ignore
-              sf::icon_node(b, if id.starts_with("project:") { "folder" } else { "pin" }, 16.0, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/folder_order_node.pion@stillfail") |> ignore
+              sf::icon_node(b, if id.starts_with("folder:") { "folder" } else { "pin" }, 16.0, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/folder_order_node.pion@stillfail") |> ignore
             }
             sf::words_node(b, title, fn() { ui::text_style(size=.Ui, color=if chosen() { .AccentText } else { .Fg }, wrap=false, w=.Cut) }, loc="src/sfpages/folder_order_node.pion@stillfail") |> ignore
           }, loc="src/sfpages/folder_order_node.pion@stillfail")

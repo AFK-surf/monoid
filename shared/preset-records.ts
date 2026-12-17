@@ -340,8 +340,8 @@ export function presetProjectsOf(raw: unknown): PresetProjects {
     } else {
       throw new RecordRefusal(`presetProjects: ${k}.project must be a string or null`);
     }
-    if (v.folder !== undefined && (typeof v.folder !== "string" || !ID.test(v.folder) || !project)) {
-      throw new RecordRefusal('presetProjects: ' + k + '.folder must be a folder id on a named project');
+    if (v.folder !== undefined && (typeof v.folder !== "string" || !ID.test(v.folder))) {
+      throw new RecordRefusal('presetProjects: ' + k + '.folder must be a folder id');
     }
     out[k] = ren !== undefined ? { project, rev: v.rev, at: v.at, ren } : { project, rev: v.rev, at: v.at };
     if (v.folder !== undefined) out[k]!.folder = v.folder;
@@ -349,7 +349,7 @@ export function presetProjectsOf(raw: unknown): PresetProjects {
   return out;
 }
 
-/// Merges `given` into `kept` preset by preset using `newerPresetProject`. Active preferences (`project !== null`, up
+/// Merges `given` into `kept` preset by preset using `newerPresetProject`. Active preferences (a folder or a non-null project, up
 /// to `PRESET_PROJECTS_MOST`) and cleared tombstones (`project === null`, up to `GONE_PRESET_PROJECTS_MOST`) are kept
 /// in separate pools: exceeding `PRESET_PROJECTS_MOST` throws `RecordRefusal`; past `GONE_PRESET_PROJECTS_MOST` only
 /// the oldest cleared tombstones are evicted. Output keys are sorted for stability.
@@ -366,7 +366,7 @@ export function mergePresetProjects(kept: PresetProjects, given: PresetProjects)
   let live = 0;
   const gone: string[] = [];
   for (const k of keys) {
-    if (all[k]!.project === null) gone.push(k);
+    if (all[k]!.project === null && all[k]!.folder === undefined) gone.push(k);
     else live++;
   }
   if (live > PRESET_PROJECTS_MOST) throw new RecordRefusal(`presetProjects: ${PRESET_PROJECTS_MOST} presets at most`);

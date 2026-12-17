@@ -16,7 +16,7 @@ import type { Hub } from "./hub.ts";
 import { configure } from "./lifecycle.ts";
 import { given, titleArg } from "../read/views.ts";
 import { elsewhere, fromBefore, linkedSession, named, peersOf, scopeOf, sessionThreadOf, threadIn } from "./others.ts";
-import { classifyChat, hasClassificationArgs, parseClassificationArgs } from "./projects.ts";
+import { classifyChat, parseClassificationArgs } from "./projects.ts";
 import { ledTitle, nameLedChat } from "./titles.ts";
 
 type Json = any;
@@ -68,8 +68,6 @@ function describeRow(hub: Hub, row: SessionRow) {
     created_by: row.createdBy,
     led,
     leader,
-    project: thread?.project ?? null,
-    project_locked: thread?.projectLocked === true,
     tags: thread?.tags ?? [],
   };
 }
@@ -416,10 +414,10 @@ async function applyHere(
 export async function chatConfigure(hub: Hub, key: string, args: Args): Promise<string> {
   const ws = scopeOf(hub, key);
   const chat = typeof args.chat === "string" ? args.chat.trim() : "";
-  const hasClass = hasClassificationArgs(args);
+  const hasClass = args.tags !== undefined || args.tags_add !== undefined || args.tags_remove !== undefined;
   const hasModelOrFor = args.for !== undefined || MODEL_CHANGE_KEYS.some((k) => args[k] !== undefined);
   if (hasClass && hasModelOrFor) {
-    throw new Error("project/tags cannot be combined with runtime, model, preset, repick or for changes; call chat_configure separately");
+    throw new Error("tags cannot be combined with runtime, model, preset, repick or for changes; call chat_configure separately");
   }
   if (args.title !== undefined) {
     if (hasClass || hasModelOrFor) throw new Error("title cannot be combined with other changes; call chat_configure separately");
@@ -427,7 +425,9 @@ export async function chatConfigure(hub: Hub, key: string, args: Args): Promise<
     return retitle(hub, key, ws, chat, args.title);
   }
   if (hasClass) {
-    return classifyChat(hub, key, chat, parseClassificationArgs(args));
+    const tags = parseClassificationArgs({ tags: args.tags, tags_add: args.tags_add, tags_remove: args.tags_remove });
+    const { updated, thread, tags: current } = JSON.parse(await classifyChat(hub, key, chat, tags));
+    return JSON.stringify({ updated, thread, tags: current });
   }
   const forMode = parseFor(args);
   const change = await parseChange(hub, ws, args);

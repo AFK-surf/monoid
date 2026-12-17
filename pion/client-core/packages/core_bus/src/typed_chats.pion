@@ -118,6 +118,7 @@ pub struct TypedChatItem {
   pub agents : ImmArray[TypedRowAgent]
   pub people : ImmArray[TypedPerson]
   pub creator : String
+  pub pin_folder : Option[String]
   pub pinned : Option[Bool]
   pub kept : Bool
   pub hidden : Option[Bool]
@@ -212,6 +213,7 @@ pub struct TypedChatsView {
   pub note : Option[TypedListNote]
   pub syncing : Option[String]
   pub interrupted : ImmArray[TypedInterruptedStation]
+  pub folders : Bool
   pub projects : Bool
   pub projects_writable : Bool
   pub grouped : Bool
@@ -391,7 +393,7 @@ fn tags_of(items : Array[base_codec::Json]) -> ImmArray[String] {
 }
 
 /// The fields of a row read (`row_key_name`): the row's own fields, each by its place among them.
-let ROW_KEYS : Int = 62
+let ROW_KEYS : Int = 63
 
 /// The name of field `k` of a row (`ROW_KEYS` of them).
 fn row_key_name(k : Int) -> String {
@@ -458,6 +460,7 @@ fn row_key_name(k : Int) -> String {
     59 => "projectLocked"
     60 => "tags"
     61 => "untitled"
+    62 => "pinFolder"
     _ => ""
   }
 }
@@ -625,6 +628,7 @@ fn typed_chat_item_in(r : RowFields) -> TypedChatItem {
     agents: agents_of(jitems(rf(r, 34))),
     people: people_of(jitems(rf(r, 35))),
     creator: btext(rf(r, 36), "id"),
+    pin_folder: jopt_text(rf(r, 62)),
     pinned: jopt_bool(rf(r, 37)),
     kept: jflag(rf(r, 38)),
     hidden: jopt_bool(rf(r, 39)),
@@ -823,6 +827,7 @@ pub fn typed_chats_from_base(j : base_codec::Json, row_memo : Map[String, (base_
     note,
     syncing: bopt_text(s, "syncing"),
     interrupted: interrupted_of(bitems(s, "interrupted")),
+    folders: bflag(s, "folders"),
     projects: bflag(s, "projects"),
     projects_writable: bflag(s, "projectsWritable"),
     grouped,

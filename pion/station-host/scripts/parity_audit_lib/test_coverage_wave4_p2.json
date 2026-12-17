@@ -618,11 +618,10 @@
         },
         {
           "file": "pion/station-host/tests/hub_rig/hub_rig.test.mjs",
-          "test": "hub-rig(wave3-projects-classification): <workspace-projects> header injection, chat_configure project/tags, and chat_list project/offset/compact"
+          "test": "hub-rig(wave3-projects-classification): <workspace-tags> without projects, chat_configure tags, and compact chat_list pagination"
         },
         {
-          "file": "pion/station-host/host_sessions/src/project_manage_test.pion",
-          "test": "parity(projects-classification): format_workspace_projects_delta enforces <=1 KiB truncation, ellipsis, tag reserve, and delta tracking"
+          "file": "pion/station-host/host_sessions/src/cmft_host_isolation_parity_test.pion", "test": "parity(cmft-host-isolation): deliver_pending_with enforces told_notes, .stillfail-instructions.md, <workspace-projects>, fail-closed cloud.json, and post-delivery commit"
         },
         {
           "file": "pion/station-host/host_sessions/src/projects_classification_parity_test.pion",
@@ -630,7 +629,7 @@
         },
         {
           "file": "pion/station-host/host_sessions/src/projects_classification_parity_test.pion",
-          "test": "parity(projects-classification): chat_list project filter, compact multi-thread reclassify, verbose tags, and offset pagination"
+          "test": "parity(projects-classification): chat_list ignores retired filters, compact multi-thread reclassify, verbose tags, and offset pagination"
         },
         {
           "file": "pion/station-host/host_sessions/src/projects_classification_parity_test.pion",
@@ -642,7 +641,7 @@
         "pion/station-host/host_sessions/src/project_manage.pion: added legacy per-item fallback on 'chat is required' and PeerStopped uncertain:true / sequential notSent:true halt in pm_reclassify_with"
       ],
       "missing_assertions": [],
-      "notes": "All projects-classification.test.ts assertions ported: classification lock, project registration, proposal resolution, changed/thread/entries/stateQuestion reader ops, R4/R5 origin-lock isolation, chat_list project/offset/compact pagination & multi-thread reclassify, <=1 KiB <workspace-projects> header truncation/delta, multi-station batching + legacy fallback + PeerStopped uncertain/notSent, mixed-version filtered guard, and merge timeout pendingPeers."
+      "notes": "All projects-classification.test.ts assertions ported: classification lock, project registration, proposal resolution, changed/thread/entries/stateQuestion reader ops, R4/R5 origin-lock isolation, chat_list offset/compact pagination without project filtering & multi-thread reclassify, no workspace classification header, multi-station batching + legacy fallback + PeerStopped uncertain/notSent, mixed-version filtered guard, and merge timeout pendingPeers."
     },
     {
       "ts_file": "station/test/tags-bulk.test.ts",

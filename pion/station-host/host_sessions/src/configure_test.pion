@@ -47,7 +47,7 @@ test "chat_configure reads itself by self, by its link and by its thread's addre
     match here(db,"me","{\"chat\":\"" + chat + "\"}",picked) {
       Ok((target,out)) => {
         debug_assert(target == "me","resolved: " + chat)
-        debug_assert(field(out,"runtime") == "claude" && field(out,"project") == "Pion","described: " + base_codec::json_stringify(out))
+        debug_assert(field(out,"runtime") == "claude" && prop(out,"project") is Null && prop(out,"project_locked") is Null,"described: " + base_codec::json_stringify(out))
         debug_assert(base_codec::json_stringify(prop(out,"tags")) == "[\"ui\"]","tags")
       }
       Err(e) => panic(chat + ": " + e.message)

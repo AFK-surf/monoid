@@ -41,12 +41,13 @@ test "personal folders: offline migration and tombstone cleanup survive replay" 
     let result = batch_pin(t,undo,[])?
     if json_count(prop(result,"skipped"),0L) != Some(1L) { panic("undo overwrote a newer move") }
     let _ = save_folders(t,keys,email,ask.viewer.home,wrap(live),pins)?
+    let _ = t.run("INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome,declared) VALUES('r1','home','message',1,2,'completed','all_done')",[])?
     if initial_folder_instructions(t,"home",ask.viewer.workspace).is_some() { panic("move injected a prompt") }
     let _ = t.run("INSERT INTO session_creators(session_key,email_lower,sub,initial_folder) VALUES('home',?1,?2,?3)",[email,keys[1],b::json_str(id)])?
     guard initial_folder_instructions(t,"home",ask.viewer.workspace) is Some(text) && text.contains("Write plainly.") && text.contains("https://example.com/guide") else { panic("missing launch context") }
     guard t.first("SELECT ws FROM sessions WHERE key='home'",[]) is Ok(Some(row)) && launch_folder_text(t,"","home",row,Some(ask.viewer.workspace)).contains("Write plainly.") else { panic("null workspace prompt") }
     let _ = t.run("INSERT INTO pins(viewer,session,at,folder) VALUES(?1,'there',4,?2)",[email,b::json_str(id)])?
-    let _ = t.run("INSERT INTO preset_projects(workspace,sub,json) VALUES(?1,?2,?3)",[keys[0],keys[1],b::json_str("{\"preset\":{\"project\":\"A\",\"folder\":\"" + id + "\",\"rev\":1,\"at\":5}}")])?
+    let _ = t.run("INSERT INTO preset_projects(workspace,sub,json) VALUES(?1,?2,?3)",[keys[0],keys[1],b::json_str("{\"preset\":{\"project\":null,\"folder\":\"" + id + "\",\"rev\":1,\"at\":5}}")])?
     let chosen : Array[String] = []
     if resolve_initial_project(t,Some(ask.viewer.workspace),None,b::json_obj([]),"preset",ask.viewer.sub,use_folder=fn(fid) { chosen.push(fid) }) != Ok(None) || chosen != [id] { panic("preset did not select folder") }
     let _ = save_folders(t,keys,email,ask.viewer.home,wrap(gone),pins)?

@@ -18,7 +18,7 @@ test "folders: a partial plan retries only failed moves and one undo restores bo
   t.click(.Button, label="一键整理")
   t.run_for(1400.0)
   let plan = sfpages::organize_chosen()
-  let failed = collections::arr_filter(plan.moves, fn(m) { m.project == "界面打磨" })
+  let failed = collections::arr_filter(plan.moves, fn(m) { m.name == "界面打磨" })
   if failed.is_empty() || failed.length() == plan.moves.length() { panic("need two destinations") }
   let before = collections::arr_map(plan.moves, fn(m) { folder_of_title(src, m.title) })
   t.click(.Button, label="应用整理")
@@ -44,7 +44,7 @@ test "folders: a partial plan retries only failed moves and one undo restores bo
 ///|
 test "folders: a long preview scrolls independently and keeps its controls reachable" {
   let (t, _) = folder_desk("projects-arc")
-  preview_extra_moves(47)
+  preview_extra_moves(48)
   let y = fn() { t.get(.Link, label="周报的模板").rect.1 }
   let before = y()
   t.click(.Button, label="一键整理")
@@ -115,11 +115,11 @@ fn preview_extra_moves(count : Int) -> Unit {
 test "folders: the selection and request agree for one or eight chats" {
   for size in [1, 8] {
     let (t, _) = folder_desk("projects-arc")
-    if size == 8 { preview_extra_moves(5) }
+    if size == 8 { preview_extra_moves(6) }
     t.click(.Button, label="一键整理")
     t.run_for(1400.0)
     if size == 1 {
-      t.click(.Button, label="不新建这个项目")
+      t.click(.Button, label="不新建这个文件夹")
       t.run_for(ui::move_most_ms)
     }
     if sfpages::organize_chosen().moves.length() != size { panic("selection does not match the preview") }

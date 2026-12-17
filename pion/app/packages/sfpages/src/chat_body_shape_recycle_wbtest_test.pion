@@ -81,8 +81,8 @@ test "chat_body_shape pools settled mine messages with quotes safely and merges 
   if !(mid_shape is Some(_) && mid_shape == last_shape) {
     panic("expected plain after-first middle and last slices to share shape")
   }
-  let mid_made = chat_body_made_as(r_plain, Some(pcs[1]), true)
-  let last_made = chat_body_made_as(r_plain, Some(pcs[2]), true)
+  let mid_made = chat_body_made_as(r_plain, Some(pcs[1]))
+  let last_made = chat_body_made_as(r_plain, Some(pcs[2]))
   if mid_made != last_made {
     panic("expected plain after-first middle and last slices to share chat_body_made_as")
   }
@@ -91,7 +91,7 @@ test "chat_body_shape pools settled mine messages with quotes safely and merges 
   if chat_body_shape(here, r_att, Some(pcs[2])) != Some(chat_files_shape) {
     panic("expected trailing-file last slice to use chat_files_shape")
   }
-  if chat_body_made_as(r_att, Some(pcs[2]), true) == mid_made {
+  if chat_body_made_as(r_att, Some(pcs[2])) == mid_made {
     panic("expected trailing-file last slice to have distinct chat_body_made_as")
   }
 }

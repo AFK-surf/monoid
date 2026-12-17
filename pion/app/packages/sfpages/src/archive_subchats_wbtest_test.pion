@@ -11,23 +11,17 @@ test "archive_filter helpers: include_subchats wire param, active flag, and summ
   sfbase::reset()
   sf::set_words(sfbase::fill)
   let p0 : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
-  archive_filter_put(p0, Option::None, Option::None, include_subchats=false)
+  archive_filter_put(p0, None, include_subchats=false)
   if collections::ordered_map_get_mapkey(p0, "subchats") is Some(_) {
     panic("default must omit subchats")
   }
   let p1 : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
-  archive_filter_put(p1, Some("monoid"), Some("bug"), include_subchats=true)
+  archive_filter_put(p1, None, include_subchats=true)
   if collections::ordered_map_get_mapkey(p1, "subchats") != Some(codec::Json::True) {
-    panic("include_subchats=true must set subchats: true")
+    panic("None, include_subchats=true must set subchats: true")
   }
-  if archive_filter_active(Option::None, Option::None, include_subchats=false) {
-    panic("inactive when all off")
-  }
-  if !archive_filter_active(Option::None, Option::None, include_subchats=true) {
-    panic("active when include_subchats=true")
-  }
-  let sum = archive_filter_summary(Some("monoid"), Option::None, include_subchats=true)
-  if !sum.contains(sf::t("web-pages.archive.includeSubchatsPill")) || !sum.contains("monoid") {
+  let sum = archive_filter_summary(None, include_subchats=true)
+  if !sum.contains(sf::t("web-pages.archive.includeSubchatsPill")) {
     panic("unexpected summary: " + sum)
   }
 }

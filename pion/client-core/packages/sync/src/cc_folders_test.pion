@@ -109,14 +109,15 @@ test "personal folders: organize a classified chat and undo only the unchanged p
   guard store::open_account_db(shell.sh,"organize-personal") is sql::SqlResult::Ok(h) else { panic("open") }
   let core = ch_core_db(rt,st,h.db)
   tg_set_stations(core,"[{\"id\":\"st1\",\"name\":\"S1\"}]")
-  let _ = core.events.apply_snapshot(b::json_obj([("chats",b::json_arr([og_chat(2,"Guide","Docs",true)]))]))
-  ch_overview(core,"st1","{\"features\":[\"projects\",\"folders\"]}")
+  let _ = core.events.apply_snapshot(b::json_obj([("chats",b::json_arr([j_set_field(og_chat(2,"Guide","Docs",true),"tags",b::json_arr([b::json_str("ui-review")]))]))]))
+  ch_overview(core,"st1","{\"features\":[\"folders\"]}")
   let ws = "{\"scope\":\"" + CH_WS + "\""
   gp_must(core.folders_enabled(ch_st("st1")),"station capability")
   gp_must(core.organize_chats(CH_WS,false,personal=true).length() == 1,"one candidate")
   ch_start(core,100,"folders.organizePlan",ws + "}")
   let _ = rt.run_ready()
   let asked = tg_answer_last(st,"POST","/folders/organize-plan",200,"{\"newFolders\":[{\"name\":\"Manual\"}],\"moves\":[{\"station\":\"st1\",\"thread\":2,\"project\":\"Manual\"}]}")
+  gp_must(asked.contains("\"tags\":[\"ui-review\"]") && !asked.contains("\"note\"") && !asked.contains("\"refs\"") && !asked.contains("\"prompt\""),"personal plan uses only chat tags and folder names")
   gp_must(asked.contains("\"thread\":2"),"legacy classification must not exclude candidates " + asked)
   let _ = rt.run_ready()
   let plan = shared_field(ch_later(core,100),"ok")
@@ -124,12 +125,28 @@ test "personal folders: organize a classified chat and undo only the unchanged p
   let _ = rt.run_ready()
   let path = "/sessions/batch-pin"
   let body = tg_answer_last(st,"POST",path,200,"{\"previous\":[{\"session\":\"c-2\",\"pinned\":false,\"folder\":null}]}")
-  gp_must(body.contains("\"expectPinned\":false") && body.contains("\"session\":\"c-2\""),body)
+  gp_must(body.contains("\"expectPinned\":false") && body.contains("\"expectFolder\":null") && body.contains("\"session\":\"c-2\""),body)
   let _ = rt.run_ready()
   let done = shared_field(ch_later(core,101),"ok")
+  let bad = b::json_obj([("station",b::json_str(ch_st("st1"))),("thread",b::json_int(999)),("project",b::json_str("Manual"))])
+  let moves = present::cj_arr(plan,"moves")
+  moves.push(bad)
+  let again = b::json_stringify(b::json_obj([("scope",b::json_str(CH_WS)),("moves",b::json_arr(moves))]))
+  ch_start(core,103,"folders.organizeApply",again)
+  let _ = rt.run_ready()
+  let _ = tg_answer_last(st,"POST",path,200,"{\"previous\":[{\"session\":\"c-2\",\"pinned\":true,\"folder\":\"other\",\"skipped\":true}]}")
+  let _ = rt.run_ready()
+  let partial = shared_field(ch_later(core,103),"ok")
+  gp_must(j_opt_int64(partial,"skipped") == Some(1L) && b::json_stringify(shared_field(partial,"failedMoves")) == b::json_stringify(b::json_arr([bad])),"do not retry concurrent changes")
+  ch_start(core,104,"folders.organizeApply",again)
+  let _ = rt.run_ready()
+  let _ = tg_answer_last(st,"POST",path,503,"{}")
+  let _ = rt.run_ready()
+  let refused = shared_field(ch_later(core,104),"ok")
+  gp_must(j_opt_int64(refused,"failed") == Some(2L) && present::cj_arr(refused,"failedMoves").length() == 2,"station errors preserve original moves")
   ch_start(core,102,"folders.organizeUndo",b::json_stringify(j_set_field(done,"scope",b::json_str(CH_WS))))
   let _ = rt.run_ready()
-  let undo = tg_answer_last(st,"POST",path,200,"{\"previous\":[{\"skipped\":true}]}")
+  let undo = tg_answer_last(st,"POST",path,200,"{\"previous\":[{\"session\":\"c-2\",\"pinned\":true,\"folder\":\"other\",\"skipped\":true}]}")
   gp_must(undo.contains("\"expectFolder\":\"f_") && undo.contains("\"pinned\":false"),undo)
   let _ = rt.run_ready()
   gp_must(j_opt_int64(shared_field(ch_later(core,102),"ok"),"skipped") == Some(1L),"newer move wins")
@@ -179,4 +196,34 @@ test "personal folders: an older filed pin survives a ten chat window" {
     let v = arc_groups_of(core,n,n)
     gp_must(fo_ids(v,"folder:blue") == ["old"],"old pin missing or duplicated " + arc_shape(v))
   }
+}
+
+test "personal folders: the first Arc read activates migration without a folders subscription" {
+  let core = gp_core(effect::Runtime::new(),FileStation::new())
+  gp_must(!core.folder_scopes.contains(OPS_WS),"not activated before Arc")
+  let _ = arc_groups_of(core,4,40)
+  gp_must(core.folder_scopes.contains(OPS_WS),"Arc activates folders")
+}
+
+test "personal Arc respects a named pin outside the first window" {
+  let now = 1790000000000L
+  let rows : Array[b::Json] = []
+  for i in 0..<402 { rows.push(gp_chat("p" + i.to_string(),i+1,"",now - i.to_int64(),pinned=Some(now - i.to_int64()))) }
+  let (core,_) = ok_core(effect::Runtime::new(),rows)
+  let _ = gp_call(core,1,"folder.reorder","{\"scope\":\"" + OPS_WS + "\",\"top\":[\"" + DL_ST + "/p401\"]}")
+  let first = arc_shape(arc_groups_of(core,2,1))
+  gp_must(first == arc_k("p401") + "=p401",first)
+}
+
+test "personal Arc limits a folder to its window and respects manual order" {
+  let rows : Array[b::Json] = []
+  for i in 0..<20 {
+    let row = gp_chat("f" + i.to_string(),i+1,"",1790000000000L - i.to_int64())
+    rows.push(present::cj_with(present::cj_with(row,"pinFolder",b::json_str("blue")),"pinFolderAt",b::json_int64(4L)))
+  }
+  let (core,_) = ok_core(effect::Runtime::new(),rows)
+  let _ = gp_call(core,1,"folder.create","{\"scope\":\"" + OPS_WS + "\",\"id\":\"blue\",\"name\":\"Blue\"}")
+  let _ = gp_call(core,2,"folder.reorder","{\"scope\":\"" + OPS_WS + "\",\"byFolder\":{\"blue\":[\"" + DL_ST + "/f19\",\"" + DL_ST + "/f18\"]}}")
+  let v = arc_groups_of(core,3,2)
+  gp_must(fo_ids(v,"folder:blue") == ["f19","f18"],arc_shape(v))
 }

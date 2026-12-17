@@ -130,14 +130,14 @@ fn ClientCore::choose_marks(self : ClientCore, p : base_codec::Json, at : String
 /// `presetProjectsHeld` (`ws:<scope>:presetProjects`) read once for a page: each preset's project by its id, as a
 /// lookup of the record by that id reads it. A record parsed holds an id once (where it first came, with the last value
 /// the text gave it, as `base_codec`'s parser keeps a key); of an object made with an id twice, the first is read.
-fn ClientCore::choose_preset_projects(self : ClientCore, scope_ws : String) -> Map[String, Option[String]] {
-  let out : Map[String, Option[String]] = Map::new()
+fn ClientCore::choose_preset_projects(self : ClientCore, scope_ws : String) -> Map[String, base_codec::Json] {
+  let out : Map[String, base_codec::Json] = Map::new()
   match self.choose_record("ws:" + scope_ws + ":presetProjects") {
     Some(v) => {
       let fs = present::cj_fields(v)
       for i in 0..<fs.length() {
         if !out.contains(fs[i].0) {
-          out.set(fs[i].0, cj_string(fs[i].1, "project"))
+          out.set(fs[i].0, fs[i].1)
         }
       }
     }
@@ -147,11 +147,11 @@ fn ClientCore::choose_preset_projects(self : ClientCore, scope_ws : String) -> M
 }
 
 /// `presetProjectsHeld`'s project of preset `pid` (`ws:<scope>:presetProjects`), for one preset alone (`presetOne`).
-fn ClientCore::choose_preset_project(self : ClientCore, scope_ws : String, pid : String) -> Option[String] {
+fn ClientCore::choose_preset_binding(self : ClientCore, scope_ws : String, pid : String) -> Option[base_codec::Json] {
   match self.choose_record("ws:" + scope_ws + ":presetProjects") {
     Some(v) =>
     match present::cj_get(v, pid) {
-      Some(e) => cj_string(e, "project")
+      Some(e) => Some(e)
       None => None
     }
     None => None

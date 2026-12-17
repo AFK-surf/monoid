@@ -45,18 +45,18 @@ test "Chat rows keep their bindings asleep across working updates" {
       if name == "append" && !collections::arr_iter(visible).any(fn(row) { row.0 == "m:cp21" }) {
         panic("new message missed its first frame")
       }
-      if (cp_find_word(t, "创建") is Some(_)) != next.projects { panic("proposal visibility after " + name) }
+      if cp_find_word(t, "创建") is Some(_) { panic("proposal visibility after " + name) }
       if (t.query(.Link, label="Late") is Some(_)) != (name == "agent") { panic("agent link after " + name) }
     }
     update("step", 11, sfbase::ChatView::{ ..initial, agents: [sfbase::Agent::{ ..a, wait: Some((1.7e12, None, "Reading")) }] })
     update("unread", 4, sfbase::ChatView::{ ..cv.get(), unread: 5.0 })
     update("state", 8, sfbase::ChatView::{ ..cv.get(), state: Some(("Reading", "", "Reading")) })
     update("append", 38, sfbase::ChatView::{ ..cv.get(), messages: collections::arr_concat(rows, [msg(21)]) })
-    update("projects", 50, sfbase::ChatView::{ ..cv.get(), projects: true })
+    update("projects", 50, sfbase::ChatView::{ ..cv.get(), folders: true })
     // Only cp19 names Late. Joining or leaving costs 5 to 7 bindings even in the taller windows.
     update("agent", 10, sfbase::ChatView::{ ..cv.get(), agents: [cv.get().agents[0], sfbase::Agent::{ ..a, key: "late", status: "idle" }] })
     update("removed", 10, sfbase::ChatView::{ ..cv.get(), agents: [cv.get().agents[0]] })
-    update("hide", 50, sfbase::ChatView::{ ..cv.get(), projects: false })
+    update("hide", 50, sfbase::ChatView::{ ..cv.get(), folders: false })
     update("agent", 10, sfbase::ChatView::{ ..cv.get(), agents: [cv.get().agents[0], sfbase::Agent::{ ..a, key: "late", status: "idle" }] })
     update("empty", 10, sfbase::ChatView::{ ..cv.get(), agents: [cv.get().agents[0], sfbase::Agent::{ ..a, key: "", status: "idle" }] })
     t.run_for(1000.0)
@@ -94,11 +94,11 @@ test "Chat rows share status only within the same station and session" {
   if w.changed_now() || reads.v != 0 { panic("unread woke status") }
   cv.set(sfbase::ChatView::{ ..initial, offline: true })
   if w.read(status) != (true, false, false) { panic("offline") }
-  cv.set(sfbase::ChatView::{ ..initial, archived: true, projects: true, moving: Some(sfbase::ChatMoving::{ can_move: false, can_pause: false, paused: false, stopping: false, to: "other", text: "", held: false, detail: "", progress: None }) })
-  if w.read(status) != (false, true, true) || !(row.projects)() { panic("move") }
+  cv.set(sfbase::ChatView::{ ..initial, archived: true, folders: true, moving: Some(sfbase::ChatMoving::{ can_move: false, can_pause: false, paused: false, stopping: false, to: "other", text: "", held: false, detail: "", progress: None }) })
+  if w.read(status) != (false, true, true) { panic("move") }
   for other in [MessageNodeHere::{ ..here, station: "other" }, MessageNodeHere::{ ..here, session: "other" }] {
     let local = chat_row_view(v, other)
-    if (local.moving)() || (local.archived)() || (local.projects)() { panic("borrowed another chat") }
+    if (local.moving)() || (local.archived)() { panic("borrowed another chat") }
   }
   cv.set(initial)
   if w.read(status) != (false, false, false) { panic("status did not reset") }

@@ -98,6 +98,7 @@ struct ListReads {
   /// The rows `window` and `body` show: `window_limit` and the groups' paging key (`ListReads::shape_for`). The list's
   /// counts and groups' sums are of its filter alone and stand as they change.
   mut shape_limit : Int
+  mut project_info : Option[String]
   mut shape_paging : Option[String]
   /// How thinly `window`'s stations' rows lay on the index its read walked: a page grown of it merges station by
   /// station once sparse (`store::WindowDensity`). Learned again by every read of a window from its first row.
@@ -148,6 +149,7 @@ fn ListReads::new() -> ListReads {
     slack_users: Map::new(),
     made: None,
     shape_limit: 0,
+    project_info: None,
     shape_paging: None,
     density: store::WindowDensity::new(),
   }
@@ -1180,4 +1182,10 @@ fn list_body_key(ws_key : String, stations : Array[StationBrief], f : ChatFilter
     parts.push(base_codec::json_arr([base_codec::json_str(st.address),base_codec::json_str(st.name),base_codec::json_str(st.emoji.unwrap_or("")),base_codec::json_str(st.icon.unwrap_or(""))]))
   }
   base_codec::json_stringify(base_codec::json_arr(parts))
+}
+
+// A project icon change invalidates the finished body without discarding the row window.
+fn ListReads::note_project_info(self : ListReads, db : sql::Sql, workspace : String) -> Unit {
+  let info = match store::get_workspace_pref(db, workspace, "choice:projectsInfo") { sql::SqlResult::Ok(r) => r; _ => None }
+  if info != self.project_info { self.project_info = info; self.body = None }
 }

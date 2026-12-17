@@ -181,7 +181,7 @@ test "DELETE /projects/:name `onlyIfEmpty`: refused 409 while a chat of the work
   debug_assert(gone.status == 200 && projects_read_best(home).get("Ops").is_none(), gone.body)
 }
 
-test "a chat continued in a folder of its own (`cwd`) keeps its system prompt but is told its folder's" (w : World) {
+test "a chat continued in a folder of its own (`cwd`) does not receive shared project instructions" (w : World) {
   station_sys::set_world(w)
   let (dir, db) = organize_two_workspaces("cwd-folder")
   debug_assert(db.run("UPDATE threads SET project = 'Ops' WHERE id = 1", []).is_ok(), "in Ops")
@@ -195,7 +195,7 @@ test "a chat continued in a folder of its own (`cwd`) keeps its system prompt bu
   row.set("created_by", base_codec::json_str("lin@example.com"))
   row.set("runtime_session_id", base_codec::json_str("r1"))
   let opened = match launch_instructions(db, dir, row, dir + "/own", None, "") { Ok(t) => t; Err(e) => panic(e) }
-  debug_assert(opened == folder_instructions("Ops", "Deploy with care.", []), opened)
+  debug_assert(opened == "", opened)
   debug_assert(update_project_info(dir + "/agent", "Ops", Some(base_codec::json_null()), None, false, 2000.0, None).is_ok(), "note cleared")
   let bare = match launch_instructions(db, dir, row, dir + "/own", None, "") { Ok(t) => t; Err(e) => panic(e) }
   debug_assert(bare == "", "no folder of a prompt: the prompt it began with alone")
@@ -248,4 +248,10 @@ test "a folder let go of only while empty asks again just before its file is wri
     Ok(_) => panic("let go of though a chat is in it")
   }
   match projects_read_lenient(home) { Ok((p, _)) => debug_assert(base_codec::json_stringify(p).contains("Prompt."), "its prompt kept"); Err(e) => panic(e) }
+}
+
+test "personal organize input keeps tags but excludes folder context" {
+  guard base_codec::json_parse("{\"folders\":[{\"name\":\"Docs\",\"note\":\"private\",\"prompt\":\"private\",\"refs\":[\"private\"]}],\"chats\":[{\"station\":\"s\",\"thread\":3,\"title\":\"Guide\",\"snippet\":\"Draft\",\"tags\":[\"ui\"]}]}") is Ok(body) else { panic("fixture") }
+  guard organize_input_of(body,personal=true) is Ok(input) else { panic("input") }
+  if input.folders[0].note != "" || input.chats[0].tags != ["ui"] || input.chats[0].snippet != "Draft" { panic("personal input") }
 }
