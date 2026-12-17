@@ -46,6 +46,7 @@
 #   STILLFAIL_GHOSTTY_VT_DIR  libghostty-vt for this target already at hand (default: `scripts/native.ts path ghostty-vt`)
 #   STILLFAIL_PREBUILT_LIB / STILLFAIL_PREBUILT_RT  windows/linux: verified prebuilt staticlib and pion_rt object (skips rebuild)
 #   STILLFAIL_PREBUILT_DIR    windows/linux: prebuilt metadata dir (compat/moonbit.h, objects/, sys-args.txt; skips pionc fetch)
+#   PION_NO_ICF               1: disable lld safe ICF (-fuse-ld=lld -Wl,--icf=safe) on Android and Linux
 set -eu
 
 SCRIPT_DIR="$(CDPATH= cd -- "$(dirname "$0")" && pwd)"
@@ -527,9 +528,18 @@ case "$PLATFORM" in
     $CC_CMD -o "$OUT" "$LIB" "$RT" "$@" -lm -Wl,-dead_strip
     ;;
   linux)
+    # Safe ICF folds identical code sections when lld is available and PION_NO_ICF != 1 (else fall back to GNU ld).
+    LINUX_ICF_FLAGS=""
+    if [ "${PION_NO_ICF:-0}" != 1 ] && command -v ld.lld > /dev/null 2>&1; then
+      # shellcheck disable=SC2086 # CC_CMD is a command and its flags
+      if printf 'int main(void){return 0;}\n' | $CC_CMD -fuse-ld=lld -Wl,--icf=safe -x c - -o "$WORK/icf-probe" > /dev/null 2>&1; then
+        LINUX_ICF_FLAGS="-fuse-ld=lld -Wl,--icf=safe"
+      fi
+      rm -f "$WORK/icf-probe"
+    fi
     # (GNU ld reads archives once in order: the core's parts call back into the UI's library, mb_post)
     # shellcheck disable=SC2086
-    $CC_CMD -o "$OUT" -Wl,--start-group "$LIB" "$RT" "$@" -Wl,--end-group -Wl,--gc-sections
+    $CC_CMD -o "$OUT" -Wl,--start-group "$LIB" "$RT" "$@" -Wl,--end-group -Wl,--gc-sections $LINUX_ICF_FLAGS
     ;;
   windows)
     "$CXX" -fuse-ld=lld -o "$OUT" "$RT" "$LIB" "$@" -Wl,/STACK:16777216
@@ -537,10 +547,14 @@ case "$PLATFORM" in
   android)
     # (core_runtime's initializer named as stillfail_host_android.c calls it, core-init-sym.sh)
     set -- "$@" "$(sh "$SCRIPT_DIR/core-init-sym.sh" "$NM" "$LIB")"
+    ANDROID_ICF_FLAGS=""
+    if [ "${PION_NO_ICF:-0}" != 1 ]; then
+      ANDROID_ICF_FLAGS="-fuse-ld=lld -Wl,--icf=safe"
+    fi
     # The JNI library whole (invar's android_host.c's Java_dev_invar_* are reached only from Java), bound to its own
     # definitions (QBE addresses Pion's own globals PC-relatively), with no symbol left for the loader to find.
     # shellcheck disable=SC2086
-    $CC_CMD -shared -o "$OUT" -Wl,-soname,"$(basename "$OUT")" -Wl,-Bsymbolic -Wl,--no-undefined -Wl,--gc-sections \
+    $CC_CMD -shared -o "$OUT" -Wl,-soname,"$(basename "$OUT")" -Wl,-Bsymbolic -Wl,--no-undefined -Wl,--gc-sections $ANDROID_ICF_FLAGS \
       -Wl,--whole-archive "$LIB" -Wl,--no-whole-archive "$RT" "$@"
     "$NM" -D --defined-only "$OUT" | awk '{print $NF}' > "$WORK/dynsym.txt"
     # (CoreHost's and AdbCore's natives too: a push's core, the core started ahead, 共享调试's own client)
