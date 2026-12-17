@@ -79,12 +79,14 @@
 {"step":"answered commands.find","w":1795186004670.015}
 {"frame":336863122.3216667,"w":1795186004689.643}
 {"step":"enter","w":1795186004690.31}
+{"out":{"id":52,"call":"search.history","params":{"scope":"01M7WPS0T35D1EC2CKFE9GVGF9","query":"端到端"}},"w":1795186004691.011}
 {"out":{"id":30,"subscribe":{"topic":"composer","key":"01M7WPS0T35D1EC2CKFE9GVGF9/baf23626c214967bfad9710551866396165028ba46d1d348e10eba3dd31c5688:chat:c-59d24d1887191af40398c71fa130c062"},"keyed":true},"w":1795186004691.011}
 {"out":{"id":31,"subscribe":{"topic":"chatJobs","station":"01M7WPS0T35D1EC2CKFE9GVGF9/baf23626c214967bfad9710551866396165028ba46d1d348e10eba3dd31c5688","session":"chat:c-59d24d1887191af40398c71fa130c062","summary":true,"compact":true},"keyed":true},"w":1795186004691.035}
 {"out":{"id":33,"call":"chat.window","params":{"station":"01M7WPS0T35D1EC2CKFE9GVGF9/baf23626c214967bfad9710551866396165028ba46d1d348e10eba3dd31c5688","session":"chat:c-59d24d1887191af40398c71fa130c062","rows":30}},"w":1795186004691.083}
 {"out":{"id":32,"subscribe":{"topic":"chat","station":"01M7WPS0T35D1EC2CKFE9GVGF9/baf23626c214967bfad9710551866396165028ba46d1d348e10eba3dd31c5688","session":"chat:c-59d24d1887191af40398c71fa130c062","compact":true},"keyed":true},"w":1795186004691.092}
 {"out":{"id":29,"unsubscribe":true},"w":1795186004691.545}
 {"step":"enter","acted":true,"w":1795186004692.36}
+{"in":{"id":52,"ok":{"queries":["端到端"]}},"w":1795186004693.11}
 {"in":{"id":33,"ok":null},"w":1795186004693.11}
 {"in":{"id":30,"value":{"text":"","rev":0,"quotes":[],"files":[],"uploading":false,"ready":false,"starting":false,"version":0}},"w":1795186004693.273}
 {"in":{"id":31,"value":{"jobs":[],"hasJobs":false,"servicesNote":"","jobsNote":"","allText":""}},"w":1795186004694.958}
@@ -114,7 +116,7 @@
 {"in":{"id":38,"error":{"code":"picture","message":"无法加载图片：网络连接失败（11月20日 14:46:44）"}},"w":1795186004726.135}
 {"in":{"id":39,"ok":null},"w":1795186004726.144}
 {"in":{"id":40,"ok":{"groups":[{"group":"chat","title":"当前对话","commands":[{"id":"chat.find","label":"在对话中查找"},{"id":"chat.outline","label":"目录"},{"id":"chat.jobs","label":"服务和后台任务"},{"id":"chat.screen","label":"Station 屏幕"},{"id":"chat.archive","label":"归档对话"},{"id":"chat.history","label":"执行历史"},{"id":"composer.file","label":"发送文件"},{"id":"chat.relay","label":"接力到频道"}]},{"group":"global","title":"通用","commands":[{"id":"chat.new","label":"新建对话"},{"id":"sidebar.toggle","label":"收起/展开侧边栏"},{"id":"settings","label":"设置"},{"id":"shortcuts","label":"快捷键一览"}]}]}},"w":1795186004726.151}
-{"in":{"id":41,"value":{"items":[{"id":"chat:c-59d24d1887191af40398c71fa130c062","session":"chat:c-59d24d1887191af40398c71fa130c062","thread":1,"title":"端到端测试的对话","agents":[{"runtime":"claude","agentText":"默认模型"}],"last":{"seq":2,"by":{"mine":false},"preview":"你好，我是测试用的 agent"},"unread":true,"station":"01M7WPS0T35D1EC2CKFE9GVGF9/baf23626c214967bfad9710551866396165028ba46d1d348e10eba3dd31c5688","stationName":"willow","time":{"lastActiveAt":{"ago":"刚刚","full":"11/20 14:46:43"}},"people":[{"id":"alice@example.test","email":"alice@example.test","shown":{"name":"Name of alice","picture":"https://example.test/p.png","mine":true}}],"creator":{"id":"alice@example.test"},"peopleText":"你 发起","pinned":false,"swipeArchive":true,"hidden":false,"muted":false,"tone":"done","mayPublish":true}],"chatsMore":false,"words":[],"messages":[],"messagesMore":false,"groups":[],"wait":{"reading":false,"text":null,"failing":[],"empty":false},"note":null}},"w":1795186004726.183}
+{"in":{"id":41,"value":{"items":[{"id":"chat:c-59d24d1887191af40398c71fa130c062","session":"chat:c-59d24d1887191af40398c71fa130c062","thread":1,"title":"端到端测试的对话","agents":[{"runtime":"claude","agentText":"默认模型"}],"last":{"seq":2,"by":{"mine":false},"preview":"你好，我是测试用的 agent"},"unread":true,"station":"01M7WPS0T35D1EC2CKFE9GVGF9/baf23626c214967bfad9710551866396165028ba46d1d348e10eba3dd31c5688","stationName":"willow","time":{"lastActiveAt":{"ago":"刚刚","full":"11/20 14:46:43"}},"people":[{"id":"alice@example.test","email":"alice@example.test","shown":{"name":"Name of alice","picture":"https://example.test/p.png","mine":true}}],"creator":{"id":"alice@example.test"},"peopleText":"你 发起","pinned":false,"swipeArchive":true,"hidden":false,"muted":false,"tone":"done","mayPublish":true}],"chatsMore":false,"words":[],"messages":[],"messagesMore":false,"groups":[],"wait":{"reading":false,"text":null,"failing":[],"empty":false},"note":null,"recentQueries":["端到端"]}},"w":1795186004726.183}
 {"in":{"id":42,"ok":null},"w":1795186004726.207}
 {"step":"answered commands.find","w":1795186004727.662}
 {"in":{"id":43,"ok":null},"w":1795186004727.718}

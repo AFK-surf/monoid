@@ -18173,6 +18173,10 @@ pub let finder_local_batch_ms : Double = 80.0
 
 // origin: switcher.mbt:105:1:23:23
 let finder : Finder = Finder::{
+  tab_counts: finder_tab_counts(),
+  tab_counts_scope: finder_default_count_scope(),
+  recent_local: signals::signal(collections::ordered_map_new(), same=fn(_, _) { false }),
+  focus_field: fn() { },
   kind: signals::signal("", same=fn(a, b) { a == b }),
   chosen: signals::signal(0, same=fn(a, b) { a == b }),
   chosen_by_key: false,

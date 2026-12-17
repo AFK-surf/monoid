@@ -123,6 +123,11 @@ test "finder effective filters keep long duplicate names and transient tabs with
     })
     finder_cleared()
     finder_src.v = Some(src)
+    finder.only_here.set(true)
+    let options : Array[FindLine] = []
+    finder_broaden_lines(options)
+    if options.length() != 1 { panic("Single workspace has no other workspaces") }
+    finder.only_here.set(false)
     finder.station.set("b")
     finder.project.set(Some(name))
     let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=width, h=720.0, platform=2, pointing=.Finger, finish=false, loc="src/sfpages/finder_held_wbtest.pion@stillfail")

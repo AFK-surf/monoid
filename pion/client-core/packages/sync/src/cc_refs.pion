@@ -10,6 +10,7 @@ import "i18n"
 import "protocol"
 import "sql"
 import "store"
+import "vault_core"
 import "views"
 import "words"
 
@@ -557,4 +558,91 @@ pub fn ClientCore::refs_opened(self : ClientCore, station : String, key : String
       (if sc.length() > 0 { sc } else { self.workspace }) == ws
     })
   }
+}
+
+let SEARCH_HISTORY_KEPT : Int = 8
+let SEARCH_HISTORY_MAX_LEN : Int = 120
+
+fn search_queries_json(queries : Array[String]) -> base_codec::Json {
+  let rows : Array[base_codec::Json] = []
+  for q in queries { rows.push(base_codec::json_str(q)) }
+  base_codec::json_arr(rows)
+}
+
+/// Even an empty preference is memoized. The database identity separates accounts.
+fn ClientCore::refs_search_history_in(self : ClientCore, ws : String) -> Array[String] {
+  if ws == "" || !self.can_read_workspace(ws) { return [] }
+  match self.refs_search_history_read(ws) {
+    sql::SqlResult::Ok(rows) => rows
+    sql::SqlResult::Err(_) => []
+  }
+}
+
+fn ClientCore::refs_search_history_read(self : ClientCore, ws : String) -> sql::SqlResult[Array[String]] {
+  let c = self.station_searches
+  match c.search_history_db {
+    Some(db) if physical_equal(db, self.db) => ()
+    _ => {
+      c.search_history_db = Some(self.db)
+      c.search_history_loaded.clear()
+      c.search_history.clear()
+    }
+  }
+  if c.search_history_loaded.get(ws) == Some(true) { return sql::SqlResult::Ok(c.search_history.get(ws).unwrap_or([])) }
+  let out : Array[String] = []
+  let seen : Map[String, Bool] = Map::new()
+  match store::get_workspace_pref(self.db, ws, "searchHistory") {
+    sql::SqlResult::Ok(Some(raw)) => match base_codec::json_parse(raw) {
+      base_codec::JsonParseResult::Ok(base_codec::Json::Arr(rows)) => {
+        for row in rows {
+          let q = match row { base_codec::Json::Str(s) => s.trim(); _ => continue }
+          if q == "" || views::utf16_len(q) > SEARCH_HISTORY_MAX_LEN { continue }
+          let key = vault_core::js_lower(q)
+          if seen.get(key).is_some() { continue }
+          seen.set(key, true)
+          out.push(q)
+          if out.length() == SEARCH_HISTORY_KEPT { break }
+        }
+      }
+      _ => ()
+    }
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    _ => ()
+  }
+  c.search_history.set(ws, out)
+  c.search_history_loaded.set(ws, true)
+  sql::SqlResult::Ok(out)
+}
+
+fn ClientCore::refs_search_history_put(self : ClientCore, ws : String, query : Option[String], remove : Option[String], clear : Bool) -> Result[Array[String], protocol::CoreError] {
+  if ws == "" || !self.can_read_workspace(ws) { return Err(pk_bad(self.lang, "scope")) }
+  let actions = (if query.is_some() { 1 } else { 0 }) + (if remove.is_some() { 1 } else { 0 }) + (if clear { 1 } else { 0 })
+  if actions != 1 { return Err(pk_bad(self.lang, "query")) }
+  let old = match self.refs_search_history_read(ws) {
+    sql::SqlResult::Ok(rows) => rows
+    sql::SqlResult::Err(e) => return Err(protocol::CoreError::{ code: "sql_error", message: e.to_string() })
+  }
+  let next : Array[String] = []
+  if !clear {
+    let q = remove.unwrap_or(query.unwrap_or("")).trim()
+    if q == "" || views::utf16_len(q) > SEARCH_HISTORY_MAX_LEN { return Err(pk_bad(self.lang, "query")) }
+    if remove.is_none() {
+      if !old.is_empty() && old[0] == q { return Ok(old) }
+      next.push(q)
+    }
+    let key = vault_core::js_lower(q)
+    for item in old {
+      if vault_core::js_lower(item) != key { next.push(item) }
+      if next.length() == SEARCH_HISTORY_KEPT { break }
+    }
+    if remove.is_some() && next.length() == old.length() { return Ok(old) }
+  } else if old.is_empty() { return Ok(old) }
+  match self.put_workspace_pref_soon(ws, "searchHistory", base_codec::json_stringify(search_queries_json(next))) {
+    sql::SqlResult::Err(e) => return Err(protocol::CoreError::{ code: "sql_error", message: e.to_string() })
+    sql::SqlResult::Ok(_) => self.station_searches.search_history.set(ws, next)
+  }
+  self.push_subs_where(fn(t : protocol::Topic) -> Bool {
+    t.name == "search" && self.search_scope(t) == ws && topic_text(t, "query").trim() == ""
+  }, names=Some(SEARCH_TOPICS))
+  Ok(next)
 }

@@ -536,3 +536,74 @@ test "search review truncated local messages have a lower bound" {
   ss_must(hits.length() == 1 && search_n(hits[0], "moreInChat") == 7.0 && present::cj_true(hits[0], "moreInChatAtLeast"), "partial source count")
   core.stop()
 }
+
+test "search history scoped persisted and bounded" {
+  let rt = effect::Runtime::new()
+  let db = SimAccountDb::new(rt)
+  let core = ops_core(rt, db, HeldStation::new())
+  let put = fn(ws : String, p : String) {
+    cfp_wire(core, "{\"id\":10,\"call\":\"search.history\",\"params\":{\"scope\":\"" + ws + "\"," + p + "}}")
+  }
+  let add = fn(q : String) { put(OPS_WS, "\"query\":\"" + q + "\"") }
+  let first = add("  Title  ")
+  ss_must(first.contains("\"queries\":[\"Title\"]"), first)
+  let gen = core.db.write_generation()
+  let _ = add("Title")
+  ss_must(core.db.write_generation() == gen, "identical edit")
+  let _ = add("Next")
+  ss_must(add("TITLE").contains("[\"TITLE\",\"Next\"]"), "case and order")
+  for i in 0..<9 { let _ = add(i.to_string()) }
+  core.station_searches.clear()
+  let idle = dp_s(ws_search(core, 1, ""))
+  ss_must(idle.contains("\"recentQueries\":[\"8\",\"7\",\"6\",\"5\",\"4\",\"3\",\"2\",\"1\"]"), idle)
+  ss_must(!dp_s(ws_search(core, 2, "needle")).contains("recentQueries"), "typed search")
+  let other = "elsewhere"
+  ss_must(put(other, "\"query\":\"private\"").contains("[\"private\"]"), "separate history")
+  core.station_searches.clear()
+  ss_must(core.refs_search_history_in(other).join(",") == "private" && core.refs_search_history_in(OPS_WS).join(",") == "8,7,6,5,4,3,2,1", "separate persisted histories")
+  let warm = db.ran.length()
+  ss_must(core.refs_search_history_in(other).length() == 1 && core.refs_search_history_in(OPS_WS).length() == 8 && db.ran.length() == warm, "warm histories need no SQL")
+  core.membership.revoked.set(other, true)
+  let before = core.db.write_generation()
+  ss_must(put(other, "\"clear\":true").contains("\"error\"") && core.refs_search_history_in(other).is_empty() && core.db.write_generation() == before, "revocation blocks reads and writes")
+  core.membership.revoked.remove(other)
+  ss_must(!add("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa").contains("\"queries\""), "length")
+  let _ = add("Title")
+  ss_must(!put(OPS_WS, "\"remove\":\"title\"").contains("Title"), "remove")
+  ss_must(put(OPS_WS, "\"clear\":true").contains("\"queries\":[]"), "clear")
+  ss_must(!dp_s(ws_search(core, 4, "")).contains("recentQueries"), "absent when empty")
+  core.station_searches.clear()
+  ss_must(core.refs_search_history_in(OPS_WS).is_empty() && core.refs_search_history_in(other).join(",") == "private", "clear only first workspace")
+  let cold = db.ran.length()
+  ss_must(core.refs_search_history_in(OPS_WS).is_empty() && db.ran.length() == cold, "warm empty history")
+  let _ = add("new")
+  let _ = put(other, "\"clear\":true")
+  core.station_searches.clear()
+  ss_must(core.refs_search_history_in(other).is_empty() && core.refs_search_history_in(OPS_WS).join(",") == "new", "clear only second workspace")
+  ss_must(core.db.flush_soon() is sql::SqlResult::Ok(_), "commit before fault injection")
+  db.fail_pref_key = "searchHistory"
+  ss_must(add("failed").contains("\"error\""), "failed write")
+  db.fail_pref_key = ""
+  ss_must(core.refs_search_history_in(OPS_WS).join(",") == "new", "cache rollback")
+  core.station_searches.clear()
+  ss_must(core.refs_search_history_in(OPS_WS).join(",") == "new", "persisted rollback")
+  core.stop()
+}
+
+test "search history rejects conflicting actions" {
+  let rt = effect::Runtime::new()
+  let core = ops_core(rt, SimAccountDb::new(rt), HeldStation::new())
+  for other in ["\"remove\":\"a\"", "\"clear\":true"] {
+    let result = cfp_wire(core, "{\"id\":10,\"call\":\"search.history\",\"params\":{\"scope\":\"" + OPS_WS + "\",\"query\":\"a\"," + other + "}}")
+    ss_must(result.contains("\"code\":\"invalid_params\""), result)
+  }
+}
+
+test "search history clear reports read errors" {
+  let rt = effect::Runtime::new()
+  let db = SimAccountDb::new(rt)
+  let core = ops_core(rt, db, HeldStation::new())
+  db.fail_sql_contains = "workspace_pref"
+  let result = cfp_wire(core, "{\"id\":10,\"call\":\"search.history\",\"params\":{\"scope\":\"" + OPS_WS + "\",\"clear\":true}}")
+  ss_must(result.contains("\"code\":\"sql_error\""), result)
+}

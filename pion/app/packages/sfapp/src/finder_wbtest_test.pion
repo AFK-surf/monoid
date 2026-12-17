@@ -1328,7 +1328,7 @@ test "finder search phone timestamps share a trailing edge with or without a sub
 }
 
 // The topic and commands can arrive in either order, even between two layouts.
-fn finder_stream(h? : Double, chat_count? : Int, delay_files? : Bool, start? : String, remote? : Bool) -> (ui::Tester, signals::Signal[Int], () -> Unit) {
+fn finder_stream(h? : Double, chat_count? : Int, delay_files? : Bool, start? : String, remote? : Bool, history? : Bool, partial? : Bool) -> (ui::Tester, signals::Signal[Int], () -> Unit) {
   new_run()
   let base = sffixture::fixture("home")
   let wave = signals::signal(0)
@@ -1340,7 +1340,8 @@ fn finder_stream(h? : Double, chat_count? : Int, delay_files? : Bool, start? : S
     let query = settings::text(args, "query")
     if query == "" && remote.unwrap_or(false) {
       let recent = settings::obj([("station", codec::Json::String("ws1/st1")), ("id", codec::Json::String("old")), ("session", codec::Json::String("old")), ("title", codec::Json::String("Recent chat"))])
-      return sfbase::Topic::{ value: Some(settings::obj([("items", codec::Json::Array([recent]))])), version: 1, error: None }
+      let queries : Array[codec::Json] = if history.unwrap_or(false) && n == 1 { [.String("first query"), .String("last query")] } else { [] }
+      return sfbase::Topic::{ value: Some(settings::obj([("items", codec::Json::Array([recent])), ("recentQueries", .Array(queries))])), version: n + 1, error: None }
     }
     if query == "" || n == 0 || (query == "qzxy" && n < 3) {
       return sfbase::Topic::{ value: None, error: None, version: 0 }
@@ -1358,13 +1359,13 @@ fn finder_stream(h? : Double, chat_count? : Int, delay_files? : Bool, start? : S
       for i in 1..<7 { add("File_Old\{i}") }
       groups.push(settings::obj([("kind", codec::Json::String("file")), ("items", codec::Json::Array(files))]))
     } else {
-      for i in 1..<6 {
+      for i in 1..<(if partial.unwrap_or(false) { 4 } else { 6 }) {
         let chat = settings::obj([("station", codec::Json::String("ws1/st1")), ("id", codec::Json::String("c\{i}")), ("session", codec::Json::String("s\{i}")), ("title", codec::Json::String(if n == 3 { "Updated\{i}" } else { "Chat\{i}" }))])
         if n > 1 && i <= chat_count.unwrap_or(5) { chats.push(chat) }
         messages.push(settings::obj([("chat", settings::obj([("session", codec::Json::String("s\{i}")), ("title", codec::Json::String("Thread\{i}"))])), ("station", codec::Json::String("ws1/st1")), ("seq", codec::Json::Number(i.to_double(), None)), ("text", codec::Json::String("Msg\{i}"))]))
       }
     }
-    let value = settings::obj([("items", codec::Json::Array(chats)), ("messages", codec::Json::Array(messages)), ("groups", codec::Json::Array(groups)), ("localReading", if n == 1 { codec::Json::True } else { codec::Json::False }), ("wait", settings::obj([("reading", if n == 1 || remote.unwrap_or(false) { codec::Json::True } else { codec::Json::False })]))])
+    let value = settings::obj([("items", codec::Json::Array(chats)), ("messages", codec::Json::Array(messages)), ("messagesMore", if partial.unwrap_or(false) { .True } else { .False }), ("groups", codec::Json::Array(groups)), ("localReading", if n == 1 { codec::Json::True } else { codec::Json::False }), ("wait", settings::obj([("reading", if n == 1 || remote.unwrap_or(false) { codec::Json::True } else { codec::Json::False })]))])
     sfbase::Topic::{ value: Some(value), version: n, error: None }
   }, call: fn(name, params, done) {
     if name == "commands.find" {
@@ -1678,6 +1679,7 @@ fn finder_ranked(query : String) -> ui::Tester {
     let q = settings::text(Some(codec::Json::Object(params)), "query")
     sfbase::Topic::{ value: Some(if q == "fbqd" || q == "登录闪退" || q == "swp" { extra } else if q == "修复" || q == "设置" || q == "sz" || q == "" { value } else { settings::obj([]) }), version: 1, error: None }
   }, call: fn(name, params, done) {
+    if name == "search.history" { panic("commands must not record history") }
     if name != "commands.find" { return (base.call)(name, params, done) }
     let q = settings::text(Some(params), "query")
     let answer = match q {
@@ -1740,8 +1742,7 @@ test "finder ranked weak synonyms follow content and stay in actions" {
   finder_ranked_selected(t, "修复设置页")
   let y = fn(label : String) { collections::opt_unwrap(board_words_at(t, label)).1 }
   if y("📄修复说明.md") >= y("关于 › 更新日志") { panic("command above file") }
-  let (x, top, w, h) = collections::opt_unwrap(board_words_at(t, "操作"))
-  t.tap(x + w / 2.0, top + h / 2.0)
+  t.click(.Tab, label="操作")
   t.run_for(ui::move_most_ms)
   if sfpages::finder_kind() != "command" { panic("Actions tab not selected") }
   finder_ranked_selected(t, "关于 › 更新日志")
@@ -1886,6 +1887,12 @@ fn finder_count(partial : Bool) -> Unit {
     for n in 0..<(if expanded { 4 } else { 1 }) {
       messages.push("{\"chat\":{\"session\":\"room\",\"title\":\"项目\"},\"station\":\"ws1/st1\",\"seq\":" + (4 - n).to_string() + ",\"text\":\"进展记录" + n.to_string() + "\"" + (if expanded { "" } else if partial { ",\"moreInChat\":7,\"moreInChatAtLeast\":true" } else { ",\"moreInChat\":3" }) + "}")
     }
+    if !partial {
+      for n in 0..<(if expanded { 3 } else { 2 }) {
+        let second = n == 0 || (expanded && n == 2)
+        messages.push("{\"chat\":{\"session\":\"" + (if second { "two" } else { "three" }) + "\",\"title\":\"版本\"},\"station\":\"ws1/st1\",\"seq\":" + (n + 1).to_string() + ",\"text\":\"进展补充" + n.to_string() + "\"" + (if !expanded && second { ",\"moreInChat\":1" } else { "" }) + "}")
+      }
+    }
     let value = match codec::parse_json("{\"messages\":[" + messages.join(",") + "],\"messagesMore\":" + (if expanded { "false" } else { "true" }) + "}") { Ok(v) => v, Err(_) => panic("search fixture") }
     sfbase::Topic::{ value: Some(value), version: 1, error: None }
   } }
@@ -1896,14 +1903,166 @@ fn finder_count(partial : Bool) -> Unit {
   t.type_text("进展")
   t.run_for(ui::move_most_ms)
   if partial {
+    if t.find("消息 8+") is None { panic("partial badge") }
     if t.find("另有 7+ 条") is None { panic("partial count") }
     return
   }
+  if t.find("消息 7") is None || t.find("消息 7+") is Some(_) { panic("4 + 2 + 1 matches") }
   if t.find("另有 3 条") is None || t.find("进展记录3") is Some(_) { panic("collapsed message count") }
   t.tap_text("查看更多")
   t.run_for(ui::move_most_ms)
+  if t.find("消息 7") is None { panic("expanded count") }
   if t.find("另有 3 条") is Some(_) { panic("count on expanded row") }
   for n in 0..<4 {
     if t.find("进展记录" + n.to_string()) is None { panic("missing expanded message") }
+  }
+}
+
+test "finder roadmap badges track tab scope" {
+  let (t, wave, reply) = finder_stream(chat_count=3)
+  reply()
+  wave.set(2)
+  t.run_for(ui::move_most_ms)
+  for label in ["对话 3", "消息 5", "操作 3"] {
+    if t.find(label) is None { panic(label) }
+  }
+  t.tap_text("文件")
+  t.run_for(ui::move_most_ms)
+  if t.find("文件 10") is None || t.find("对话 3") is None { panic("tab counts") }
+  t.type_text("x")
+  wave.set(3)
+  t.run_for(ui::move_most_ms)
+  if t.find("对话 3") is Some(_) { panic("stale count") }
+  t.key(ui::key_escape)
+  t.run_for(ui::move_most_ms)
+  if t.find("文件 10") is Some(_) { panic("empty query count") }
+}
+
+test "finder roadmap broaden a search without closing" {
+  let t = finder_tester(1280.0, 0, false, "zz_unmatched_912")
+  t.key(ui::key_tab)
+  t.run_for(ui::move_most_ms)
+  if t.find("在「全部」中搜索") is None { panic("all scopes") }
+  t.enter()
+  t.run_for(ui::move_most_ms)
+  if sfpages::finder_kind() != "" || !sfdesk::switcher_open() { panic("broaden") }
+  finder_funnel(t)
+  t.tap_text("不含已归档")
+  finder_dismiss(t)
+  t.run_for(ui::move_most_ms)
+  t.tap_text("包含已归档对话")
+  t.run_for(ui::move_most_ms)
+  if t.find("包含已归档对话") is Some(_) { panic("archive") }
+  finder_funnel(t)
+  let (x, y, w, h) = collections::opt_unwrap(board_words_at(t, "Maple"))
+  t.tap(x + w / 2.0, y + h / 2.0)
+  finder_dismiss(t)
+  t.run_for(ui::move_most_ms)
+  if t.find("包含其他工作区") is Some(_) { panic("station") }
+  if t.find("清除全部筛选条件") is None { panic(collections::arr_map(t.words(), fn(w) { w.0 }).join("|")) }
+  t.tap_text("清除全部筛选条件")
+  t.run_for(ui::move_most_ms)
+  if t.find("Station Maple") is Some(_) { panic("station filter") }
+}
+
+test "finder roadmap recent searches replay remove and clear" {
+  let t = finder_tester(1280.0, 0, false, "签")
+  t.type_text("名")
+  t.run_for(ui::move_most_ms)
+  let reopen = fn() {
+    t.enter()
+    t.run_for(ui::move_most_ms)
+    t.key(ui::key_of_char('k'), mods=ui::mod_cmd)
+    t.run_for(ui::move_most_ms)
+    if t.find("最近搜索") is None { panic("no history " + collections::arr_map(t.words(), fn(w) { w.0 }).join("|")) }
+  }
+  reopen()
+  t.key(ui::key_code_up)
+  t.enter()
+  t.run_for(ui::move_most_ms)
+  if sfpages::finder_query() != "签名" || !sfdesk::switcher_open() { panic("replay") }
+  reopen()
+  let (x, y, w, h) = switcher_panel_rect(t)
+  let mut clicked = false
+  for item in t.words() {
+    if item.0 == "签名" && item.1 > x && item.1 < x + w && item.2 > y && item.2 < y + h {
+      t.right_click(item.1 + item.3 / 2.0, item.2 + item.4 / 2.0)
+      clicked = true
+      break
+    }
+  }
+  if !clicked { panic("missing recent row") }
+  t.run_for(ui::move_most_ms)
+  if t.find("从最近搜索移除") is None { panic(collections::arr_map(t.words(), fn(w) { w.0 }).join("|")) }
+  t.tap_text("从最近搜索移除")
+  t.run_for(ui::move_most_ms)
+  if t.find("最近搜索") is Some(_) { panic("removed or intermediate query") }
+  t.type_text("签名")
+  t.run_for(ui::move_most_ms)
+  reopen()
+  t.tap_text("清除最近搜索")
+  t.run_for(ui::move_most_ms)
+  if t.find("最近搜索") is Some(_) { panic("clear") }
+}
+
+test "finder review partial messages with no grouped extras" {
+  let (t, wave, reply) = finder_stream(partial=true)
+  reply()
+  wave.set(2)
+  t.run_for(ui::move_most_ms)
+  if t.find("消息 3+") is None { panic("missing lower bound") }
+}
+
+test "finder review late queries keep the first chat selected and Enter opens it" {
+  let (t, wave, _) = finder_stream(h=900.0, start="", remote=true, history=true)
+  wave.set(1)
+  t.run_for(ui::move_most_ms)
+  if t.find("last query") is None { panic("missing queries") }
+  finder_stream_selected(t, "Recent chat", top=false)
+  t.enter()
+  t.run_for(ui::move_most_ms)
+  if sfdesk::switcher_open() { panic("Enter must open the chat") }
+}
+
+test "finder review up from the first chat selects the last query" {
+  let (t, wave, _) = finder_stream(h=900.0, start="", remote=true, history=true)
+  wave.set(1)
+  t.run_for(ui::move_most_ms)
+  t.key(ui::key_code_up)
+  t.enter()
+  t.run_for(ui::move_most_ms)
+  if sfpages::finder_query() != "last query" { panic("wrong query") }
+}
+
+test "finder review cleared history keeps selection on the chat" {
+  for external in [true, false] {
+    let (t, wave, _) = finder_stream(h=900.0, start="", remote=true, history=true)
+    wave.set(1)
+    t.run_for(ui::move_most_ms)
+    if external { wave.set(2) } else { t.tap_text("清除最近搜索") }
+    t.run_for(ui::move_most_ms)
+    if t.find("最近搜索") is Some(_) { panic("stale history") }
+    finder_stream_selected(t, "Recent chat", top=false)
+  }
+}
+
+test "finder review filtered tabs keep other counts" {
+  for station in [true, false] {
+    let (t, wave, reply) = finder_stream(h=900.0, chat_count=3)
+    reply()
+    wave.set(2)
+    t.run_for(ui::move_most_ms)
+    finder_funnel(t)
+    if station {
+      let (x, y, w, h) = collections::opt_unwrap(board_words_at(t, "Maple"))
+      t.tap(x + w / 2.0, y + h / 2.0)
+    } else { t.tap_text("不含已归档") }
+    finder_dismiss(t)
+    t.run_for(ui::move_most_ms)
+    if t.find("对话 3") is None { panic("missing filtered count") }
+    t.click(.Tab, label=if station { "操作" } else { "文件" })
+    t.run_for(ui::move_most_ms)
+    if sfpages::finder_kind() != (if station { "command" } else { "file" }) { panic("wrong tab") }
+    if t.find("对话 3") is None { panic("lost filtered count") }
   }
 }

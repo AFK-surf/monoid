@@ -66,7 +66,7 @@ pub let OUTLINE_ROWS : Int = 100
 pub let OUTLINE_WORDS : Int = 64
 
 pub fn is_picker_call(name : String) -> Bool {
-  name == "chat.find.go" || name == "chat.relayView" || name == "chat.relayMentions" || name == "commands.find" ||
+  name == "chat.find.go" || name == "chat.relayView" || name == "chat.relayMentions" || name == "search.history" || name == "commands.find" ||
   name.starts_with("chat.tabs.") || name == "reader.book" || name == "reader.text" || name == "reader.search" ||
   name == "chat.outline.rows" || name == "chat.bring" || name == "archive.filters"
 }
@@ -84,6 +84,7 @@ fn ClientCore::call_picker(self : ClientCore, id : Int64, name : String, params 
     "chat.find.go" => self.picker_find_go(params)
     "chat.relayView" => self.picker_relay_view(params)
     "chat.relayMentions" => self.picker_relay_mentions(params)
+    "search.history" => self.picker_history(params)
     "commands.find" => self.picker_commands(params)
     "reader.book" => return self.call_reader_book(id, params, bytes)
     "reader.text" => return self.call_reader_text(id, params)
@@ -860,4 +861,15 @@ fn ClientCore::bring_page(
     _ => ()
   }
   None
+}
+
+fn ClientCore::picker_history(self : ClientCore, params : base_codec::Json) -> Result[base_codec::Json, protocol::CoreError] {
+  let p = read_params(self.lang, params, [
+    param("scope", ParamKind::Str, ParamMode::Req),
+    param("query", ParamKind::Str, ParamMode::Opt),
+    param("remove", ParamKind::Str, ParamMode::Opt),
+    param("clear", ParamKind::Bool, ParamMode::Default),
+  ])?
+  let queries = self.refs_search_history_put(param_str(p, "scope"), param_opt_str(p, "query"), param_opt_str(p, "remove"), param_bool(p, "clear"))?
+  Ok(base_codec::json_obj([("queries", search_queries_json(queries))]))
 }

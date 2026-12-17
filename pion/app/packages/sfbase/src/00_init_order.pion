@@ -8140,7 +8140,12 @@ let words_keys : String =
 "web-main.switcher.actions\u{1e}" +
 "web-main.switcher.archived\u{1e}" +
 "web-main.switcher.back\u{1e}" +
+"web-main.switcher.broadenAll\u{1e}" +
+"web-main.switcher.broadenArchived\u{1e}" +
+"web-main.switcher.broadenClearFilters\u{1e}" +
+"web-main.switcher.broadenEverywhere\u{1e}" +
 "web-main.switcher.chats\u{1e}" +
+"web-main.switcher.clearRecent\u{1e}" +
 "web-main.switcher.filterSummary\u{1e}" +
 "web-main.switcher.group.chat\u{1e}" +
 "web-main.switcher.group.global\u{1e}" +
@@ -8160,6 +8165,8 @@ let words_keys : String =
 "web-main.switcher.onlyHere\u{1e}" +
 "web-main.switcher.outside\u{1e}" +
 "web-main.switcher.recent\u{1e}" +
+"web-main.switcher.recentSearches\u{1e}" +
+"web-main.switcher.removeRecent\u{1e}" +
 "web-main.switcher.search\u{1e}" +
 "web-main.switcher.stationScope\u{1e}" +
 "web-main.switcher.stationUnavailable\u{1e}" +
@@ -13722,7 +13729,12 @@ let en_packed : String =
 "Actions\u{1e}" +
 "Archived\u{1e}" +
 "All results\u{1e}" +
+"Search all categories\u{1e}" +
+"Include archived chats\u{1e}" +
+"Clear all filters\u{1e}" +
+"Include other workspaces\u{1e}" +
 "Chats\u{1e}" +
+"Clear recent searches\u{1e}" +
 "Filters: {named}\u{1e}" +
 "This chat\u{1e}" +
 "General\u{1e}" +
@@ -13742,6 +13754,8 @@ let en_packed : String =
 "This workspace only\u{1e}" +
 "In {name}\u{1e}" +
 "Recent chats\u{1e}" +
+"Recent searches\u{1e}" +
+"Remove from recent\u{1e}" +
 "Search everything and actions\u{1e}" +
 "Limited to the selected station\u{1e}" +
 "Station unavailable\u{1e}" +
@@ -19292,7 +19306,12 @@ let ja_packed : String =
 "操作\u{1e}" +
 "アーカイブ済み\u{1e}" +
 "すべての結果\u{1e}" +
+"「すべて」で検索\u{1e}" +
+"アーカイブ済みを含める\u{1e}" +
+"すべてのフィルターを解除\u{1e}" +
+"他のワークスペースを含める\u{1e}" +
 "チャット\u{1e}" +
+"最近の検索をクリア\u{1e}" +
 "絞り込み：{named}\u{1e}" +
 "現在のチャット\u{1e}" +
 "一般\u{1e}" +
@@ -19312,6 +19331,8 @@ let ja_packed : String =
 "このワークスペースのみ\u{1e}" +
 "{name} から\u{1e}" +
 "最近のチャット\u{1e}" +
+"最近の検索\u{1e}" +
+"履歴から削除\u{1e}" +
 "すべての内容と操作を検索\u{1e}" +
 "選択した Station に限定\u{1e}" +
 "利用できない Station\u{1e}" +
@@ -24862,7 +24883,12 @@ let ko_packed : String =
 "작업\u{1e}" +
 "보관됨\u{1e}" +
 "전체 결과\u{1e}" +
+"전체에서 검색\u{1e}" +
+"보관된 대화 포함\u{1e}" +
+"모든 필터 지우기\u{1e}" +
+"다른 워크스페이스 포함\u{1e}" +
 "대화\u{1e}" +
+"최근 검색 지우기\u{1e}" +
 "필터: {named}\u{1e}" +
 "현재 대화\u{1e}" +
 "일반\u{1e}" +
@@ -24882,6 +24908,8 @@ let ko_packed : String =
 "현재 워크스페이스만\u{1e}" +
 "{name}에서\u{1e}" +
 "최근 대화\u{1e}" +
+"최근 검색\u{1e}" +
+"최근 검색에서 제거\u{1e}" +
 "모든 항목 및 작업 검색\u{1e}" +
 "선택한 Station으로 제한됨\u{1e}" +
 "사용할 수 없는 Station\u{1e}" +
@@ -30432,7 +30460,12 @@ let zh_packed : String =
 "操作\u{1e}" +
 "已归档\u{1e}" +
 "全部结果\u{1e}" +
+"在「全部」中搜索\u{1e}" +
+"包含已归档对话\u{1e}" +
+"清除全部筛选条件\u{1e}" +
+"包含其他工作区\u{1e}" +
 "对话\u{1e}" +
+"清除最近搜索\u{1e}" +
 "筛选：{named}\u{1e}" +
 "当前对话\u{1e}" +
 "通用\u{1e}" +
@@ -30452,6 +30485,8 @@ let zh_packed : String =
 "仅当前工作区\u{1e}" +
 "来自 {name}\u{1e}" +
 "最近对话\u{1e}" +
+"最近搜索\u{1e}" +
+"从最近搜索移除\u{1e}" +
 "搜索全部内容和操作\u{1e}" +
 "已限定为所选 Station\u{1e}" +
 "Station（已失效）\u{1e}" +
@@ -36002,7 +36037,12 @@ let zh_tw_packed : String =
 "操作\u{1e}" +
 "已封存\u{1e}" +
 "全部結果\u{1e}" +
+"在「全部」中搜尋\u{1e}" +
+"包含已封存對話\u{1e}" +
+"清除全部篩選條件\u{1e}" +
+"包含其他工作區\u{1e}" +
 "對話\u{1e}" +
+"清除最近搜尋\u{1e}" +
 "篩選：{named}\u{1e}" +
 "目前對話\u{1e}" +
 "一般\u{1e}" +
@@ -36022,6 +36062,8 @@ let zh_tw_packed : String =
 "僅目前工作區\u{1e}" +
 "來自 {name}\u{1e}" +
 "最近對話\u{1e}" +
+"最近搜尋\u{1e}" +
+"從最近搜尋移除\u{1e}" +
 "搜尋全部內容和操作\u{1e}" +
 "已限定為所選 Station\u{1e}" +
 "Station（已失效）\u{1e}" +

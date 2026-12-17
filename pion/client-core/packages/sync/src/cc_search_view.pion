@@ -788,12 +788,15 @@ fn ClientCore::evaluate_search_topic(self : ClientCore, id : Int64, topic : prot
   ) {
     sql::SqlResult::Ok(j) => {
       let out = if words.length() == 0 {
-        base_codec::json_obj([
+        let fields = [
           ("items", present::cj_at(j, "items")), ("words", base_codec::json_arr([])), ("messages", base_codec::json_arr([])),
           ("groups", base_codec::json_arr([])), ("wait", base_codec::json_obj([
             ("reading", base_codec::json_bool(false)), ("text", base_codec::json_null()), ("failing", base_codec::json_arr([])), ("empty", base_codec::json_bool(false)),
           ])),
-        ])
+        ]
+        let recent = self.refs_search_history_in(ws)
+        if !recent.is_empty() { fields.push(("recentQueries", search_queries_json(recent))) }
+        base_codec::json_obj(fields)
       } else {
         let local = if search_wants(kind, "message") {
           self.with_local_search_messages(j, topic, ws, briefs, words, local_limit, ctx, active)

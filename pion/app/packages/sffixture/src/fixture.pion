@@ -32,6 +32,7 @@ pub struct Fixture {
   pub mut haptics : String
   pub mut swipe_archive : String
   pub mut ground_tint : String
+  search_history : collections::OrderedMap[String, Array[String]]
   pub comma_prefs : collections::OrderedMap[String, codec::Json]
   pub mut notice_window : String
   pub mut notice_window_on_top : String
@@ -1878,7 +1879,15 @@ pub fn fixture_topic_inner(f : Fixture, name : String, params : collections::Ord
     "profilesOverview" => Some(settings::fixture_overview())
     // (the overview's 模型缓存, as the core makes it of a made-up workspace's stations: settings' fixture_model_cache)
     "modelCache" => Some(settings::fixture_model_cache(match params.get("span") { Some(codec::Json::String(s)) => s, _ => "h24" }))
-    "search" => fixture_search(f, params)
+    "search" => {
+      let result = fixture_search(f, params)
+      let args = Some(codec::Json::Object(params))
+      if settings::text(args, "query").trim() == "" && result is Some(codec::Json::Object(obj)) {
+        let rows = f.search_history.get(settings::text(args, "scope")).unwrap_or([])
+        if !rows.is_empty() { obj.set("recentQueries", fixture_queries(rows)) }
+      }
+      result
+    }
     // the archive's chats (the settings' made-up ones): the wide frame's sidebar lists them
     // the archive's chats (the settings' made-up ones): the wide frame's sidebar lists them
     "archive" => settings::fixture_topic(f.mode, name, params)
@@ -2671,6 +2680,7 @@ fn made_fixture(mode : String) -> Fixture {
     haptics: "",
     swipe_archive: "",
     ground_tint: "",
+    search_history: collections::ordered_map_new(),
     comma_prefs: fixture_comma_prefs(),
     notice_window: "",
     notice_window_on_top: "",
@@ -2903,6 +2913,25 @@ pub fn fixture(mode : String) -> sfbase::Source {
       // works its value out (the client's chats.window before a chat's topic) once that read is over, as a core's
       // message is heard between what the app runs: @ui.answered_from_outside)
       let done = fn(r : Result[codec::Json, codec::Json]) { ui::answered_from_outside(fn() { done(r) }, told=!sfbase::call_said(name)) }
+      if name == "search.history" {
+        let args = Some(params)
+        let ws = settings::text(args, "scope")
+        let rows : Array[String] = []
+        if !settings::flag(args, "clear") {
+          let query = settings::text(args, "query").trim()
+          let remove = settings::text(args, "remove").trim()
+          let key = utf16::to_lower(if remove == "" { query } else { remove })
+          if remove == "" && query != "" { rows.push(query) }
+          for old in f.search_history.get(ws).unwrap_or([]) {
+            if utf16::to_lower(old) != key { rows.push(old) }
+            if rows.length() == 8 { break }
+          }
+        }
+        f.search_history.set(ws, rows)
+        f.changed()
+        done(Ok(settings::obj([("queries", fixture_queries(rows))])))
+        return
+      }
       // a chats' list's window: kept as the core keeps it, growing only, the list given by it as the core's comes, from
       // outside, not in the middle of what asked it (fix_later)
       if name == "chats.window" {
@@ -4140,4 +4169,8 @@ fn fixture_comma_prefs() -> collections::OrderedMap[String, codec::Json] {
     }
   }
   out
+}
+
+fn fixture_queries(rows : Array[String]) -> codec::Json {
+  codec::Json::Array(collections::arr_map(rows, fn(q) { codec::Json::String(q) }))
 }
