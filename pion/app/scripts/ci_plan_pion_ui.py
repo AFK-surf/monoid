@@ -1278,8 +1278,9 @@ SCHEDULE_WARM_GROUPS = (
     "web_build",
 )
 
-# Cache-writing jobs per group for `schedule` freshness checks (excludes the 2 non-caching motion jobs
-# in ui_suites and the main-only cache writer client_core_contract).
+# Cache-writing jobs per group for `schedule` freshness checks (excludes the main-only cache writer
+# client_core_contract and ui_suites' two motion jobs: no warm run runs them, and they save their slots, ui-motion's
+# from its 2/2 shard, on the pushes to main that run the group, restoring by prefix in between).
 SCHEDULE_CACHE_RUNS: dict[str, dict[str, tuple[str, ...]]] = {
     "ui_check": GROUP_RUNS["ui_check"],
     "ui_smoke": GROUP_RUNS["ui_smoke"],
