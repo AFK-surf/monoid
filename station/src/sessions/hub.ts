@@ -1344,6 +1344,13 @@ export class Hub {
     return false;
   }
 
+  /// Whether a session has work here now: a turn running, or something given to its actor not yet done (a process
+  /// still opening, the message waiting for it). A serverless station sleeps only while none has (agents.ts `busy`).
+  atWork(): boolean {
+    for (const a of this.actors.values()) if (a.processState() === "running" || !a.settled()) return true;
+    return false;
+  }
+
   // ── handover ───────────────────────────────────────────────────────────────────────────────────────────────────
 
   /// Hands the sessions to the next station: turns held, in-flight runtime opens aborted, every queue run out, optional

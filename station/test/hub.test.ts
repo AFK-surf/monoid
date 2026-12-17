@@ -6747,3 +6747,33 @@ test("initial account fallback before any runtime process opens stays silent; mi
     await r.close();
   }
 });
+
+test("a new chat's first message, given while its process still opens, keeps the station at work until its turn ends", async () => {
+  // (a serverless station sleeps only while no session is at work: agents.ts `busy`; on beta the station slept here and
+  // its first message waited on it asleep, with nothing to wake it)
+  const r = new Rig({ maxNudges: 0 });
+  let entered: () => void = () => {};
+  let release: () => void = () => {};
+  const opening = new Promise<void>((ok) => { entered = ok; });
+  r.claude.openGate = () => { entered(); return new Promise<void>((ok) => { release = ok; }); };
+  // The app's new chat: made, warmed ahead of its message (`POST /chats`), then the message.
+  const [key, thread] = await newSession(r.hub, { runtime: "claude", createdBy: "Ada@X.com" });
+  void r.hub.warm(key);
+  await opening;
+  assert.ok(r.hub.atWork(), "a process opening ahead of a message is work");
+  sayIn(r.hub, thread.id, "Ada@X.com", "hello");
+  await new Promise((ok) => setImmediate(ok));
+  assert.equal(r.store.pendingMessages(key).length, 1);
+  assert.ok(r.hub.atWork(), "the message waiting on the opening process is work");
+  r.claude.openGate = undefined;
+  release();
+  await settle();
+  const session = r.claude.last();
+  assert.ok(session.prompts[0]!.includes("hello"));
+  assert.ok(r.hub.atWork(), "its turn runs");
+  session.complete();
+  await settle();
+  assert.equal(r.hub.processState(key), "warm");
+  assert.ok(!r.hub.atWork(), "idle again once the turn ended, the process kept warm");
+  await r.close();
+});
