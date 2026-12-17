@@ -305,7 +305,7 @@ pub fn session_detail_caches_preserved(db : sql::Sql, before_session_gen : Int64
   if db.is_closed() || !row_cache_trusted(db) { return }
   let after = db.table_generation("session")
   if after != before_session_gen + 1L { return }
-  for cache in [CACHE_SESSION_DETAIL_NO_JOBS, CACHE_SESSION_JOBS] {
+  for cache in [CACHE_SESSION_DETAIL_NO_JOBS, CACHE_SESSION_JOBS, CACHE_JOBS_EDIT] {
     match db.row_caches.get(cache) {
       Some((gen, map)) if gen == before_session_gen => db.row_caches.set(cache, (after, map))
       _ => ()

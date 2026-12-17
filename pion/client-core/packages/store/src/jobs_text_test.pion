@@ -1,0 +1,42 @@
+import "base_codec"
+
+fn jtt_must(c : Bool, what : String) -> Unit {
+  if !c { panic("jobs text: " + what) }
+}
+
+fn jtt_round(raw : String) -> Option[String] {
+  match base_codec::json_parse(raw) {
+    base_codec::JsonParseResult::Ok(j) => Some(base_codec::json_stringify(j))
+    _ => None
+  }
+}
+
+test "the scan takes exactly the arrays json_stringify writes back as they are" {
+  let taken = [
+    "[]", "[1]", "[{\"id\":\"a\"},{\"id\":7,\"n\":-0},{\"id\":1e5},{\"id\":12345678901234567890},{\"id\":-0.0}]",
+    "[{\"id\":\"q\\\"t\\\\\\n\\t\\b\\f\\r\\u0001\\u001f\"},\"é漢\",null,true,false,[[]],{}]",
+    "[{\"id\":{\"x\":[1,{\"y\":2}]},\"o\":{\"k\":1,\"k2\":{\"k\":2}}}]",
+    "[9007199254740993,1.50,0.0001,-1E+2,2e-3]",
+  ]
+  for raw in taken {
+    jtt_must(jobs_text_scan(raw).is_some(), "taken " + raw)
+    jtt_must(jtt_round(raw) == Some(raw), "round trip " + raw)
+  }
+  let left = [
+    "[ ]", "[1 ]", " []", "[{\"id\": 1}]", "[{\"id\":\"\\u0061\"}]", "[{\"id\":\"\\/\"}]", "[{\"id\":\"\\u00A0\"}]",
+    "[{\"id\":\"\\u0009\"}]", "[{\"id\":1,\"id\":2}]", "[{\"o\":{\"k\":1,\"k\":1}}]", "[01]", "[1.]", "[.5]", "[-]",
+    "[1,]", "[,1]", "{\"id\":1}", "[1]x", "[\"a]", "[tru]", "[{\"id\"}]", "[\"\t\"]",
+  ]
+  for raw in left {
+    jtt_must(jobs_text_scan(raw).is_none(), "left " + raw)
+  }
+  // (each element's id where it is an object at the top with one)
+  match jobs_text_scan("[{\"n\":{\"id\":1}},{\"id\":\"a\",\"n\":2},3,{\"id\":{\"x\":1}}]") {
+    Some(t) => {
+      let raw = "[{\"n\":{\"id\":1}},{\"id\":\"a\",\"n\":2},3,{\"id\":{\"x\":1}}]"
+      jtt_must(t.starts.length() == 4 && t.id_from[0] == -1 && t.id_from[2] == -1, "ids")
+      jtt_must(raw.slice(t.id_from[1], t.id_to[1]) == "\"a\"" && raw.slice(t.id_from[3], t.id_to[3]) == "{\"x\":1}", "id slices")
+    }
+    None => panic("jobs text: ids not taken")
+  }
+}
