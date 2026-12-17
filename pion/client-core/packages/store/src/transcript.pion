@@ -957,14 +957,16 @@ pub fn sessions_put_in_burst(b : sql::Burst, st : String, list : Array[base_code
     let n = if rows.length() - at < SESSION_UPSERT_BATCH { rows.length() - at } else { SESSION_UPSERT_BATCH }
     let params : Array[base_codec::Json] = []
     let values : Array[String] = []
+    let changed : Array[String] = []
     for j in at..<(at + n) {
+      changed.push(sql::col_text(rows[j], 1))
       for v in rows[j] { params.push(v) }
       values.push(SESSION_UPSERT_ROW)
     }
     let stmt = if n == 1 { SESSION_UPSERT } else { SESSION_UPSERT.replace(SESSION_UPSERT_ROW, values.join(", ")) }
     let before_sess = b.db.table_generation("session")
     match b.run(stmt, params=params) {
-      sql::SqlResult::Ok(_) => session_detail_caches_preserved(b.db, before_sess)
+      sql::SqlResult::Ok(_) => session_summary_caches_preserved(b.db, before_sess, st, changed)
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     }
     at = at + n
@@ -978,13 +980,15 @@ pub fn sessions_put_in_burst(b : sql::Burst, st : String, list : Array[base_code
     let n = if gone.length() - from < SESSION_UNLIST_BATCH { gone.length() - from } else { SESSION_UNLIST_BATCH }
     let params = [st_j]
     let marks : Array[String] = []
+    let changed : Array[String] = []
     for j in from..<(from + n) {
+      changed.push(gone[j])
       params.push(base_codec::json_str(gone[j]))
       marks.push("?")
     }
     let before_sess = b.db.table_generation("session")
     match b.run("UPDATE session SET listed = 0 WHERE station = ? AND key IN (" + marks.join(", ") + ")", params=params) {
-      sql::SqlResult::Ok(_) => session_detail_caches_preserved(b.db, before_sess)
+      sql::SqlResult::Ok(_) => session_summary_caches_preserved(b.db, before_sess, st, changed)
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     }
     from = from + n

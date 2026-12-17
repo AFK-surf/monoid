@@ -1310,7 +1310,7 @@ fn StationEvents::put_summary_in_burst(
       sql::SqlParam::Text(raw_json),
     ]) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(_) => store::session_detail_caches_preserved(b.db, before_sess)
+      sql::SqlResult::Ok(_) => store::session_summary_caches_preserved(b.db, before_sess, self.station, [key])
     }
     match known {
       Some(k) => {
