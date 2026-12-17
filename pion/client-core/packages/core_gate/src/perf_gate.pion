@@ -511,6 +511,7 @@ fn t_store_plans(g : PerfGate, world : World) -> Result[Unit, String] {
   gs.exec("CREATE TABLE IF NOT EXISTS pc_log_count (tbl TEXT NOT NULL PRIMARY KEY, station TEXT NOT NULL, k NOT NULL, n INTEGER NOT NULL) WITHOUT ROWID")?
   // (made lazily on first profile_pace write so cold-start open runs zero extra DDL: `profile_pace.pion` `sql_ensure_profile_pace`)
   gs.exec("CREATE TABLE IF NOT EXISTS profile_pace (address TEXT PRIMARY KEY, etag TEXT NOT NULL, rev TEXT NOT NULL, from_hour INTEGER NOT NULL, max_hour INTEGER NOT NULL, max_quarter INTEGER NOT NULL, body TEXT NOT NULL, updated_at INTEGER NOT NULL)")?
+  gs.exec("CREATE TABLE IF NOT EXISTS profile_pace_part (address TEXT NOT NULL, kind TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY (address, kind))")?
   // Only present during the bounded copy. Check both ordered range plans against the real shadow.
   gs.exec("SAVEPOINT md_copy_plan")?
   gs.exec(made_lines(g.made, ["mdStart"]))?

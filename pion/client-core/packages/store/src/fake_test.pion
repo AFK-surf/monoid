@@ -298,7 +298,7 @@ fn FakeDb::answer(self : FakeDb, op : String, args : base_codec::Json) -> shell:
       self.usage_blocks = true
       return shell::AskResult::Ok(base_codec::json_null())
     }
-    if stmt == sql_ensure_profile_pace() || stmt == sql_session_detail_table() || stmt.starts_with("DROP TRIGGER IF EXISTS session_detail_sync_") || stmt.starts_with("CREATE TRIGGER session_detail_sync_") || stmt.starts_with("DELETE FROM session_detail ") {
+    if stmt == sql_ensure_profile_pace() || stmt == sql_ensure_profile_pace_part() || stmt == sql_session_detail_table() || stmt.starts_with("DROP TRIGGER IF EXISTS session_detail_sync_") || stmt.starts_with("CREATE TRIGGER session_detail_sync_") || stmt.starts_with("DELETE FROM session_detail ") {
       return shell::AskResult::Ok(base_codec::json_null())
     }
     if stmt.starts_with("CREATE TABLE IF NOT EXISTS meta (") && (stmt == migrations()[0] || stmt == account_migrations(true)[0]) {

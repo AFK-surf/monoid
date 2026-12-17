@@ -1,6 +1,7 @@
 // The bytes belong to the immutable JSON node, never to the station or its database row.
 import "base_codec"
 import "protocol"
+import "present"
 
 struct PaceTextSlices {
   mut profiles : Map[String, (base_codec::Json, String)]
@@ -271,4 +272,32 @@ fn pace_seed_raw_slices(raw : String, compact : base_codec::Json, merged : Optio
     }
     _ => pace_empty_slices()
   }
+}
+
+/// Split only the canonical writer's output. Reuse the lists it already
+/// serialized, including any preserved numeric spellings from a tail.
+fn pace_documents(c : base_codec::Json, slices : PaceTextSlices) -> (String, Option[String], Option[String]) {
+  let body = pace_stringify_compact(c, slices)
+  let sh = match slices.speed_h { Some((_, s)) => s; None => return (body, None, None) }
+  let sq = match slices.speed_q { Some((_, s)) => s; None => return (body, None, None) }
+  let ch = match slices.cache_h { Some((_, s)) => s; None => return (body, None, None) }
+  let cq = match slices.cache_q { Some((_, s)) => s; None => return (body, None, None) }
+  let cache = ch.length() + cq.length() >= 16384
+  let speed_bytes = sh.length() + sq.length()
+  let agg = if speed_bytes >= 65536 { base_codec::json_stringify(present::ov_speed_agg_json(c)) } else { "" }
+  let speed = agg != "" && speed_bytes / 3 >= agg.length()
+  if !cache && !speed { return (body, None, None) }
+  let bits = (if cache { 1 } else { 0 }) + (if speed { 2 } else { 0 })
+  let tail = match base_codec::json_get(c, "nowAt") {
+    Some(v) => ",\"nowAt\":" + base_codec::json_stringify(v) + "}"
+    None => "}"
+  }
+  let speed_text = "\"speedHours\":" + sh + ",\"speedQuarters\":" + sq
+  let cache_text = "\"cacheHours\":" + ch + ",\"cacheQuarters\":" + cq
+  let end = body.length() - tail.length() - speed_text.length() - cache_text.length() - 2
+  let prefix = "{\"compact\":1,"
+  let main = prefix + "\"split\":" + bits.to_string() + "," + body.slice(prefix.length(), end) +
+  (if speed { ",\"speedAgg\":" + agg } else { "," + speed_text }) +
+  (if cache { "" } else { "," + cache_text }) + tail
+  (main, if cache { Some("{" + cache_text + "}") } else { None }, if speed { Some("{" + speed_text + "}") } else { None })
 }
