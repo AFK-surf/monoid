@@ -446,7 +446,8 @@ fn JobManager::persist_job(self : JobManager, job : JobRecord, notify : Bool = t
 
 pub fn JobManager::build_env(self : JobManager, job : JobRecord) -> Array[String] {
   let bin_dir = nodepath::join(self.fs.sep, [self.jobs_dir, "bin"])
-  let path_sep = if self.fs.sep == "\\" { ";" } else { ":" }
+  let is_win = self.fs.sep == "\\"
+  let path_sep = if is_win { ";" } else { ":" }
   let base = (self.backend.base_env)()
   let env : Array[String] = []
   let mut saw_path = false
@@ -457,21 +458,28 @@ pub fn JobManager::build_env(self : JobManager, job : JobRecord) -> Array[String
       continue
     }
     let k = station_common::slice_bytes_str(entry.to_bytes(), 0, eq)
-    if k == "STILLFAIL_JOB_ID"
-    || k == "STILLFAIL_JOB_TOKEN"
-    || k == "STILLFAIL_JOB_NOTIFY"
-    || k == "STILLFAIL_JOB_SCREEN"
-    || k == "STILLFAIL_PEER_HTTP"
+    let kl = if is_win { station_common::ascii_lower(k) } else { k }
+    let match_key = fn(upper_name : String, lower_name : String) -> Bool {
+      if is_win { kl == lower_name } else { k == upper_name }
+    }
+    if match_key("STILLFAIL_JOB_ID", "stillfail_job_id")
+    || match_key("STILLFAIL_JOB_TOKEN", "stillfail_job_token")
+    || match_key("STILLFAIL_JOB_NOTIFY", "stillfail_job_notify")
+    || match_key("STILLFAIL_JOB_SCREEN", "stillfail_job_screen")
+    || match_key("STILLFAIL_PEER_HTTP", "stillfail_peer_http")
     {
       continue
     }
-    if k == "PORT" {
+    if match_key("PORT", "port") {
       match job.port {
         Some(_) => continue
         None => ()
       }
     }
-    if k == "PATH" {
+    if match_key("PATH", "path") {
+      if saw_path {
+        continue
+      }
       saw_path = true
       let rest = station_common::slice_bytes_str(entry.to_bytes(), eq + 1, entry.length())
       let new_path = if rest.length() > 0 { bin_dir + path_sep + rest } else { bin_dir }
@@ -481,7 +489,8 @@ pub fn JobManager::build_env(self : JobManager, job : JobRecord) -> Array[String
     }
   }
   if !saw_path {
-    env.push("PATH=" + bin_dir + path_sep + "/usr/local/bin:/usr/bin:/bin")
+    let fallback = if is_win { bin_dir } else { bin_dir + path_sep + "/usr/local/bin:/usr/bin:/bin" }
+    env.push("PATH=" + fallback)
   }
   env.push("STILLFAIL_JOB_ID=" + job.id)
   env.push("STILLFAIL_JOB_TOKEN=" + job.token)

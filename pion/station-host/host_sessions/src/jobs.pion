@@ -254,13 +254,42 @@ fn jobs_tell(db : sql_db::Db, notices : InboxNotices, said : (String) -> Unit) -
   }
 }
 
+fn resolve_job_spawn_options(
+  opts : station_sys::SpawnOptions,
+  windows : Bool,
+  resolve_shell : (Map[String, String]) -> Result[String, String],
+) -> Result[station_sys::SpawnOptions, String] {
+  if !windows || opts.program != "/bin/sh" { return Ok(opts) }
+  let env_map : Map[String, String] = Map::new()
+  match opts.env {
+    Some(entries) => {
+      for entry in entries {
+        let at = entry.index_of("=")
+        if at > 0 { env_map.set(entry.slice(0, at), entry.slice(at + 1, entry.length())) }
+      }
+    }
+    None => ()
+  }
+  match resolve_shell(env_map) {
+    Ok(sh) => Ok(station_sys::SpawnOptions::{ ..opts, program: sh })
+    Err(msg) => Err(msg)
+  }
+}
+
 // What a job starts with before its own variables (jobs.ts `startEnv()`): the station's environment with config.json's
 // `agentEnv` over it, read again at each start, the station's internal ones left out and this machine kept out of a
 // proxy (station_drivers `clean_env`).
 fn job_proc_backend(w : World, data : String) -> station_jobs::ProcBackend {
   let real = station_jobs::real_proc_backend()
+  let windows = station_sys::os_name() == "win32"
   station_jobs::ProcBackend::{
     ..real,
+    spawn_proc: fn(event_id : Int64, opts : station_sys::SpawnOptions) -> Result[station_sys::ChildProcess, String] {
+      match resolve_job_spawn_options(opts, windows, fn(env) { host_runtime::posix_shell(w, env, true) }) {
+        Ok(resolved) => (real.spawn_proc)(event_id, resolved)
+        Err(msg) => Err(msg)
+      }
+    },
     base_env: fn() -> Array[String] {
       let station : Array[(String, String)] = []
       for entry in (real.base_env)() {
@@ -269,7 +298,7 @@ fn job_proc_backend(w : World, data : String) -> station_jobs::ProcBackend {
       }
       let agent = agent_env_of(disk_json(w, data + "/config.json").unwrap_or(base_codec::json_null()))
       let out : Array[String] = []
-      for pair in station_drivers::clean_env(station, agent, [], case_insensitive=station_sys::os_name() == "win32") { out.push(pair.0 + "=" + pair.1) }
+      for pair in station_drivers::clean_env(station, agent, [], case_insensitive=windows) { out.push(pair.0 + "=" + pair.1) }
       out
     },
   }
@@ -278,7 +307,8 @@ fn job_proc_backend(w : World, data : String) -> station_jobs::ProcBackend {
 // `fence` / `resolve_fence`: how this machine's jobs are fenced (job_fence_probe.pion), probed lazily if `relaunch`
 // needs to restart a dead job or asynchronously off the startup path otherwise.
 fn open_jobs(w : World, data : String, port : Int, db : sql_db::Db, schedule : JobSchedule, notices : InboxNotices, fence : Option[station_jobs::JobFence] = None, resolve_fence : Option[() -> Option[station_jobs::JobFence]] = None) -> station_jobs::JobManager {
-  let jobs = station_jobs::JobManager::new(data,station_jobs::sys_fs(),job_proc_backend(w,data),"http://127.0.0.1:"+port.to_string()+"/jobs/notify",jobs_tell(db,notices,fn(e : String) -> Unit { io_eprintln(w,e) }),fn(_ : station_jobs::JobRecord) -> Unit {})
+  let sep = if station_sys::os_name() == "win32" { "\\" } else { "/" }
+  let jobs = station_jobs::JobManager::new(data,station_jobs::sys_fs(sep=sep),job_proc_backend(w,data),"http://127.0.0.1:"+port.to_string()+"/jobs/notify",jobs_tell(db,notices,fn(e : String) -> Unit { io_eprintln(w,e) }),fn(_ : station_jobs::JobRecord) -> Unit {})
   // `stillfail-job` in each job's PATH: the station's `stillfail-cli` (jobs.ts' constructor, processes.ts `installJobCli`).
   match host_upkeep::job_cli(w) {
     Some(cli) => {
