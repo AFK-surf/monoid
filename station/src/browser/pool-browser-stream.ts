@@ -1,15 +1,14 @@
 // A status socket view of the current pool login. Two unacknowledged pictures at most.
 import type { Duplex } from "node:stream";
 import { wall } from "../ops/fibers.ts";
-import type { TabView } from "./view.ts";
-import type { PoolBrowser } from "./pool-browser.ts";
+import type { PoolBrowserLike, PoolBrowserView } from "./pool-browser.ts";
 import type { ScreenInput } from "../screens/source.ts";
 import { PoolBrowserKind as Kind, type PoolBrowserEnd, type PoolBrowserFit, POOL_BROWSER_CLIPBOARD_MOST, POOL_BROWSER_FRAME_MOST, poolBrowserAction, poolBrowserFrame, poolBrowserRead } from "./pool-browser-wire.ts";
 
 const HELD = 2;
 const BUFFER_MOST = 2 * POOL_BROWSER_FRAME_MOST + 8192;
 
-export async function servePoolBrowser(socket: Duplex, head: Buffer, browser: PoolBrowser, allowed: () => boolean, options: { clipboard?: boolean } = {}): Promise<void> {
+export async function servePoolBrowser(socket: Duplex, head: Buffer, browser: PoolBrowserLike, allowed: () => boolean, options: { clipboard?: boolean } = {}): Promise<void> {
   const iter = socket[Symbol.asyncIterator]();
   const incoming = poolBrowserRead(async () => {
     const next = await iter.next();
@@ -19,7 +18,7 @@ export async function servePoolBrowser(socket: Duplex, head: Buffer, browser: Po
   const pendingKeys = new Map<string, Extract<ScreenInput, { t: "key" }>>();
   let pointer: Extract<ScreenInput, { t: "pointer" }> | null = null;
   let done = false;
-  const current: { view: TabView | null; wake: (() => void) | null; clipOff: (() => void) | null } = { view: null, wake: null, clipOff: null };
+  const current: { view: PoolBrowserView | null; wake: (() => void) | null; clipOff: (() => void) | null } = { view: null, wake: null, clipOff: null };
   let releaseDone = Promise.resolve();
   let active = "";
   let fit: PoolBrowserFit = { width: 1280, height: 900, scale: 1 };
@@ -71,7 +70,7 @@ export async function servePoolBrowser(socket: Duplex, head: Buffer, browser: Po
     });
   }
 
-  async function capture(selected: TabView): Promise<void> {
+  async function capture(selected: PoolBrowserView): Promise<void> {
     while (live() && current.view === selected) {
       if (pendingFrames >= HELD) {
         await new Promise<void>((resolve) => { current.wake = resolve; });
@@ -181,7 +180,10 @@ export async function servePoolBrowser(socket: Duplex, head: Buffer, browser: Po
           }
           break;
         case "paste":
-          if (action.text !== "") await current.view?.input({ t: "text", text: action.text });
+          if (action.text !== "") {
+            if (current.view?.paste) await current.view.paste(action.text);
+            else await current.view?.input({ t: "text", text: action.text });
+          }
           break;
         case "resize":
           if (fit.width !== action.fit.width || fit.height !== action.fit.height || fit.scale !== action.fit.scale) {

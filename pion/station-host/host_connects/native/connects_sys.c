@@ -832,6 +832,13 @@ char *hc_exe_dir(int32_t *out_len) {
   free(path);
   return result;
 }
+
+long long hc_gid(void) { return -1; }
+int hc_unix_listen_0600(const char *path) { (void)path; return -1; }
+int hc_unix_accept(int lfd, int wake_fd, int timeout_ms) { (void)lfd; (void)wake_fd; (void)timeout_ms; return -1; }
+int hc_unix_read_wait(int fd, int wake_fd, int timeout_ms, char *buf, int cap) { (void)fd; (void)wake_fd; (void)timeout_ms; (void)buf; (void)cap; return -1; }
+int hc_unix_write_all(int fd, int wake_fd, int timeout_ms, const char *buf, int len) { (void)fd; (void)wake_fd; (void)timeout_ms; (void)buf; (void)len; return -1; }
+void hc_unix_close(int fd) { (void)fd; }
 #else
 #define _GNU_SOURCE
 #include <dirent.h>
@@ -1766,5 +1773,138 @@ char *hc_exe_dir(int32_t *out_len) {
   res[dlen] = '\0';
   if (out_len) *out_len = (int32_t)dlen;
   return res;
+}
+
+long long hc_gid(void) { return (long long)getgid(); }
+
+int hc_unix_listen_0600(const char *path) {
+  if (!path || path[0] == '\0') return -1;
+  struct sockaddr_un addr;
+  memset(&addr, 0, sizeof(addr));
+  addr.sun_family = AF_UNIX;
+  if (strlen(path) >= sizeof(addr.sun_path)) return -1;
+  strcpy(addr.sun_path, path);
+  (void)unlink(path);
+#ifdef SOCK_CLOEXEC
+  int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+#else
+  int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+#endif
+  if (fd < 0) return -1;
+#ifndef SOCK_CLOEXEC
+  (void)fcntl(fd, F_SETFD, FD_CLOEXEC);
+  int fl = fcntl(fd, F_GETFL, 0);
+  if (fl >= 0) (void)fcntl(fd, F_SETFL, fl | O_NONBLOCK);
+#endif
+  if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
+    close(fd);
+    return -1;
+  }
+  if (chmod(path, 0600) < 0) {
+    close(fd);
+    (void)unlink(path);
+    return -1;
+  }
+  if (listen(fd, 128) < 0) {
+    close(fd);
+    (void)unlink(path);
+    return -1;
+  }
+  return fd;
+}
+
+int hc_unix_accept(int lfd, int wake_fd, int timeout_ms) {
+  if (lfd < 0) return -1;
+  struct pollfd pfds[2];
+  pfds[0].fd = lfd;
+  pfds[0].events = POLLIN;
+  pfds[0].revents = 0;
+  nfds_t nfds = 1;
+  if (wake_fd >= 0) {
+    pfds[1].fd = wake_fd;
+    pfds[1].events = POLLIN;
+    pfds[1].revents = 0;
+    nfds = 2;
+  }
+  int pr = poll(pfds, nfds, timeout_ms);
+  if (pr == 0) return -2;
+  if (pr < 0) return errno == EINTR ? -2 : -1;
+  if (nfds == 2 && (pfds[1].revents & (POLLIN | POLLERR | POLLHUP))) return -2;
+  if (!(pfds[0].revents & POLLIN)) return -1;
+#if defined(__linux__) && defined(SOCK_CLOEXEC)
+  int cfd = accept4(lfd, NULL, NULL, SOCK_CLOEXEC | SOCK_NONBLOCK);
+#else
+  int cfd = accept(lfd, NULL, NULL);
+  if (cfd >= 0) {
+    (void)fcntl(cfd, F_SETFD, FD_CLOEXEC);
+    int fl = fcntl(cfd, F_GETFL, 0);
+    if (fl >= 0) (void)fcntl(cfd, F_SETFL, fl | O_NONBLOCK);
+  }
+#endif
+  if (cfd < 0) return (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) ? -2 : -1;
+#ifdef SO_NOSIGPIPE
+  int yes = 1;
+  (void)setsockopt(cfd, SOL_SOCKET, SO_NOSIGPIPE, &yes, sizeof(yes));
+#endif
+  return cfd;
+}
+
+int hc_unix_read_wait(int fd, int wake_fd, int timeout_ms, char *buf, int cap) {
+  if (fd < 0 || !buf || cap <= 0) return -1;
+  struct pollfd pfds[2];
+  pfds[0].fd = fd;
+  pfds[0].events = POLLIN;
+  pfds[0].revents = 0;
+  nfds_t nfds = 1;
+  if (wake_fd >= 0) {
+    pfds[1].fd = wake_fd;
+    pfds[1].events = POLLIN;
+    pfds[1].revents = 0;
+    nfds = 2;
+  }
+  int pr = poll(pfds, nfds, timeout_ms);
+  if (pr == 0) return -2;
+  if (pr < 0) return errno == EINTR ? -2 : -1;
+  if (nfds == 2 && (pfds[1].revents & (POLLIN | POLLERR | POLLHUP))) return -2;
+  ssize_t n = read(fd, buf, (size_t)cap);
+  if (n < 0) return (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) ? -2 : -1;
+  return (int)n;
+}
+
+int hc_unix_write_all(int fd, int wake_fd, int timeout_ms, const char *buf, int len) {
+  if (fd < 0 || (!buf && len > 0)) return -1;
+  int off = 0;
+  while (off < len) {
+    struct pollfd pfds[2];
+    pfds[0].fd = fd;
+    pfds[0].events = POLLOUT;
+    pfds[0].revents = 0;
+    nfds_t nfds = 1;
+    if (wake_fd >= 0) {
+      pfds[1].fd = wake_fd;
+      pfds[1].events = POLLIN;
+      pfds[1].revents = 0;
+      nfds = 2;
+    }
+    int pr = poll(pfds, nfds, timeout_ms);
+    if (pr <= 0) return -1;
+    if (nfds == 2 && (pfds[1].revents & (POLLIN | POLLERR | POLLHUP))) return -1;
+#ifdef MSG_NOSIGNAL
+    ssize_t n = send(fd, buf + off, (size_t)(len - off), MSG_NOSIGNAL);
+#else
+    ssize_t n = send(fd, buf + off, (size_t)(len - off), 0);
+#endif
+    if (n < 0) {
+      if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) continue;
+      return -1;
+    }
+    if (n == 0) return -1;
+    off += (int)n;
+  }
+  return 0;
+}
+
+void hc_unix_close(int fd) {
+  if (fd >= 0) close(fd);
 }
 #endif

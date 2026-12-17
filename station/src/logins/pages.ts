@@ -8,7 +8,7 @@
 // `OpenTabOptions.home`) opens in that account's own Chrome (browser/account-browsers.ts) rather than the station's;
 // its end is awaited (`close`, `closed`): whoever moves or removes the home waits for its process to have ended.
 import type { PoolBrowserEnd } from "../browser/pool-browser-wire.ts";
-import type { PoolBrowser } from "../browser/pool-browser.ts";
+import type { PoolBrowserLike } from "../browser/pool-browser.ts";
 import { type OpenTabOptions, PasskeysNotKept } from "../browser/browser.ts";
 import type { AccountBrowser, AccountBrowsers } from "../browser/account-browsers.ts";
 export type { OpenTabOptions };
@@ -20,7 +20,7 @@ export type PagesBrowser = {
   openTab(url: string, options?: OpenTabOptions): Promise<string>;
   hasTab(targetId: string): boolean;
   closeTab(targetId: string, reason?: PoolBrowserEnd): Promise<void>;
-  poolBrowser?(targetId: string): PoolBrowser | null;
+  poolBrowser?(targetId: string): PoolBrowserLike | null;
   /// Where a tab is now (its address changing is told as the screens' change).
   tabUrl?(targetId: string): string | null;
   /// The last page of this machine a tab asked for (a sign-in's callback), answered or not.
@@ -106,7 +106,7 @@ export class LoginPages {
     return page === undefined ? null : (page.browser.askedUrl?.(page.id) ?? null);
   }
 
-  poolBrowser(key: string): PoolBrowser | null {
+  poolBrowser(key: string): PoolBrowserLike | null {
     const page = this.#pages.get(key);
     return page === undefined ? null : (page.browser.poolBrowser?.(page.id) ?? null);
   }

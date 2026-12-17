@@ -24,12 +24,18 @@ import { chmod, lstat, mkdir, readFile, realpath, rm } from "node:fs/promises";
 import { join } from "node:path";
 import type { Clock } from "effect";
 import { log } from "../ops/log.ts";
+import { wall } from "../ops/fibers.ts";
 import { writePrivateSoon } from "../ops/files.ts";
+import { platform } from "../platform/index.ts";
 import type { Screens } from "../screens/source.ts";
 import { PasskeysNotKept, StationBrowser, type OpenTabOptions } from "./browser.ts";
 import type { Cdp } from "./cdp.ts";
 import { ACCOUNT_CHROME_ARGS, type ChromeHost, chromeHost } from "./chrome.ts";
 import { type Passkey, passkeyOf } from "./passkeys.ts";
+import type { PoolBrowserEnd } from "./pool-browser-wire.ts";
+import type { PoolBrowserLike } from "./pool-browser.ts";
+import { X11PoolBrowser, shouldUseX11PoolBrowser } from "./pool-x11-browser.ts";
+import { hasOAuthCallbackParams } from "./pool-egress-proxy.ts";
 import { allCookies } from "./signins.ts";
 
 /// An account's Chrome profile, in its home. Never lent, copied or moved with the account (share/, pool/).
@@ -54,6 +60,8 @@ export type AccountBrowsersOptions = {
   chrome?: (o: { dir: string; profile: string; binary?: string; headless?: boolean }) => ChromeHost;
   /// Resolved browser launch settings (`binary`, `headless`), evaluated per start so config changes take effect on the next sign-in.
   browser?: () => { binary?: string; headless?: boolean };
+  /// Optional factory override for zero-CDP X11 pool browsers (tests).
+  x11Pool?: (o: { runDir: string; profile: string; chromium: string; noteRequest: (url: string) => void; dispose: () => void }) => PoolBrowserLike & { stop(reason: PoolBrowserEnd): Promise<void> };
   clock?: Clock.Clock;
   later?: (ms: number, f: () => void) => () => void;
   most?: number;
@@ -214,7 +222,12 @@ export class AccountBrowsers {
       try {
         // (its own record's directory, where its Chrome is started from)
         await mkdir(this.#runOf(real), { recursive: true, mode: 0o700 });
-        inst = this.#start(real, profile, given, generation, pool, workspace);
+        const settings = this.#o.browser?.();
+        const useX11 =
+          pool &&
+          (this.#o.x11Pool !== undefined ||
+            (this.#o.chrome === undefined && (await shouldUseX11PoolBrowser(profile, { binary: settings?.binary }))));
+        inst = useX11 ? await this.#startX11(real, profile, given, generation, workspace) : this.#start(real, profile, given, generation, pool, workspace);
       } finally {
         this.#beginning--;
       }
@@ -287,6 +300,64 @@ export class AccountBrowsers {
     });
     this.#byHome.set(real, inst);
     log.info("browser", "an account's own browser opened", { seq, pool });
+    return inst;
+  }
+
+  /// Zero-CDP X11 + netns pool browser for an account's pool sign-in (no `--remote-debugging-port`).
+  async #startX11(real: string, profile: string, given: string, generation: string, workspace: string | null): Promise<Instance> {
+    const seq = ++this.#seq;
+    const run = this.#runOf(real);
+    const settings = this.#o.browser?.();
+    const chromium = settings?.binary ?? (await platform.browsersSoon(process.env))[0];
+    if (!chromium) throw new Error("There is no Chrome on this machine: install Google Chrome (or Chromium or Edge) and ask again.");
+    let asked: string | null = null;
+    let tabId = "";
+    const noteCallback = (url: string) => {
+      // Sticky OAuth callback capture: never let a later non-callback request overwrite a recorded code=/error= URL.
+      if (asked !== null && hasOAuthCallbackParams(asked) && !hasOAuthCallbackParams(url)) return;
+      asked = url;
+    };
+    const pool = this.#o.x11Pool
+      ? this.#o.x11Pool({
+          runDir: run,
+          profile,
+          chromium,
+          noteRequest: noteCallback,
+          dispose: () => { this.#o.screens?.changed?.(); },
+        })
+      : new X11PoolBrowser({
+          runDir: run,
+          profile,
+          chromium,
+          noteRequest: noteCallback,
+          now: () => wall.now(),
+          used: () => {},
+          dispose: () => { this.#o.screens?.changed?.(); },
+        });
+    const adapter = {
+      available: () => true,
+      screenOf: (id: string) => `browser:${ACCOUNT_SCREEN_PREFIX}${seq}-${id}`,
+      openTab: async (url: string) => {
+        tabId = await pool.start(url);
+        return tabId;
+      },
+      hasTab: (id: string) => id !== "" && id === tabId && pool.open,
+      closeTab: async (id: string, reason: PoolBrowserEnd = "cancelled") => {
+        if (id === tabId) await pool.stop(reason);
+      },
+      poolBrowser: (id: string): PoolBrowserLike | null => (id === tabId && pool.open ? pool : null),
+      tabUrl: () => null,
+      askedUrl: (id: string) => (id === tabId ? asked : null),
+      openLoginSiblingTab: async () => null,
+      flushed: async () => {},
+      quit: async () => { await pool.stop("cancelled"); },
+    };
+    const inst: Instance = {
+      seq, home: real, given, generation, profile, run, pool: true, workspace, closing: null, keysLoaded: true, unkept: false,
+      browser: adapter as unknown as StationBrowser,
+    };
+    this.#byHome.set(real, inst);
+    log.info("browser", "an account's own zero-CDP X11 pool browser opened", { seq });
     return inst;
   }
 

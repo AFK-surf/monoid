@@ -1,0 +1,736 @@
+// Zero-CDP Linux X11 + OS netns backend for pool sign-in browsers (`PoolBrowserHandle`).
+// Mirrors `station/src/browser/pool-x11-browser.ts`: launches Chromium inside an isolated netns
+// via `pool-netns` with no `--remote-debugging-port`, no CDP Fetch interception, and no JS hooks.
+import "base_codec"
+import "host_runtime"
+import "js_json"
+import "proc"
+import "station_common"
+import "station_sys"
+
+extern "C" fn hc_gid() -> Int64
+
+let DEFAULT_POOL_NETNS_HELPER : String = "/usr/lib/monoid/pool-netns"
+let X11_POOL_DISPLAY_MIN : Int = 100
+let X11_POOL_DISPLAY_MAX : Int = 199
+let X11_POOL_PRIMARY_TAB : String = "x11-primary"
+let X11_POOL_FB_WIDTH : Int = 1280
+let X11_POOL_FB_HEIGHT : Int = 900
+
+let X11_POOL_ALLOCATED_DISPLAYS : Mutex[Map[Int, Bool]] = Mutex::new(Map::new())
+
+/// Parses `STILLFAIL_POOL_BROWSER_BACKEND` (`x11` | `cdp` | `auto`), defaulting to `auto`.
+fn parse_pool_browser_backend(raw : String) -> String {
+  match station_common::ascii_lower(raw.trim()) {
+    "x11" => "x11"
+    "cdp" => "cdp"
+    _ => "auto"
+  }
+}
+
+fn resolve_pool_netns_helper(get_env : (String) -> Option[String]) -> String {
+  match get_env("STILLFAIL_POOL_NETNS_HELPER") {
+    Some(v) if v.trim() != "" => v.trim()
+    _ => DEFAULT_POOL_NETNS_HELPER
+  }
+}
+
+/// Returns true only when the browser executable basename starts with `chromium` (so `pool-netns`'s
+/// `/etc/chromium/policies/managed` policy mount applies; `google-chrome*` reads `/etc/opt/chrome/policies/managed`).
+fn is_chromium_binary(binary : String) -> Bool {
+  let trimmed = binary.trim()
+  if trimmed == "" { return false }
+  let mut slash = -1
+  for i in 0..<trimmed.length() {
+    let c = trimmed.code_unit_at(i)
+    if c == 47 || c == 92 { slash = i }
+  }
+  let base = station_common::ascii_lower(trimmed.slice(slash + 1, trimmed.length()))
+  base.starts_with("chromium")
+}
+
+/// Decides whether a pool login should use the zero-CDP X11 + netns backend.
+/// In `auto` mode requires: Linux, executable `pool-netns` helper + non-root uid/gid + sudo,
+/// Xvfb/openbox/ffmpeg/xdotool/xclip, Chromium binary, and no non-empty (or unreadable) `stillfail-passkeys.json`.
+fn should_use_x11_pool_browser_with(
+  os_name : String,
+  get_env : (String) -> Option[String],
+  uid : Int64,
+  gid : Int64,
+  binary : String,
+  is_exec : (String) -> Bool,
+  sudo_ok : () -> Bool,
+  find_tool : (String) -> Bool,
+  passkeys : Option[Int],
+) -> Bool {
+  let mode = parse_pool_browser_backend(get_env("STILLFAIL_POOL_BROWSER_BACKEND").unwrap_or(""))
+  if mode == "cdp" { return false }
+  if mode == "x11" { return true }
+  if os_name != "linux" { return false }
+  let helper = resolve_pool_netns_helper(get_env)
+  if !is_exec(helper) { return false }
+  // pool-netns strictly refuses --uid 0 / --gid 0; auto mode requires non-root uid/gid + sudo -n.
+  if uid <= 0L || gid <= 0L { return false }
+  if !sudo_ok() { return false }
+  for tool in ["Xvfb", "openbox", "ffmpeg", "xdotool", "xclip"] {
+    if !find_tool(tool) { return false }
+  }
+  if binary != "" && !is_chromium_binary(binary) { return false }
+  match passkeys {
+    Some(0) => true
+    _ => false
+  }
+}
+
+fn x11_pool_find_on_path(w : World, tool : String) -> Bool {
+  let path_env = env_get(w, "PATH").unwrap_or("/usr/local/bin:/usr/bin:/bin")
+  for dir in path_env.split(":") {
+    if dir == "" { continue }
+    let full = dir + "/" + tool
+    if hc_is_executable(full.as_cstr()) == 1 { return true }
+  }
+  false
+}
+
+fn should_use_x11_pool_browser(w : World, home : String, binary : String) -> Bool {
+  let passkey_count = match account_passkeys(home) {
+    Some(m) => Some(m.length())
+    None => None
+  }
+  should_use_x11_pool_browser_with(
+    station_sys::os_name(),
+    fn(k : String) -> Option[String] { env_get(w, k) },
+    hc_uid(),
+    hc_gid(),
+    binary,
+    fn(p : String) -> Bool { hc_is_executable(p.as_cstr()) == 1 },
+    fn() -> Bool {
+      let stop = host_runtime::CancelToken::new()
+      linux_run_group_command(w, stop, ["sudo", "-n", "true"], Map::new(), 3000, 1024).is_ok()
+    },
+    fn(tool : String) -> Bool { x11_pool_find_on_path(w, tool) },
+    passkey_count,
+  )
+}
+
+fn x11_pool_u16be_push(out : Array[Byte], v : Int) -> Unit {
+  out.push(((v >> 8) & 255).to_byte())
+  out.push((v & 255).to_byte())
+}
+
+fn x11_pool_xauth_entry(out : Array[Byte], family : Int, addr : Bytes, num : Bytes, proto : Bytes, cookie : Bytes) -> Unit {
+  x11_pool_u16be_push(out, family)
+  x11_pool_u16be_push(out, addr.length())
+  for i in 0..<addr.length() { out.push(addr[i]) }
+  x11_pool_u16be_push(out, num.length())
+  for i in 0..<num.length() { out.push(num[i]) }
+  x11_pool_u16be_push(out, proto.length())
+  for i in 0..<proto.length() { out.push(proto[i]) }
+  x11_pool_u16be_push(out, cookie.length())
+  for i in 0..<cookie.length() { out.push(cookie[i]) }
+}
+
+/// Builds a binary `.Xauthority` (MIT-MAGIC-COOKIE-1) payload with both FamilyLocal and FamilyWild entries.
+fn x11_pool_build_xauth(host : String, display_num : Int, cookie : Bytes) -> Bytes {
+  let out : Array[Byte] = []
+  let num = display_num.to_string().to_bytes()
+  let proto = "MIT-MAGIC-COOKIE-1".to_bytes()
+  x11_pool_xauth_entry(out, 256, host.to_bytes(), num, proto, cookie)
+  x11_pool_xauth_entry(out, 65535, Bytes::new(0), num, proto, cookie)
+  let bytes = Bytes::new(out.length())
+  for i in 0..<out.length() { bytes[i] = out[i] }
+  bytes
+}
+
+/// Builds Chromium arguments for zero-CDP X11 pool sign-in (never includes `--remote-debugging-port`).
+fn x11_pool_chromium_args(profile : String, initial_url : String, width : Int = 1280, height : Int = 900) -> Array[String] {
+  let args = [
+    "--user-data-dir=" + profile,
+    "--proxy-server=@POOL_PROXY_URL@",
+    "--proxy-bypass-list=<-loopback>",
+    "--window-position=0,0",
+    "--window-size=" + width.to_string() + "," + height.to_string(),
+    "--no-first-run",
+    "--no-default-browser-check",
+    "--disable-background-timer-throttling",
+  ]
+  for arg in ACCOUNT_CHROME_ARGS { args.push(arg) }
+  args.push(initial_url)
+  args
+}
+
+/// Builds the full `sudo -n <helper> ... --env DISPLAY=... -- <chromium> ...` argv for launching isolated Chromium.
+fn x11_pool_launch_args(
+  helper : String,
+  uid : Int64,
+  gid : Int64,
+  proxy_sock : String,
+  chromium : String,
+  profile : String,
+  initial_url : String,
+  display : String,
+  xauthority : String,
+  home : String = "",
+  lang : String = "en_US.UTF-8",
+  width : Int = 1280,
+  height : Int = 900,
+) -> (String, Array[String]) {
+  let args = [
+    "-n",
+    helper,
+    "--uid",
+    uid.to_string(),
+    "--gid",
+    gid.to_string(),
+    "--proxy-sock",
+    proxy_sock,
+    "--watch-stdin",
+    "--env",
+    "DISPLAY=" + display,
+    "--env",
+    "XAUTHORITY=" + xauthority,
+  ]
+  if home != "" {
+    args.push("--env")
+    args.push("HOME=" + home)
+  }
+  args.push("--env")
+  args.push("LANG=" + (if lang != "" { lang } else { "en_US.UTF-8" }))
+  args.push("--")
+  args.push(chromium)
+  for arg in x11_pool_chromium_args(profile, initial_url, width, height) { args.push(arg) }
+  ("sudo", args)
+}
+
+/// Builds `sudo -n <helper> --no-policy --env ... -- <chromium> --user-data-dir=<profile> <url>` for opening a new tab.
+fn x11_pool_open_tab_args(
+  helper : String,
+  uid : Int64,
+  gid : Int64,
+  chromium : String,
+  profile : String,
+  url : String,
+  display : String,
+  xauthority : String,
+  home : String = "",
+  lang : String = "en_US.UTF-8",
+) -> (String, Array[String]) {
+  let args = [
+    "-n",
+    helper,
+    "--uid",
+    uid.to_string(),
+    "--gid",
+    gid.to_string(),
+    "--no-policy",
+    "--env",
+    "DISPLAY=" + display,
+    "--env",
+    "XAUTHORITY=" + xauthority,
+  ]
+  if home != "" {
+    args.push("--env")
+    args.push("HOME=" + home)
+  }
+  args.push("--env")
+  args.push("LANG=" + (if lang != "" { lang } else { "en_US.UTF-8" }))
+  args.push("--")
+  args.push(chromium)
+  args.push("--user-data-dir=" + profile)
+  args.push(url)
+  ("sudo", args)
+}
+
+/// Fits and even-aligns a target X11 pool output frame size inside `360..1280 x 300..900`
+/// while preserving the fixed `1280:900` framebuffer aspect ratio so text/CAPTCHAs never stretch.
+fn x11_pool_clamp_size(width : Int, height : Int) -> (Int, Int) {
+  let clamp = fn(v : Int, lo : Int, hi : Int) -> Int {
+    if v < lo { lo } else if v > hi { hi } else { v }
+  }
+  let fw = clamp(width, 360, X11_POOL_FB_WIDTH)
+  let fh = clamp(height, 300, X11_POOL_FB_HEIGHT)
+  let sx = fw.to_double() / X11_POOL_FB_WIDTH.to_double()
+  let sy = fh.to_double() / X11_POOL_FB_HEIGHT.to_double()
+  let s = if sx < sy { sx } else { sy }
+  let ow = ((X11_POOL_FB_WIDTH.to_double() * s) / 2.0).to_int() * 2
+  let oh = ((X11_POOL_FB_HEIGHT.to_double() * s) / 2.0).to_int() * 2
+  (if ow < 2 { 2 } else { ow }, if oh < 2 { 2 } else { oh })
+}
+
+fn x11_pool_reserve_display(w : World) -> Option[Int] {
+  X11_POOL_ALLOCATED_DISPLAYS.with_lock(fn(m) {
+    let mut picked : Option[Int] = None
+    for num in X11_POOL_DISPLAY_MIN..<(X11_POOL_DISPLAY_MAX + 1) {
+      if m.contains(num) { continue }
+      let sock = "/tmp/.X11-unix/X" + num.to_string()
+      if fs_exists(w, sock) { continue }
+      m.set(num, true)
+      picked = Some(num)
+      break
+    }
+    picked
+  })
+}
+
+fn x11_pool_release_display(num : Int) -> Unit {
+  X11_POOL_ALLOCATED_DISPLAYS.with_lock(fn(m) {
+    let _ = m.remove(num)
+  })
+}
+
+fn x11_pool_stop_child(w : World, child : Option[station_sys::ChildProcess], graceful_ms : Int64, close_stdin_first : Bool = false) -> Unit {
+  let c = match child { Some(p) => p; None => return }
+  let pid = c.pid
+  if host_proc_is_live(pid) == 1 && close_stdin_first {
+    // Signal `pool-netns --watch-stdin` via stdin EOF so root helper gracefully SIGTERMs Chromium (5s) then SIGKILLs.
+    let _ = c.close_stdin()
+    let until = clock_monotonic_us() + (graceful_ms + 1000L) * 1000L
+    // timer: waiting for pool-netns --watch-stdin graceful Chromium shutdown.
+    while host_proc_is_live(pid) == 1 && clock_monotonic_us() < until { let _ = sleep_ms(w, 25) }
+  }
+  if host_proc_is_live(pid) == 1 {
+    let _ = c.kill(15, false)
+    let until = clock_monotonic_us() + graceful_ms * 1000L
+    // timer: waiting for graceful child exit (e.g. Chromium cookies/profile flush).
+    while host_proc_is_live(pid) == 1 && clock_monotonic_us() < until { let _ = sleep_ms(w, 25) }
+    if host_proc_is_live(pid) == 1 {
+      let _ = c.kill(9, true)
+      let killed = clock_monotonic_us() + 2000000L
+      // timer: waiting for OS reaping after SIGKILL.
+      while host_proc_is_live(pid) == 1 && clock_monotonic_us() < killed { let _ = sleep_ms(w, 25) }
+    }
+  }
+  let _ = c.close()
+}
+
+fn x11_pool_env_list(w : World, display : String, xauth : String) -> Array[String] {
+  let out : Array[String] = []
+  for key in ["PATH", "HOME", "USER", "LANG", "LC_ALL", "TZ", "XDG_RUNTIME_DIR"] {
+    if let Some(v) = env_get(w, key) { out.push(key + "=" + v) }
+  }
+  out.push("DISPLAY=" + display)
+  out.push("XAUTHORITY=" + xauth)
+  out
+}
+
+fn x11_pool_env_map(w : World, display : String, xauth : String) -> Map[String, String] {
+  let m : Map[String, String] = Map::new()
+  for key in ["PATH", "HOME", "USER", "LANG", "LC_ALL", "TZ", "XDG_RUNTIME_DIR"] {
+    if let Some(v) = env_get(w, key) { m.set(key, v) }
+  }
+  m.set("DISPLAY", display)
+  m.set("XAUTHORITY", xauth)
+  m
+}
+
+fn x11_pool_run_xclip_paste(w : World, env : Map[String, String], text : String) -> Result[Unit, String] {
+  let stop = host_runtime::CancelToken::new()
+  let env_list : Array[String] = []
+  for k in env.keys() { env_list.push(k + "=" + env[k]) }
+  let opts = station_sys::SpawnOptions::{
+    program: "xclip",
+    args: ["-selection", "clipboard", "-i"],
+    cwd: "/tmp",
+    env: Some(env_list),
+    new_pgid: true,
+    strip_malloc_space_efficient: false,
+    pipe_stdin: true,
+    pipe_stdout: false,
+    pipe_stderr: false,
+  }
+  let child = station_sys::proc_spawn(0L, opts)?
+  let _ = child.write_stdin(text.to_bytes())
+  let _ = child.close_stdin()
+  let until = clock_monotonic_us() + 3000000L
+  // timer: waiting for xclip stdin write to finish.
+  while host_proc_is_live(child.pid) == 1 && clock_monotonic_us() < until { let _ = sleep_ms(w, 15) }
+  if host_proc_is_live(child.pid) == 1 { let _ = child.kill(9, true) }
+  let _ = child.close()
+  linux_x11_run_xdotool(w, stop, "xdotool", env, ["key", "--clearmodifiers", "ctrl+v"])
+}
+
+fn x11_pool_read_clipboard(w : World, env : Map[String, String]) -> Option[String] {
+  let stop = host_runtime::CancelToken::new()
+  match linux_run_group_command(w, stop, ["xclip", "-selection", "clipboard", "-o"], env, 1500, POOL_BROWSER_PASTE + 1024) {
+    Ok(out) if out != "" && out.length() <= POOL_BROWSER_PASTE => Some(out)
+    _ => None
+  }
+}
+
+fn x11_pool_window_title(w : World, env : Map[String, String]) -> String {
+  let stop = host_runtime::CancelToken::new()
+  match linux_run_group_command(w, stop, ["xdotool", "getactivewindow", "getwindowname"], env, 1500, 2048) {
+    Ok(raw) => pool_tab_title(raw, "")
+    Err(_) => ""
+  }
+}
+
+fn x11_pool_tabs_json(title : String) -> String {
+  let tab = base_codec::json_obj([
+    input_word("id", X11_POOL_PRIMARY_TAB),
+    input_word("host", ""),
+    input_word("title", title),
+    ("primary", base_codec::json_bool(true)),
+  ])
+  base_codec::json_stringify(base_codec::json_obj([
+    input_word("active", X11_POOL_PRIMARY_TAB),
+    ("tabs", base_codec::json_arr([tab])),
+  ]))
+}
+
+fn x11_pool_state_json(title : String) -> String {
+  base_codec::json_stringify(base_codec::json_obj([
+    input_word("tabId", X11_POOL_PRIMARY_TAB),
+    input_word("host", ""),
+    input_word("title", title),
+    ("canBack", base_codec::json_bool(true)),
+    ("canForward", base_codec::json_bool(true)),
+    ("loading", base_codec::json_bool(false)),
+  ]))
+}
+
+/// Runs a zero-CDP X11 + netns pool browser behind `PoolBrowserHandle`.
+fn run_pool_x11(
+  w : World,
+  s : Scope,
+  ask : LoginPageAsk,
+  home : String,
+  profile : String,
+  chromium : String,
+  run_dir : String,
+  browser : PoolBrowserHandle,
+  ready : Channel[Result[String, String]],
+  done : Channel[Bool],
+) -> Unit {
+  let _ = home
+  run_pool_x11_in(w, s, ask, profile, chromium, run_dir, browser, ready)
+  let _ = done.send(true)
+}
+
+fn run_pool_x11_in(
+  w : World,
+  s : Scope,
+  ask : LoginPageAsk,
+  profile : String,
+  chromium : String,
+  run_dir : String,
+  browser : PoolBrowserHandle,
+  ready : Channel[Result[String, String]],
+) -> Unit {
+  if !pool_request_allowed(ask.url, ask.pool_port) {
+    browser.end("error")
+    browser.commands.release(w)
+    let _ = ready.send(Err("the sign-in did not give an allowed browser URL"))
+    return
+  }
+  let _ = station_sys::mkdir_p(run_dir)
+  let display_num = match x11_pool_reserve_display(w) {
+    Some(n) => n
+    None => {
+      browser.end("error")
+      browser.commands.release(w)
+      let _ = ready.send(Err("no free X11 display available for pool sign-in"))
+      return
+    }
+  }
+  let display = ":" + display_num.to_string()
+  let xauth_path = run_dir + "/xauth"
+  let egress_sock = run_dir + "/egress.sock"
+  let cookie_hex = station_sys::random_hex(16).unwrap_or("0123456789abcdef0123456789abcdef")
+  let cookie = base_codec::hex_decode(cookie_hex).unwrap_or(Bytes::new(16))
+  let xauth_bytes = x11_pool_build_xauth("localhost", display_num, cookie)
+  if station_sys::write_atomic_under_nofollow(run_dir, "xauth", xauth_bytes).is_err() {
+    x11_pool_release_display(display_num)
+    browser.end("error")
+    browser.commands.release(w)
+    let _ = ready.send(Err("could not write pool Xauthority file"))
+    return
+  }
+  let width = X11_POOL_FB_WIDTH
+  let height = X11_POOL_FB_HEIGHT
+  let xvfb_opts = station_sys::SpawnOptions::{
+    program: "Xvfb",
+    args: [display, "-screen", "0", width.to_string() + "x" + height.to_string() + "x24", "-nolisten", "tcp", "-auth", xauth_path, "+extension", "RANDR"],
+    cwd: run_dir,
+    env: None,
+    new_pgid: true,
+    strip_malloc_space_efficient: false,
+    pipe_stdin: false,
+    pipe_stdout: false,
+    pipe_stderr: false,
+  }
+  let xvfb = match station_sys::proc_spawn(0L, xvfb_opts) {
+    Ok(c) => Some(c)
+    Err(e) => {
+      x11_pool_release_display(display_num)
+      browser.end("error")
+      browser.commands.release(w)
+      let _ = ready.send(Err("could not start Xvfb: " + e))
+      return
+    }
+  }
+  let unix_sock = "/tmp/.X11-unix/X" + display_num.to_string()
+  let xvfb_until = clock_monotonic_us() + 5000000L
+  // timer: waiting for Xvfb display socket readiness.
+  while !fs_exists(w, unix_sock) && clock_monotonic_us() < xvfb_until { let _ = sleep_ms(w, 25) }
+  if !fs_exists(w, unix_sock) {
+    x11_pool_stop_child(w, xvfb, 500L)
+    x11_pool_release_display(display_num)
+    browser.end("error")
+    browser.commands.release(w)
+    let _ = ready.send(Err("Xvfb did not create X11 display socket"))
+    return
+  }
+  let env_list = x11_pool_env_list(w, display, xauth_path)
+  let env_map = x11_pool_env_map(w, display, xauth_path)
+  let openbox = match station_sys::proc_spawn(0L, station_sys::SpawnOptions::{
+    program: "openbox", args: [], cwd: run_dir, env: Some(env_list),
+    new_pgid: true, strip_malloc_space_efficient: false, pipe_stdin: false, pipe_stdout: false, pipe_stderr: false,
+  }) { Ok(c) => Some(c); Err(_) => None }
+
+  let life = ask.life
+  let proxy = match PoolEgressProxy::start(w, s, egress_sock, ask.pool_port, Some(life), None) {
+    Ok(p) => p
+    Err(e) => {
+      x11_pool_stop_child(w, openbox, 1000L)
+      x11_pool_stop_child(w, xvfb, 1000L)
+      x11_pool_release_display(display_num)
+      browser.end("error")
+      browser.commands.release(w)
+      let _ = ready.send(Err(e))
+      return
+    }
+  }
+
+  let helper = resolve_pool_netns_helper(fn(k : String) -> Option[String] { env_get(w, k) })
+  let uid = hc_uid()
+  let gid = hc_gid()
+  let host_home = env_get(w, "HOME").unwrap_or("")
+  let host_lang = env_get(w, "LANG").unwrap_or("en_US.UTF-8")
+  let (launch_prog, launch_argv) = x11_pool_launch_args(helper, uid, gid, egress_sock, chromium, profile, ask.url, display, xauth_path, home=host_home, lang=host_lang, width=width, height=height)
+  // Keep pipe_stderr: false because Pion has no background stderr drain thread here (piping without a reader risks a 64 KiB pipe deadlock).
+  let chromium_child = match station_sys::proc_spawn(0L, station_sys::SpawnOptions::{
+    program: launch_prog, args: launch_argv, cwd: run_dir, env: Some(env_list),
+    new_pgid: true, strip_malloc_space_efficient: false, pipe_stdin: true, pipe_stdout: false, pipe_stderr: false,
+  }) {
+    Ok(c) => c
+    Err(e) => {
+      proxy.close(w)
+      x11_pool_stop_child(w, openbox, 1000L)
+      x11_pool_stop_child(w, xvfb, 1000L)
+      x11_pool_release_display(display_num)
+      browser.end("error")
+      browser.commands.release(w)
+      let _ = ready.send(Err("could not launch isolated Chromium: " + e))
+      return
+    }
+  }
+
+  let init_tabs = x11_pool_tabs_json("")
+  browser.tabs.set(init_tabs)
+  ask.life.notify_pool_browser()
+  let _ = ready.send(Ok("browser:" + X11_POOL_PRIMARY_TAB))
+
+  let input_state = LinuxX11InputState::new()
+  let mut viewer : Option[PoolBrowserViewer] = None
+  let mut sent = 0
+  let mut quality_idx = 0
+  let mut out_w = width
+  let mut out_h = height
+  let mut last_clip = ""
+  let mut clip_gesture = 0L
+  let mut clip_due = 0L
+  let mut ffmpeg_stop : Option[host_runtime::CancelToken] = None
+  let latest_frame : Mutex[String] = Mutex::new("")
+
+  let send_frame = fn(v : Option[PoolBrowserViewer], kind : Int, payload : String) -> Bool {
+    match v {
+      Some(cur) => match pool_browser_frame(kind, payload) {
+        Ok(bytes) => cur.out.try_send(bytes)
+        Err(_) => false
+      }
+      None => false
+    }
+  }
+
+  let start_capture = fn(cap_w : Int, cap_h : Int, scale_w : Int, scale_h : Int, q_idx : Int) -> host_runtime::CancelToken {
+    let tok = host_runtime::CancelToken::new()
+    let q_levels = [5, 9, 14, 20, 28]
+    let q = q_levels[if q_idx >= q_levels.length() { q_levels.length() - 1 } else { q_idx }]
+    let cap_display = display
+    let cap_xauth = xauth_path
+    let cap_size = cap_w.to_string() + "x" + cap_h.to_string()
+    let cap_vf = "scale=" + scale_w.to_string() + ":" + scale_h.to_string() + ":flags=fast_bilinear"
+    let cap_q = q.to_string()
+    spawn(s, fn() -> Unit {
+      let args = [
+        "ffmpeg", "-nostdin", "-loglevel", "error", "-f", "x11grab", "-draw_mouse", "0", "-framerate", "15",
+        "-video_size", cap_size, "-i", cap_display,
+        "-vf", cap_vf,
+        "-c:v", "mjpeg", "-q:v", cap_q, "-threads", "1", "-f", "image2pipe", "pipe:1",
+      ]
+      let cap_env = x11_pool_env_map(w, cap_display, cap_xauth)
+      let opts = linux_desktop_options(cap_env)
+      let child = match proc::child_spawn(w, args, opts) { Ok(c) => c; Err(_) => return }
+      let scanner = LinuxMjpegScanner::new()
+      while !host_runtime::cancelled(tok) {
+        // timer: ffmpeg x11grab stdout read with cancellation bound.
+        match proc::child_read_stdout_timeout(w, child, 32768, 100) {
+          Ok(Data(chunk)) => {
+            if scanner.push(chunk).is_err() { break }
+            while true {
+              match scanner.take_frame() {
+                Some(jpg) => latest_frame.set(jpg.to_string())
+                None => break
+              }
+            }
+          }
+          Ok(Timeout) => ()
+          _ => break
+        }
+      }
+      linux_x11_kill_child(w, child)
+    })
+    tok
+  }
+
+  let stop_capture = fn(tok : Option[host_runtime::CancelToken]) -> Unit {
+    if let Some(t) = tok { host_runtime::cancel(t) }
+  }
+
+  while browser.reason() == "" && !host_runtime::cancelled(ask.life.stop) && host_proc_is_live(chromium_child.pid) == 1 {
+    if let Some(cmd) = browser.commands.receive() {
+      match cmd {
+        PoolBrowserCommand::Join(v) => {
+          if let Some(old) = viewer { old.end("replaced") }
+          stop_capture(ffmpeg_stop)
+          viewer = Some(v)
+          sent = 0
+          quality_idx = 0
+          out_w = width
+          out_h = height
+          let title = x11_pool_window_title(w, env_map)
+          let _ = send_frame(viewer, 6, x11_pool_tabs_json(title))
+          let _ = send_frame(viewer, 3, x11_pool_state_json(title))
+          let _ = send_frame(viewer, 1, base_codec::json_stringify(base_codec::json_obj([
+            input_int("width", out_w), input_int("height", out_h), input_num("dpr", 1.0),
+          ])))
+          let _ = send_frame(viewer, 4, base_codec::json_stringify(base_codec::json_obj([input_word("shape", "default")])))
+          ffmpeg_stop = Some(start_capture(width, height, out_w, out_h, quality_idx))
+        }
+        PoolBrowserCommand::Leave(id) => {
+          if let Some(cur) = viewer {
+            if cur.id == id {
+              stop_capture(ffmpeg_stop)
+              ffmpeg_stop = None
+              input_state.release_all(w, "xdotool", env_map)
+              viewer = None
+            }
+          }
+        }
+        PoolBrowserCommand::Input(id, kind, raw) => {
+          let is_cur = match viewer { Some(cur) => cur.id == id; None => false }
+          if is_cur {
+            match pool_browser_action(kind, raw) {
+              Some(PoolBrowserAction::Ack) => { if sent > 0 { sent -= 1 } }
+              Some(PoolBrowserAction::Paste(text)) => {
+                if text != "" {
+                  clip_gesture = clock_monotonic_us()
+                  last_clip = text
+                  let _ = x11_pool_run_xclip_paste(w, env_map, text)
+                }
+              }
+              Some(PoolBrowserAction::Nav(dir)) => {
+                let combo = if dir == "back" { "alt+Left" } else if dir == "forward" { "alt+Right" } else { "ctrl+r" }
+                let _ = linux_x11_run_xdotool(w, ask.life.stop, "xdotool", env_map, ["key", "--clearmodifiers", combo])
+              }
+              Some(PoolBrowserAction::Resize(fit)) => {
+                // Keep Xvfb framebuffer and Chromium window fixed at 1280x900 so normalized coordinates never drift;
+                // scale output frames via ffmpeg `-vf scale=out_w:out_h`.
+                let (nw, nh) = x11_pool_clamp_size(fit.width, fit.height)
+                if nw != out_w || nh != out_h {
+                  out_w = nw
+                  out_h = nh
+                  stop_capture(ffmpeg_stop)
+                  let _ = send_frame(viewer, 1, base_codec::json_stringify(base_codec::json_obj([
+                    input_int("width", out_w), input_int("height", out_h), input_num("dpr", 1.0),
+                  ])))
+                  ffmpeg_stop = Some(start_capture(width, height, out_w, out_h, quality_idx))
+                }
+              }
+              Some(PoolBrowserAction::Open(raw_url)) => {
+                if let Some(u) = pool_resolve_tab_url(raw_url) {
+                  let (op_prog, op_argv) = x11_pool_open_tab_args(helper, uid, gid, chromium, profile, u, display, xauth_path, home=host_home, lang=host_lang)
+                  let cmd_all = [op_prog]
+                  for a in op_argv { cmd_all.push(a) }
+                  let _ = linux_run_group_command(w, ask.life.stop, cmd_all, env_map, 10000, 4096)
+                }
+              }
+              Some(PoolBrowserAction::Input(ev)) => {
+                let t = tab_string(ev, "t")
+                let k = tab_string(ev, "kind")
+                if (t == "pointer" && (k == "down" || k == "up")) || (t == "key" && k == "down") || (t == "text" && tab_string(ev, "text") != "") {
+                  clip_gesture = clock_monotonic_us()
+                  clip_due = clip_gesture + 400000L
+                }
+                let wrapped = base_codec::json_stringify(base_codec::json_obj([input_word("op", "input"), ("event", ev)]))
+                let _ = linux_x11_handle_input(w, ask.life.stop, "xdotool", env_map, width, height, input_state, wrapped)
+              }
+              _ => ()
+            }
+          }
+        }
+      }
+      continue
+    }
+    if let Some(cur) = viewer {
+      if sent < 2 {
+        let mut jpg = ""
+        latest_frame.update(fn(cur) {
+          jpg = cur
+          ""
+        })
+        if jpg != "" {
+          if jpg.length() > POOL_BROWSER_OUT {
+            if quality_idx < 4 { quality_idx += 1 }
+            else {
+              let (sw, sh) = x11_pool_clamp_size(out_w * 4 / 5, out_h * 4 / 5)
+              out_w = sw
+              out_h = sh
+            }
+            stop_capture(ffmpeg_stop)
+            ffmpeg_stop = Some(start_capture(width, height, out_w, out_h, quality_idx))
+          } else if send_frame(Some(cur), 2, jpg) {
+            sent += 1
+          }
+        }
+      }
+      if cur.clipboard && clip_due > 0L && clock_monotonic_us() >= clip_due {
+        clip_due = 0L
+        if let Some(clip) = x11_pool_read_clipboard(w, env_map) {
+          if clip != last_clip && pool_clipboard_accept(true, clip_gesture, clock_monotonic_us(), clip) {
+            last_clip = clip
+            let _ = send_frame(Some(cur), 7, clip)
+          }
+        }
+      }
+    }
+    // timer: poll interval for X11 capture frames and mailbox commands.
+    let _ = sleep_ms(w, 20)
+  }
+
+  stop_capture(ffmpeg_stop)
+  input_state.release_all(w, "xdotool", env_map)
+  browser.end(if host_runtime::cancelled(ask.life.stop) { "cancelled" } else if host_proc_is_live(chromium_child.pid) != 1 { "tab_closed" } else { "error" })
+  if let Some(cur) = viewer { cur.end(browser.reason()) }
+  x11_pool_stop_child(w, Some(chromium_child), 5000L, close_stdin_first=true)
+  x11_pool_stop_child(w, openbox, 1500L)
+  x11_pool_stop_child(w, xvfb, 1500L)
+  proxy.close(w)
+  x11_pool_release_display(display_num)
+  let _ = fs_remove(w, xauth_path)
+  let _ = fs_remove(w, egress_sock)
+  let _ = fs_remove(w, run_dir)
+  browser.commands.release(w)
+  ask.life.notify_pool_browser()
+}
