@@ -387,11 +387,17 @@ export class DirectoryHub {
   setWorkspaceHub(workspace: string, enabled: boolean): { id: string; hub_enabled: boolean } {
     if (!this.#db.one("SELECT 1 AS x FROM workspaces WHERE id = ?", workspace)) fail(404, "workspace_not_found");
     this.#db.run("UPDATE workspaces SET hub_enabled = ? WHERE id = ?", enabled ? 1 : null, workspace);
+    this.hubChanged(workspace);
+    return { id: workspace, hub_enabled: enabled };
+  }
+
+  /** Tells a workspace's whole stations, its members and the operator's console that its Hub was turned on or off
+   * (written by the caller, in the transaction of its own change: directory/orgs.ts). */
+  hubChanged(workspace: string): void {
     for (const st of this.#db.fullStationsIn(workspace)) this.#host.sendState(st);
     const members = this.#db.members(workspace);
     if (members.length > 0) this.#host.tell(members, LIST);
     this.#host.adminChanged("workspaces", "hub");
-    return { id: workspace, hub_enabled: enabled };
   }
 
   /** Returns signing material for a signed-in user's Hub-enabled workspaces (`POST /v1/hub/token`). */

@@ -2,7 +2,7 @@
 import { DirectoryDb, rowsRead, stationViewsQuery } from "../src/directory/db";
 import { initSchema } from "../src/directory/schema";
 import { membershipFrame } from "../src/grants";
-import worker, { Account as ProductionAccount, Directory as ProductionDirectory, LoginAttempt as ProductionLoginAttempt, LoginLimiter, RelayLoad as ProductionRelayLoad, ServiceStatus as ProductionServiceStatus, Station as ProductionStation, TelemetryLimiter as ProductionTelemetryLimiter } from "../src/index";
+import worker, { Account as ProductionAccount, Directory as ProductionDirectory, LoginAttempt as ProductionLoginAttempt, LoginLimiter, OrgAudit as ProductionOrgAudit, RelayLoad as ProductionRelayLoad, ServiceStatus as ProductionServiceStatus, Station as ProductionStation, TelemetryLimiter as ProductionTelemetryLimiter } from "../src/index";
 import { probeLines, relaySamples, seedConsole, SEED_RELAYS } from "./console-seed.ts";
 import { seedScale, type ScaleSpec } from "./admin-scale-seed.ts";
 import { codesByMade, pendingByMade, usersByMade, usersBySeen, workspacesByActive, workspacesByMade, workspacesUnseenByMade, RUN_BY_MACHINE, RUN_VERSIONS, type Query } from "../src/directory/admin-pages";
@@ -17,7 +17,18 @@ import { NOTES_HEADER, noted } from "../src/tracing";
 import type { Env } from "../src/env";
 import type { MailMessage } from "../src/mail";
 export { LoginLimiter };
-export { OrgAudit } from "../src/index";
+
+export class OrgAudit extends ProductionOrgAudit {
+  /** A statement of a test's own run on this object's tables. */
+  sqlRun(query: string, ...bindings: SqlStorageValue[]): null {
+    this.ctx.storage.sql.exec(query, ...bindings);
+    return null;
+  }
+  /** A query of a test's own on this object's tables, its rows. */
+  sqlRows(query: string, ...bindings: SqlStorageValue[]): Record<string, SqlStorageValue>[] {
+    return this.ctx.storage.sql.exec<Record<string, SqlStorageValue>>(query, ...bindings).toArray();
+  }
+}
 
 /** Calls to an object that fail as Cloudflare's do when it moved the object, or says it is overloaded. */
 class Losing {
@@ -298,6 +309,16 @@ export class Directory extends ProductionDirectory {
       return String(error);
     }
     return rowsRead.n - before;
+  }
+  /** The reads `call` (one of this object's own, by name) made of SQLite. */
+  queriesOf(call: string, ...args: unknown[]): number | string {
+    const before = rowsRead.queries;
+    try {
+      (this as unknown as Record<string, (...a: unknown[]) => unknown>)[call]!(...args);
+    } catch (error) {
+      return String(error);
+    }
+    return rowsRead.queries - before;
   }
   /** SQLite's plan of DirectoryDb `stationViews` of `workspaces`, as it reads them. */
   stationViewsPlan(workspaces: string[]): string[] {
