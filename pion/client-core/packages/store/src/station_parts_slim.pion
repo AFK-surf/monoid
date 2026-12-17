@@ -55,6 +55,32 @@ fn cold_slim_profiles(t : String, whole : Bool) -> String {
   agg + " END FROM (SELECT pid, json FROM station_profile WHERE address=" + t + ".address ORDER BY ord) AS sp) END"
 }
 
+/// Of each of `addresses` whose profiles' part is kept slim (`cold_slim`), its profiles as `station_profile` keeps them
+/// (`[` its items `]`), by address: read of the part and its slots alone, never of its overview. Its slots are read as
+/// the overview's split profiles are (`overview_profiles_sql`): as many as its `profiled` names, each as kept, one not
+/// JSON told by the reader's own parse, never asked of SQLite. One not kept slim, or whose slots are not as many (one
+/// gone, its overview an older writer's since), is left out, for its caller to read of the overview; none where
+/// `station_profile` is not known made.
+pub fn slim_profiles_batch(db : sql::Sql, addresses : Array[String]) -> sql::SqlResult[Map[String, String]] {
+  let out : Map[String, String] = Map::new()
+  if addresses.length() == 0 || !db.verified_tables.contains("station_profile") { return sql::SqlResult::Ok(out) }
+  let list : Array[base_codec::Json] = []
+  for a in addresses { list.push(base_codec::json_str(a)) }
+  match db.query_each(
+    "SELECT p.address,CASE WHEN " + cold_slim("p") + " THEN (SELECT CASE WHEN count(*)=json_extract(p.profiled,'$.profiles') THEN " +
+    "'['||coalesce(group_concat(sp.json,','),'')||']' END FROM (SELECT json FROM station_profile WHERE address=p.address ORDER BY ord) AS sp) END " +
+    "FROM station_part_profiles p WHERE p.address IN (SELECT value FROM json_each(?1))",
+    [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(list)))],
+    fn(r : sql::SqlRow) -> Bool {
+      match r.col_opt_text(1) { Some(ps) => out.set(r.col_text(0), ps); None => () }
+      true
+    },
+  ) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(out)
+  }
+}
+
 /// Profile `?3`'s slot of `t`'s part kept slim (`cold_slim_one`): its first of that id, none where it is not JSON.
 fn slim_profile_of(t : String) -> String {
   "(SELECT CASE WHEN json_valid(sp.json) THEN json(sp.json) END FROM station_profile sp WHERE sp.address=" + t + ".address AND sp.pid=?3 ORDER BY sp.ord LIMIT 1)"
@@ -175,6 +201,8 @@ fn chat_gpus_profile_sql(v : String) -> String {
 /// Check all slots in one pass. If none name machines, skip the second read. Otherwise bind the station
 /// directly in the list so SQLite builds it once. Read all slots of each matching id in order, including
 /// those without machines: a later slot with the same id can replace an earlier one.
+/// Slots not as many as its `profiled` names, or one not JSON, read none (`NULL`): `station_chat_gpus_source` then reads
+/// the overview whole, never part of the slots.
 let STATION_CHAT_GPUS_SLIM_SQL : String = chat_gpus_sql(
   "CASE WHEN profiles_rev IS NOT NULL THEN CASE WHEN " + cold_slim("station_part_profiles") +
   " THEN (SELECT CASE WHEN cnt = json_extract(station_part_profiles.profiled,'$.profiles') AND ok = cnt THEN CASE WHEN has_m = 0 THEN '{}' " +
