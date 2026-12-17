@@ -1412,3 +1412,41 @@ test "history waits restart the clock on reassignment and finish on the same key
   assert_ok(t.rect_of("2s") is Some(_) && t.rect_of("3s / 30s") is None, "finished")
   steps_reset()
 }
+
+///|
+test "history toLatest glide interrupted by notched mouse wheel restores the jump-to-bottom button" {
+  steps_reset()
+  sf::set_words(sfbase::fill)
+  let base = sffixture::fixture("history")
+  let items = collections::arr_makei(60, fn(i) {
+    let n = i + 1
+    sfpages_parse_json("{\"key\":\"g\{n}\",\"entries\":[\{n},\{n}],\"body\":{\"kind\":\"mark\",\"content\":{\"text\":\"Step \{n} completed\"}}}")
+  })
+  let hist = codec::Json::Object(collections::ordered_map_from_array([("items", codec::Json::Array(items)), ("loaded", codec::Json::True)]))
+  let src = sfbase::Source::{ ..base, topic_read: fn(n, params) {
+    if n == "history" { sfbase::Topic::{ value: Some(hist), error: Option::None, version: 1 } } else { (base.topic_read)(n, params) }
+  }, topic_keyed: fn(_, _, _, _) { Option::None } }
+  let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    let tips = sf::TipLayer::new(fn() { Some(root) })
+    history_steps_node(root, src, "ws/st1", "glide-wheel", tips)
+  }, w=420.0, h=400.0, platform=0, loc="src/sfpages/history_steps_node_wbtest_test.pion:glide-wheel")
+  t.run_for(ui::move_most_ms)
+  let to_latest = sf::t("web-main.chat.toLatest")
+  // Scroll far up from the foot (>1500pt) so `place.to_end()` enters multi-pass `asking` instead of hitting `at_foot` on frame 0.
+  for _ in 0..<12 {
+    t.wheel_phase(210.0, 200.0, -180.0, 4)
+    t.run_for(40.0)
+  }
+  t.run_for(ui::move_most_ms)
+  assert_ok(t.query(.Button, label=to_latest) is Some(_), "jump-to-bottom button should appear when scrolled far up")
+  // Press toLatest (`gliding = true`, `away = false`, `place.to_end()`), then immediately interrupt with notched mouse wheel up.
+  t.click(.Button, label=to_latest)
+  for _ in 0..<4 {
+    t.wheel_phase(210.0, 200.0, -160.0, 4)
+    t.run_for(40.0)
+  }
+  t.run_for(ui::move_most_ms)
+  assert_ok(t.query(.Button, label=to_latest) is Some(_), "notched wheel interrupting toLatest must clear gliding and restore jump-to-bottom button")
+  steps_reset()
+}

@@ -176,13 +176,25 @@ fn steps_list_node(v : view::View, src : sfbase::Source, station : String, key :
         steps_own.kept_place.set(lkey, (s.first, s.into))
       }
       set_float(fn() {
-        if gliding.untracked() && !place.asking() && scroll.glides_till() is Option::None {
+        if gliding.untracked() && !place.asking() && !signals::untracked(fn() { scroll.goes_by_code() }) {
           gliding.set(false)
         }
         away.set(!gliding.untracked() && s.from_foot > sf::dmax(160.0, s.shows * 0.45))
       })
     }
   })
+  // Settle `gliding` when a programmatic glide ends or is interrupted by user notched-wheel input even if
+  // `PlaceAt::sight_tell` deduplicated the resting `Sight`.
+  v.reacts(fn() { scroll.goes_by_code() }, fn(going) {
+    guard !going && gliding.untracked() && !place.asking() else { return }
+    set_float(fn() {
+      gliding.set(false)
+      if place.sight_now() is Some(s) {
+        let at_foot = s.at_foot || s.from_foot <= 0.5
+        away.set(!at_foot && s.from_foot > sf::dmax(160.0, s.shows * 0.45))
+      }
+    })
+  }, at_start=false)
   // Preserve where the reader was scrolled when switching side tabs or remounting the history list.
   v.owns(fn() {
     match place.sight_live() {
