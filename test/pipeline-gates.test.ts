@@ -792,15 +792,22 @@ test("Android releases require every reported signer to match the release key", 
       ${script}
     `], { env: { PATH: "/usr/bin:/bin", REPORT: report, STATUS: String(status) }, encoding: "utf8" });
     assert.ifError(result.error);
-    return result.status;
+    return result;
   }
-  assert.equal(verify(classic), 0);
-  assert.equal(verify(ranged), 0);
-  assert.equal(verify(classic + "\n" + ranged), 0);
-  assert.equal(verify(classic + "\nSigner #2 certificate SHA-256 digest: " + other), 1);
-  assert.equal(verify(classic + "\n" + stamp + other), 0);
-  assert.equal(verify(stamp + check[1]), 1);
-  assert.equal(verify(classic, 2), 2);
+  assert.equal(verify(classic).status, 0);
+  assert.equal(verify(ranged).status, 0);
+  assert.equal(verify(classic + "\n" + ranged).status, 0);
+  const scheme = "APK Signature Scheme v2 certificate SHA-256 digest: ";
+  assert.equal(verify(scheme + check[1]).status, 0);
+  assert.equal(verify(classic + "\nSigner #2 certificate SHA-256 digest: " + other).status, 1);
+  const mixed = classic + "\n" + scheme + other;
+  const rejected = verify(mixed);
+  assert.equal(rejected.status, 1);
+  assert.match(rejected.stderr, /apksigner: signer/);
+  assert.ok(rejected.stderr.endsWith(mixed + "\n"));
+  assert.equal(verify(classic + "\n" + stamp + other).status, 0);
+  assert.equal(verify(stamp + check[1]).status, 1);
+  assert.equal(verify(classic, 2).status, 2);
 });
 
 const pionStation = readFileSync(new URL("../.github/workflows/pion-station.yml", import.meta.url), "utf8");

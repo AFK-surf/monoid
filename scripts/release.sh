@@ -409,9 +409,13 @@ for platform in $platforms; do
       want=a01a48b5e1a6d2abfbea3457b6c71d1257bc429793bd8b3ebef6be8ee155b56a
       # Newer build tools can report the same signer once per SDK range. Every signer must match.
       report=$("$apksigner" verify --print-certs "$apk")
-      certs=$(printf '%s\n' "$report" | sed -n '/^[[:space:]]*Signer.*certificate SHA-256 digest: /{s/.*certificate SHA-256 digest: //;p;}' | tr -d '\r')
+      certs=$(printf '%s\n' "$report" | sed -n '/Source Stamp/d; /certificate SHA-256 digest/{s/.*: //;p;}' | tr -d '\r')
       have=$(printf '%s\n' "$certs" | sort -u)
-      [ "$have" = "$want" ] || { echo "release.sh: $apk is signed with ${have:-no certificate}, not $want: not released" >&2; exit 1; }
+      [ "$have" = "$want" ] || {
+        echo "release.sh: $apk is signed with ${have:-no certificate}, not $want (apksigner: $apksigner): not released" >&2
+        printf '%s\n' "$report" >&2
+        exit 1
+      }
       echo "$apk: signed with $have (SHA-256), release key"
       name="$product${beta:+-beta}-$build.apk"
       put "$apk" "android/$name" application/vnd.android.package-archive
