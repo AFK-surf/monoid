@@ -41,7 +41,13 @@ fn oct_row(i : Int, at : Int, summary : String, opened : String, more : String =
 fn oct_same(a : Option[base_codec::Json], b : base_codec::JsonParseResult) -> Bool {
   match (a, b) {
     (None, _) => true
-    (Some(x), base_codec::JsonParseResult::Ok(y)) => base_codec::json_stringify(x) == base_codec::json_stringify(y)
+    (Some(x), base_codec::JsonParseResult::Ok(y)) => {
+      let xs = shared_items(x, "opened")
+      if xs.length() != 3 || !physical_equal(xs[0], SLICE_TAG) { return false }
+      let wire = match xs[1] { base_codec::Json::Str(v) => v; _ => return false }
+      base_codec::json_stringify(j_set_field(x, "opened", parse_lineage_json(wire))) == base_codec::json_stringify(y) &&
+      base_codec::json_stringify(xs[2]) == base_codec::json_stringify(opened_summary(shared_items(y, "opened")))
+    }
     (Some(_), base_codec::JsonParseResult::Err(_)) => false
   }
 }
@@ -83,15 +89,8 @@ test "sse apply chat opened: a record's text read as json_parse reads it, and wr
   oct_must(texts.by_id.contains("c1"), "held")
   let again = match chat_shared_read(texts, base) { Some(j) => j; None => panic("sse apply chat opened: again") }
   oct_must(oct_same(Some(again), base_codec::json_parse(base)), "read again")
-  oct_must(physical_equal(oct_opened_of(again), oct_held(texts).parsed), "taken as held")
-  // (written: as json_stringify writes it, its text made once and then taken)
-  for round in 0..<3 {
-    oct_must(chat_record_text(texts, "c1", again) == base_codec::json_stringify(again), "written " + round.to_string())
-  }
-  oct_must(oct_held(texts).canon.is_some(), "its text held")
-  // (another value of the same text: written whole, never as held)
-  let other = match base_codec::json_parse(base) { base_codec::JsonParseResult::Ok(j) => j; _ => panic("parse") }
-  oct_must(chat_record_text(texts, "c1", other) == base_codec::json_stringify(other), "another value")
+  oct_must(physical_equal(oct_opened_of(again), oct_held(texts).slice), "taken as held")
+  oct_must(oct_held(texts).wire == opened, "exact wire")
   // (texts read otherwise: each as json_parse reads it, or left to it)
   let deep = { let sb = StringBuilder::new(); for _ in 0..<520 { sb.write_string("[") }; for _ in 0..<520 { sb.write_string("]") }; sb.to_string() }
   let deep_ok = { let sb = StringBuilder::new(); for _ in 0..<505 { sb.write_string("[") }; for _ in 0..<505 { sb.write_string("]") }; sb.to_string() }
@@ -130,7 +129,6 @@ test "sse apply chat opened: a record's text read as json_parse reads it, and wr
     if whole is base_codec::JsonParseResult::Err(_) { oct_must(read.is_none(), name + ": not JSON, left to json_parse") }
     match read {
       Some(j) => {
-        oct_must(chat_record_text(texts, "c1", j) == base_codec::json_stringify(j), name + ": written")
         // (read again: taken as held where held, the same)
         oct_must(oct_same(chat_shared_read(texts, t), whole), name + ": read again")
       }
@@ -257,6 +255,7 @@ struct OctPair {
 
 fn oct_dump(db : sql::Sql) -> String {
   let out = [csh_dump(db)]
+  for r in mt_rows(db, "SELECT * FROM chat_opened ORDER BY station, id, archived") { out.push(base_codec::json_stringify(base_codec::json_arr(r))) }
   for r in mt_rows(db, "SELECT * FROM chat_opened_named ORDER BY station, req_id") {
     out.push(base_codec::json_stringify(base_codec::json_arr(r)) + "\n")
   }
@@ -325,7 +324,7 @@ test "sse apply chat opened: two stations' bursts hold across each other's, and 
   p.step("a warm", csh_burst([csh_shared(oct_row(1, 11, "s1", opened))]))
   // (its opened read of the text held and written as the text made of it once)
   match p.hot.events.rd.hot_chats.texts.by_id.get("c1") {
-    Some(t) => oct_must(t.wire.length() > 0 && t.canon.is_some(), "opened held as read and written")
+    Some(t) => oct_must(t.wire.length() > 0 && t.written.is_some(), "opened held as read and written")
     None => panic("sse apply chat opened: opened not held")
   }
   // (each station's rows streaming in turn: neither reads its rows or marks again of the other's writes)

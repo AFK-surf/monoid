@@ -33,6 +33,15 @@ fn FormerRecords::copy_rows(self : FormerRecords, query : String, put : String, 
         }
         match self.account.run(put, params=row) {
           sql::SqlResult::Err(e) => { self.failed = Some(e.message); return }
+          sql::SqlResult::Ok(n) if chat && n > 0 && sql::col_text(row, 15).contains("\"opened\"") => {
+            match base_codec::json_parse(sql::col_text(row, 15)) {
+              base_codec::JsonParseResult::Ok(doc) => match sync::rewrite_split_chat(sql::Burst::in_step(self.account), sql::col_text(row, 0), sql::col_text(row, 1), sql::col_int(row, 2), doc) {
+                sql::SqlResult::Err(e) => { self.failed = Some(e.message); return }
+                _ => ()
+              }
+              _ => ()
+            }
+          }
           sql::SqlResult::Ok(_) => ()
         }
       }

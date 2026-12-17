@@ -1,12 +1,7 @@
-// A coordinating chat's `opened` (hundreds of sub-chats, most of a `chat-shared` event's text) read and written again
-// only as it moves: each `chat-shared` of a big record is read with its `opened` value's text set beside the text that
-// value was last read of (`OpenedTexts`, by chat), and one told in the very same text is taken as the value read then,
-// its text not parsed again; the record written of it (`chat.json`) puts in that value's text as `json_stringify` made
-// it once, never walked again. Nothing here is of the database: what is held is only what a text parses to and what a
-// value is written as, so whatever writes the tables, nothing held is ever old. Text this reads otherwise (no object,
-// `opened` told twice or under an escaped key, nested past what parsing takes, anything after the record) is parsed
-// whole, as it would be with none held.
-
+// Split large arrays before projecting an event. A queued event owns its wire slice even after eviction.
+// The private tag is compared by identity, so no JSON sent by a station can impersonate a slice.
+import "views"
+import "sql"
 import "base_codec"
 
 /// A record's text at least this long is read for its `opened` apart; a shorter one is parsed whole.
@@ -18,12 +13,12 @@ pub let OPENED_ITEMS_MIN : Int = 16
 /// At most this many chats' `opened` held a station (the first held let go of first).
 pub let OPENED_TEXTS_MAX : Int = 4
 
-/// A chat's `opened` as last read or written: the text it was read of (`wire`, "" where it was not read of one), the
-/// value, and that value's text as `json_stringify` writes it (made once, as it is first written).
+let SLICE_TAG : base_codec::Json = base_codec::json_obj([("slice", base_codec::json_bool(true))])
+
 struct OpenedText {
   wire : String
-  parsed : base_codec::Json
-  mut canon : Option[String]
+  slice : base_codec::Json
+  mut written : Option[(Int, Int, Int64, Int64, Int64)]
 }
 
 /// The `opened` held of a station's chats, by chat id.
@@ -34,6 +29,11 @@ struct OpenedTexts {
 
 fn OpenedTexts::new() -> OpenedTexts {
   OpenedTexts::{ by_id: Map::new(), order: [] }
+}
+
+fn OpenedTexts::clear(self : OpenedTexts) -> Unit {
+  self.by_id.clear()
+  self.order.clear()
 }
 
 fn OpenedTexts::put(self : OpenedTexts, id : String, t : OpenedText) -> Unit {
@@ -154,10 +154,7 @@ fn opened_span(t : String) -> Option[(Int, Int)] {
   None
 }
 
-/// A `chat-shared` event's record (`t`) as `json_parse` reads it, its `opened` taken as held where told in the text
-/// held of it (`texts`) and parsed apart where not (then held, where it is big enough); none where `t` is not read so
-/// (`opened_span`), and it is parsed whole. What is read is the same value `json_parse(t)` makes: the text around
-/// `opened` parsed with `null` in its place, and `opened`'s own text parsed alone or the very text a value was parsed of.
+/// The body is parsed with a placeholder. Keep the validated slice with the event until its turn to write.
 fn chat_shared_read(texts : OpenedTexts, t : String) -> Option[base_codec::Json] {
   if t.length() < OPENED_TEXT_MIN { return None }
   let (from, to) = match opened_span(t) { Some(span) => span; None => return None }
@@ -178,20 +175,19 @@ fn chat_shared_read(texts : OpenedTexts, t : String) -> Option[base_codec::Json]
   }
   if at < 0 { return None }
   let id = match base_codec::json_obj_get(fields, "id") { Some(base_codec::Json::Str(s)) => s; _ => "" }
-  let held = if id == "" { None } else { texts.by_id.get(id) }
-  let value = match held {
-    Some(h) if h.wire.length() == to - from && t.view(from, to).eq_str(h.wire) => h.parsed
+  // Without a station digest the protocol hashes the full object.
+  if id == "" || !(base_codec::json_obj_get(fields, "digest") is Some(base_codec::Json::Str(_))) { return None }
+  let value = match texts.by_id.get(id) {
+    Some(h) if h.wire.length() == to - from && t.view(from, to).eq_str(h.wire) => h.slice
     _ => {
       let wire = t.slice(from, to)
       match base_codec::json_parse(wire) {
-        base_codec::JsonParseResult::Ok(v) => {
-          match v {
-            base_codec::Json::Arr(xs) if id != "" && xs.length() >= OPENED_ITEMS_MIN => texts.put(id, OpenedText::{ wire, parsed: v, canon: None })
-            _ => ()
-          }
-          v
+        base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) if xs.length() >= OPENED_ITEMS_MIN => {
+          let slice = base_codec::json_arr([SLICE_TAG, base_codec::json_str(wire), opened_summary(xs)])
+          texts.put(id, OpenedText::{ wire, slice, written: None })
+          slice
         }
-        base_codec::JsonParseResult::Err(_) => return None
+        _ => return None
       }
     }
   }
@@ -202,49 +198,73 @@ fn chat_shared_read(texts : OpenedTexts, t : String) -> Option[base_codec::Json]
   Some(base_codec::Json::Obj(out))
 }
 
-/// `json_stringify(clean)` of chat `id`'s record: its `opened`, where it is the value held of it, written as the text
-/// held of that value (made once); a big one held of none is held as it is written. The very text `json_stringify`
-/// writes, as it writes an object's fields one after another.
-fn chat_record_text(texts : OpenedTexts, id : String, clean : base_codec::Json) -> String {
-  let fields = match clean {
-    base_codec::Json::Obj(fs) => fs
-    _ => return base_codec::json_stringify(clean)
+fn opened_summary(xs : Array[base_codec::Json]) -> base_codec::Json {
+  let (n, a, q) = views::opened_counts(base_codec::json_obj([("opened", base_codec::json_arr(xs))]))
+  base_codec::json_arr([base_codec::json_int(n), base_codec::json_int(a), base_codec::json_int(q)])
+}
+
+fn opened_version(db : sql::Sql, arch : Int) -> (Int, Int, Int64, Int64, Int64) {
+  (db.id, arch, db.table_generation("chat_opened"), db.table_generation("chat"), db.soon_rollback_count())
+}
+
+// A complete station row replaces the array even when omitted. Local edits already carry the stored summary.
+fn opened_parts(db : sql::Sql, id : String, arch : Int, row : base_codec::Json, old : String, texts : Option[OpenedTexts], local : Bool) -> (base_codec::Json, Option[String]) {
+  let value = base_codec::json_get(row, "opened")
+  if local && value.is_none() { return (row, None) }
+  let had = old.contains("\"~opened\"") || old.contains("\"opened\"")
+  if value.is_none() && !j_has(row, "~opened") && !had { return (row, None) }
+  let slim = j_without_keys(row, ["opened", "~opened"])
+  let xs = match value { Some(base_codec::Json::Arr(items)) => items; _ => [] }
+  if xs.length() == 0 { return (slim, if had { Some("") } else { None }) }
+  let sliced = xs.length() == 3 && physical_equal(xs[0], SLICE_TAG)
+  let summary = if sliced { xs[2] } else { opened_summary(xs) }
+  let marked = j_set_field(slim, "~opened", summary)
+  let held = match texts { Some(t) if sliced => t.by_id.get(id); _ => None }
+  match held {
+    Some(h) if physical_equal(h.slice, value.unwrap_or(base_codec::json_null())) && h.written == Some(opened_version(db, arch)) => return (marked, None)
+    _ => ()
   }
-  let mut at = -1
-  for i in 0..<fields.length() {
-    if fields[i].0 == "opened" {
-      at = match fields[i].1 { base_codec::Json::Arr(xs) if xs.length() >= OPENED_ITEMS_MIN => i; _ => -1 }
+  let raw = if sliced {
+    match xs[1] { base_codec::Json::Str(wire) => wire; _ => panic("invalid internal slice") }
+  } else { base_codec::json_stringify(base_codec::json_arr(xs)) }
+  (marked, Some(raw))
+}
+
+fn write_opened(b : sql::Burst, st : String, id : String, arch : Int, array : Option[String]) -> sql::SqlResult[Int] {
+  let raw = match array { Some(v) => v; None => return sql::SqlResult::Ok(0) }
+  let keys = [sql::SqlParam::Text(st), sql::SqlParam::Text(id), sql::SqlParam::Int(arch)]
+  if raw == "" { return b.run_typed("DELETE FROM chat_opened WHERE station=? AND id=? AND archived=?", params=keys) }
+  keys.push(sql::SqlParam::Text(raw))
+  b.run_typed("INSERT INTO chat_opened (station,id,archived,json) VALUES (?,?,?,?) ON CONFLICT(station,id,archived) DO UPDATE SET json=excluded.json WHERE chat_opened.json IS NOT excluded.json", params=keys)
+}
+
+fn settle_opened(b : sql::Burst, st : String, id : String, arch : Int, payload : base_codec::Json, texts : Option[OpenedTexts], array : Option[String], existing : Option[ChatExistingRow], put : ChatPut) -> sql::SqlResult[ChatPut] {
+  // A moved session refuses the parent write. Never create an orphan or change the old array in that case.
+  if put.chat_writes > 0 && !put.changed { return sql::SqlResult::Ok(put) }
+  let n = match write_opened(b, st, id, arch, array) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(count) => count
+  }
+  match (texts, base_codec::json_get(payload, "opened")) {
+    (Some(t), Some(v)) => match t.by_id.get(id) {
+      Some(h) if !b.db.is_read_only() && physical_equal(h.slice, v) => h.written = Some(opened_version(b.db, arch))
+      _ => ()
     }
+    _ => ()
   }
-  if at < 0 || id == "" { return base_codec::json_stringify(clean) }
-  let value = fields[at].1
-  let canon = match texts.by_id.get(id) {
-    Some(h) if physical_equal(h.parsed, value) => match h.canon {
-      Some(c) => c
-      None => {
-        let c = base_codec::json_stringify(value)
-        // (the station's text of it, where it is the same, held once)
-        let kept = if c == h.wire { h.wire } else { c }
-        h.canon = Some(kept)
-        kept
-      }
-    }
-    Some(_) => base_codec::json_stringify(value)
-    None => {
-      let c = base_codec::json_stringify(value)
-      texts.put(id, OpenedText::{ wire: "", parsed: value, canon: Some(c) })
-      c
-    }
+  if n == 0 || put.changed { return sql::SqlResult::Ok(put) }
+  let before = match existing { Some(r) => r.held(); None => None }
+  sql::SqlResult::Ok(ChatPut::{ ..put, changed: true, before })
+}
+
+// Local edits change a field of the stored row. Preserve the compact marker, splitting old rows on first edit.
+fn put_chat_edit(b : sql::Burst, st : String, id : String, arch : Int, doc : base_codec::Json, stmt : String, params : Array[sql::SqlParam]) -> sql::SqlResult[Int] {
+  let (slim, array) = opened_parts(b.db, id, arch, doc, "", None, true)
+  match write_opened(b, st, id, arch, array) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    _ => ()
   }
-  let sb = StringBuilder::with_capacity(canon.length() + 1024)
-  sb.write_byte(123 as Byte)
-  for i in 0..<fields.length() {
-    if i > 0 { sb.write_byte(44 as Byte) }
-    let (k, v) = fields[i]
-    sb.write_string(base_codec::json_stringify(base_codec::Json::Str(k)))
-    sb.write_byte(58 as Byte)
-    sb.write_string(if i == at { canon } else { base_codec::json_stringify(v) })
-  }
-  sb.write_byte(125 as Byte)
-  sb.to_string()
+  let args = [sql::SqlParam::Text(base_codec::json_stringify(slim))]
+  for arg in params { args.push(arg) }
+  b.run_typed(stmt, params=args)
 }

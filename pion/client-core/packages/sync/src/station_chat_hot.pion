@@ -44,7 +44,8 @@ struct HotChatRows {
   mut opened_losses : Int64
   mut opened_has : Bool
   mut tag_gen : Int64
-  // (what the big `opened` of its chats were read and written as: of no table, so never let go of with them)
+  // OpenedText.written belongs to one database handle, both table generations and the rollback count.
+  // reset_state clears the wire slices and their write history together.
   texts : OpenedTexts
   // Only until the current transaction ends. settle accounts for our own writes.
   mut burst : Option[ChatRowsKnown]

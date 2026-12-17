@@ -660,7 +660,13 @@ fn upsert_chat_change_in_burst(
       }
     }
   }
-  finish_chat_change(b, station, payload, docs, archived, cid, existing, place, replace, need_counts, count_active, hot, texts)
+  let old = match existing { Some(r) => r.json; None => "" }
+  let (slim, array) = opened_parts(b.db, cid, archived, payload, old, texts, prior_row.is_some())
+  let put = match finish_chat_change(b, station, slim, docs, archived, cid, existing, place, replace, need_counts, count_active, hot) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(v) => v
+  }
+  settle_opened(b, station, cid, archived, payload, texts, array, existing, put)
 }
 
 /// `upsert_chat_change_in_burst` of the row it writes over (`existing`), read or held.
@@ -677,7 +683,6 @@ fn finish_chat_change(
   need_counts : views::CountRead,
   count_active : Bool,
   hot : Option[HotChatRows],
-  texts : Option[OpenedTexts],
 ) -> sql::SqlResult[ChatPut] {
   let inherited = if replace { None } else { existing }
   let mut merged = payload
@@ -819,7 +824,7 @@ fn finish_chat_change(
   }
   // Strictly strip `"unread"` from `chat.json` (1:1 with `client/core-ts/src/db/chats.ts:128-129`).
   let clean = j_without_keys(merged, ["unread"])
-  let raw = match texts { Some(t) => chat_record_text(t, cid, clean); None => base_codec::json_stringify(clean) }
+  let raw = base_codec::json_stringify(clean)
   let after = match unread {
     Some(u) => j_set_field(merged, "unread", base_codec::json_bool(u == 1L))
     None => clean
@@ -1454,8 +1459,7 @@ fn StationEvents::patch_chats_for_thread_bool_in_burst(
           base_codec::JsonParseResult::Ok(cj) => {
             if j_opt_bool(cj, field) == Some(flag_val) { continue }
             let updated = j_set_field(cj, field, base_codec::json_bool(flag_val))
-            match b.run_typed(store::sql_chat_json_put("", "station = ?2 AND archived = ?3 AND id = ?4"), params=[
-              sql::SqlParam::Text(base_codec::json_stringify(updated)),
+            match put_chat_edit(b, self.station, cid, arch, updated, store::sql_chat_json_put("", "station = ?2 AND archived = ?3 AND id = ?4"), [
               sql::SqlParam::Text(self.station),
               sql::SqlParam::Int(arch),
               sql::SqlParam::Text(cid),

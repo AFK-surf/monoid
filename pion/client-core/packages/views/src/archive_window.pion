@@ -12,7 +12,7 @@ fn sql_archived_all_ssv(include_subchats : Bool, idx : String) -> String {
   "SELECT station, id, thread, archived_at, session, title, " +
   "CASE json_type(json, '$.last.text') WHEN 'text' THEN json_extract(json, '$.last.text') END, " +
   "CASE json_type(json, '$.archived.by') WHEN 'text' THEN json_extract(json, '$.archived.by') END, " +
-  "json_type(json, '$.archived.alone') IS 'true', ord, json_type(json, '$.opened[0]') IS NOT NULL " +
+  "json_type(json, '$.archived.alone') IS 'true', ord, " + archive_has_opened_sql("json") + " " +
   "FROM chat INDEXED BY " + idx + " WHERE archived = 1 AND archived_mark = 1" + led + " AND instr(?1, char(1) || station || char(1)) > 0 " +
   "ORDER BY coalesce(archived_at, 0) DESC, station, ord, id LIMIT ?2"
 }
@@ -24,7 +24,7 @@ fn sql_archived_at_ssv(include_subchats : Bool, idx : String) -> String {
   "SELECT id, thread, archived_at, session, title, " +
   "CASE json_type(json, '$.last.text') WHEN 'text' THEN json_extract(json, '$.last.text') END, " +
   "CASE json_type(json, '$.archived.by') WHEN 'text' THEN json_extract(json, '$.archived.by') END, " +
-  "json_type(json, '$.archived.alone') IS 'true', ord, json_type(json, '$.opened[0]') IS NOT NULL " +
+  "json_type(json, '$.archived.alone') IS 'true', ord, " + archive_has_opened_sql("json") + " " +
   "FROM chat INDEXED BY " + idx + " WHERE station = ?1 AND archived = 1 AND archived_mark = 1" + led + " " +
   "AND coalesce(archived_at, 0) = ?2 ORDER BY ord, id LIMIT ?3"
 }

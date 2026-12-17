@@ -137,8 +137,7 @@ fn StationEvents::apply_sse_pin(
         match base_codec::json_parse(json) {
           base_codec::JsonParseResult::Ok(cj) => {
             let updated = j_set_field(cj, "pinned", opt_i64_json(at_val))
-            match b.run_typed(store::sql_chat_json_put(", pinned_at = ?2", "station = ?3 AND archived = ?4 AND id = ?5"), params=[
-              sql::SqlParam::Text(base_codec::json_stringify(updated)),
+            match put_chat_edit(b, self.station, cid, arch, updated, store::sql_chat_json_put(", pinned_at = ?2", "station = ?3 AND archived = ?4 AND id = ?5"), [
               match at_val { Some(v) => sql::SqlParam::Int64(v); None => sql::SqlParam::Null },
               sql::SqlParam::Text(self.station),
               sql::SqlParam::Int(arch),
@@ -632,10 +631,8 @@ fn StationEvents::apply_one_sse_event_untimed(
             }
           }
           let new_asks = if views::is_led_subchat(updated) { 0 } else if views::undecided_of_row(updated).length() > 0 { 1 } else { 0 }
-          match b.run_typed(
-            store::sql_chat_json_put(", asks = ?2", "station = ?3 AND archived = 0 AND id = ?4"),
-            params=[
-              sql::SqlParam::Text(base_codec::json_stringify(updated)),
+          match put_chat_edit(b, self.station, cid, 0, updated, store::sql_chat_json_put(", asks = ?2", "station = ?3 AND archived = 0 AND id = ?4"),
+            [
               sql::SqlParam::Int(new_asks),
               sql::SqlParam::Text(self.station),
               sql::SqlParam::Text(cid),
