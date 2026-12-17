@@ -94,8 +94,8 @@ test "led lineage follows the same winners and cycles as full records with one s
   add("root", "root", 0, 0, "")
   add("bad", "bad", 0, 0, "")
   // Keep the derived columns current so write triggers do not parse the damaged document.
-  om_run(db, "UPDATE chat SET made=7 WHERE id='bad'")
-  om_run(db, "UPDATE chat SET made=-7, json='{' WHERE id='bad'")
+  om_run(db, "UPDATE chat SET made=8 WHERE id='bad'")
+  om_run(db, "UPDATE chat SET made=-8, json='{' WHERE id='bad'")
   for test_case in [("one", 3), ("three", 3), ("root", 1), ("bad", 1), ("missing", 1)] {
     let row = clo_row("{\"id\":\"kid\",\"opener\":{\"led\":true,\"session\":\"" + test_case.0 + "\"}}")
     let old = DrawReads::new()

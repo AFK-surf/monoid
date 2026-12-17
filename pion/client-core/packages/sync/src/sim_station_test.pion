@@ -6872,7 +6872,35 @@ fn b64url_char(v : Int) -> Byte {
   }
 }
 
+fn sim_folder_window(stmt : String) -> Bool {
+  stmt == store::sql_chat_window_groups_folder() || stmt == store::sql_chat_window_groups_folder_unread() ||
+  stmt == store::sql_chat_window_groups_folder_tag() || stmt == store::sql_chat_window_groups_folder_tag_unread()
+}
+
+fn SimAccountDb::folder_rows(self : SimAccountDb) -> Array[String] {
+  let keys : Array[String] = []
+  let order : Array[(String, String, Int64, Option[Int])] = []
+  for k in self.chat_order {
+    let c = match self.chats.get(k) { Some(c) => c; None => continue }
+    let j = sim_shared_json(c.json)
+    if j_opt_bool(base_codec::json_get(j, "opener").unwrap_or(base_codec::json_null()), "led") == Some(true) { continue }
+    let cur = (c.station, c.id, j_int64(j, "createdAt"), c.thread)
+    let mut i = order.length()
+    order.push(cur)
+    keys.push(k)
+    while i > 0 && folder_natural_before(cur, order[i - 1]) {
+      keys[i] = keys[i - 1]
+      order[i] = order[i - 1]
+      i -= 1
+    }
+    order[i] = cur
+    keys[i] = k
+  }
+  keys
+}
+
 fn sim_filter_stmt(stmt : String) -> Bool {
+  stmt == store::sql_chat_folder_fill() || sim_folder_window(stmt) ||
   stmt.starts_with("SELECT * FROM (SELECT count(*)") || stmt == store::sql_chat_counts() || stmt == store::sql_chat_counts_project() || stmt == store::sql_chat_counts_tag() ||
   stmt == store::sql_chat_counts_watched() || stmt == store::sql_chat_counts_hidden() ||
   stmt == store::sql_chat_counts_unread() || stmt == store::sql_chat_counts_tag_unread() ||
@@ -6996,16 +7024,31 @@ fn SimAccountDb::filter_rows(self : SimAccountDb, stmt : String, p : Array[base_
     }
     return
   }
-  if stmt == store::sql_chat_window_groups() || stmt == store::sql_chat_window_groups_unread() ||
+  if stmt == store::sql_chat_folder_fill() {
+    for k in self.folder_rows() {
+      if rows.length() >= p_int(p, 2) { break }
+      let c = match self.chats.get(k) { Some(c) => c; None => continue }
+      if c.archived != 0 || !p_str(p, 1).contains("\u{01}" + c.station + "\u{01}") { continue }
+      let j = sim_shared_json(c.json)
+      if base_codec::json_get(j, "project") is Some(base_codec::Json::Str(project)) && project == p_str(p, 0) {
+        rows.push(base_codec::json_arr([base_codec::json_str(c.station), base_codec::json_int(0), base_codec::json_str(c.id), base_codec::json_int64(j_int64(j, "createdAt")), base_codec::json_get(j, "thread").unwrap_or(base_codec::json_null())]))
+      }
+    }
+    return
+  }
+  let folder = sim_folder_window(stmt)
+  if folder || stmt == store::sql_chat_window_groups() || stmt == store::sql_chat_window_groups_unread() ||
   stmt == store::sql_chat_window_groups_tag() || stmt == store::sql_chat_window_groups_tag_unread() ||
   stmt == store::sql_chat_window_groups_active() || stmt == store::sql_chat_window_groups_tag_active() {
     let active_only = stmt == store::sql_chat_window_groups_active() || stmt == store::sql_chat_window_groups_tag_active()
-    let tagged = stmt == store::sql_chat_window_groups_tag() || stmt == store::sql_chat_window_groups_tag_unread() ||
+    let tagged = stmt == store::sql_chat_window_groups_folder_tag() || stmt == store::sql_chat_window_groups_folder_tag_unread() ||
+    stmt == store::sql_chat_window_groups_tag() || stmt == store::sql_chat_window_groups_tag_unread() ||
     stmt == store::sql_chat_window_groups_tag_active()
     let off = if tagged { 1 } else { 0 }
     let unread_only = if active_only {
       p_int(p, off + 7) != 0
     } else {
+      stmt == store::sql_chat_window_groups_folder_unread() || stmt == store::sql_chat_window_groups_folder_tag_unread() ||
       stmt == store::sql_chat_window_groups_unread() || stmt == store::sql_chat_window_groups_tag_unread()
     }
     let want_tag = if tagged { Some(p_str(p, 0)) } else { None }
@@ -7034,11 +7077,12 @@ fn SimAccountDb::filter_rows(self : SimAccountDb, stmt : String, p : Array[base_
       lims.push(p_int(p, off + 10))
       said.push(-1)
     }
+    let ordered = if folder { self.folder_rows() } else { self.chat_order }
     for gi in 0..<gs.length() {
       let mut got = 0
-      for i in 0..<self.chat_order.length() {
+      for i in 0..<ordered.length() {
         if got >= lims[gi] { break }
-        let c = match self.chats.get(self.chat_order[i]) { Some(c) => c; None => continue }
+        let c = match self.chats.get(ordered[i]) { Some(c) => c; None => continue }
         if c.archived != 0 || !st_in.contains("\u{01}" + c.station + "\u{01}") { continue }
         if unread_only && c.unread != 1 { continue }
         let j = match base_codec::json_parse(c.json) { base_codec::JsonParseResult::Ok(v) => v; _ => base_codec::json_null() }

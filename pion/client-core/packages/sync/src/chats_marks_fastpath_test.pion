@@ -136,7 +136,7 @@ test "chats marks digest guards and indexed metadata" {
   for stmt in ran { cue_must(!stmt.starts_with("INSERT INTO shared_sidecar"), "unchanged row skipped") }
   cue_raw(core, "UPDATE chat SET made=0")
   check([row], [], [], 1)
-  cue_raw(core, "UPDATE chat SET made=-7")
+  cue_raw(core, "UPDATE chat SET made=-8")
   check([row], [], [], 0)
   cue_raw(core, "INSERT INTO moved(station,session,there_station) VALUES ('" + TS_ST + "','s-c-1','station-b')")
   check([row], [], [], 1)
