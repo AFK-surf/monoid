@@ -791,7 +791,7 @@ test "review P1: station_tag and person_tag Unicode parity with TS" {
 
 test "review P1: migrations 121-203 verbatim and session_instructions full template" {
   let notes = migration_notes()
-  expect(notes.length() == 97, "all 97 notes 121..217 present")
+  expect(notes.length() == 98, "all 98 notes 121..218 present")
   expect(station_common::str_contains(notes[10].1, "station_use {station, reason, timeout?}"), "note 131 verbatim station_use")
   expect(station_common::str_contains(notes[12].1, "device_use {device, reason, timeout?}"), "note 133 verbatim device_use")
   expect(station_common::str_contains(notes[14].1, "relays {action: list|add|remove, url?}"), "note 135 verbatim relays")
@@ -817,7 +817,8 @@ test "review P1: migrations 121-203 verbatim and session_instructions full templ
   expect(notes[94].0 == 215 && station_common::str_contains(notes[94].1, "via=\"telegram\""), "note 215 present")
   expect(notes[95].0 == 216 && station_common::str_contains(notes[95].1, "Antigravity CLI (agy)") && station_common::str_contains(notes[95].1, "sf_plugins"), "note 216 present")
   expect(notes[96].0 == 217 && station_common::str_contains(notes[96].1, "The archive_policy tool is gone"), "note 217 present")
-  expect(latest_told(true) == 217, "latest_told(true) == 217")
+  expect(notes[97].0 == 218 && station_common::str_contains(notes[97].1, "[@name](mailto:email)"), "note 218 present")
+  expect(latest_told(true) == 218, "latest_told(true) == 218")
 
   let inst = session_instructions("/ws/1", None, "/repos", "/mem/MEMORY.md", "", "", "gt1", true, true, "alice@example.com")
   expect(station_common::str_contains(inst, "End every turn with one state, given as kind on your last chat_post or with chat_state:"), "turn-ending section present")

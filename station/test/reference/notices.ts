@@ -20,6 +20,153 @@ export { type Notice };
 /// How long a notice's text is kept, in characters (still.fail cloud cuts it shorter).
 const TEXT = 400;
 
+/// Upper bound on distinct member-mention emails collected from a single person message for push notices.
+export const MAX_MENTION_NOTICES = 20;
+
+function isValidMemberEmail(raw: string): boolean {
+  const m = raw.length;
+  if (m < 5 || m > 200) return false;
+  let at = -1;
+  for (let i = 0; i < m; i++) {
+    const c = raw.charCodeAt(i);
+    if (c <= 32 || c >= 127 || c === 63 || c === 35 || c === 40 || c === 41 || c === 91 || c === 92 || c === 93 || c === 34 || c === 39 || c === 44 || c === 59 || c === 60 || c === 62) return false;
+    if (c === 64) {
+      if (at >= 0) return false;
+      at = i;
+    }
+  }
+  if (at <= 0 || at + 3 > m) return false;
+  let hasDot = false;
+  let prevDot = false;
+  for (let i = at + 1; i < m; i++) {
+    if (raw.charCodeAt(i) === 46) {
+      if (i === at + 1 || i === m - 1 || prevDot) return false;
+      hasDot = true;
+      prevDot = true;
+    } else prevDot = false;
+  }
+  return hasDot;
+}
+
+/// Extracts up to `MAX_MENTION_NOTICES` deduplicated lowercased emails from `[@Name](mailto:email)` mentions,
+/// skipping fenced code blocks (` ``` ` and `~~~`, incl. unclosed), inline code spans, image syntax, and backslash-escaped `\[` tokens.
+export function memberMentionsIn(text: string, exclude: string | null = null): string[] {
+  if (!text.includes("[@")) return [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const exLower = exclude ? exclude.toLowerCase() : null;
+  const scanPlain = (chunk: string, base: number) => {
+    let s = 0;
+    while (s < chunk.length && out.length < MAX_MENTION_NOTICES) {
+      if (chunk[s] === "[" && (base + s === 0 || text[base + s - 1] !== "!")) {
+        let bs = 0;
+        for (let p = base + s - 1; p >= 0 && text[p] === "\\"; p--) bs++;
+        if (bs % 2 === 0 && chunk[s + 1] === "@") {
+          const tLim = Math.min(s + 1 + 120, chunk.length);
+          let t = s + 2;
+          let ok = true;
+          while (t < tLim && chunk[t] !== "]") {
+            const c = chunk[t];
+            if (c === "[" || c === "`" || c === "\n" || c === "\r") { ok = false; break; }
+            t++;
+          }
+          if (ok && t > s + 2 && chunk[t] === "]" && chunk[t + 1] === "(") {
+            const q = t + 2;
+            if (chunk.slice(q, q + 7).toLowerCase() === "mailto:") {
+              const es = q + 7;
+              const eLim = Math.min(es + 200, chunk.length);
+              let ee = es;
+              while (ee < eLim && chunk.charCodeAt(ee) > 32 && chunk[ee] !== ")") ee++;
+              if (ee < chunk.length && chunk[ee] === ")") {
+                const raw = chunk.slice(es, ee);
+                if (isValidMemberEmail(raw)) {
+                  const email = raw.toLowerCase();
+                  if (email !== exLower && !seen.has(email)) {
+                    seen.add(email);
+                    out.push(email);
+                  }
+                  s = ee + 1;
+                  continue;
+                }
+              }
+            }
+          }
+        }
+      }
+      s++;
+    }
+  };
+  let i = 0;
+  let plain = 0;
+  const n = text.length;
+  while (i < n && out.length < MAX_MENTION_NOTICES) {
+    if (i === 0 || text[i - 1] === "\n") {
+      let p = i;
+      while (p < n && p - i < 3 && text[p] === " ") p++;
+      if (p < n && (text[p] === "`" || text[p] === "~")) {
+        const ch = text[p]!;
+        let flen = 0;
+        while (p + flen < n && text[p + flen] === ch) flen++;
+        if (flen >= 3) {
+          let q = p + flen;
+          let infoOk = true;
+          while (q < n && text[q] !== "\n") {
+            if (ch === "`" && text[q] === "`") { infoOk = false; break; }
+            q++;
+          }
+          if (infoOk) {
+            let closed = n;
+            if (q < n) {
+              let e = q + 1;
+              while (e < n) {
+                if (e === q + 1 || text[e - 1] === "\n") {
+                  let c = e;
+                  while (c < n && c - e < 3 && text[c] === " ") c++;
+                  let clen = 0;
+                  while (c + clen < n && text[c + clen] === ch) clen++;
+                  if (clen >= flen) {
+                    let r = c + clen;
+                    while (r < n && (text[r] === " " || text[r] === "\t")) r++;
+                    if (r === n || text[r] === "\n") { closed = r; break; }
+                  }
+                }
+                e++;
+              }
+            }
+            if (i > plain) scanPlain(text.slice(plain, i), plain);
+            i = closed;
+            plain = closed;
+            continue;
+          }
+        }
+      }
+    }
+    if (text[i] === "`" && (i === 0 || text[i - 1] !== "`")) {
+      let ticks = 0;
+      while (i + ticks < n && text[i + ticks] === "`") ticks++;
+      let e = i + ticks + 1;
+      let closed = -1;
+      while (e + ticks <= n) {
+        if (text[e - 1] === "\n") break;
+        if (text[e - 1] !== "`" && text.startsWith("`".repeat(ticks), e) && (e + ticks === n || text[e + ticks] !== "`")) {
+          closed = e + ticks;
+          break;
+        }
+        e++;
+      }
+      if (closed >= 0) {
+        if (i > plain) scanPlain(text.slice(plain, i), plain);
+        i = closed;
+        plain = closed;
+        continue;
+      }
+    }
+    i++;
+  }
+  if (plain < n && out.length < MAX_MENTION_NOTICES) scanPlain(text.slice(plain, n), plain);
+  return out;
+}
+
 /// What a turn's end is worth telling its chat, and in what words: blocked on something new it asks (`fresh`: see
 /// store.blockedAsk), or done having said something there (the chat's last message is the agent's, from this turn). A
 /// turn blocked on what was already told, or on nothing that waits for anyone, is told as one that ended done. Any other
@@ -56,14 +203,31 @@ function emailsOf(s: Store, creator: string | null, said: string[], sessions: st
 /// A notice of a chat: its name and whom to tell, each looked up alone. As lists have the chat, its every message was
 /// counted besides (unread, for no one): many pages of a chat of many messages, 3 to 16 s each time on a station short of
 /// memory (2026-11-02), every telling after it waiting.
-function notice(s: Store, thread: number, seq: number | null, session: string, kind: string, by: string, text: string, except: string | null, only: string | null = null): Notice | null {
+function notice(s: Store, thread: number, seq: number | null, session: string, kind: string, by: string, text: string, except: string | null, only: string | null = null, mentioned: string[] = [], onlyMentioned = false): Notice | null {
   const t = store.getThread(s, thread);
   if (t === null) return null;
-  const sessions = store.threadSessions(s, thread).map((m) => m.session);
-  // (what a card asks of one person, its assignee, is told to them alone)
-  const recipients = only !== null ? [only.toLowerCase()] : emailsOf(s, t.createdBy, store.threadPeople(s, thread, t.surface), sessions, except);
-  const muted = store.mutedViewers(s, thread, recipients);
-  const to = recipients.filter((email) => !muted.has(email));
+  const recipients = onlyMentioned
+    ? []
+    : only !== null
+      ? [only.toLowerCase()]
+      : emailsOf(s, t.createdBy, store.threadPeople(s, thread, t.surface), store.threadSessions(s, thread).map((m) => m.session), except);
+  const muted = recipients.length > 0 ? store.mutedViewers(s, thread, recipients) : new Set<string>();
+  const to: string[] = [];
+  const seen = new Set<string>();
+  const not = except?.toLowerCase() ?? null;
+  for (const raw of mentioned) {
+    const email = raw.toLowerCase();
+    if (email !== not && !seen.has(email)) {
+      seen.add(email);
+      to.push(email);
+    }
+  }
+  for (const email of recipients) {
+    if (!muted.has(email) && !seen.has(email)) {
+      seen.add(email);
+      to.push(email);
+    }
+  }
   if (to.length === 0) return null;
   // Our own chats use their given title or the untitled label, never the first message (core's chatTitle rule).
   const first = t.surface === STILLFAIL_SURFACE ? null : store.firstText(s, thread);
@@ -129,30 +293,54 @@ export function turnNotices(s: Store, key: string, since: number, ended: number 
 }
 
 /// Entries written in a chat: a person's message (the chat's other people hear it), the station saying something
-/// went wrong (everyone does).
+/// went wrong (everyone does). Workspace membership filtering of `to` happens in cloud's `pushTargets`.
 export function saidNotices(s: Store, id: number, entries: EntryRow[], since: number, lang: Lang): Notice[] {
   useNames(s);
   const fresh = entries.filter((e) => e.kind === "message" && e.at >= since);
-  const person = fresh.filter((e) => e.authorKind === "person").at(-1);
+  const personEntries = fresh.filter((e) => e.authorKind === "person");
+  const person = personEntries.at(-1);
+  const personMentions = personEntries.flatMap((e) => {
+    const mentioned = memberMentionsIn(e.text ?? "", e.author);
+    return mentioned.length === 0 ? [] : [{ entry: e, mentioned }];
+  });
   const wrong = fresh.filter((e) => e.authorKind === STATION_AUTHOR).flatMap((e) => {
     const what = e.text === null ? null : wentWrong(e.text);
     return what === null ? [] : [{ n: e.n, what }];
   }).at(-1);
-  if (person === undefined && wrong === undefined) return [];
+  const agentMentions = fresh.filter((e) => e.authorKind === "agent").flatMap((e) => {
+    const mentioned = e.text === null ? [] : memberMentionsIn(e.text);
+    return mentioned.length === 0 ? [] : [{ entry: e, mentioned }];
+  });
+  if (person === undefined && wrong === undefined && agentMentions.length === 0) return [];
   const thread = store.getThread(s, id);
   if (thread === null || thread.surface !== STILLFAIL_SURFACE || thread.hiddenAt !== null) return [];
   const session = store.threadSessions(s, id)[0]?.session;
   if (session === undefined) return [];
   const out: Notice[] = [];
   if (person !== undefined) {
-    const by = authorNames(apiOf(s), id, translate(lang, "station.author.admin"))("person", person.author) ?? person.author;
-    const text = person.text !== null && person.text.trim() !== "" ? person.text : translate(lang, "station.notice.file");
-    const n = notice(s, id, person.n, session, "message", by, text, person.author);
+    const names = authorNames(apiOf(s), id, translate(lang, "station.author.admin"));
+    for (const { entry, mentioned } of personMentions) {
+      if (entry.n === person.n) continue;
+      const by = names("person", entry.author) ?? entry.author;
+      const raw = entry.text ?? "";
+      const text = raw.trim() !== "" ? raw : translate(lang, "station.notice.file");
+      const n = notice(s, id, entry.n, session, "message", by, text, entry.author, null, mentioned, true);
+      if (n !== null) out.push(n);
+    }
+    const by = names("person", person.author) ?? person.author;
+    const raw = person.text ?? "";
+    const text = raw.trim() !== "" ? raw : translate(lang, "station.notice.file");
+    const n = notice(s, id, person.n, session, "message", by, text, person.author, null, memberMentionsIn(raw, person.author));
     if (n !== null) out.push(n);
   }
   const starter = starterOf(thread.createdBy);
   if (wrong !== undefined && starter !== null) {
     const n = notice(s, id, wrong.n, session, "failed", "", wrong.what, null, starter);
+    if (n !== null) out.push(n);
+  }
+  for (const { entry, mentioned } of agentMentions) {
+    const by = authorNames(apiOf(s), id, translate(lang, "station.author.admin"))("agent", entry.author) ?? entry.author;
+    const n = notice(s, id, entry.n, session, "message", by, entry.text ?? "", null, null, mentioned, true);
     if (n !== null) out.push(n);
   }
   return out;

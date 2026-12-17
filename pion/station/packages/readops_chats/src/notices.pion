@@ -14,6 +14,251 @@ pub let LAST_MESSAGE_PENDING : String = "last message pending: "
 
 let NOTICE_TEXT : Int = 400
 
+/// Upper bound on distinct member-mention emails collected from a single person message for push notices.
+pub let MAX_MENTION_NOTICES : Int = 20
+
+fn mn_is_space(c : Int) -> Bool {
+  c == 32 || c == 9 || c == 10 || c == 13 || c == 11 || c == 12
+}
+
+fn mn_ascii_lower(c : Int) -> Int {
+  if c >= 65 && c <= 90 { c + 32 } else { c }
+}
+
+fn mn_lit_ci(u : Array[Int], p : Int, hi : Int, lit : String) -> Bool {
+  let n = lit.length()
+  if p + n > hi { return false }
+  for k in 0..<n {
+    if mn_ascii_lower(u[p + k]) != lit.code_unit_at(k) { return false }
+  }
+  true
+}
+
+fn mn_escaped(u : Array[Int], lo : Int, pos : Int) -> Bool {
+  let mut k = 0
+  let mut p = pos - 1
+  while p >= lo && u[p] == 92 {
+    k += 1
+    p -= 1
+  }
+  (k % 2) == 1
+}
+
+/// Validates `<email>` after `mailto:` — identical rules to `words::is_valid_member_email`:
+/// 5..=200 ASCII chars, exactly one `@`, non-empty local part, domain contains `.` with no leading/trailing `.`
+/// or `..`, and no whitespace, control chars, or `< > ( ) [ ] \ " ' ? # , ;`.
+fn mn_valid_email(u : Array[Int], start : Int, end : Int) -> Option[String] {
+  let m = end - start
+  if m < 5 || m > 200 { return None }
+  let mut at = -1
+  for i in 0..<m {
+    let c = u[start + i]
+    if c <= 32 || c >= 127 || c == 63 || c == 35 || c == 40 || c == 41 || c == 91 || c == 92 || c == 93 || c == 34 || c == 39 || c == 44 || c == 59 || c == 60 || c == 62 {
+      return None
+    }
+    if c == 64 {
+      if at >= 0 { return None }
+      at = i
+    }
+  }
+  if at <= 0 || at + 3 > m { return None }
+  let mut has_dot = false
+  let mut prev_dot = false
+  for i in (at + 1)..<m {
+    let c = u[start + i]
+    if c == 46 {
+      if i == at + 1 || i == m - 1 || prev_dot { return None }
+      has_dot = true
+      prev_dot = true
+    } else {
+      prev_dot = false
+    }
+  }
+  if !has_dot { return None }
+  let sub : Array[Int] = []
+  for i in start..<end {
+    sub.push(u[i])
+  }
+  Some(jscase::lower(js_json::sanitize_str(sub)))
+}
+
+/// Scans `[lo, hi)` outside code for unescaped `[@Name](mailto:email)` mentions, appending up to `MAX_MENTION_NOTICES`
+/// deduplicated lowercased emails (excluding `exclude_lower` BEFORE counting toward the cap).
+/// Bounded O(N): label capped at 120 chars, email capped at 200 chars, early-exit on illegal chars; rejects `![@...]` images.
+fn mn_scan_plain(u : Array[Int], lo : Int, hi : Int, exclude_lower : Option[String], seen : Map[String, Bool], out : Array[String], steps : Array[Int]) -> Unit {
+  let mut s = lo
+  while s < hi && out.length() < MAX_MENTION_NOTICES {
+    steps[0] = steps[0] + 1
+    if u[s] == 91 && !mn_escaped(u, 0, s) && s + 2 < hi && u[s + 1] == 64 && (s == 0 || u[s - 1] != 33) {
+      let t_lim = if s + 1 + 120 < hi { s + 1 + 120 } else { hi }
+      let mut t = s + 2
+      let mut title_ok = true
+      while t < t_lim && u[t] != 93 {
+        steps[0] = steps[0] + 1
+        let c = u[t]
+        if c == 91 || c == 96 || c == 10 || c == 13 {
+          title_ok = false
+          break
+        }
+        t += 1
+      }
+      if title_ok && t > s + 2 && t + 1 < hi && u[t] == 93 && u[t + 1] == 40 {
+        let q = t + 2
+        if mn_lit_ci(u, q, hi, "mailto:") {
+          let es = q + 7
+          let e_lim = if es + 200 < hi { es + 200 } else { hi }
+          let mut ee = es
+          let mut url_ok = true
+          while ee < e_lim {
+            steps[0] = steps[0] + 1
+            let c = u[ee]
+            if c == 41 { break }
+            if c <= 32 || c >= 127 || c == 63 || c == 35 || c == 40 || c == 91 || c == 92 || c == 93 || c == 34 || c == 39 || c == 44 || c == 59 || c == 60 || c == 62 {
+              url_ok = false
+              break
+            }
+            ee += 1
+          }
+          if url_ok && ee < hi && u[ee] == 41 {
+            match mn_valid_email(u, es, ee) {
+              Some(email) => {
+                let is_excluded = match exclude_lower {
+                  Some(ex) => ex == email
+                  None => false
+                }
+                if !is_excluded && !seen.contains(email) {
+                  seen.set(email, true)
+                  out.push(email)
+                }
+                s = ee + 1
+                continue
+              }
+              None => ()
+            }
+          }
+        }
+      }
+    }
+    s += 1
+  }
+}
+
+/// Core extractor returning `(emails, scanned_steps)`. Supports CommonMark ```` ``` ```` and `~~~` fences
+/// (including unclosed fences to EOF), inline code spans, backslash escapes, and excludes `exclude` before capping at `MAX_MENTION_NOTICES`.
+fn mn_extract(text : String, exclude : Option[String]) -> (Array[String], Int) {
+  if !text.contains("[@") {
+    return ([], 0)
+  }
+  let u = js_json::utf16_units(text)
+  let n = u.length()
+  let exclude_lower = match exclude {
+    Some(e) if e != "" => Some(jscase::lower(e))
+    _ => None
+  }
+  let seen : Map[String, Bool] = Map::new()
+  let out : Array[String] = []
+  let steps = [0]
+  let mut i = 0
+  let mut plain = 0
+  while i < n && out.length() < MAX_MENTION_NOTICES {
+    steps[0] = steps[0] + 1
+    // Fenced code block (` ``` ` or `~~~`, >=3 fence chars, 0..3 leading spaces; unclosed runs to EOF).
+    if i == 0 || u[i - 1] == 10 {
+      let mut p = i
+      while p < n && p - i < 3 && u[p] == 32 { p += 1 }
+      if p < n && (u[p] == 96 || u[p] == 126) {
+        let ch = u[p]
+        let mut flen = 0
+        while p + flen < n && u[p + flen] == ch { flen += 1 }
+        if flen >= 3 {
+          let mut q = p + flen
+          let mut info_ok = true
+          while q < n && u[q] != 10 {
+            steps[0] = steps[0] + 1
+            if ch == 96 && u[q] == 96 { info_ok = false; break }
+            q += 1
+          }
+          if info_ok {
+            let closed = if q >= n {
+              n
+            } else {
+              let mut e = q + 1
+              let mut end_at = n
+              while e < n {
+                steps[0] = steps[0] + 1
+                if e == q + 1 || u[e - 1] == 10 {
+                  let mut c = e
+                  while c < n && c - e < 3 && u[c] == 32 { c += 1 }
+                  let mut clen = 0
+                  while c + clen < n && u[c + clen] == ch { clen += 1 }
+                  if clen >= flen {
+                    let mut r = c + clen
+                    while r < n && (u[r] == 32 || u[r] == 9) { r += 1 }
+                    if r == n || u[r] == 10 {
+                      end_at = r
+                      break
+                    }
+                  }
+                }
+                e += 1
+              }
+              end_at
+            }
+            if i > plain { mn_scan_plain(u, plain, i, exclude_lower, seen, out, steps) }
+            i = closed
+            plain = closed
+            continue
+          }
+        }
+      }
+    }
+    // Inline code span on a single line (scans to line end, matching client `wr_code_at`).
+    if u[i] == 96 && (i == 0 || u[i - 1] != 96) {
+      let mut ticks = 0
+      while i + ticks < n && u[i + ticks] == 96 { ticks += 1 }
+      let mut e = i + ticks + 1
+      let mut closed = -1
+      while e + ticks <= n {
+        steps[0] = steps[0] + 1
+        if u[e - 1] == 10 { break }
+        if u[e - 1] != 96 {
+          let mut all_ticks = true
+          for k in 0..<ticks {
+            if u[e + k] != 96 { all_ticks = false; break }
+          }
+          if all_ticks && (e + ticks == n || u[e + ticks] != 96) {
+            closed = e + ticks
+            break
+          }
+        }
+        e += 1
+      }
+      if closed >= 0 {
+        if i > plain { mn_scan_plain(u, plain, i, exclude_lower, seen, out, steps) }
+        i = closed
+        plain = closed
+        continue
+      }
+    }
+    i += 1
+  }
+  if plain < n && out.length() < MAX_MENTION_NOTICES {
+    mn_scan_plain(u, plain, n, exclude_lower, seen, out, steps)
+  }
+  (out, steps[0])
+}
+
+/// Extracts up to `MAX_MENTION_NOTICES` deduplicated lowercased emails from `[@Name](mailto:email)` mentions in `text`,
+/// skipping fenced code blocks, inline code spans, image syntax, and backslash-escaped `\[` tokens.
+pub fn member_mentions_in(text : String, exclude~ : Option[String] = None) -> Array[String] {
+  mn_extract(text, exclude).0
+}
+
+/// Returns the inner-loop character scan count of `member_mentions_in(text)` for O(N) complexity tests.
+pub fn member_mentions_scan_count(text : String) -> Int {
+  mn_extract(text, None).1
+}
+
 /// `archive-last.ts` `archiveLastKey`: a chat's latest message's key, if known (none for none), in one snapshot.
 fn archive_last_key(
   db : sql_db::Db,
@@ -346,75 +591,79 @@ pub fn notice(
   text : String,
   except : Option[String],
   only : Option[String] = None,
+  mentioned : Array[String] = [],
+  only_mentioned : Bool = false,
 ) -> Result[Option[base_codec::Json], readops_core::ReadError] {
   let t = match readops_core::one(db, "SELECT * FROM threads WHERE id = ?", [thread]) {
     Ok(Some(r)) => r
     Ok(None) => return Ok(None)
     Err(e) => return Err(e)
   }
-  let ts_rows = match db.all("SELECT * FROM thread_sessions WHERE thread = ? ORDER BY joined_at, rowid", [thread]) {
-    Ok(rs) => rs
-    Err(e) => return Err(readops_core::map_sql_err(e))
-  }
-  let refs : Array[base_codec::Json] = []
-  let t_cb = readops_core::field(t, "created_by")
-  match t_cb {
-    base_codec::Json::Null => ()
-    _ => refs.push(t_cb)
-  }
-  let tp = match thread_people(db, thread, readops_core::field(t, "surface")) {
-    Ok(v) => v
-    Err(e) => return Err(e)
-  }
-  match tp {
-    base_codec::Json::Arr(said) => {
-      for i in 0..<said.length() {
-        refs.push(said[i])
-      }
-    }
-    _ => ()
-  }
-  for i in 0..<ts_rows.length() {
-    let s = readops_core::field(ts_rows[i], "session")
-    match readops_core::one(db, "SELECT * FROM sessions WHERE key = ?", [s]) {
-      Ok(Some(r)) => {
-        let r_cb = readops_core::field(r, "created_by")
-        match r_cb {
-          base_codec::Json::Null => ()
-          _ => refs.push(r_cb)
-        }
-      }
-      Ok(None) => ()
-      Err(e) => return Err(e)
-    }
-  }
   let not_lower = match except {
     Some(e) => Some(jscase::lower(e))
     None => None
   }
-  let seen : Map[String, Bool] = Map::new()
   let recipients : Array[String] = []
-  match only {
-    Some(o) => recipients.push(jscase::lower(o))
-    None => {
-      let people = match known.people(base_codec::json_arr(refs)) {
-        Ok(ps) => ps
+  if !only_mentioned {
+    let ts_rows = match db.all("SELECT * FROM thread_sessions WHERE thread = ? ORDER BY joined_at, rowid", [thread]) {
+      Ok(rs) => rs
+      Err(e) => return Err(readops_core::map_sql_err(e))
+    }
+    let refs : Array[base_codec::Json] = []
+    let t_cb = readops_core::field(t, "created_by")
+    match t_cb {
+      base_codec::Json::Null => ()
+      _ => refs.push(t_cb)
+    }
+    let tp = match thread_people(db, thread, readops_core::field(t, "surface")) {
+      Ok(v) => v
+      Err(e) => return Err(e)
+    }
+    match tp {
+      base_codec::Json::Arr(said) => {
+        for i in 0..<said.length() {
+          refs.push(said[i])
+        }
+      }
+      _ => ()
+    }
+    for i in 0..<ts_rows.length() {
+      let s = readops_core::field(ts_rows[i], "session")
+      match readops_core::one(db, "SELECT * FROM sessions WHERE key = ?", [s]) {
+        Ok(Some(r)) => {
+          let r_cb = readops_core::field(r, "created_by")
+          match r_cb {
+            base_codec::Json::Null => ()
+            _ => refs.push(r_cb)
+          }
+        }
+        Ok(None) => ()
         Err(e) => return Err(e)
       }
-      for i in 0..<people.length() {
-        let e = match readops_core::json_val(people[i], "email") {
-          Some(base_codec::Json::Str(s)) => jscase::lower(s)
-          _ => continue
+    }
+    let seen : Map[String, Bool] = Map::new()
+    match only {
+      Some(o) => recipients.push(jscase::lower(o))
+      None => {
+        let people = match known.people(base_codec::json_arr(refs)) {
+          Ok(ps) => ps
+          Err(e) => return Err(e)
         }
-        let is_excluded = match not_lower {
-          Some(ne) => ne == e
-          None => false
+        for i in 0..<people.length() {
+          let e = match readops_core::json_val(people[i], "email") {
+            Some(base_codec::Json::Str(s)) => jscase::lower(s)
+            _ => continue
+          }
+          let is_excluded = match not_lower {
+            Some(ne) => ne == e
+            None => false
+          }
+          if is_excluded || seen.contains(e) {
+            continue
+          }
+          seen.set(e, true)
+          recipients.push(e)
         }
-        if is_excluded || seen.contains(e) {
-          continue
-        }
-        seen.set(e, true)
-        recipients.push(e)
       }
     }
   }
@@ -436,8 +685,23 @@ pub fn notice(
     }
   }
   let to : Array[base_codec::Json] = []
+  let to_seen : Map[String, Bool] = Map::new()
+  // Put @-mentioned members first so cloud push's 20-recipient cap never squeezes them out.
+  for i in 0..<mentioned.length() {
+    let e = jscase::lower(mentioned[i])
+    let is_excluded = match not_lower {
+      Some(ne) => ne == e
+      None => false
+    }
+    if is_excluded || to_seen.contains(e) {
+      continue
+    }
+    to_seen.set(e, true)
+    to.push(base_codec::json_str(e))
+  }
   for i in 0..<recipients.length() {
-    if !muted.contains(recipients[i]) {
+    if !muted.contains(recipients[i]) && !to_seen.contains(recipients[i]) {
+      to_seen.set(recipients[i], true)
       to.push(base_codec::json_str(recipients[i]))
     }
   }
@@ -694,6 +958,8 @@ pub fn turn_notices(
 }
 
 /// `notices.ts` `saidNotices`.
+/// Workspace membership filtering of `to` (including member-mention emails) happens in cloud's `pushTargets`
+/// (`cloud/src/directory/stations.ts`), since stations do not hold the full workspace member email roster.
 pub fn said_notices(
   db : sql_db::Db,
   client : builders_core::ShellClient,
@@ -709,15 +975,26 @@ pub fn said_notices(
     Some(base_codec::Json::Arr(es)) => es
     _ => []
   }
-  let mut person : Option[base_codec::Json] = None
+  let mut last_person : Option[(base_codec::Json, Array[String])] = None
+  let person_mentions : Array[(base_codec::Json, Array[String])] = []
   let mut wrong : Option[(base_codec::Json, String)] = None
+  let agent_mentions : Array[(base_codec::Json, Array[String])] = []
   for i in 0..<entries.length() {
     let e = entries[i]
     if base_codec::json_eq(readops_core::json_val_or_null(e, "kind"), base_codec::json_str("message")) &&
     readops_core::num(readops_core::json_val_or_null(e, "at")) >= since {
       let ak = readops_core::json_val_or_null(e, "authorKind")
       if base_codec::json_eq(ak, base_codec::json_str("person")) {
-        person = Some(e)
+        let author = readops_core::js_text(readops_core::json_val_or_null(e, "author"))
+        let raw_text = match readops_core::json_val(e, "text") {
+          Some(base_codec::Json::Str(s)) => s
+          _ => ""
+        }
+        let ms = member_mentions_in(raw_text, exclude=Some(author))
+        last_person = Some((e, ms))
+        if ms.length() > 0 {
+          person_mentions.push((e, ms))
+        }
       } else if base_codec::json_eq(ak, base_codec::json_str("station")) {
         match readops_core::json_val(e, "text") {
           Some(base_codec::Json::Str(t)) => {
@@ -728,18 +1005,23 @@ pub fn said_notices(
           }
           _ => ()
         }
+      } else if base_codec::json_eq(ak, base_codec::json_str("agent")) {
+        match readops_core::json_val(e, "text") {
+          Some(base_codec::Json::Str(t)) => {
+            let ms = member_mentions_in(t)
+            if ms.length() > 0 {
+              agent_mentions.push((e, ms))
+            }
+          }
+          _ => ()
+        }
       }
     }
   }
-  let no_person = match person {
-    None => true
-    Some(_) => false
-  }
-  let no_wrong = match wrong {
-    None => true
-    Some(_) => false
-  }
-  if no_person && no_wrong {
+  let no_person = last_person is None
+  let no_wrong = wrong is None
+  let no_agent_mention = agent_mentions.length() == 0
+  if no_person && no_wrong && no_agent_mention {
     return Ok(base_codec::json_arr([]))
   }
   let t = match readops_core::one(db, "SELECT * FROM threads WHERE id = ?", [id]) {
@@ -762,33 +1044,58 @@ pub fn said_notices(
   let session = readops_core::field(first, "session")
   let untitled = word_of(args, "untitled")
   let out : Array[base_codec::Json] = []
-  match person {
-    Some(p) => {
-      let author = readops_core::js_text(readops_core::json_val_or_null(p, "author"))
+  // Emit person messages: if multiple person messages in the same batch carry @-mentions, emit each
+  // earlier mention-only notice so no mentioned recipient is dropped, plus the final person message normally.
+  match last_person {
+    Some((p, last_mentioned)) => {
+      let last_n = readops_core::json_val_or_null(p, "n")
       let names = match known.author_names(db, id) {
         Ok(ns) => ns
         Err(e) => return Err(e)
       }
+      for pm in person_mentions {
+        let pe = pm.0
+        if base_codec::json_eq(readops_core::json_val_or_null(pe, "n"), last_n) { continue }
+        let author = readops_core::js_text(readops_core::json_val_or_null(pe, "author"))
+        let by = match names.name("person", author) {
+          Ok(base_codec::Json::Str(s)) => s
+          Ok(_) => author
+          Err(e) => return Err(e)
+        }
+        let raw_text = match readops_core::json_val(pe, "text") {
+          Some(base_codec::Json::Str(s)) => s
+          _ => ""
+        }
+        let text = if !js_blank(raw_text) { raw_text } else { word_of(args, "file") }
+        match notice(db, known, untitled, id, readops_core::json_val_or_null(pe, "n"), session, "message", by, text, Some(author), mentioned=pm.1, only_mentioned=true) {
+          Ok(Some(n)) => out.push(n)
+          Ok(None) => ()
+          Err(e) => return Err(e)
+        }
+      }
+      let author = readops_core::js_text(readops_core::json_val_or_null(p, "author"))
       let by = match names.name("person", author) {
         Ok(base_codec::Json::Str(s)) => s
         Ok(_) => author
         Err(e) => return Err(e)
       }
-      let text = match readops_core::json_val(p, "text") {
-        Some(base_codec::Json::Str(s)) => if !js_blank(s) { s } else { word_of(args, "file") }
-        _ => word_of(args, "file")
+      let raw_text = match readops_core::json_val(p, "text") {
+        Some(base_codec::Json::Str(s)) => s
+        _ => ""
       }
+      let text = if !js_blank(raw_text) { raw_text } else { word_of(args, "file") }
       match notice(
         db,
         known,
         untitled,
         id,
-        readops_core::json_val_or_null(p, "n"),
+        last_n,
         session,
         "message",
         by,
         text,
         Some(author),
+        mentioned=last_mentioned,
       ) {
         Ok(Some(n)) => out.push(n)
         Ok(None) => ()
@@ -812,6 +1119,44 @@ pub fn said_notices(
       }
     }
     None => ()
+  }
+  if agent_mentions.length() > 0 {
+    let names = match known.author_names(db, id) {
+      Ok(ns) => ns
+      Err(e) => return Err(e)
+    }
+    for am in agent_mentions {
+      let a = am.0
+      let mentioned = am.1
+      let author = readops_core::js_text(readops_core::json_val_or_null(a, "author"))
+      let by = match names.name("agent", author) {
+        Ok(base_codec::Json::Str(s)) => s
+        Ok(_) => author
+        Err(e) => return Err(e)
+      }
+      let raw_text = match readops_core::json_val(a, "text") {
+        Some(base_codec::Json::Str(s)) => s
+        _ => ""
+      }
+      match notice(
+        db,
+        known,
+        untitled,
+        id,
+        readops_core::json_val_or_null(a, "n"),
+        session,
+        "message",
+        by,
+        raw_text,
+        None,
+        mentioned=mentioned,
+        only_mentioned=true,
+      ) {
+        Ok(Some(x)) => out.push(x)
+        Ok(None) => ()
+        Err(e) => return Err(e)
+      }
+    }
   }
   Ok(base_codec::json_arr(out))
 }

@@ -708,7 +708,10 @@ fn post_state_core(
         if let Some(owner) = owner_opt { owner.comma_bridge.nudge_rows([comma_session_row(key)]) }
       } else {
         match owner_opt {
-          Some(owner) => match owner.told { Some(tell) => tell(posted); None => () }
+          Some(owner) => {
+            match owner.told { Some(tell) => tell(posted); None => () }
+            cloud_notify_agent_posted(None, db, owner_data, owner, posted, now_ms)
+          }
           // (off the actor: told by it once it has the state written, `StateWriteRetryJob`)
           None => match out_posted {
             Some(out) => { for c in posted { out.push(c) } }

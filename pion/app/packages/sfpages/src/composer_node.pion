@@ -3668,7 +3668,15 @@ fn ref_menu_node(box : view::View, src : sfbase::Source, r : sfbase::ChatRef, w 
     }
     let params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("scope", codec::Json::String(into)), ("query", codec::Json::String(query)), ("station", codec::Json::String(r.station)), ("limit", codec::Json::Number(ref_shown.to_double(), Option::None)), ("elsewhere", codec::Json::True), ("exclude", codec::Json::String(r.session))])
     let topic = sfbase::refs_search(src, w.key, params)
-    let offers = collections::arr_map(settings::items(topic.value, "items"), fn(x) { ChatRefRow(x) })
+    let chat_offers = collections::arr_map(settings::items(topic.value, "items"), fn(x) { ChatRefRow(x) })
+    let member_offers = if into != "" && station_supports_member_mentions(sfbase::station_rows(src, into), r.station) {
+      let ws_state = src.topic("workspace", collections::ordered_map_from_array([("workspace", codec::Json::String(into))])).get()
+      let me_email = workspace_me_email(src, into)
+      member_ref_offers(ws_state, me_email, utf16::to_lower(query))
+    } else {
+      []
+    }
+    let offers = collections::arr_concat(member_offers, chat_offers)
     Some((start, query, topic, offers))
   }, loc="src/sfpages/composer_node.pion@stillfail")
   let found = fn() { matches.get() }
@@ -3688,16 +3696,26 @@ fn ref_menu_node(box : view::View, src : sfbase::Source, r : sfbase::ChatRef, w 
   }
   let offers = fn() { collections::opt_map(shown_found(), fn(f) { f.2 }).unwrap_or([]) }
   let heading = fn() {
-    if collections::arr_get(offers(), 0) is Some(StationRefRow(_)) {
-      sf::t("web-main.chatRef.stationTitle")
-    } else {
+    match collections::arr_get(offers(), 0) {
+      Some(StationRefRow(_)) => sf::t("web-main.chatRef.stationTitle")
+      Some(MemberRefRow(_)) => sf::t("web-main.chatRef.memberTitle")
+      _ => sf::t("web-main.chatRef.title")
+    }
+  }
+  let offer_group = fn(k : String) {
+    if k.starts_with("member/") {
+      sf::t("web-main.chatRef.memberTitle")
+    } else if k.starts_with("chat/") {
       sf::t("web-main.chatRef.title")
+    } else {
+      ""
     }
   }
   let by_key : signals::Computed[collections::OrderedMap[String, RefOffer]] = signals::computed(fn(_) {
     collections::ordered_map_from_array(collections::arr_map(offers(), fn(x) { (ref_offer_key(x), x) }))
   }, loc="src/sfpages/composer_node.pion@stillfail")
   let current = signals::signal(0, same=fn(a, b) { a == b })
+  let current_key : signals::Ref[String] = signals::ref_new("")
   // (opened once what it lists is answered, so it comes in as tall as what it holds, never growing on its way in; one
   // the core is slow to answer opened after later_ms on what says it is read: `wait_long`, a wait's own timing,
   // sf's waited_past_node, from when it began to wait)
@@ -3710,8 +3728,30 @@ fn ref_menu_node(box : view::View, src : sfbase::Source, r : sfbase::ChatRef, w 
   let wait_since = signals::signal(0.0, same=fn(a, b) { a == b })
   box.reacts(at, fn(query) {
     if query is Some(_) {
+      current_key.v = ""
       current.set(0)
       wait_since.set(box.cause_at())
+    }
+  })
+  box.reacts(fn() { collections::arr_map(offers(), ref_offer_key) }, fn(keys) {
+    if current_key.v != "" {
+      for i in 0..<keys.length() {
+        if keys[i] == current_key.v {
+          current.set(i)
+          return
+        }
+      }
+      current_key.v = ""
+    }
+    let idx = current.get()
+    if idx >= 0 && idx < keys.length() {
+      current_key.v = keys[idx]
+    }
+  })
+  box.reacts(fn() { current.get() }, fn(idx) {
+    let keys = collections::arr_map(offers(), ref_offer_key)
+    if idx >= 0 && idx < keys.length() {
+      current_key.v = keys[idx]
     }
   })
   let wait_long = sf::waited_past_node(box, fn() { wait_since.get() }, sf::later_ms, going=waiting)
@@ -3722,6 +3762,15 @@ fn ref_menu_node(box : view::View, src : sfbase::Source, r : sfbase::ChatRef, w 
     }
   }, fn() { collections::arr_map(offers(), ref_offer_key) }, current, fn(row, k, on) {
     let offer = fn() { collections::ordered_map_get_mapkey(by_key.get(), k) }
+    if k.starts_with("member/") {
+      member_ref_row(row, fn() {
+        match offer() {
+          Some(MemberRefRow(m)) => Some(m)
+          _ => None
+        }
+      }, stacked)
+      return
+    }
     if k.starts_with("station/") {
       station_ref_row(row, src, r, w, fn() {
         match offer() {
@@ -3822,6 +3871,7 @@ fn ref_menu_node(box : view::View, src : sfbase::Source, r : sfbase::ChatRef, w 
   }, fn(k) { collections::opt_map(signals::untracked(fn() { collections::ordered_map_get_mapkey(by_key.get(), k) }), ref_offer_title).unwrap_or("") }, fn(i) {
     guard found() is Some((start, _, _, list)) && collections::arr_get(list, i) is Option::Some(offer) else { return }
     match offer {
+      MemberRefRow(m) => sfbase::refs_pick_member(w.key, w.field, start, m.name, m.email)
       StationRefRow(s) => sfbase::refs_pick_station(w.key, w.field, start, s)
       ChatRefRow(x) => {
         let item = sfbase::chat_item(x)
@@ -3830,7 +3880,7 @@ fn ref_menu_node(box : view::View, src : sfbase::Source, r : sfbase::ChatRef, w 
         }, agents=collections::arr_map(item.agents, fn(a) { (a.maker, a.runtime) }))
       }
     }
-  }, fn() { sfbase::refs_close(w.key) }, sf::t("web-main.chatRef.title"), label_by=heading, head=fn() { (heading(), collections::opt_map(shown_found(), fn(f) { f.0 }).unwrap_or("")) }, side=view::Side::Top, offset=ref_menu_off, first_line=stacked, none=fn(n) {
+  }, fn() { sfbase::refs_close(w.key) }, sf::t("web-main.chatRef.title"), label_by=heading, head=fn() { (heading(), collections::opt_map(shown_found(), fn(f) { f.0 }).unwrap_or("")) }, group=offer_group, side=view::Side::Top, offset=ref_menu_off, first_line=stacked, none=fn(n) {
     sf::style_node(n, fn() { ref_empty() }, loc="src/sfpages/composer_node.pion@stillfail")
     n.pick(fn() {
       match shown_found() {

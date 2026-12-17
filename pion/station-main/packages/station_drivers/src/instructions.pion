@@ -701,7 +701,7 @@ pub fn session_instructions(
   "Formatting: GitHub Markdown everywhere. Differences:\n" +
   "| | still.fail chat (thread CHAT/… or EMBER/…) | Slack | Feishu | group |\n" +
   "|---|---|---|---|---|\n" +
-  "| mention | write the name | <@USER_ID> | <at id=OPEN_ID></at> | @name |\n" +
+  "| mention | [@name](mailto:email) (notifies) | <@USER_ID> | <at id=OPEN_ID></at> | @name |\n" +
   "| files (chat_post files=[paths]) | ![](shot.png) places an image, [name](file) a file | uploaded below the text | sent below the text | sent with the text |\n" +
   "| math | \\(…\\) and \\[…\\] | Unicode plain text | Unicode plain text | Unicode plain text |\n" +
   "Write file names as `code`.\n\n" +

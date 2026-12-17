@@ -1,13 +1,15 @@
 // What the chats' people hear about: a turn told by how it ended, a person's message to the others,
 // the station's ⚠️ to everyone; gathered and handed on once.
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { Effect, Exit, Scope } from "effect";
 import { TestClock } from "effect/testing";
 import { Notifier } from "../src/cloud/notify.ts";
+import type { Notice } from "../src/read/notices.ts";
+import { Readers } from "../src/read/pool.ts";
 import { Cloud } from "../src/cloud/state.ts";
 import { ops } from "./reference/ops.ts";
 import { blockedAsk, openStore } from "./reference/store.ts";
@@ -426,4 +428,78 @@ test("Live Activity clears a request on the first resumed turn even when read on
   told({ type: "session", key: "k" });
   await tick();
   assert.deepEqual(posted[4].dismiss, [{ session: "k", to: ["ada@example.test"], at: 4001, resumed: true }]);
+});
+
+function fakeMentionCloud() {
+  return {
+    removed: () => false,
+    state: { workspace: "ws-home", name: "test-station" },
+    home: () => "ws-home",
+    provider: () => "stillfail",
+    membership: (ws: string) => (ws === "ws-home" ? { workspace: "ws-home", name: "test-station" } : null),
+  } as unknown as ConstructorParameters<typeof Notifier>[2];
+}
+
+test("Node agent chat_post via store.insertMessage dispatches Notifier push notice once to mentioned member only", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "stillfail-agent-notify-"));
+  const dbPath = join(dir, "stillfail.db");
+  const store = Store.open(dbPath);
+  const readers = new Readers(dir, 1);
+  let resolveBatch!: (notices: Notice[]) => void;
+  const firstBatch = new Promise<Notice[]>((resolve) => { resolveBatch = resolve; });
+  const sent: Notice[][] = [];
+  const notifier = new Notifier(store, readers, fakeMentionCloud(), async (notices) => {
+    sent.push(notices);
+    if (sent.length === 1) resolveBatch(notices);
+  });
+  try {
+    store.insertSession({
+      key: "k-ag", connect: "chat", scope: "all", runtime: "claude", profile: "cc",
+      workspace: dir, token: "tok", createdAt: 1000, lastActiveAt: 1000, createdBy: "lin@example.com", ws: "ws-home",
+    });
+    const tid = store.openThread("chat", "CHAT", "1.1", "AgentMention", "lin@example.com").id;
+    store.joinThread(tid, "k-ag", "chat");
+    store.insertMessage(newMessage(tid, "1.2", "agent", "k-ag", "请 [@Zhou](mailto:zhou@example.com) 看一下"));
+    const batch = await firstBatch;
+    assert.equal(batch.length, 1);
+    assert.deepEqual(batch[0]!.to, ["zhou@example.com"]);
+    assert.equal(batch[0]!.kind, "message");
+  } finally {
+    notifier.close();
+    await readers.close();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("Node saidNotices puts @-mentioned recipient first in to (before 25 participants)", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "stillfail-mention-order-"));
+  const dbPath = join(dir, "stillfail.db");
+  const store = Store.open(dbPath);
+  const readers = new Readers(dir, 1);
+  let resolveBatch!: (notice: Notice) => void;
+  const gotMention = new Promise<Notice>((resolve) => { resolveBatch = resolve; });
+  const notifier = new Notifier(store, readers, fakeMentionCloud(), async (notices) => {
+    const found = notices.find((n) => n.to.includes("zhou@example.com"));
+    if (found) resolveBatch(found);
+  });
+  try {
+    store.insertSession({
+      key: "k-25", connect: "chat", scope: "all", runtime: "claude", profile: "cc",
+      workspace: dir, token: "tok", createdAt: 1000, lastActiveAt: 1000, createdBy: "lin@example.com", ws: "ws-home",
+    });
+    const tid = store.openThread("chat", "CHAT", "2.1", "BigGroup", "lin@example.com").id;
+    store.joinThread(tid, "k-25", "chat");
+    for (let i = 0; i < 25; i++) {
+      store.insertMessage(newMessage(tid, `2.${i + 2}`, "person", `p${i}@example.com`, "hi"));
+    }
+    store.insertMessage(newMessage(tid, "2.99", "person", "bob@example.com", "请 [@Zhou](mailto:zhou@example.com) 确认"));
+    const mentionNotice = await gotMention;
+    assert.equal(mentionNotice.to[0], "zhou@example.com", "mentioned person must be first in to (inside cloud 20-recipient cap)");
+  } finally {
+    notifier.close();
+    await readers.close();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

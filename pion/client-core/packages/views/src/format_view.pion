@@ -175,18 +175,24 @@ pub fn format_relative_time(ms : Int64, now_ms : Int64, utc_offset_min : Int, la
 // Powered by `AFK-surf/pion-packages` `markdown-v0.6.0` (full CommonMark + GFM).
 // ---------------------------------------------------------------------------
 
-/// Markdown keeps a station address without turning it into a chat preview or a card.
-fn md_link_to(href : String, origin~ : String = "") -> Option[base_codec::Json] {
+/// Markdown keeps station and member addresses without turning them into chat previews or cards.
+/// A link with a Markdown title (`[@Ana](mailto:ana@example.com "title")`) is NOT a member mention.
+fn md_link_to(href : String, title~ : String = "", label~ : String = "", origin~ : String = "") -> Option[base_codec::Json] {
   match words::station_of_ref(href, origin~) {
     Some(station) => Some(base_codec::json_obj([("station", base_codec::json_str(station))]))
-    None => link_to(href, origin~)
+    None =>
+    if title == "" && words::is_member_ref(label, href) {
+      Some(base_codec::json_obj([("member", base_codec::json_bool(true))]))
+    } else {
+      link_to(href, origin~)
+    }
   }
 }
 
 /// A link's attributes with what it is to last, where it is to something the clients draw (`markdown.ts` `to`:
 /// `refLinks.ts` `linkTo`).
-fn md_link_attrs(af : Array[(String, base_codec::Json)], href : String) -> base_codec::Json {
-  match md_link_to(href) {
+fn md_link_attrs(af : Array[(String, base_codec::Json)], href : String, title~ : String = "", label~ : String = "") -> base_codec::Json {
+  match md_link_to(href, title~, label~) {
     Some(to) => af.push(("to", to))
     None => ()
   }
@@ -670,11 +676,12 @@ pub fn parse_md_ast(text : String) -> base_codec::Json {
                 if !md_has_scheme(frame.link_href) || md_drive(frame.link_href) {
                   md_push_path_attrs(af, dec_href)
                 }
-                let plain_trimmed = md_sb_text(frame.link_plain).trim()
+                let plain = md_sb_text(frame.link_plain)
+                let plain_trimmed = plain.trim()
                 if plain_trimmed == frame.link_href || plain_trimmed == dec_href {
                   af.push(("bare", base_codec::json_bool(true)))
                 }
-                base_codec::json_arr([base_codec::json_str("a"), base_codec::json_arr(frame.children), md_link_attrs(af, frame.link_href)])
+                base_codec::json_arr([base_codec::json_str("a"), base_codec::json_arr(frame.children), md_link_attrs(af, frame.link_href, title=frame.link_title, label=plain)])
               } else if frame.tag == "li" {
                 match frame.task_checked {
                   Some(chk) => base_codec::json_arr([
