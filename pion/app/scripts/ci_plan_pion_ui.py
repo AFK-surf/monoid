@@ -42,7 +42,8 @@ attempt-1 `push`/`schedule` run on `main` actually executed and passed its cache
 5 days with no changed inputs since; otherwise warm that group.
 
 Main also checks MAIN_INPUTS and unmapped paths in each job's checkout. A workflow or toolchain change,
-a repeat attempt of this run or the baseline, or an unverified baseline commit runs all groups.
+a repeat attempt of this run, or an unverified baseline commit prevents baseline reuse.
+A rerun can warm main caches but cannot prove that tests passed for a later push.
 Log each decision. With vars.PION_UI_MAIN_PLAN set to `off`, run all. With `shadow`, log the plan and run all.
 """
 from __future__ import annotations
@@ -1156,7 +1157,7 @@ SCHEDULE_CACHE_MAX_AGE_S = 5 * 86400
 FOUNDATIONAL_CACHE_SEED_MAX_AGE_S = 600
 # Refresh after 30 minutes so source changes do not pile up in one cold rebuild.
 SOFT_CACHE_SEED_MAX_AGE_S = 1800
-# Maximum age of a prior attempt-1 push:main run trusted to keep main caches warm when the latest baseline failed on an unrelated job.
+# Maximum age of a prior push:main run trusted to keep main caches warm when the latest baseline failed on an unrelated job.
 PRIOR_WARMED_CACHE_MAX_AGE_S = 24 * 3600
 
 # Inputs whose changes rotate main-scoped git/toolchain/CAS caches written by these groups.
@@ -1371,8 +1372,12 @@ def _changes(start: str, end: str) -> list[str]:
     return [x.decode("utf-8", errors="surrogateescape") for x in raw.split(b"\0") if x]
 
 
+def _plan_job_passed(jobs: list[dict]) -> bool:
+    return _job_problem([j for j in jobs if j["name"] == "plan"], "plan", (PLAN_STEP,)) is None
+
+
 def _plan_passed(jobs: list[dict]) -> bool:
-    return (_job_problem([j for j in jobs if j["name"] == "plan"], "plan", (PLAN_STEP,)) is None
+    return (_plan_job_passed(jobs)
             and all(j.get("run_attempt") == 1 and j.get("status") == "completed"
                     and j.get("conclusion") in ("success", "skipped") for j in jobs))
 
@@ -1544,30 +1549,50 @@ def _cache_seed_dirty(paths: list[str],
     return dirty
 
 
+def _valid_cache_attempt(run: dict) -> bool:
+    attempt = run.get("run_attempt")
+    return type(attempt) is int and attempt >= 1
+
+
+def _cache_paths_since(run: dict, paths_cache: dict[str, list[str] | None]) -> list[str] | None:
+    sha = str(run.get("head_sha") or "")
+    if not re.fullmatch(r"[0-9a-f]{40}", sha):
+        return None
+    if sha not in paths_cache:
+        try:
+            _git("merge-base", "--is-ancestor", sha, "HEAD")
+            paths_cache[sha] = _changes(sha, "HEAD")
+        except (OSError, subprocess.SubprocessError):
+            paths_cache[sha] = None
+    return paths_cache[sha]
+
+
 def _recently_warmed_on_main(group: str, raw_runs: list[dict], repo: str, run_id: int, run_number: int,
-                             base: dict | None, base_jobs: list[dict], jobs_of,
+                             jobs_of, paths_cache: dict[str, list[str] | None],
                              now_epoch: float, deadline: float, max_age_s: int = SOFT_CACHE_SEED_MAX_AGE_S
                              ) -> tuple[int, float] | None:
-    """Return `(run_id, age_s)` if a recent completed attempt-1 `push: main` run actually executed and passed
+    """Return `(run_id, age_s)` if a recent completed `push: main` run actually executed and passed
     `group`'s cache-writing jobs less than `max_age_s` seconds ago; else None (fail-open)."""
     try:
         cands = _filter_main_push_runs(raw_runs, repo, run_id, run_number)
     except Exception:
         return None
-    base_id = base["id"] if base is not None else None
     for r in cands[:MAIN_RUNS_LOOKED_AT]:
         if time.monotonic() >= deadline:
             return None
         age = _run_age_seconds(r, now_epoch)
         if age is None or age >= max_age_s:
             break
-        if r.get("run_attempt") != 1:
+        if not _valid_cache_attempt(r):
             continue
         try:
-            r_jobs = base_jobs if r["id"] == base_id else jobs_of(r["id"])
+            r_jobs = jobs_of(r["id"])
         except Exception:
             return None
         if _cache_group_warmed(group, r_jobs):
+            paths = _cache_paths_since(r, paths_cache)
+            if paths is None or group in _cache_seed_dirty(paths):
+                return None
             return r["id"], age
     return None
 
@@ -1581,7 +1606,7 @@ def _prior_main_cache_state(
     deadline: float,
 ) -> tuple[str, int, float, str | None] | None:
     """For a cache-seeding `group` skipped in an unclean baseline, find the newest earlier completed
-    attempt-1 `push: main` run within `PRIOR_WARMED_CACHE_MAX_AGE_S` that actually executed and passed
+    `push: main` run within `PRIOR_WARMED_CACHE_MAX_AGE_S` that actually executed and passed
     `group`'s cache-writing jobs.
 
     Returns:
@@ -1597,7 +1622,7 @@ def _prior_main_cache_state(
         age = _run_age_seconds(r, now_epoch)
         if age is None or age > PRIOR_WARMED_CACHE_MAX_AGE_S:
             break
-        if r.get("run_attempt") != 1:
+        if not _valid_cache_attempt(r):
             continue
         rid = r["id"]
         try:
@@ -1606,16 +1631,7 @@ def _prior_main_cache_state(
             return None
         if not _cache_group_warmed(group, jobs):
             continue
-        r_sha = str(r.get("head_sha") or "")
-        if not re.fullmatch(r"[0-9a-f]{40}", r_sha):
-            return None
-        if r_sha not in paths_cache:
-            try:
-                _git("merge-base", "--is-ancestor", r_sha, "HEAD")
-                paths_cache[r_sha] = _changes(r_sha, "HEAD")
-            except (OSError, subprocess.SubprocessError):
-                paths_cache[r_sha] = None
-        prior_paths = paths_cache[r_sha]
+        prior_paths = _cache_paths_since(r, paths_cache)
         if prior_paths is None:
             return None
         hard = _cache_seed_dirty(prior_paths)
@@ -1728,14 +1744,18 @@ def main_push(workflow_path: str, log, now_epoch: float | None = None) -> dict[s
                 and base.get("run_attempt") == 1
                 and _plan_passed(api_jobs)
             )
+            # A rerun can write caches. Look behind a skipped group only if the plan job
+            # passed. A failed or cancelled writer must still refresh its own group.
+            cache_attempt = _valid_cache_attempt(base)
+            can_trace_skips = cache_attempt and _plan_job_passed(api_jobs)
             prior_cands: list[dict] | None = None
-            prior_paths_cache: dict[str, list[str] | None] = {}
+            prior_paths_cache: dict[str, list[str] | None] = {sha: paths}
             for g in MAIN_CACHE_SEED_INPUTS:
                 if g in cache_seed_dirty or (plan_clean and _planned_skip(g, api_jobs)):
                     continue
-                if base.get("run_attempt") == 1 and _cache_group_warmed(g, api_jobs):
+                if cache_attempt and _cache_group_warmed(g, api_jobs):
                     continue
-                if base.get("run_attempt") == 1 and _planned_skip(g, api_jobs):
+                if can_trace_skips and _planned_skip(g, api_jobs):
                     if prior_cands is None:
                         try:
                             prior_cands = [
@@ -1771,7 +1791,7 @@ def main_push(workflow_path: str, log, now_epoch: float | None = None) -> dict[s
                     continue
                 warmed = (
                     _recently_warmed_on_main(
-                        g, raw_runs, repo, run_id, run_number, base, api_jobs, jobs_of,
+                        g, raw_runs, repo, run_id, run_number, jobs_of, prior_paths_cache,
                         now, deadline, max_age_s=FOUNDATIONAL_CACHE_SEED_MAX_AGE_S,
                     )
                     if mg_cands else None
@@ -1788,7 +1808,7 @@ def main_push(workflow_path: str, log, now_epoch: float | None = None) -> dict[s
                 if g in cache_seed_dirty or g in foundational_throttled:
                     continue
                 warmed = (
-                    _recently_warmed_on_main(g, raw_runs, repo, run_id, run_number, base, api_jobs, jobs_of, now, deadline)
+                    _recently_warmed_on_main(g, raw_runs, repo, run_id, run_number, jobs_of, prior_paths_cache, now, deadline)
                     if mg_cands else None
                 )
                 if warmed is not None:
@@ -1899,7 +1919,10 @@ def _cache_group_warmed(group: str, api_jobs: list[dict], *, schedule: bool = Fa
 
 
 def _run_age_seconds(run: dict, now_epoch: float) -> float | None:
-    ts = run.get("updated_at") or run.get("created_at")
+    # A late rerun updates updated_at even for jobs that ran only on the first attempt.
+    ts = run.get("created_at")
+    if run.get("run_attempt") == 1:
+        ts = run.get("updated_at") or ts
     if not isinstance(ts, str) or not ts:
         return None
     try:

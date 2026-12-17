@@ -3026,6 +3026,66 @@ class MainPushTest(unittest.TestCase):
         )
         self.assertEqual(got, set(), logs)
 
+    def test_rerun_warms_caches_but_never_proves_tests_passed(self) -> None:
+        prior = self.base(self.shas[-1], id=40, run_number=40, created_at="2027-01-15T07:40:00Z")
+        base = self.base(self.commit("docs/base.md"), run_attempt=2, created_at="2027-01-15T07:50:00Z")
+        self.commit("docs/head.md")
+        mg = self.base("a" * 40, id=90, event="merge_group")
+        match = dict(mg_runs=[mg], mg_trees={mg["head_sha"]: self.git("rev-parse", "HEAD^{tree}")},
+                     now_epoch=1800000000.0)
+        # Only the client-core writer ran. The other groups need an earlier writer.
+        skipped = set(ALL_KEYS) - {"client_core_test"}
+        jobs = {40: _history_jobs(), 50: [dict(j, run_attempt=2) for j in _history_jobs(*skipped)],
+                90: _history_jobs()}
+        got, logs = self.run_main([base], jobs=jobs, **match)
+        self.assertEqual(got, skipped, logs)
+        for attempt in (1, 2):
+            got, logs = self.run_main([base, dict(prior, run_attempt=attempt)], jobs=jobs, **match)
+            self.assertEqual(got, set(), logs)
+            self.assertEqual(self.gets.count(40), 1)
+        for conclusion in ("cancelled", "failure"):
+            bad_plan = [dict(j, conclusion=conclusion) if j["name"] == "plan" else j for j in jobs[50]]
+            got, logs = self.run_main([base, prior], jobs={**jobs, 50: bad_plan}, **match)
+            self.assertEqual(got, skipped, logs)
+            for attempt in (1, 2):
+                failed = [dict(j, run_attempt=attempt) for j in jobs[50]]
+                for job in failed:
+                    if job["name"] in GROUP_RUNS["client_core_test"]:
+                        job["conclusion"] = conclusion
+                got, logs = self.run_main([dict(base, run_attempt=attempt, conclusion=conclusion), prior],
+                                          jobs={**jobs, 50: failed}, **match)
+                self.assertEqual(got, {"client_core_test"}, logs)
+
+        base["head_sha"] = self.commit("pion/app/TOOLCHAIN")
+        self.commit("docs/after-pin.md")
+        match["mg_trees"][mg["head_sha"]] = self.git("rev-parse", "HEAD^{tree}")
+        got, logs = self.run_main([base, prior], jobs=jobs, **match)
+        self.assertEqual(got, skipped - {"rules_sched"}, logs)
+        jobs[50] = [dict(j, run_attempt=2) for j in _history_jobs("rules_sched")]
+        got, logs = self.run_main([base, prior], jobs=jobs, **match)
+        self.assertEqual(got, set(), logs)
+        got, logs = self.run_main([base, prior], jobs=jobs)
+        self.assertEqual(got, set(ALL_KEYS), logs)
+
+    def test_rerun_freshness_requires_creation_time_and_ancestor(self) -> None:
+        base = self.base(self.commit("docs/base.md"), updated_at="2027-01-15T07:59:00Z")
+        self.commit("pion/app/packages/sfapp/src/a.pion")
+        mg = self.base("b" * 40, id=90, event="merge_group")
+        jobs = {40: [dict(j, run_attempt=2) for j in _history_jobs()],
+                50: _history_jobs(*LINUX_CAS_GROUPS), 90: _history_jobs()}
+        for sha, created, expected in (
+            (self.shas[-1], "2027-01-15T07:30:01Z", set()),
+            (self.shas[-1], "2027-01-15T07:30:00Z", LINUX_CAS_GROUPS),
+            (self.shas[-1], None, LINUX_CAS_GROUPS),
+            ("f" * 40, "2027-01-15T07:55:00Z", LINUX_CAS_GROUPS),
+        ):
+            prior = self.base(sha, id=40, run_number=40, run_attempt=2, created_at=created,
+                              updated_at="2027-01-15T07:58:00Z")
+            got, logs = self.run_main([base, prior], jobs=jobs, mg_runs=[mg],
+                                      mg_trees={mg["head_sha"]: self.git("rev-parse", "HEAD^{tree}")},
+                                      now_epoch=1800000000.0)
+            self.assertEqual(got, expected, logs)
+
     def test_main_cache_prior_warmed_skips_unrelated_baseline_failure(self) -> None:
         # 1. Baseline failed on an unrelated job and skipped all cache-seeding groups,
         #    while an earlier attempt-1 push:main run within 24h actually warmed them with no hard/soft seed changes.
