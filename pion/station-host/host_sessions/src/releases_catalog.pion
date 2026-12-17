@@ -25,17 +25,21 @@ fn cloud_origin(w : World, data : String) -> String {
   }
 }
 
-fn current_update_channel(w : World, data : String) -> String {
-  match host_native::station_text(w, data + "/config.json") {
-    Ok(text) => match base_codec::json_parse(text) {
-      Ok(j) => {
-        let ch = field(j, "updateChannel").trim()
-        if ch == "beta" || ch == "stable" { ch } else { "stable" }
-      }
-      Err(_) => "stable"
-    }
-    Err(_) => "stable"
+/// The channel config.json names, else the release's own (`<app>/CHANNEL`, as host_main's `Updates::channel` reads
+/// it), else stable.
+fn current_update_channel(w : World, data : String, app~ : String = "") -> String {
+  let set = match host_native::station_text(w, data + "/config.json") {
+    Ok(text) => match base_codec::json_parse(text) { Ok(j) => field(j, "updateChannel").trim(); Err(_) => "" }
+    Err(_) => ""
   }
+  if set == "beta" || set == "stable" { return set }
+  release_channel(w, app).unwrap_or("stable")
+}
+
+/// The channel the release in `app` came from (its CHANNEL), None where it names none.
+fn release_channel(w : World, app : String) -> Option[String] {
+  if app == "" { return None }
+  match fs_read(w, app + "/CHANNEL") { Ok(t) if t.trim() == "beta" || t.trim() == "stable" => Some(t.trim()); _ => None }
 }
 
 fn current_station_version(w : World, data : String) -> String {
@@ -313,7 +317,7 @@ fn handle_station_version_mcp(w : World, data : String, app_dir : String, args :
     return text_result("release updates require the release launcher", true)
   }
   let ver = current_station_version(w, data)
-  let ch = current_update_channel(w, data)
+  let ch = current_update_channel(w, data, app=app_dir)
   let cached = read_cached_release(w, data)
   let latest_v = match cached {
     Some(c) => {
