@@ -72,6 +72,8 @@ pub fn source(arg : (String) -> String) -> () -> sfbase::Source {
         sffixture::fix_pace_said(arg("STILLFAIL_FIX_PACE"), arg("STILLFAIL_FIX_CORE"))
         // (what the made-up core says of deleting an archived chat with its sub-chats: settings' fixture_cascade)
         sffixture::fix_cascade_said(arg("STILLFAIL_FIX_CASCADE"))
+        // (the first workspace's lists the person's own alone: STILLFAIL_FIX_MINE_ONLY=1)
+        sffixture::fix_mine_only_said(arg("STILLFAIL_FIX_MINE_ONLY"))
         // (a picture of a screen of the film's own: STILLFAIL_SCREEN_JPEG, its size STILLFAIL_SCREEN_SIZE as WxH)
         if arg("STILLFAIL_SCREEN_JPEG") != "" {
           match film::read_file_bytes(arg("STILLFAIL_SCREEN_JPEG")) {

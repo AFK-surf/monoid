@@ -216,7 +216,7 @@ pub fn ClientCore::chats_window_let_go(self : ClientCore, topic : protocol::Topi
 /// How a list grouped by project across its projects is paged (`#chatsMade`'s `paging`): the workspace's collapsed
 /// groups as the prefs keep them (`groupCollapsed`), the chat open in it (`openChat`, read only while a group is
 /// collapsed) and each group's rows told (`chats.window`); none for any other list.
-fn ClientCore::chats_paging_of(self : ClientCore, ws : String, filter : views::ChatFilter, topic : protocol::Topic) -> Option[views::GroupPaging] {
+fn ClientCore::chats_paging_of(self : ClientCore, ws : String, filter : views::ChatFilter, topic : protocol::Topic, mine_only : Bool) -> Option[views::GroupPaging] {
   if !filter.group_by_project || filter.project.is_some() || filter.unclassified {
     return None
   }
@@ -226,7 +226,7 @@ fn ClientCore::chats_paging_of(self : ClientCore, ws : String, filter : views::C
   }
   let (collapsed, open) = chats_collapsed_of(prefs, ws)
   let basis = self.chats_windows.bases.get(chats_window_key(topic))
-  Some(views::group_paging_of(collapsed, open, self.chats_group_rows_for(topic), expand_all=cw_true(topic, "mine") || filter.unread, basis?=basis, folder_order=self.chats_folder_order_of(ws)))
+  Some(views::group_paging_of(collapsed, open, self.chats_group_rows_for(topic), expand_all=mine_only || filter.unread, basis?=basis, folder_order=self.chats_folder_order_of(ws)))
 }
 
 /// A grouped list made (`#chatsMade`): the rows it showed are kept as `made` (`rows` stays as told, only

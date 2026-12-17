@@ -393,6 +393,12 @@ pub struct MembershipAuthority {
   cred_epoch : Map[String, Int64]
   static_creds : Map[String, (String, Int64)]
   ws_roles : Map[String, String]
+  /// Workspaces whose operator made every chat list show only the viewer's own chats (cloud `ui_config`
+  /// `chats_mine_only`), as their committed `workspace` rows say: none for every other workspace.
+  ws_chats_mine_only : Map[String, Bool]
+  /// The workspaces whose `chats_mine_only` turned as a cloud commit wrote their rows, for the runtime to read their
+  /// archive again (`ClientCore::take_ui_config_changed_ws`): never every commit's, the archive reading all it holds.
+  pub mut ui_config_turned : Array[String]
   pending_auth_confirm : Map[String, PendingAuthConfirm]
   mut next_seq : Int64
   mut cloud_me_loaded : Bool
@@ -433,6 +439,8 @@ pub fn MembershipAuthority::new(account_sub : String = "") -> MembershipAuthorit
     cred_epoch: Map::new(),
     static_creds: Map::new(),
     ws_roles: Map::new(),
+    ws_chats_mine_only: Map::new(),
+    ui_config_turned: [],
     pending_auth_confirm: Map::new(),
     next_seq: 1L,
     cloud_me_loaded: false,
@@ -491,6 +499,8 @@ pub fn MembershipAuthority::reset_for_db_switch(self : MembershipAuthority) -> U
   self.cred_epoch.clear()
   self.static_creds.clear()
   self.ws_roles.clear()
+  self.ws_chats_mine_only.clear()
+  self.ui_config_turned = []
   self.pending_auth_confirm.clear()
   self.cloud_me_loaded = false
   self.cloud_beta = None

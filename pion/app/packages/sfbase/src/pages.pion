@@ -1784,6 +1784,10 @@ pub fn reset() -> Unit {
     workspace_org_known.clear()
     workspace_org_version.set(workspace_org_version.untracked() + 1)
   }
+  if !workspace_ui_config_known.is_empty() {
+    workspace_ui_config_known.clear()
+    workspace_ui_config_version.set(workspace_ui_config_version.untracked() + 1)
+  }
   workspaces_made.v = Option::None
   app.nav.clear_side_tables()
   app.nav = new_nav()

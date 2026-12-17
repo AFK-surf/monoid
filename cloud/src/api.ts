@@ -1318,6 +1318,12 @@ async function handleAdmin(request: Request, env: Env, path: string, actor: Admi
     if (typeof input.enabled !== "boolean") return reply({ error: "invalid_request" }, 400);
     return audited(env, by, "workspace.hub", `workspace:${wsHub[1]!}`, onOff(input.enabled), () => directory(() => dir.adminSetWorkspaceHub(wsHub[1]!, input.enabled as boolean)));
   }
+  // Turns a workspace's app switches on or off for its members, a merge of what it has: { chats_mine_only: boolean | null }.
+  const wsUi = /^\/v1\/admin\/workspaces\/([A-Za-z0-9_-]{1,64})\/ui-config$/.exec(path);
+  if (wsUi && method === "POST") {
+    const detail = Object.entries(input).map(([key, value]) => `${key}=${value === true ? "on" : "off"}`).join(" ");
+    return audited(env, by, "workspace.ui_config", `workspace:${wsUi[1]!}`, detail, () => directory(() => dir.adminSetWorkspaceUiConfig(wsUi[1]!, input)));
+  }
   // Monoid Hub configuration (URL, rollout mode, dynamically generated ML-DSA-87 signing key).
   // Enterprise orgs (org-api.ts): listed, one made ({ name, owner_email, max_seats, max_workspaces, max_stations,
   // max_rigs }), one read, one changed ({ name?, max_*?, status? }, PATCH or POST).

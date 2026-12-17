@@ -136,8 +136,10 @@ pub fn chats_lists_node(v : view::View, src : sfbase::Source, workspace : () -> 
     let opened_before = filter_menu_opened.untracked()
     p.reacts(fn() { filter_menu_opened.get() }, fn(n) {
       if n > opened_before {
+        // (a workspace whose lists are the person's own alone has no list of every chat to read)
+        let mine_only = sfbase::workspace_chats_mine_only(id)
         for k in 0..<list_filters.length() {
-          if list_filters[k] != "hidden" { shown_once[k].set(true) }
+          if list_filters[k] != "hidden" && !(mine_only && list_filters[k] == "all") { shown_once[k].set(true) }
         }
       }
     })
@@ -1633,10 +1635,13 @@ fn list_empty_node(v : view::View, src : sfbase::Source, workspace : String, rea
       Option::None => 0
     }
   }
+  // (a workspace whose lists are the person's own alone: its `mine` is where it stands, as `all` is elsewhere, so it
+  // says what to do first just the same)
+  let base = fn() { filter == "all" || (filter == "mine" && sfbase::workspace_chats_mine_only(workspace)) }
   v.switch_by(fn() {
     if at != .Whole {
       if unread() { 3 } else { 0 }
-    } else if stations() == 0 && filter == "all" && !unread() {
+    } else if stations() == 0 && base() && !unread() {
       1
     } else if unread() {
       4
@@ -1705,7 +1710,16 @@ fn list_empty_node(v : view::View, src : sfbase::Source, workspace : String, rea
         sf::style_node(b, fn() { empty_box() }, loc="src/sfpages/sidebar_node.mbt:1477:11-1477:48@stillfail")
         sf::drawable_node(b, if sf::theme().dark { "illus_new_chat_dark" } else { "illus_new_chat" }, illustration_w, loc="src/sfpages/sidebar_node.mbt:1478:11-1478:120@stillfail") |> ignore
         match filter {
-          "mine" => sf::words_node(b, fn() { sf::t("android-chat.home.empty.mine") }, fn() { empty_words }, loc="src/sfpages/sidebar_node.mbt:1480:23-1480:110@stillfail") |> ignore
+          "mine" => {
+            sf::words_node(b, fn() { sf::t("android-chat.home.empty.mine") }, fn() { empty_words }, loc="src/sfpages/sidebar_node.mbt:1480:23-1480:110@stillfail") |> ignore
+            // (no list of every chat to go to there: the one thing to do, a chat of the person's own)
+            b.show(at_once=true, fn() { sfbase::workspace_chats_mine_only(workspace) }, fn(n) {
+              sf::action_box_node(n, fn() { sf::t("android-chat.newChat") }, fn(_) { sfbase::open_page(.NewChat) }, fn(k) {
+                sf::words_node(k, fn() { sf::t("android-chat.newChat") }, fn() { empty_link }, loc="src/sfpages/sidebar_node.pion@stillfail") |> ignore
+              }, loc="src/sfpages/sidebar_node.pion@stillfail")
+              |> ignore
+            }, loc="src/sfpages/sidebar_node.pion@stillfail")
+          }
           "watching" =>
           sf::words_node(b, fn() { sf::t("android-chat.home.empty.watching") }, fn() { empty_words }, loc="src/sfpages/sidebar_node.mbt:1482:15-1482:106@stillfail") |> ignore
           "hidden" => sf::words_node(b, fn() { sf::t("web-main.filter.hiddenEmpty") }, fn() { empty_words }, loc="src/sfpages/sidebar_node.mbt:1483:25-1483:111@stillfail") |> ignore

@@ -245,4 +245,7 @@ export const admin = {
   /** Enables or disables Monoid Hub for a workspace on the allowlist. */
   workspaceSetHub: (sub: string, workspace: string, enabled: boolean) =>
     post<{ id: string; hub_enabled: boolean }>(sub, `/v1/admin/workspaces/${at(workspace)}/hub`, { enabled }),
+  /** Turns a workspace's app switches on or off for its members, merged into what it has (`false` turns one off). */
+  workspaceSetUiConfig: (sub: string, workspace: string, patch: { chats_mine_only?: boolean }) =>
+    post<{ id: string; ui_config: { chats_mine_only?: true } | null }>(sub, `/v1/admin/workspaces/${at(workspace)}/ui-config`, patch),
 };

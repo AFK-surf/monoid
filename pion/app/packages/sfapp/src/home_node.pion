@@ -317,7 +317,11 @@ fn home_top_bar_node(v : view::View, src : sfbase::Source, tips : sf::TipLayer, 
           sfpages::filter_menu(.Node(btn), shown(w), fn(f) { home_filter_go(src, w, f, board=board) }, in_board=board, along=.Start, src=Some(src), ws=w.id, waiting=!board)
           opener.mark()
         }, icon_size=20.0, ink=fn() { if narrowed() { sf::theme().p.accent } else { sf::theme().p.text } }, opener=opener, loc="src/sfapp/home_node.pion@stillfail")
-        sf::menu_drag_button(filter_btn, count=fn() { if sfbase::board_on_now(src) { 4 } else { 6 } }, can=fn() {
+        sf::menu_drag_button(filter_btn, count=fn() {
+          // (filter_menu's items: 全部会话 none where the workspace's lists are the person's own alone, the board's scope none)
+          let mine_only = collections::opt_map(signals::untracked(workspace), fn(w) { sfbase::workspace_chats_mine_only(w.id) }).unwrap_or(false)
+          if sfbase::board_on_now(src) { if mine_only { 2 } else { 4 } } else if mine_only { 5 } else { 6 }
+        }, can=fn() {
           !signals::untracked(sfpages::filter_menu_accepting) &&
           collections::opt_map(signals::untracked(workspace), fn(w) { !sfbase::workspace_projects_on(src, w.id) }).unwrap_or(false)
         })

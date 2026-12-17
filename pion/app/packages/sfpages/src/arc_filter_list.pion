@@ -103,7 +103,9 @@ fn arc_filter_choice(from : sf::Anchor, along : view::Along, title : String, cho
 /// The root only reads the current filters. Each search panel owns its list.
 fn arc_filter_list(col : view::View, src : sfbase::Source, ws : String, scope_now : () -> String, go : (String) -> Unit, close : () -> Unit, from : sf::Anchor, along : view::Along, waiting : Bool) -> Unit {
   col.gap(.Is(0.0)) |> ignore
-  let scopes = [("all", "web-main.filter.chats.all"), ("mine", "web-main.filter.chats.mine"), ("watching", "web-main.filter.watching"), ("hidden", "web-main.filter.hidden")]
+  let every = [("all", "web-main.filter.chats.all"), ("mine", "web-main.filter.chats.mine"), ("watching", "web-main.filter.watching"), ("hidden", "web-main.filter.hidden")]
+  // (a workspace whose lists are the person's own alone offers no 全部会话)
+  let scopes = if signals::untracked(fn() { sfbase::workspace_chats_mine_only(ws) }) { collections::arr_filter(every, fn(pair) { pair.0 != "all" }) } else { every }
   let display = [("standard", "web-main.folders.display_standard"), ("compact", "web-main.folders.display_compact")]
   let mode = fn() { if sfbase::list_compact(src) { "compact" } else { "standard" } }
   let chosen = fn(items : Array[(String, String)], key : String) -> String {
