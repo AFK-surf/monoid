@@ -181,3 +181,116 @@ test "chats_mine_only is said on the workspaces list only where on, the rest as 
   let off = listed(3)
   uc_must(!off.contains("ui_config"), "gone again: " + off)
 }
+
+test "ui_config in a workspace's view: absent, null or an object; a known switch a boolean or null, an unknown one let through" {
+  let view = fn(extra : String) -> String {
+    "{\"id\":\"" + OPS_WS + "\",\"name\":\"W\",\"members\":[],\"stations\":[]" + extra + "}"
+  }
+  for extra in ["", ",\"ui_config\":null", ",\"ui_config\":{}", ",\"ui_config\":{\"chats_mine_only\":true}", ",\"ui_config\":{\"chats_mine_only\":null,\"later\":\"x\"}"] {
+    uc_must(parse_cloud_workspace_strict(uc_parse(view(extra)), OPS_WS) is Ok(_), "view taken: " + extra)
+  }
+  for extra in [",\"ui_config\":\"on\"", ",\"ui_config\":[]", ",\"ui_config\":{\"chats_mine_only\":\"true\"}", ",\"ui_config\":{\"chats_mine_only\":0}"] {
+    match parse_cloud_workspace_strict(uc_parse(view(extra)), OPS_WS) {
+      Err(e) => uc_must(e.starts_with("malformed workspace.ui_config"), "said of the view: " + e)
+      Ok(_) => panic("view refused: " + extra)
+    }
+  }
+}
+
+test "chats_mine_only: a workspace rejoined while its purge was pending keeps what its row says" {
+  let rt = effect::Runtime::new()
+  let st = FileStation::new()
+  let core = uc_core(rt, st, 2, [0])
+  uc_must(core.commit_cloud_me(uc_me(",\"ui_config\":{\"chats_mine_only\":true}"), req_seq=1L) is Ok(_), "me on")
+  uc_must(core.membership.chats_mine_only(OPS_WS), "held")
+  // (taken out, its purge latched and not yet done: the next /v1/me naming it again is a rejoin)
+  let _ = core.membership.latch_purge(OPS_WS, [])
+  uc_must(core.membership.has_pending_purge(OPS_WS), "pending purge")
+  uc_must(core.commit_cloud_me(uc_me(",\"ui_config\":{\"chats_mine_only\":true}"), req_seq=2L) is Ok(_), "me rejoined")
+  uc_must(core.membership.chats_mine_only(OPS_WS), "rejoined: held as its row says, not let go of with the purge")
+  match store::get_workspace(core.db, OPS_WS) {
+    sql::SqlResult::Ok(Some(row)) => uc_must(uc_cfg(uc_parse(row.json)) == "{\"chats_mine_only\":true}", "row and memory agree: " + row.json)
+    _ => panic("no row")
+  }
+}
+
+test "chats_mine_only: its archive and the archive's filters show the viewer's own archived chats alone, every chat's kept apart" {
+  // (two stations, so the archive is read a station at a time where it is the viewer's own alone, at once otherwise)
+  let db = asub_db("archive-mine-only")
+  let (a, b) = ("ws/st1", "ws/st2")
+  let briefs = [asub_brief(a, "st1"), asub_brief(b, "st2")]
+  asub_put(db, a, "a-new", 9000L, 1, "Alpha newest", Some("Ops"), ["urgent"], false)
+  asub_put(db, a, "a-old", 5000L, 2, "Alpha mine", Some("Mine"), ["own"], false)
+  asub_put(db, b, "b-new", 8000L, 3, "Beta other", Some("Ops"), ["urgent"], false)
+  asub_put(db, b, "b-mine", 4000L, 4, "Beta mine", None, [], false)
+  asub_put(db, b, "b-old", 3000L, 5, "Beta mine older", Some("Mine"), ["own"], false)
+  match db.run("UPDATE chat SET mine = 1 WHERE id IN ('a-old', 'b-mine', 'b-old')") {
+    sql::SqlResult::Err(e) => panic(e.message)
+    _ => ()
+  }
+  match db.run("UPDATE chat_tag SET mine = 1 WHERE id IN ('a-old', 'b-mine', 'b-old')") {
+    sql::SqlResult::Err(e) => panic(e.message)
+    _ => ()
+  }
+  let counts : Map[String, Int] = Map::new()
+  let search_cache : Map[String, (String, Array[views::ArchivedRow])] = Map::new()
+  let filters_cache = views::ArchiveFiltersCache::new()
+  let shown = fn(mine : Bool, query : String, limit : Int, project : Option[String], tag : Option[String]) -> base_codec::Json {
+    // (as the topic asks: the viewer's own alone read apart from every chat's kept counts and caches)
+    match views::project_archive(db, "ws", briefs, 10000L,
+      counts=if mine { Map::new() } else { counts },
+      search_cache=if mine { None } else { Some(search_cache) },
+      filters_cache=if mine { None } else { Some(filters_cache) },
+      query~, limit~, project~, tag~, mine_only=mine) {
+      sql::SqlResult::Ok(j) => j
+      sql::SqlResult::Err(e) => panic(e.message)
+    }
+  }
+  let filters = fn(mine : Bool) -> base_codec::Json {
+    match views::project_archive_filters(db, briefs, filters_cache=if mine { None } else { Some(filters_cache) }, mine_only=mine) {
+      sql::SqlResult::Ok(j) => j
+      sql::SqlResult::Err(e) => panic(e.message)
+    }
+  }
+  let names = fn(f : base_codec::Json) -> Array[String] {
+    let out : Array[String] = []
+    match base_codec::json_get(f, "items") {
+      Some(base_codec::Json::Arr(items)) => { for it in items { out.push(asub_str(it, "kind") + ":" + asub_str(it, "name")) } }
+      _ => ()
+    }
+    out
+  }
+  // every chat's, as before (its caches filled)
+  let all = shown(false, "", 50, None, None)
+  uc_must(asub_ids(all) == ["a-new", "b-new", "a-old", "b-mine", "b-old"] && asub_int(all, "total") == 5, "every archived chat: " + base_codec::json_stringify(all))
+  let all_f = filters(false)
+  // the viewer's own alone: newest first, counted, paged and filtered of them alone
+  let mine = shown(true, "", 50, None, None)
+  uc_must(asub_ids(mine) == ["a-old", "b-mine", "b-old"] && asub_int(mine, "total") == 3, "own alone: " + base_codec::json_stringify(mine))
+  let page = shown(true, "", 2, None, None)
+  uc_must(asub_ids(page) == ["a-old", "b-mine"] && asub_int(page, "total") == 3, "paged: " + base_codec::json_stringify(page))
+  uc_must(base_codec::json_get(page, "more") is Some(base_codec::Json::Bool(true)), "more of them")
+  uc_must(asub_ids(shown(true, "", 50, Some("Ops"), None)).length() == 0, "a project only others' chats are of: none")
+  uc_must(asub_ids(shown(true, "", 50, Some("Mine"), None)) == ["a-old", "b-old"], "own project")
+  uc_must(asub_ids(shown(true, "", 50, None, Some("urgent"))).length() == 0, "a tag only others' chats have: none")
+  uc_must(asub_ids(shown(true, "", 50, None, Some("own"))) == ["a-old", "b-old"], "own tag")
+  uc_must(asub_ids(shown(true, "alpha", 50, None, None)) == ["a-old"], "searched: own alone")
+  let mine_f = names(filters(true))
+  uc_must(!mine_f.contains("project:Ops") && !mine_f.contains("tag:urgent") && mine_f.contains("project:Mine") && mine_f.contains("tag:own"), "filters of own alone: " + mine_f.join(","))
+  uc_must(asub_str(mine, "filtersVersion") != asub_str(all, "filtersVersion"), "a version of their own")
+  // a chat of their own on its way out of the archive counts off theirs alone; another's never does
+  let restoring = match views::project_archive(db, "ws", briefs, 10000L, restoring_of=fn(st) { if st == a { ([1, 2], ["a-new", "a-old"]) } else { ([], []) } }, mine_only=true) {
+    sql::SqlResult::Ok(j) => j
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  uc_must(asub_int(restoring, "total") == 2 && asub_ids(restoring) == ["b-mine", "b-old"], "restoring: " + base_codec::json_stringify(restoring))
+  // every chat's again, its caches as they were
+  let again = shown(false, "", 50, None, None)
+  uc_must(base_codec::json_stringify(again) == base_codec::json_stringify(all), "every chat's as before")
+  uc_must(asub_ids(shown(false, "alpha", 50, None, None)) == ["a-new", "a-old"], "searched: every chat's")
+  uc_must(names(filters(false)) == names(all_f) && names(all_f).contains("project:Ops"), "filters of every chat's as before")
+}
+
+test "chats_mine_only: the archive is read again as the cloud's word on the workspace changes" {
+  uc_must(topics_for_refresh(RefreshCause::CloudCommit).contains("archive"), "a cloud commit reads the archive again")
+}

@@ -67,6 +67,8 @@ pub fn topics_for_refresh(cause : RefreshCause) -> Array[String] {
       out.push("longJobs")
       out.push("search")
       out.push("chatSearch")
+      // (and the archive, whose chats a workspace's lists the viewer's own alone narrow: `ui_config.chats_mine_only`)
+      out.push("archive")
       out
     }
     AccountRecordChanged => ["accounts", "workspaceWays", "stations", "station", "stationPart", "way", "host"]

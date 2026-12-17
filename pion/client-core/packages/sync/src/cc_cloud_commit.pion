@@ -376,11 +376,6 @@ pub fn ClientCore::commit_cloud_me(
   self.cloud_me_changes = CloudMeChanges::{ account: account_changed, workspaces: changed_ws }
 
   // SQLite transaction committed atomically! Now update in-memory caches, cred/auth gens, and roles.
-  // (what a workspace's operator turned off of its app, as its row now says: a change of it is in `changed_ws` already,
-  // its row having moved)
-  for upserted in ws_upserted_rows {
-    let _ = self.membership.note_ui_config(upserted.0, upserted.1)
-  }
   let dropped_events : Array[(String, Array[String])] = []
   for i in 0..<to_drop.length() {
     let (wid, sts) = to_drop[i]
@@ -397,6 +392,11 @@ pub fn ClientCore::commit_cloud_me(
     self.membership.clear_role(wid)
     self.membership.clear_pending_auth_confirm(wid)
     dropped_events.push((wid, sts))
+  }
+  // (what a workspace's operator turned off of its app, as its row now says, once the rows dropped and rejoined have let
+  // go of what was held of them: a change of it is in `changed_ws` already, its row having moved)
+  for upserted in ws_upserted_rows {
+    let _ = self.membership.note_ui_config(upserted.0, upserted.1)
   }
   let cred_refresh_ws : Array[String] = []
   let cred_refresh_seen : Map[String, Bool] = Map::new()

@@ -58,8 +58,7 @@ fn rail_own(items : Array[String]) -> Array[String] {
 /// `plugins` is on (sfbase's plugin_rail_places: off, nothing of them is read).
 pub fn rail_items(src : sfbase::Source, ws : String) -> Array[String] {
   let kept = words_in(settings::items(rail_of(src, ws), "items"))
-  // (where the workspace's lists are the person's own alone, 对话 is 我参与的: not said twice)
-  let places = if sfbase::workspace_chats_mine_only(ws) { collections::arr_filter(kept, fn(p) { p != "mine" }) } else { kept }
+  let places = collections::arr_filter(kept, fn(p) { rail_place_allowed(ws, p) })
   match board_rail_at(src, ws, places) {
     Some(at) => collections::arr_insert(places, at, "board")
     Option::None => ()
@@ -292,6 +291,13 @@ pub fn list_mode(src : sfbase::Source, w : sfbase::Workspace) -> Int {
       _ => 0
     }
   }
+}
+
+///|
+/// Whether `place` may stand in workspace `ws`'s rail: not 我参与的 where its lists are the person's own alone
+/// (`sfbase::workspace_chats_mine_only`), 对话 being that already.
+fn rail_place_allowed(ws : String, place : String) -> Bool {
+  !(place == "mine" && sfbase::workspace_chats_mine_only(ws))
 }
 
 ///|
@@ -832,6 +838,16 @@ fn rail_stations_label_now(src : sfbase::Source, ws : String) -> String {
 fn rail_keep_told(src : sfbase::Source, ws : String, items : Array[String], answered : (Result[codec::Json, codec::Json]) -> Unit) -> Unit {
   // (a plugin's applet is no place the core keeps: it stands where the rail_items puts it)
   let rest = collections::arr_filter(rail_own(items), fn(i) { i != "board" })
+  // (我参与的 kept where it stood while the workspace's lists are the person's own alone: rail_items leaves it out, and
+  // the rail changed meanwhile must not take it away for when they are not)
+  if !sfbase::workspace_chats_mine_only(ws) || rest.contains("mine") {
+    ()
+  } else {
+    match collections::arr_search_by(words_in(settings::items(rail_of(src, ws), "items")), fn(i) { i == "mine" }) {
+      Some(idx) => collections::arr_insert(rest, if idx <= rest.length() { idx } else { rest.length() }, "mine")
+      None => ()
+    }
+  }
   let said : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("rails", codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [(ws, codec::Json::Array(collections::arr_map(rest, fn(i) { codec::Json::String(i) })))]; collections::ordered_map_from_array(pairs) })))])
   if sfbase::board_feature.get() {
     let at = match collections::arr_search_by(items, fn(i) { i == "board" }) {

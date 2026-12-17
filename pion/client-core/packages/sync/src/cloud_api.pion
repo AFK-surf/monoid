@@ -130,16 +130,16 @@ fn check_opt_str_array_field(obj : base_codec::Json, key : String, idx : Int) ->
   }
 }
 
-/// A workspace's `ui_config` (cloud `WorkspaceUiConfig`): absent, null or an object; a switch a later cloud adds is let
-/// through, but one this core knows must be a boolean or null.
-fn check_opt_ui_config_field(obj : base_codec::Json, idx : Int) -> Result[Unit, String] {
+/// A workspace's `ui_config` (cloud `WorkspaceUiConfig`) in `obj`, said in errors as of `ctx`: absent, null or an
+/// object; a switch a later cloud adds is let through, but one this core knows must be a boolean or null.
+fn check_opt_ui_config(obj : base_codec::Json, ctx : String) -> Result[Unit, String] {
   match base_codec::json_get(obj, "ui_config") {
     None | Some(base_codec::Json::Null) => Ok(())
     Some(base_codec::Json::Obj(fs)) => match base_codec::json_get(base_codec::json_obj(fs), "chats_mine_only") {
       None | Some(base_codec::Json::Null) | Some(base_codec::Json::Bool(_)) => Ok(())
-      _ => Err("malformed /v1/me: workspaces[" + idx.to_string() + "].ui_config.chats_mine_only must be boolean or null")
+      _ => Err(ctx + ".ui_config.chats_mine_only must be boolean or null")
     }
-    _ => Err("malformed /v1/me: workspaces[" + idx.to_string() + "].ui_config must be object or null")
+    _ => Err(ctx + ".ui_config must be object or null")
   }
 }
 
@@ -242,7 +242,7 @@ pub fn parse_cloud_me_strict(j : base_codec::Json) -> Result[CloudMe, String] {
       Err(e) => return Err(e)
       Ok(_) => ()
     }
-    match check_opt_ui_config_field(w, i) {
+    match check_opt_ui_config(w, "malformed /v1/me: workspaces[" + i.to_string() + "]") {
       Err(e) => return Err(e)
       Ok(_) => ()
     }
@@ -321,6 +321,10 @@ pub fn parse_cloud_workspace_strict(
     _ => return Err("malformed workspace: name must be string")
   }
   let rev = j_int(j, "rev")
+  match check_opt_ui_config(j, "malformed workspace") {
+    Err(e) => return Err(e)
+    Ok(_) => ()
+  }
   let members : Array[CloudMember] = []
   match base_codec::json_get(j, "members") {
     None | Some(base_codec::Json::Null) => ()
