@@ -50,6 +50,7 @@ fn zero_allocator_stats() -> os::AllocatorStats {
     med_live_bytes: 0L,
     large_live_bytes: 0L,
     large_cached_bytes: 0L,
+    trim_pending_threads: 0L,
   }
 }
 
@@ -112,6 +113,8 @@ fn heap_request_at(
   + alloc.large_live_bytes.to_string()
   + ",\"largeCachedBytes\":"
   + alloc.large_cached_bytes.to_string()
+  + ",\"trimPendingThreads\":"
+  + alloc.trim_pending_threads.to_string()
   + "}"
   let classes_sb = StringBuilder()
   classes_sb.write_string("[")
