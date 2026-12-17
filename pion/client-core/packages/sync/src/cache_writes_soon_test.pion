@@ -82,6 +82,7 @@ test "real SQLite: cc_station_usage writes usage + 7d/30d rollups in 0 immediate
   let now = 1796986800000L
   let rt = effect::Runtime::new_at(None, now)
   let sh = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(sh, "cws-usage")
   let h = match store::open_account_db(sh.sh, "cws-usage") {
     sql::SqlResult::Ok(x) => x
     sql::SqlResult::Err(e) => panic(e.message)
@@ -191,6 +192,7 @@ test "real SQLite: mixed burst across workload, jobs_listed, observations, scree
   let rt = effect::Runtime::new_at(None, now)
   let sh = sqlite_shell::SqliteShell::new(rt)
   let st = CarryStation::new()
+  seed_empty_account(sh, "cws-mixed")
   let h = match store::open_account_db(sh.sh, "cws-mixed") {
     sql::SqlResult::Ok(x) => x
     sql::SqlResult::Err(e) => panic(e.message)

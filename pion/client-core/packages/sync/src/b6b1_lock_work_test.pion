@@ -33,7 +33,7 @@ fn b6b1_crowd_seed(n : Int) -> Bytes {
   seed
 }
 
-fn b6b1_crowd_chain(keys : LwKeys, fixture : MvFixture, moved : Bool) -> (Array[form::Json], Array[Array[form::Json]]) {
+fn b6b1_crowd_chain(keys : LwKeys, fixture : MvFixture) -> (Array[form::Json], Array[Array[form::Json]]) {
   let logs : Array[Array[form::Json]] = [fixture.root_log]
   let devices = match mv_fget(fixture.chain[0], "body") {
     Some(body) => match mv_fget(body, "devices") { Some(form::Json::Arr(ds)) => ds.copy(); _ => [] }
@@ -77,11 +77,13 @@ fn b6b1_crowd_chain(keys : LwKeys, fixture : MvFixture, moved : Bool) -> (Array[
       ("sub", lw_s(sub)), ("person", lw_s(lw_hash(logs[n][0]))),
     ])))
   }
-  if moved {
-    let tail = chain[chain.length() - 1]
-    chain.push(lw_entry(keys.a1_sign, LW_WS, chain.length(), Some(lw_hash(tail)), 2.0, "moved", form::Json::Obj([("root", lw_s(fixture.root))])))
-  }
   (chain, logs)
+}
+
+/// Appends the workspace's `moved` entry to a crowd chain made unmoved.
+fn b6b1_crowd_moved(keys : LwKeys, fixture : MvFixture, chain : Array[form::Json]) -> Unit {
+  let tail = chain[chain.length() - 1]
+  chain.push(lw_entry(keys.a1_sign, LW_WS, chain.length(), Some(lw_hash(tail)), 2.0, "moved", form::Json::Obj([("root", lw_s(fixture.root))])))
 }
 
 fn b6b1_work_sub(core : ClientCore, id : Int, topic : String) -> String {
@@ -93,13 +95,18 @@ fn b6b1_work_sub(core : ClientCore, id : Int, topic : String) -> String {
 }
 
 test "b6b1 lock-topic-work: unchanged lock and vault pages for 300 members do not step either workspace chain" {
+  // (the 300 members' chain is signed once: the moved side is the same chain with its `moved` entry after)
+  let keys = lw_keys()
+  let fixture = mv_fixture(keys, [mv_st()])
+  let (unmoved, logs) = b6b1_crowd_chain(keys, fixture)
   for moved in [false, true] {
     let rt = effect::Runtime::new()
     let station = MhStation::new(rt)
     station.routes.set("GET /lock/devices", (200, "{\"devices\":[]}"))
-    let keys = lw_keys()
-    let fixture = mv_fixture(keys, [mv_st()])
-    let (chain, logs) = b6b1_crowd_chain(keys, fixture, moved)
+    let chain = unmoved.copy()
+    if moved {
+      b6b1_crowd_moved(keys, fixture, chain)
+    }
     let side = if moved { "moved" } else { "unmoved" }
     let db = mv_db(rt, "b6b1-topic-crowd-" + side)
     mh_records(db, fixture)

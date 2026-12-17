@@ -487,6 +487,7 @@ test "entry_span_committed does not advance cached span when database is read-on
 test "legacy pre-batch history_each resumes rest via per-GET when workspace leaves view and returns" {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(sh, "hrb-each")
   let db = match store::open_account_db(sh.sh, "hrb-each") {
     sql::SqlResult::Ok(h) => h.db
     sql::SqlResult::Err(_) => panic("open_account_db failed")

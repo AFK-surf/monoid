@@ -42,6 +42,7 @@ fn mdd_run(db : sql::Sql, q : String, params : Array[base_codec::Json]) -> Unit 
 
 /// A core on its own database: threads 1..4 holding 60 entries each (odd ones unread from 31), thread 5 empty.
 fn mdd_core(rt : effect::Runtime, s : sqlite_shell::SqliteShell, name : String) -> ClientCore {
+  seed_empty_account(s, name)
   let db = match store::open_account_db(s.sh, name) {
     sql::SqlResult::Ok(h) => h.db
     sql::SqlResult::Err(e) => panic("open " + name + ": " + e.message)

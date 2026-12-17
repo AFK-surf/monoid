@@ -216,6 +216,9 @@ fn cu_replay(cmds : Array[CuCmd]) -> Option[prop::PropFailure] {
     for m in core.local_outbox.queued_messages.values() {
       if m.state == "failed" && !m.final_failed { failed.push(m.client_key) }
     }
+    // (nothing failed and nothing left to send: with the station healed and its fates cleared nothing fails again,
+    // so the rounds after it would pump on to no change)
+    if failed.length() == 0 && core.local_outbox.queued_messages.length() == 0 { break }
     for ck in failed {
       let _ = core.handle_wire("{\"id\":9000,\"call\":\"chat.retry\",\"params\":{\"station\":\"" + stn + "\",\"thread\":7,\"id\":\"" + ck + "\"}}")
     }
