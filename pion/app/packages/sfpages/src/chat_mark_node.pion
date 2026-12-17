@@ -405,8 +405,9 @@ pub fn row_aside_node(parent : view::View, src : sfbase::Source, tips : sf::TipL
         }
       }
       g.min_width(.By(fn() { Some(aside_in + faces_w()) }), loc="src/sfpages/chat_mark_node.pion@stillfail").min_height(.Is(Some(l.face_d)), loc="src/sfpages/chat_mark_node.pion@stillfail") |> ignore
-      // (each shown face with its x past aside_in and starter flag, ordered non-starters first then starter last so
-      // who started the chat — face, ground ring, and ink outer ring — draws wholly over the others)
+      // (each shown face with its x past aside_in and starter flag, drawn right to left so each lies over the one after
+      // it (avatar_stack_node's `first_over`), never one under both its neighbours; who started the chat last, its
+      // face, ground ring and ink outer ring wholly over the others)
       let ordered = fn() {
         let people = item().people
         let n = if people.length() > aside_most { aside_most } else { people.length() }
@@ -425,6 +426,7 @@ pub fn row_aside_node(parent : view::View, src : sfbase::Source, tips : sf::TipL
           }
           x = x + (l.face_d - face_over) + (if is_starter { face_gap_w } else { 0.0 })
         }
+        out.reverse()
         for s in starters {
           out.push(s)
         }

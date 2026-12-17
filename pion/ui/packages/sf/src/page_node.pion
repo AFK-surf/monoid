@@ -1457,7 +1457,8 @@ fn link_row_made(parent : view::View, title : () -> String, pressed_by : (view::
       words.grow(.Is(1.0), loc="src/controls/page_node.pion@ui").shrink(.Is(1.0), loc="src/controls/page_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/page_node.pion@ui") |> ignore
       // (`lines_from_lead`: its lead and the lines under it out to the ladder's inset from the row's side, one edge with
       // what is below them, small blocks concentric in its corner: #6417's mark_out, the user, 2026-11-14)
-      if lines_from_lead && (match lead { .LeadIcon(_) | .LeadLine(_) => true, _ => false }) {
+      // (not on a Comma card's flush rows, whose lines stand at its words' in as every row's on it: list_row_flush)
+      if lines_from_lead && !(comma_look_set.untracked() && list_row_flush(parent)) && (match lead { .LeadIcon(_) | .LeadLine(_) => true, _ => false }) {
         words.margin(.Is((corner_inset - side, 0.0, 0.0, 0.0)), loc="src/controls/page_node.pion@ui") |> ignore
       }
       words.box(fn(first) {
