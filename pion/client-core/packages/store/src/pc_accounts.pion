@@ -25,14 +25,33 @@ pub let PC_MAKING : String = "10"
 /// Most rows a page of an account's members (or anything else read here by page) has.
 pub let PC_PAGE_MOST : Int = 200
 
+/// A share's profiles and a host's, read of the index alone (`raw` never read with them: every column `pc_rows_of`
+/// reads beside the key), as SQLite keeps their statements. One of an older database (its two columns alone) stands,
+/// read through `pc_profile` as before, till the register's `log.index` makes it again (`maint_log_index`): an open
+/// neither reads nor makes it.
+pub let PC_PROFILE_SHARE_INDEX : String = "CREATE INDEX pc_profile_share ON pc_profile (ws, share_id, at, sum, share_host) WHERE share_id IS NOT NULL"
+pub let PC_PROFILE_HOST_INDEX : String = "CREATE INDEX pc_profile_host ON pc_profile (ws, share_host, share_id, at, sum) WHERE share_host IS NOT NULL"
+
+/// This core's statement of `pc_profile_share` or `pc_profile_host` (`PC_PROFILE_SHARE_INDEX`), or "" for another name.
+pub fn pc_profile_index(name : String) -> String {
+  if name == "pc_profile_share" { PC_PROFILE_SHARE_INDEX } else if name == "pc_profile_host" { PC_PROFILE_HOST_INDEX } else { "" }
+}
+
+/// Whether the kept statement `ddl` of `pc_profile_share` or `pc_profile_host` is this core's, whitespace aside: its
+/// columns in their order and its `WHERE`.
+pub fn pc_profile_index_current(name : String, ddl : String) -> Bool {
+  let want = pc_profile_index(name)
+  want != "" && spaced(ddl) == want
+}
+
 fn pc_schema_sql() -> String {
   "CREATE TABLE IF NOT EXISTS pc_dirty (address TEXT PRIMARY KEY) WITHOUT ROWID;\n" +
   "CREATE TABLE IF NOT EXISTS pc_view_gen (ws TEXT PRIMARY KEY, gen INTEGER NOT NULL, roster TEXT NOT NULL, accounts INTEGER NOT NULL, looks INTEGER NOT NULL) WITHOUT ROWID;\n" +
   "CREATE TABLE IF NOT EXISTS pc_station_head (address TEXT PRIMARY KEY, ws TEXT NOT NULL, head TEXT NOT NULL) WITHOUT ROWID;\n" +
   "CREATE TABLE IF NOT EXISTS pc_profile (address TEXT NOT NULL, pid TEXT NOT NULL, ws TEXT NOT NULL, at INTEGER NOT NULL, raw TEXT NOT NULL, sum TEXT NOT NULL, share_id TEXT, share_host TEXT, PRIMARY KEY (address, pid)) WITHOUT ROWID;\n" +
   "CREATE TABLE IF NOT EXISTS pc_share_allow (address TEXT NOT NULL, pid TEXT NOT NULL, station TEXT NOT NULL, PRIMARY KEY (address, pid, station)) WITHOUT ROWID;\n" +
-  "CREATE INDEX IF NOT EXISTS pc_profile_share ON pc_profile (ws, share_id) WHERE share_id IS NOT NULL;\n" +
-  "CREATE INDEX IF NOT EXISTS pc_profile_host ON pc_profile (ws, share_host) WHERE share_host IS NOT NULL;\n" +
+  "CREATE INDEX IF NOT EXISTS " + PC_PROFILE_SHARE_INDEX.slice(13, PC_PROFILE_SHARE_INDEX.length()) + ";\n" +
+  "CREATE INDEX IF NOT EXISTS " + PC_PROFILE_HOST_INDEX.slice(13, PC_PROFILE_HOST_INDEX.length()) + ";\n" +
   "CREATE TABLE IF NOT EXISTS pc_connect (address TEXT NOT NULL, cid TEXT NOT NULL, row TEXT NOT NULL, PRIMARY KEY (address, cid)) WITHOUT ROWID;\n" +
   "CREATE TABLE IF NOT EXISTS pc_account_member (address TEXT NOT NULL, pid TEXT NOT NULL, ws TEXT NOT NULL, key TEXT NOT NULL, ord INTEGER NOT NULL, owns INTEGER NOT NULL, twin INTEGER NOT NULL, PRIMARY KEY (address, pid)) WITHOUT ROWID;\n" +
   "CREATE INDEX IF NOT EXISTS pc_account_member_key ON pc_account_member (ws, key, ord, address, pid);\n" +
