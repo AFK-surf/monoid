@@ -28,9 +28,6 @@ export const KNOWN_RUN: Record<string, number> = {
   "searchChatList | station | 0b50e3cfe3d60dc6 | stepsMax": 9006,
   "searchChatList | station | 3b4b61bd4ea98ad7 | steps": 9006,
   "searchChatList | station | 3b4b61bd4ea98ad7 | stepsMax": 9006,
-  "sessionsAtWork | station | * | pages": 281,
-  "sessionsAtWork | station | 35ccfaa0daad98c2 | steps": 8430,
-  "sessionsAtWork | station | 35ccfaa0daad98c2 | stepsMax": 8430,
   "sharedOf | station | ipc-ask-bytes | steps": 7776,
   "usageWorkload | station | 01de48eaed2349b3 | steps": 4813,
   "usageWorkload | station | 01de48eaed2349b3 | stepsMax": 4813,
@@ -80,10 +77,6 @@ export const KNOWN_TEN: Record<string, number> = {
   "searchChatList | station | 0b50e3cfe3d60dc6 | stepsMax": 30006,
   "searchChatList | station | 3b4b61bd4ea98ad7 | steps": 30006,
   "searchChatList | station | 3b4b61bd4ea98ad7 | stepsMax": 30006,
-  "sessionsAtWork | station | * | pages": 936,
-  "sessionsAtWork | station | 35ccfaa0daad98c2 | fullscan": 499,
-  "sessionsAtWork | station | 35ccfaa0daad98c2 | steps": 28030,
-  "sessionsAtWork | station | 35ccfaa0daad98c2 | stepsMax": 28030,
   "sharedOf | station | ipc-ask-bytes | steps": 26326,
   "threadList | station | 7d84ac30a11bab4c | fullscan": 4999,
   "threads | station | 425fea07371f64a0 | fullscan": 4999,
@@ -113,7 +106,6 @@ export const FULLSCAN: Record<string, number> = {
   "searchChatList | station | 867cc0924f3ede2c | fullscan": 1499,
   "searchChatList | station | 0b50e3cfe3d60dc6 | fullscan": 1499,
   "searchChatList | station | 3b4b61bd4ea98ad7 | fullscan": 1499,
-  "sessionsAtWork | station | 35ccfaa0daad98c2 | fullscan": 149,
   "threadList | station | 7d84ac30a11bab4c | fullscan": 1499,
   "threads | station | 425fea07371f64a0 | fullscan": 1499,
 };
@@ -134,8 +126,6 @@ export const WHY: Record<string, string> = {
     "Reads recent_chat_rows whole (a full scan). Mender: the database performance line, ordering it by what core.held shows in use.",
   "3151ed7eb1245907":
     "Reads sessions whole (a full scan); its steps a run grow with the station (sessions). Mender: the database performance line, ordering it by what core.held shows in use.",
-  "35ccfaa0daad98c2":
-    "Reads sessions, json_each whole (a full scan); its steps a run grow with the station (sessions, json_each). Mender: the database performance line, ordering it by what core.held shows in use.",
   "089084fe559c3206":
     "Its steps a run grow with the station (opened_chats, sessions, json_each). Mender: the database performance line, ordering it by what core.held shows in use.",
   "5a4596b2c11cecbd":
