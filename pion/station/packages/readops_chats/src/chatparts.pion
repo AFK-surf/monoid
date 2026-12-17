@@ -424,6 +424,67 @@ pub fn last_turns_batch(
   Ok(out)
 }
 
+/// Each of some sessions' (?1, a JSON list) latest turn, by `turns_by_session` a key, only where it needs a person as
+/// `need_ask` reads it (`ending_of` need_help: declared block, need_help or need_decision): the columns `latest_turn`
+/// reads, so the rest of a turn's row is never decoded.
+pub let LAST_NEED_TURNS_SQL : String = "SELECT t.session_key, t.id, t.kind, t.started_at, t.ended_at, t.outcome, t.detail, t.declared, t.wait_seconds, t.wait_for, t.need, t.about_thread, t.about_n, t.about_ts, t.wait_watch FROM json_each(?1) k CROSS JOIN turns t ON t.rowid = (SELECT rowid FROM turns WHERE session_key = k.value ORDER BY started_at DESC, rowid DESC LIMIT 1) WHERE t.declared IN ('block', 'need_help', 'need_decision')"
+
+/// LAST_NEED_TURNS_SQL of a store from before some of a turn's columns: its whole rows.
+pub let LAST_NEED_TURNS_ALL_SQL : String = "SELECT t.* FROM json_each(?1) k CROSS JOIN turns t ON t.rowid = (SELECT rowid FROM turns WHERE session_key = k.value ORDER BY started_at DESC, rowid DESC LIMIT 1) WHERE t.declared IN ('block', 'need_help', 'need_decision')"
+
+let LAST_NEED_TURN_COLUMNS : Array[String] = [
+  "session_key", "id", "kind", "started_at", "ended_at", "outcome", "detail", "declared", "wait_seconds", "wait_for",
+  "need", "about_thread", "about_n", "about_ts", "wait_watch",
+]
+
+/// `last_turns_batch` of `keys` for `need_ask` alone: the latest turn (as `latest_turn`) of each session whose latest
+/// turn needs a person; a key whose latest turn does not, or with none, is left out (`or_null` of it is null, which
+/// `need_ask` reads as it reads a turn that needs none).
+pub fn last_need_turns_batch(
+  db : sql_db::Db,
+  keys : Array[String],
+) -> Result[Map[String, base_codec::Json], readops_core::ReadError] {
+  let out : Map[String, base_codec::Json] = Map::new()
+  if keys.length() == 0 {
+    return Ok(out)
+  }
+  let seen : Map[String, Bool] = Map::new()
+  let jkeys : Array[base_codec::Json] = []
+  for i in 0..<keys.length() {
+    let k = keys[i]
+    if !seen.contains(k) {
+      seen.set(k, true)
+      jkeys.push(base_codec::json_str(k))
+    }
+  }
+  let params = [readops_core::ids_json(jkeys)]
+  let got = db.each_row(LAST_NEED_TURNS_SQL, params, fn(cur : sql_db::RowCursor) -> Unit {
+    let r : Map[String, base_codec::Json] = Map::new()
+    for c in 0..<LAST_NEED_TURN_COLUMNS.length() {
+      r.set(LAST_NEED_TURN_COLUMNS[c], cur.json(c))
+    }
+    r.set("turn_id", cur.json(1))
+    out.set(readops_core::js_text(cur.json(0)), latest_turn(r))
+  })
+  match got {
+    Ok(_) => Ok(out)
+    Err(e) => {
+      if !e.message.contains("no such column") {
+        return Err(readops_core::map_sql_err(e))
+      }
+      let rows = match db.all(LAST_NEED_TURNS_ALL_SQL, params) {
+        Ok(rs) => rs
+        Err(e2) => return Err(readops_core::map_sql_err(e2))
+      }
+      for r in rows {
+        r.set("turn_id", readops_core::field(r, "id"))
+        out.set(readops_core::js_text(readops_core::field(r, "session_key")), latest_turn(r))
+      }
+      Ok(out)
+    }
+  }
+}
+
 /// `store.ts` `sessionActivity` of some sessions.
 pub fn session_activity(
   db : sql_db::Db,

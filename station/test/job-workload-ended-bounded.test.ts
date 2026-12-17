@@ -368,3 +368,169 @@ test(
     }
   }),
 );
+
+// usageworkload.pion JOB_WORKLOAD_ENDED_SQL, SESSIONS_WS_OF_SQL and REMOTE_RUNS_OF_SQL, as the reader runs them: the
+// ended jobs of a window from the covering lookup alone, then each local job's session once and the remote_runs of
+// the viewer's tasks that need them, at once by their keys.
+const JOB_WORKLOAD_ENDED_SQL =
+  "SELECT w.is_remote, w.scope, w.id, w.rr_session, w.exited_or_code, w.started_at, w.ended_at, w.restarts, w.ran_at FROM job_workload_ended w WHERE w.ended_at > ?1 AND w.started_at < ?2";
+const SESSIONS_WS_OF_SQL =
+  "SELECT s.key, s.ws FROM json_each(?1) k CROSS JOIN sessions s INDEXED BY sessions_ws ON s.key = k.value";
+const REMOTE_RUNS_OF_SQL = "SELECT rr.job, rr.session, rr.at FROM json_each(?1) k CROSS JOIN remote_runs rr ON rr.job = k.value";
+
+const planOf = (db: DatabaseSync, sql: string, ...params: Array<string | number>) =>
+  (db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...params) as { detail: string }[]).map((p) => p.detail);
+
+const noteRun = (db: DatabaseSync, job: string, session: string, at: number) =>
+  db.prepare("INSERT OR REPLACE INTO remote_runs (job, at, session) VALUES (?, ?, ?)").run(job, at, session);
+
+const addSession = (db: DatabaseSync, key: string, ws: string | null) =>
+  db
+    .prepare(
+      `INSERT INTO sessions(key,connect,scope,title,created_by,runtime,profile,workspace,token,created_at,last_active_at,ws)
+       VALUES(?,'chat','thread','T','u','claude','cc','/w',?,1,1,?)`,
+    )
+    .run(key, `st-${key}`, ws);
+
+test("the ended jobs of a window read job_workload_ended alone, then sessions_ws and remote_runs by key", () => {
+  const store = Store.open(":memory:");
+  const db = store.db;
+  try {
+    db.exec("BEGIN IMMEDIATE");
+    for (let i = 0; i < 200; i++) addSession(db, `s${i}`, i % 3 === 0 ? null : `ws-${i % 4}`);
+    for (let i = 0; i < 2000; i++) {
+      const remote = i % 4 === 0;
+      put(db, `j${i}`, { session: remote ? `remote:ws-a:p1:c${i}` : `s${i % 200}`, state: "exited", started: 1000 + i, ended: 2000 + i });
+      if (remote) noteRun(db, `j${i}`, `remote:ws-a:p1:c${i}`, 1500 + i);
+    }
+    db.exec("COMMIT");
+    for (const analyzed of [false, true]) {
+      if (analyzed) db.exec("ANALYZE");
+      assert.deepEqual(planOf(db, JOB_WORKLOAD_ENDED_SQL, 2500, 3000), ["SEARCH w USING PRIMARY KEY (ended_at>?)"], `analyzed=${analyzed}`);
+      const sessions = planOf(db, SESSIONS_WS_OF_SQL, JSON.stringify(["s1", "missing"]));
+      assert.equal(sessions.length, 2, `analyzed=${analyzed}: ${sessions.join(" | ")}`);
+      assert.match(sessions[0]!, /^SCAN k VIRTUAL TABLE INDEX /, `analyzed=${analyzed}`);
+      assert.equal(sessions[1], "SEARCH s USING COVERING INDEX sessions_ws (key=?)", `analyzed=${analyzed}`);
+      const runs = planOf(db, REMOTE_RUNS_OF_SQL, JSON.stringify(["j0", "j4"]));
+      assert.equal(runs.length, 2, `analyzed=${analyzed}: ${runs.join(" | ")}`);
+      assert.match(runs[0]!, /^SCAN k VIRTUAL TABLE INDEX /, `analyzed=${analyzed}`);
+      assert.equal(runs[1], "SEARCH rr USING INDEX sqlite_autoindex_remote_runs_1 (job=?)", `analyzed=${analyzed}`);
+    }
+  } finally {
+    store.close();
+  }
+});
+
+/// A small deterministic generator, so a failing case is the same every run.
+const prng = (seed: number) => () => {
+  seed = (seed + 0x6d2b79f5) | 0;
+  let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+  t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+};
+
+test(
+  "stillfail-pion usageWorkload looks each job's session and remote run up once and matches the reference",
+  { skip: nativeReaderBinary === null ? "stillfail-pion binary not built" : false },
+  withDir(async (dir) => {
+    const path = join(dir, "stillfail.db");
+    const store = Store.open(path);
+    const readers = readersOf(dir, nativeReaderBinary!);
+    try {
+      const db = store.db;
+      const rnd = prng(4111);
+      const pick = <T>(xs: T[]) => xs[Math.floor(rnd() * xs.length)]!;
+      const wss = ["ws-a", "ws-b", null, "ws-c"];
+      db.exec("BEGIN IMMEDIATE");
+      // More sessions than one lookup takes (1,000 keys); jobs of sessions with no row (orphans) among them.
+      const keys: string[] = [];
+      for (let i = 0; i < 1200; i++) {
+        const key = `s${String(i).padStart(4, "0")}`;
+        keys.push(key);
+        addSession(db, key, pick(wss));
+      }
+      for (let i = 0; i < 60; i++) keys.push(`gone-${i}`);
+      const span = () => {
+        const started = Q0 - Q_MS + Math.floor(rnd() * 4 * Q_MS);
+        return { started, ended: started + 1 + Math.floor(rnd() * Q_MS) };
+      };
+      let n = 0;
+      for (const key of keys) {
+        const jobs = key.endsWith("0") ? 6 : 1;
+        for (let k = 0; k < jobs; k++) {
+          const { started, ended } = span();
+          const r = rnd();
+          put(db, `j${n++}`, {
+            session: key,
+            state: r < 0.4 ? "exited" : "stopped",
+            exitCode: r < 0.6 ? null : 137,
+            started,
+            ended,
+            ran: r < 0.3 ? started + Math.floor(rnd() * 2 * Q_MS) : null,
+            restarts: rnd() < 0.1 ? 1 : 0,
+          });
+        }
+      }
+      // Other stations' tasks: of each workspace and malformed, with a matching run, another session's, none, or
+      // restarted; a few with ran_at.
+      const remoteKeys = ["remote:ws-a:p1:c", "remote:ws-b:p1:c", "remote:ws-a:p/1:c", "remote:ws-c:p2:c"];
+      for (let i = 0; i < 400; i++) {
+        const session = `${pick(remoteKeys)}${i}`;
+        const { started, ended } = span();
+        const r = rnd();
+        const id = `r${i}`;
+        put(db, id, { session, state: "stopped", started, ended, ran: r < 0.15 ? started + 1000 : null, restarts: r > 0.9 ? 2 : 0 });
+        const rr = rnd();
+        if (rr < 0.6) noteRun(db, id, session, started + Math.floor(rnd() * Q_MS) - Q_MS / 2);
+        else if (rr < 0.8) noteRun(db, id, `${session}:other`, started);
+      }
+      db.exec("COMMIT");
+
+      const viewers: Array<Record<string, unknown> | null> = [
+        { workspace: "ws-a", home: true },
+        { workspace: "ws-a", home: false },
+        { workspace: "ws-b", home: false },
+        { workspace: "ws-c", home: true },
+        { workspace: "bad/ws", home: true },
+        { workspace: null, home: false },
+        { workspace: 7, home: false },
+        null,
+      ];
+      const req = (viewer: Record<string, unknown> | null) => ({
+        from: String(Q0),
+        to: String(Q0 + 4 * Q_MS),
+        stepMs: String(Q_MS),
+        asOf: String(Q0 + 4 * Q_MS),
+        viewer,
+      });
+      const check = async (what: string) => {
+        for (const viewer of viewers) {
+          const pion = JSON.parse(await readers.read("usageWorkload", req(viewer), "en"));
+          const ref = usageWorkload(store as any, req(viewer));
+          assert.deepStrictEqual(pion, ref, `${what}: pion vs ref for viewer=${JSON.stringify(viewer)}`);
+        }
+      };
+      // (jobs and tasks show for a workspace)
+      const home = usageWorkload(store as any, req({ workspace: "ws-a", home: true })) as any;
+      assert.ok(home.buckets.every((b: any) => b.jobAvgMilli > 0 && b.taskAvgMilli > 0), JSON.stringify(home.buckets));
+
+      // (the fallback while job_workload_ended is built reads at most 64 jobs: the case above holds it to this path)
+      await check("covering lookup");
+      db.exec("DROP INDEX sessions_ws");
+      await check("a store from before sessions_ws");
+      db.exec("DROP TABLE remote_runs");
+      await check("a store from before remote_runs");
+
+      // A session gone counts as the home workspace's alone.
+      db.exec("DELETE FROM jobs WHERE session_key NOT LIKE 'gone-%'");
+      const orphansHome = usageWorkload(store as any, req({ workspace: "ws-a", home: true })) as any;
+      const orphansAway = usageWorkload(store as any, req({ workspace: "ws-a", home: false })) as any;
+      assert.ok(orphansHome.buckets.some((b: any) => b.jobAvgMilli > 0), JSON.stringify(orphansHome.buckets));
+      assert.ok(orphansAway.buckets.every((b: any) => b.jobAvgMilli === 0), JSON.stringify(orphansAway.buckets));
+      await check("orphans alone");
+    } finally {
+      readers.close();
+      store.close();
+    }
+  }),
+);

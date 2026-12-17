@@ -3,8 +3,8 @@
 // out) and pipeline-after.yml (timing, and release-prune behind a `released` read outside the production environment).
 // Each case is a run's job results and its event, and what must follow. No credentials, no network.
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, posix } from "node:path";
 import test from "node:test";
@@ -458,7 +458,9 @@ test("beta-station: serialized main concurrency group, main/dispatch only, no jo
   assert.match(betaStation, /^concurrency:\n  group: beta-station-\$\{\{ github\.ref \}\}\n  cancel-in-progress: false\n/m);
   assert.match(betaStation, /provided no superseded main run is ever run again/);
   assert.doesNotMatch(jobBlock(betaStation, "put-station"), /^    concurrency:/m);
-  assert.match(jobBlock(betaStation, "plan"), /refs\/tags\/deployed\/beta-station\^\{commit\}.*refs\/tags\/deployed\/beta\^\{commit\}/);
+  assert.ok(jobBlock(betaStation, "plan").includes(
+    "get deployed/beta-station --fallback-tag deployed/beta-station --fallback-env deployed/beta --fallback-tag deployed/beta",
+  ));
 });
 
 test("beta-station: wait-natives gates station when missing_natives is non-empty", () => {
@@ -519,7 +521,7 @@ test("beta-station: put-station is independent of client jobs, ignores deltas fa
   assert.match(jobBlock(betaStation, "deltas-station"), /uses: actions\/upload-artifact@v7\n\s+with: \{ name: "deltas-\$\{\{ env\.PART \}\}-\$\{\{ github\.sha \}\}"/);
 });
 
-test("beta-station: done-station moves deployed/beta-station only when station=true and put-station succeeded, with 404 create", () => {
+test("beta-station: done-station moves deployed/beta-station only when station=true and put-station succeeded", () => {
   assert.equal(evalStationJob("done-station", { "wait-natives": "skipped" }, { outputs: { station: "true" } }), true);
   assert.equal(evalStationJob("done-station", { "wait-natives": "success" }, { outputs: { station: "true" } }), true);
   assert.equal(evalStationJob("done-station", { "wait-natives": "skipped" }, { outputs: { station: "false" } }), false);
@@ -531,12 +533,6 @@ test("beta-station: done-station moves deployed/beta-station only when station=t
   }
   assert.equal(evalStationJob("done-station", {}, { cancelled: true, outputs: { station: "true" } }), false);
   assert.equal(evalStationJob("done-station", {}, { ref: "refs/heads/feature", outputs: { station: "true" } }), false);
-
-  const doneBlock = jobBlock(betaStation, "done-station");
-  assert.match(doneBlock, /update_tag_api deployed\/beta-station "\$GITHUB_SHA"/);
-  assert.match(doneBlock, /code" = 404.*422/);
-  assert.match(doneBlock, /-X POST[\s\S]*\/git\/refs/);
-  assert.match(doneBlock, /git tag -f deployed\/beta-station "\$GITHUB_SHA"/);
 });
 
 test("beta-station checks planned releases without updating a test station", () => {
@@ -661,6 +657,41 @@ const mainNatives = readFileSync(new URL("../.github/workflows/main-natives-linu
 const stationMain = readFileSync(new URL("../.github/workflows/pion-station-main.yml", import.meta.url), "utf8");
 const stable = readFileSync(new URL("../.github/workflows/stable.yml", import.meta.url), "utf8");
 
+test("release markers use the workflow token on hosted runners and preserve notification steps", () => {
+  for (const [workflow, job, channel, revision] of [
+    [pipeline, "done", "beta", "GITHUB_SHA"],
+    [betaStation, "done-station", "beta-station", "GITHUB_SHA"],
+    [stable, "done", "stable", "RELEASE_REVISION"],
+  ] as const) {
+    assert.match(workflow, /^  deployments: read$/m);
+    const plan = jobBlock(workflow, "plan");
+    assert.ok(plan.includes(`scripts/deployed-marker.py get deployed/${channel} --fallback-tag deployed/${channel}`));
+    assert.match(plan, /git cat-file -e/);
+    const done = jobBlock(workflow, job);
+    assert.match(done, /^    runs-on: ubuntu-24\.04$/m);
+    assert.match(done, /^      contents: read$/m);
+    assert.match(done, /^      deployments: write$/m);
+    assert.doesNotMatch(done, /contents: write|git push|git tag|\/git\/refs/);
+    assert.match(done, /persist-credentials: false/);
+    assert.match(done, /sparse-checkout: scripts\/deployed-marker\.py/);
+    for (const block of [plan, done]) assert.ok(block.includes("GH_TOKEN: ${{ github.token }}"));
+    assert.ok(done.includes(`python3 scripts/deployed-marker.py set deployed/${channel} "$${revision}"`));
+  }
+  assert.match(jobBlock(pipeline, "done"), /if: needs\.plan\.outputs\.relay == 'true'/);
+  assert.match(jobBlock(stable, "done"), /id-token: write[\s\S]*GITHUB_STEP_SUMMARY[\s\S]*Tell the clouds/);
+  assert.ok(jobBlock(stable, "done").includes("RELEASE_REVISION: ${{ needs.plan.outputs.sha }}"));
+});
+
+test("workflows never hardcode a self-hosted runner", () => {
+  const dir = new URL("../.github/workflows/", import.meta.url);
+  for (const name of readdirSync(dir).filter((n) => /\.ya?ml$/.test(n))) {
+    const workflow = readFileSync(new URL(name, dir), "utf8");
+    for (const line of workflow.match(/^\s*runs-on:.*self-hosted.*$/gm) ?? []) {
+      assert.match(line, /runs-on: \$\{\{.*vars\.MINI1.*\}\}/, name + ": " + line);
+    }
+  }
+});
+
 test("hosted releases keep the selected revision, SDK and handoffs", () => {
   for (const workflow of [pipeline, stable]) {
     const android = jobBlock(workflow, "android");
@@ -726,6 +757,9 @@ done
   file("platforms/android-36/android.jar");
   file("build-tools/37.0.0/apksigner");
   for (const v of ["29.9", "29.10", "explicit", "latest"]) file("ndk/" + v + "/" + clang);
+  file("ndk/28.2.13676358/" + clang);
+  run("ndk/28.2.13676358", [], join(dir, "ndk/explicit"), join(dir, "ndk/latest"));
+  rmSync(join(dir, "ndk/28.2.13676358"), { recursive: true });
   run("ndk/explicit", [], join(dir, "ndk/explicit"), join(dir, "ndk/latest"));
   run("ndk/latest", [], join(dir, "missing"), join(dir, "ndk/latest"));
   for (const v of ["explicit", "latest"]) rmSync(join(dir, "ndk", v), { recursive: true });
@@ -739,6 +773,41 @@ done
   run("ndk/28.2.13676358", ["ndk;28.2.13676358"]);
   rmSync(join(dir, "build-tools"), { recursive: true });
   run("ndk/28.2.13676358", ["build-tools;36.0.0"]);
+});
+
+test("Android releases require every reported signer to match the release key", () => {
+  const release = readFileSync(new URL("../scripts/release.sh", import.meta.url), "utf8");
+  const check = release.match(/^      want=([a-f0-9]{64})\n[\s\S]*?^      echo "\$apk: signed with .*$/m);
+  assert.ok(check);
+  const script = check[0];
+  const classic = "Signer #1 certificate SHA-256 digest: " + check[1];
+  const ranged = "  Signer (minSdkVersion=30) certificate SHA-256 digest: " + check[1] + "\r";
+  const other = "0".repeat(64);
+  const stamp = "Source Stamp Signer certificate SHA-256 digest: ";
+  function verify(report: string, status = 0) {
+    const result = spawnSync("sh", ["-eu", "-c", `
+      apk=test.apk
+      apksigner=signer
+      signer() { printf '%s\\n' "$REPORT"; return "$STATUS"; }
+      ${script}
+    `], { env: { PATH: "/usr/bin:/bin", REPORT: report, STATUS: String(status) }, encoding: "utf8" });
+    assert.ifError(result.error);
+    return result;
+  }
+  assert.equal(verify(classic).status, 0);
+  assert.equal(verify(ranged).status, 0);
+  assert.equal(verify(classic + "\n" + ranged).status, 0);
+  const scheme = "APK Signature Scheme v2 certificate SHA-256 digest: ";
+  assert.equal(verify(scheme + check[1]).status, 0);
+  assert.equal(verify(classic + "\nSigner #2 certificate SHA-256 digest: " + other).status, 1);
+  const mixed = classic + "\n" + scheme + other;
+  const rejected = verify(mixed);
+  assert.equal(rejected.status, 1);
+  assert.match(rejected.stderr, /apksigner: signer/);
+  assert.ok(rejected.stderr.endsWith(mixed + "\n"));
+  assert.equal(verify(classic + "\n" + stamp + other).status, 0);
+  assert.equal(verify(stamp + check[1]).status, 1);
+  assert.equal(verify(classic, 2).status, 2);
 });
 
 const pionStation = readFileSync(new URL("../.github/workflows/pion-station.yml", import.meta.url), "utf8");

@@ -80,9 +80,15 @@ def plan(revision=''):
         base = sha
     if not re.search(rf'^version:\s*{version}\s*(?:#.*)?$', notes, re.M):
         raise SystemExit('The release notes do not say their own version.')
-    stable = subprocess.run(['git', 'rev-parse', '-q', '--verify', 'refs/tags/deployed/stable^{commit}'], text=True, capture_output=True)
-    if stable.returncode == 0:
-        before = stable.stdout.strip()
+    before = os.environ.get('DEPLOYED_STABLE_SHA', '').strip()
+    if before:
+        if not re.fullmatch('[0-9a-f]{40}', before) or subprocess.run(
+                ['git', 'cat-file', '-t', before], capture_output=True, text=True).stdout.strip() != 'commit':
+            raise SystemExit('DEPLOYED_STABLE_SHA must be a full commit SHA.')
+    else:
+        stable = subprocess.run(['git', 'rev-parse', '-q', '--verify', 'refs/tags/deployed/stable^{commit}'], text=True, capture_output=True)
+        before = stable.stdout.strip() if stable.returncode == 0 else ''
+    if before:
         # Not backwards on main (the last release's base, when it was a release branch's) and a higher number than it, or
         # stations and apps would not take it; the same release again is a retry.
         subprocess.run(['git', 'merge-base', '--is-ancestor', output('git', 'merge-base', before, 'origin/main'), base], check=True)

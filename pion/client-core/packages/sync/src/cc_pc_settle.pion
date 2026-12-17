@@ -19,6 +19,7 @@ let PC_VIEW_PART : String = "\u{1}part"
 /// accounts counts the rest a slice a turn after (`pc_settle_left`), before any station is read again.
 fn ClientCore::pc_settle(self : ClientCore, ws : String) -> Unit {
   self.pc_sync_losses()
+  self.pc_check_profile_generation()
   let roster = match self.pc_roster(ws) {
     Some(r) => r
     None => return
@@ -167,6 +168,7 @@ fn ClientCore::pc_settle(self : ClientCore, ws : String) -> Unit {
     self.pc.soon_losses = self.db.soon_rollback_count()
     self.pc.soon_commits = self.db.soon_commit_count()
   }
+  self.pc.profile_generation = self.db.table_generation("pc_profile")
   for item in settled {
     let mut kept_any = false
     match item.slice {

@@ -378,3 +378,29 @@ test "upload confirmation leaves a gap between the round caps without changing t
     if t.audit() != [] { panic("progress ring failed the UI audit") }
   }
 }
+
+///|
+test "pages_coming_node spins only while active and preserves row height when idle" {
+  let active = signals::signal(false)
+  let t = small_rows_new(390.0, fn(v, _) {
+    v.box(fn(col) {
+      col.width(.Is(Some(390.0)), loc="src/sfpages/message_small_rows_node_wbtest_test.pion@stillfail") |> ignore
+      pages_coming_node(col, fn() { true }, active=fn() { active.get() }) |> ignore
+      chat_empty_node(col) |> ignore
+    }, loc="src/sfpages/message_small_rows_node_wbtest_test.pion@stillfail")
+    |> ignore
+  })
+  t.run_for(ui::move_most_ms)
+  let (_, y_idle, _, _) = collections::opt_unwrap(t.rect_of(sf::t("web-main.chat.empty")))
+  if !t.drawn_lines().is_empty() { panic("idle pages_coming_node should draw no spinner lines") }
+  active.set(true)
+  t.draw()
+  let (_, y_active, _, _) = collections::opt_unwrap(t.rect_of(sf::t("web-main.chat.empty")))
+  if (y_active - y_idle).abs() > 0.5 { panic("height shifted when active toggled: idle=\{y_idle} active=\{y_active}") }
+  let (lo, hi) = small_rows_lines_across(t)
+  if !(lo < hi && ((lo + hi) / 2.0 - 195.0).abs() <= 1.0) { panic("active spinner not centered") }
+  if t.audit() != [] { panic("pages_coming_node failed audit") }
+  active.set(false)
+  t.draw()
+  if !t.drawn_lines().is_empty() { panic("returning to idle should hide spinner lines") }
+}

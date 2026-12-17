@@ -851,6 +851,31 @@ pub fn Known::author_names_preloaded(
   }
 }
 
+/// `author_names_preloaded` with its sessions as briefs (`sessions`, shared: keys added to it later are seen too); an
+/// author not in it is read as `session_of` reads one.
+pub fn Known::author_names_sessions_brief(
+  self : Known,
+  db : sql_db::Db,
+  surface : base_codec::Json,
+  members : Array[Map[String, base_codec::Json]],
+  sessions : Map[String, SessionBrief],
+) -> Names {
+  Names::{
+    known: self,
+    db: db,
+    surface: surface,
+    members: members,
+    sessions: None,
+    brief_members: None,
+    brief_sessions: Some(sessions),
+    last_key: "",
+    last_name: None,
+    last_pic: None,
+    names: None,
+    pictures: None,
+  }
+}
+
 pub fn Known::author_names_brief(
   self : Known,
   db : sql_db::Db,

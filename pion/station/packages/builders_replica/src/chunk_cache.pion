@@ -213,7 +213,9 @@ fn Exporter::chunk_cache_trim(self : Exporter, keep : Array[String]) -> Unit {
   }
 }
 
-/// A chunk `ch` of the transcript at `path`: its plain bytes from `offset`, `length` of them.
+/// A chunk `ch` of the transcript at `path`: its plain bytes from `offset`, `length` of them. Each chunk a row put in
+/// `transcript_files` names is told here as it is packed (`pack_chunks`): `chunk_remade` looks through the rows only for
+/// those past the most kept.
 fn Exporter::chunk_origin(self : Exporter, ch : String, path : String, offset : Int64, length : Int) -> Unit {
   match self.chunk_origins {
     Some(m) => {
@@ -225,15 +227,17 @@ fn Exporter::chunk_origin(self : Exporter, ch : String, path : String, offset : 
           a
         }
       }
-      // (a few places to make it from are enough: the same bytes in many transcripts are not each kept)
-      if at.length() >= ORIGINS_MOST {
-        return
-      }
       for i in 0..<at.length() {
         let (p, o, _) = at[i]
         if p == path && o == offset {
           return
         }
+      }
+      // (a few places to make it from are enough: the same bytes in many transcripts are not each kept, and the rows
+      // are looked through for the others)
+      if at.length() >= ORIGINS_MOST {
+        self.chunk_origins_capped.set(ch, true)
+        return
       }
       at.push((path, offset, length))
     }
@@ -251,25 +255,23 @@ fn Exporter::chunk_origins_now(self : Exporter) -> Result[Map[String, Array[(Str
   }
   let m : Map[String, Array[(String, Int64, Int)]] = Map::new()
   self.chunk_origins = Some(m)
+  self.chunk_origins_capped = Map::new()
   let step = self.chunk_bytes.to_int64()
-  let rows : Array[(String, String, Double)] = []
   match self.state.each_row("SELECT path, chunks_json, size FROM transcript_files", [], fn(c : sql_db::RowCursor) -> Unit {
-    rows.push((c.str(0), c.str(1), cursor_num(c, 2)))
-  }) {
-    Ok(()) => ()
-    Err(e) => {
-      self.chunk_origins = None
-      return Err(e.message)
-    }
-  }
-  for ri in 0..<rows.length() {
-    let (path, raw, size) = rows[ri]
-    let chs = chunks_of_json(raw)
-    let total = size.to_int64()
+    let path = c.str(0)
+    let chs = chunks_of_json(c.str(1))
+    let total = cursor_num(c, 2).to_int64()
     for ci in 0..<chs.length() {
       let offset = ci.to_int64() * step
       let left = total - offset
       self.chunk_origin(chs[ci], path, offset, (if left < step { left } else { step }).to_int())
+    }
+  }) {
+    Ok(()) => ()
+    Err(e) => {
+      self.chunk_origins = None
+      self.chunk_origins_capped = Map::new()
+      return Err(e.message)
     }
   }
   Ok(m)
@@ -279,7 +281,10 @@ fn Exporter::chunk_origins_now(self : Exporter) -> Result[Map[String, Array[(Str
 /// `chunk_retired`): that transcript's bytes where the row says, stored as `pack_transcript` stores them, kept only when
 /// their hash is `h` (a transcript changed since gives none). The places kept for it (`chunk_origin`, a few) tried
 /// first, those failing let go of; then every row naming it, the one it was made from kept as its place. Plain bytes as
-/// they were that store to other bytes now (another zstd) are let go of (`chunk_drifted`). Whether `h` is there now.
+/// they were that store to other bytes now (another zstd) are let go of (`chunk_drifted`). Every row is looked through
+/// only for a chunk whose places are not all kept (`chunk_origins_capped`): every other row naming it was tried among
+/// those kept, `chunk_origins_now` having read them all and `pack_transcript` kept each packed since. Whether `h` is
+/// there now.
 fn Exporter::chunk_remade(self : Exporter, h : String, keep : Array[String]) -> Result[Bool, String] {
   let origins = match self.chunk_origins_now() {
     Ok(m) => m
@@ -350,6 +355,11 @@ fn Exporter::chunk_remade(self : Exporter, h : String, keep : Array[String]) -> 
       origins.set(h, live)
     }
   }
+  // (as it was before those let go of: the next time `h` is asked for, the rows are looked through for them again)
+  let capped = self.chunk_origins_capped.contains(h)
+  if dead.length() > 0 {
+    self.chunk_origins_capped.set(h, true)
+  }
   for i in 0..<retired.length() {
     match attempt(retired[i]) {
       Ok(1) => return Ok(true)
@@ -357,6 +367,9 @@ fn Exporter::chunk_remade(self : Exporter, h : String, keep : Array[String]) -> 
       Ok(_) => ()
       Err(e) => return Err(e)
     }
+  }
+  if !capped {
+    return Ok(false)
   }
   match self.chunk_rows_naming(h) {
     Ok(found) => {
@@ -379,6 +392,7 @@ fn Exporter::chunk_remade(self : Exporter, h : String, keep : Array[String]) -> 
 
 /// Where every row of `transcript_files` names `h`: by path, offset and length.
 fn Exporter::chunk_rows_naming(self : Exporter, h : String) -> Result[Array[(String, Int64, Int)], String] {
+  self.chunk_rows_naming_scans = self.chunk_rows_naming_scans + 1
   let out : Array[(String, Int64, Int)] = []
   let rows : Array[(String, String, Double)] = []
   match self.state.each_row("SELECT path, chunks_json, size FROM transcript_files WHERE instr(chunks_json, ?) > 0", [base_codec::json_str(h)], fn(c : sql_db::RowCursor) -> Unit {

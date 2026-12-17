@@ -88,7 +88,7 @@ fn Workbench::update_completions(self : Workbench) -> Unit {
   self.composer.completions(choices)
 }
 
-fn uri_segment(value : String) -> String {
+pub fn uri_segment(value : String) -> String {
   let hex = "0123456789ABCDEF"
   let out = StringBuilder::new()
   for i in 0..<value.length() {

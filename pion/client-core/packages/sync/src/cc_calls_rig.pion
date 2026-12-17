@@ -149,7 +149,7 @@ fn ClientCore::rig_now(self : ClientCore) -> Int64 {
 
 /// `personal().entries(sub)`: the person's own lock as pinned here, which the rig is given beside what is signed.
 fn ClientCore::rig_chain(self : ClientCore) -> base_codec::Json {
-  base_codec::json_arr(self.person_lock_entries.copy())
+  base_codec::json_arr(clone_codec_json_array(self.person_lock_entries))
 }
 
 /// `#signRig`'s refusal: not on their own lock in a workspace in safe mode, where on this device it is joined.

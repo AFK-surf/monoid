@@ -127,7 +127,7 @@ fn ClientCore::pw_row_of(
   present::account_row_of_seed(key, seed, station, p0, q, name, self.lang, self.cloud_origin)
 }
 
-/// A page of the list whole of what is kept (`pc_accounts_page_rows`: each account's row, its representative's `sum`),
+/// A page of the list whole of what is kept (`pc_accounts_page_rows`: each account's row),
 /// as `pw_item` makes each, read a page at a time: the representatives' and troubled members' profiles taken as parsed
 /// where their `sum` is as parsed (`PcState.parsed`), the rest read together and parsed once; no station's head read
 /// (a row says its representative's station by its address alone). An account no making touched since the list before
@@ -144,7 +144,6 @@ fn ClientCore::pw_page_items(
 ) -> Bool {
   let seeds : Array[Option[base_codec::Json]] = []
   let kept : Array[Option[base_codec::Json]] = []
-  // (the troubled members' profiles: their sums read together, as the representatives' came with the page)
   let sums : Map[String, String] = Map::new()
   let pairs : Map[String, (String, String)] = Map::new()
   let asked : Array[(String, String)] = []
@@ -159,10 +158,6 @@ fn ClientCore::pw_page_items(
       continue
     }
     pairs.set(pc_row_key(a.rep_address, a.rep_pid), (a.rep_address, a.rep_pid))
-    match a.rep_sum {
-      Some(x) => sums.set(pc_row_key(a.rep_address, a.rep_pid), x)
-      None => ()
-    }
     let seed = match base_codec::json_parse(a.seed) {
       base_codec::JsonParseResult::Ok(j) => Some(j)
       _ => None
@@ -176,42 +171,43 @@ fn ClientCore::pw_page_items(
           let k = pc_row_key(pair.0, pair.1)
           if pairs.get(k).is_none() {
             pairs.set(k, pair)
-            asked.push(pair)
           }
         }
       }
       None => ()
     }
   }
+  let misses : Array[(String, String)] = []
+  for key in pairs.keys() {
+    let pair = match pairs.get(key) { Some(pair) => pair; None => continue }
+    let held = self.pc.parsed_get(ws, pair.0, pair.1)
+    let cached = match self.pc.profile_sums.get(pair.0) { Some(station) => station.get(pair.1); None => None }
+    match cached {
+      Some((_, digest)) => match held {
+        Some(row) if row.sum == digest => sums.set(key, digest)
+        _ => misses.push(pair)
+      }
+      None => if held.is_some() { asked.push(pair) } else { misses.push(pair) }
+    }
+  }
   if asked.length() > 0 {
     match store::pc_profiles_by_pairs(self.db, asked, false) {
       sql::SqlResult::Ok(rows) => {
-        for r in rows {
-          sums.set(pc_row_key(r.0, r.1), r.2)
+        for row in rows {
+          match self.pc.parsed_get(ws, row.0, row.1) {
+            Some(held) if held.sum == row.2 => sums.set(pc_row_key(row.0, row.1), row.2)
+            _ => misses.push((row.0, row.1))
+          }
         }
       }
       sql::SqlResult::Err(_) => return false
-    }
-  }
-  // (what is not held as parsed of the same sum: read together, parsed once)
-  let misses : Array[(String, String)] = []
-  for k in sums.keys() {
-    let (address, pid) = match pairs.get(k) {
-      Some(x) => x
-      None => continue
-    }
-    let held = match self.pc.parsed_get(ws, address, pid) {
-      Some(x) => Some(x.sum) == sums.get(k)
-      None => false
-    }
-    if !held {
-      misses.push((address, pid))
     }
   }
   if misses.length() > 0 {
     match store::pc_profiles_by_pairs(self.db, misses, true) {
       sql::SqlResult::Ok(rows) => {
         for r in rows {
+          sums.set(pc_row_key(r.0, r.1), r.2)
           match r.3 {
             Some(raw) => {
               let _ = self.pc_parsed_of(ws, r.0, r.1, r.2, raw)
@@ -419,6 +415,7 @@ fn ClientCore::pw_note_making(self : ClientCore, ws : String, keys : Array[Strin
 /// The list whole of what is kept, made where it was not made of this making (read only where nothing is being put of
 /// an account, `pw_kept_says`: what is kept alone).
 fn ClientCore::pw_whole(self : ClientCore, ws : String, roster : PcRoster) -> Option[PwWhole] {
+  self.pc_check_profile_generation()
   let ident = self.db.id.to_string() + "\u{1}" + roster.stamp + "\u{1}" + roster.sig + "\u{1}" + self.lang + "\u{1}" + self.cloud_origin
   let made = self.pc.made.get(ws).unwrap_or(0)
   let stamp = made.to_string() + "\u{1}" + ident

@@ -70,8 +70,111 @@ pub let READS_OF_SQL : String = "SELECT r.thread, r.n FROM (SELECT 1 WHERE EXIST
 /// primary key gave them).
 pub let MUTED_OF_SQL : String = "SELECT m.thread FROM (SELECT 1 WHERE EXISTS (SELECT 1 FROM muted_chats WHERE viewer = ?1)) g CROSS JOIN json_each(?2) j CROSS JOIN muted_chats m ON m.viewer = ?1 AND m.thread = j.value"
 
-/// Sessions by their keys (?1, `readops_core::key_set_json`'s list), each by its primary key.
-pub let SESSIONS_OF_SQL : String = "SELECT s.* FROM json_each(?1) j CROSS JOIN sessions s ON s.key = j.value"
+/// The sessions not archived (`readops_core::SHOWN_SESSIONS_SQL`'s, in its order: what follows them, `clientKeys` and the
+/// openers and shares, is in it) by `sessions_live`, only what says whether the viewer sees one: no session's wide
+/// columns are read.
+pub let LIVE_SESSION_KEYS_SQL : String = "SELECT key, ws FROM sessions INDEXED BY sessions_live WHERE archived_at IS NULL ORDER BY last_active_at DESC"
+
+/// Sessions by their keys (?1, `readops_core::key_set_json`'s list), each by its primary key: whether each is listed
+/// (not archived, and the viewer sees its workspace).
+pub let SESSION_KEYS_OF_SQL : String = "SELECT s.key, s.ws, s.archived_at FROM json_each(?1) j CROSS JOIN sessions s ON s.key = j.value"
+
+/// What a chat's names read of its agents' sessions (`readops_core::SessionBrief`), of some keys (?1), each by its
+/// primary key.
+pub let SESSION_BRIEFS_OF_SQL : String = "SELECT s.key, s.connect, s.title, s.runtime, s.model, s.original_runtime FROM json_each(?1) j CROSS JOIN sessions s ON s.key = j.value"
+
+/// SESSION_BRIEFS_OF_SQL of a store from before `original_runtime`.
+pub let SESSION_BRIEFS_OLD_OF_SQL : String = "SELECT s.key, s.connect, s.title, s.runtime, s.model, NULL FROM json_each(?1) j CROSS JOIN sessions s ON s.key = j.value"
+
+/// The threads the viewer's own marks read (`own`), of some ids (?1): what says whether one is listed, and its surface.
+pub let OWN_THREADS_OF_SQL : String = "SELECT t.id, t.surface, t.hidden_at, t.default_hidden FROM json_each(?1) j CROSS JOIN threads t ON t.id = j.value"
+
+/// `brief` gains the sessions of `keys` it has not (SESSION_BRIEFS_OF_SQL, at once; none read where it has them all).
+pub fn preload_session_briefs(
+  db : sql_db::Db,
+  keys : Array[String],
+  brief : Map[String, readops_core::SessionBrief],
+) -> Result[Unit, readops_core::ReadError] {
+  let wanted : Array[String] = []
+  let seen : Map[String, Bool] = Map::new()
+  for k in keys {
+    if !brief.contains(k) && !seen.contains(k) {
+      seen.set(k, true)
+      wanted.push(k)
+    }
+  }
+  if wanted.length() == 0 {
+    return Ok(())
+  }
+  let params = [readops_core::key_set_json(wanted)]
+  let put = fn(cur : sql_db::RowCursor) -> Unit {
+    brief.set(
+      readops_core::js_text(cur.json(0)),
+      readops_core::SessionBrief::{
+        connect: cur.json(1),
+        title: cur.json(2),
+        runtime: cur.json(3),
+        model: cur.json(4),
+        original_runtime: cur.json(5),
+      },
+    )
+  }
+  match db.each_row(SESSION_BRIEFS_OF_SQL, params, put) {
+    Ok(_) => Ok(())
+    Err(e) => {
+      if !e.message.contains("no such column") {
+        return Err(readops_core::ReadError::Sql(e))
+      }
+      match db.each_row(SESSION_BRIEFS_OLD_OF_SQL, params, put) {
+        Ok(_) => Ok(())
+        Err(e2) => Err(readops_core::ReadError::Sql(e2))
+      }
+    }
+  }
+}
+
+/// The sessions (`thread_sessions`' `session`) of a chat's rows.
+fn sessions_of_rows(rows : Array[Map[String, base_codec::Json]], out : Array[String]) -> Unit {
+  for r in rows {
+    match readops_core::field(r, "session") {
+      base_codec::Json::Str(k) => out.push(k)
+      _ => ()
+    }
+  }
+}
+
+/// The agent who said a message (`readops_core::to_message`'s), if an agent did.
+fn agent_of_message(m : base_codec::Json, out : Array[String]) -> Unit {
+  match (readops_core::json_val(m, "authorKind"), readops_core::json_val(m, "author")) {
+    (Some(base_codec::Json::Str(kind)), Some(base_codec::Json::Str(a))) => if kind == "agent" { out.push(a) }
+    _ => ()
+  }
+}
+
+/// The agents whose cards and messages `hold_cards` read (each held card `[message, card]`, the messages before it).
+fn agents_of_held_cards(held : Option[readops_chats::CardsHeld], out : Array[String]) -> Unit {
+  match held {
+    Some(h) => {
+      for k in h.at.keys() {
+        match h.at.get(k) {
+          Some(base_codec::Json::Arr(xs)) => if xs.length() == 2 { agent_of_message(xs[0], out) }
+          _ => ()
+        }
+      }
+      for k in h.before.keys() {
+        match h.before.get(k) {
+          Some(ms) => {
+            for m in ms {
+              agent_of_message(m, out)
+            }
+          }
+          None => ()
+        }
+      }
+    }
+    None => ()
+  }
+}
 
 /// The sessions grouped under some conversations (?1, `readops_core::key_set_json`'s list), by `sessions_conv_grouped`
 /// a key: the keys in the order the `IN` list's seeks gave them, with no list subquery.
@@ -691,50 +794,37 @@ pub fn chat_marks(
     }
     _ => None
   }
-  let found : Array[Map[String, base_codec::Json]] = match scope_opt {
+  // (the sessions listed: only each one's key and workspace, which says whether the viewer sees it)
+  let keys : Array[String] = []
+  match scope_opt {
     None => {
-      match db.all(readops_core::SHOWN_SESSIONS_SQL, []) {
-        Ok(rs) => rs
+      match db.each_row(LIVE_SESSION_KEYS_SQL, [], fn(cur : sql_db::RowCursor) -> Unit {
+        if readops_chats::sees(viewer, cur.json(1)) {
+          keys.push(readops_core::js_text(cur.json(0)))
+        }
+      }) {
+        Ok(_) => ()
         Err(e) => return Err(readops_core::ReadError::Sql(e))
       }
     }
     Some((sessions, _)) => {
-      if sessions.length() == 0 {
-        []
-      } else {
-        let s_rows = match db.all(SESSIONS_OF_SQL, [readops_core::key_set_json(sessions)]) {
-          Ok(rs) => rs
+      if sessions.length() > 0 {
+        let live_ws : Map[String, base_codec::Json] = Map::new()
+        match db.each_row(SESSION_KEYS_OF_SQL, [readops_core::key_set_json(sessions)], fn(cur : sql_db::RowCursor) -> Unit {
+          if cur.is_null(2) {
+            live_ws.set(readops_core::js_text(cur.json(0)), cur.json(1))
+          }
+        }) {
+          Ok(_) => ()
           Err(e) => return Err(readops_core::ReadError::Sql(e))
         }
-        let by_key : Map[String, Map[String, base_codec::Json]] = Map::new()
-        for i in 0..<s_rows.length() {
-          let r = s_rows[i]
-          by_key.set(readops_core::js_text(readops_core::field(r, "key")), r)
-        }
-        let out : Array[Map[String, base_codec::Json]] = []
         for i in 0..<sessions.length() {
-          match by_key.get(sessions[i]) {
-            Some(x) => {
-              match readops_core::field(x, "archived_at") {
-                base_codec::Json::Null => out.push(x)
-                _ => ()
-              }
-            }
+          match live_ws.get(sessions[i]) {
+            Some(ws) => if readops_chats::sees(viewer, ws) { keys.push(sessions[i]) }
             None => ()
           }
         }
-        out
       }
-    }
-  }
-  let keys : Array[String] = []
-  let found_by_key : Map[String, Map[String, base_codec::Json]] = Map::new()
-  for i in 0..<found.length() {
-    let x = found[i]
-    let k = readops_core::js_text(readops_core::field(x, "key"))
-    found_by_key.set(k, x)
-    if readops_chats::sees(viewer, readops_core::field(x, "ws")) {
-      keys.push(k)
     }
   }
   let scoped_threads : Array[base_codec::Json] = []
@@ -763,10 +853,7 @@ pub fn chat_marks(
   let default_hidden : Map[String, Bool] = Map::new()
   let own : Array[(Map[String, base_codec::Json], Array[Map[String, base_codec::Json]])] = []
   if thread_ids.length() > 0 && own_only {
-    let t_rows = match db.all(
-      "SELECT t.* FROM json_each(?1) j CROSS JOIN threads t ON t.id = j.value",
-      [readops_core::ids_json(readops_core::id_set(thread_ids))],
-    ) {
+    let t_rows = match db.all(OWN_THREADS_OF_SQL, [readops_core::ids_json(readops_core::id_set(thread_ids))]) {
       Ok(rs) => rs
       Err(e) => return Err(readops_core::ReadError::Sql(e))
     }
@@ -1075,13 +1162,43 @@ pub fn chat_marks(
     Ok(h) => h
     Err(e) => return Err(e)
   }
+  // (what the chats' names read of their agents' sessions, at once: of the chats that may show a card, and the agents
+  // whose cards were read; more as more chats need them, the names reading what is added)
+  let briefs : Map[String, readops_core::SessionBrief] = Map::new()
+  let card_agents : Array[String] = []
+  for i in 0..<own.length() {
+    let (thread, sessions) = own[i]
+    let id_k = readops_core::js_text(readops_core::field(thread, "id"))
+    let may_show = match cards {
+      None => true
+      Some((at, before)) => {
+        if before.contains(id_k) {
+          true
+        } else {
+          match at.get(id_k) {
+            Some(base_codec::Json::Null) => false
+            Some(_) => true
+            None => false
+          }
+        }
+      }
+    }
+    if may_show {
+      sessions_of_rows(sessions, card_agents)
+    }
+  }
+  agents_of_held_cards(held_cards, card_agents)
+  match preload_session_briefs(db, card_agents, briefs) {
+    Ok(_) => ()
+    Err(e) => return Err(e)
+  }
   let viewed : Array[(base_codec::Json, readops_core::Names, Array[Map[String, base_codec::Json]], base_codec::Json)] = []
   let others : Array[base_codec::Json] = []
   for i in 0..<own.length() {
     let (thread, sessions) = own[i]
     let id = readops_core::field(thread, "id")
     let id_k = readops_core::js_text(id)
-    let names = known.author_names_preloaded(db, readops_core::field(thread, "surface"), sessions, found_by_key)
+    let names = known.author_names_sessions_brief(db, readops_core::field(thread, "surface"), sessions, briefs)
     let kept : Option[base_codec::Json] = match cards {
       None => None
       Some((at, before)) => {
@@ -1121,6 +1238,12 @@ pub fn chat_marks(
     Ok(h) => h
     Err(e) => return Err(e)
   }
+  let other_agents : Array[String] = []
+  agents_of_held_cards(held_others, other_agents)
+  match preload_session_briefs(db, other_agents, briefs) {
+    Ok(_) => ()
+    Err(e) => return Err(e)
+  }
   let shown : Array[(base_codec::Json, readops_core::Names, Array[Map[String, base_codec::Json]], base_codec::Json)] = []
   let turn_keys : Array[String] = []
   let turn_seen : Map[String, Bool] = Map::new()
@@ -1151,19 +1274,13 @@ pub fn chat_marks(
   }
   // (scoped, a session is listed where it is not archived and the viewer sees it: store.ts `listed`)
   if unlisted.length() > 0 {
-    let s_rows = match db.all(SESSIONS_OF_SQL, [readops_core::key_set_json(unlisted)]) {
-      Ok(rs) => rs
+    match db.each_row(SESSION_KEYS_OF_SQL, [readops_core::key_set_json(unlisted)], fn(cur : sql_db::RowCursor) -> Unit {
+      if cur.is_null(2) && readops_chats::sees(viewer, cur.json(1)) {
+        listed.set(readops_core::js_text(cur.json(0)), true)
+      }
+    }) {
+      Ok(_) => ()
       Err(e) => return Err(readops_core::ReadError::Sql(e))
-    }
-    for i in 0..<s_rows.length() {
-      let x = s_rows[i]
-      let not_arch = match readops_core::field(x, "archived_at") {
-        base_codec::Json::Null => true
-        _ => false
-      }
-      if not_arch && readops_chats::sees(viewer, readops_core::field(x, "ws")) {
-        listed.set(readops_core::js_text(readops_core::field(x, "key")), true)
-      }
     }
     for i in 0..<unlisted.length() {
       if listed.contains(unlisted[i]) {
@@ -1171,13 +1288,15 @@ pub fn chat_marks(
       }
     }
   }
-  let last_turns = match readops_chats::last_turns_batch(db, turn_keys) {
+  // (only the latest turns that need a person: `need_ask` reads no other)
+  let last_turns = match readops_chats::last_need_turns_batch(db, turn_keys) {
     Ok(m) => m
     Err(e) => return Err(e)
   }
   // (what the agents of the chats with no card need a person for, read at once)
   let needing : Array[(base_codec::Json, readops_core::Names, Array[base_codec::Json])] = []
   let need_asks : Array[base_codec::Json] = []
+  let need_agents : Array[String] = []
   for i in 0..<shown.length() {
     let (id, names, sessions, c) = shown[i]
     match c {
@@ -1191,6 +1310,7 @@ pub fn chat_marks(
         }
         match readops_chats::need_ask(id, agents) {
           Some((seq, from, to)) => {
+            sessions_of_rows(sessions, need_agents)
             needing.push((id, names, agents))
             need_asks.push(base_codec::json_arr([id, seq, from, to]))
           }
@@ -1202,6 +1322,25 @@ pub fn chat_marks(
   }
   let held_needs = match readops_chats::hold_needs(db, need_asks) {
     Ok(h) => h
+    Err(e) => return Err(e)
+  }
+  // (the sessions of the chats that need a person, and the agents who ask there, to the names at once)
+  match held_needs {
+    Some(h) => {
+      for k in h.asks.keys() {
+        match h.asks.get(k) {
+          Some((m, earlier, _)) => {
+            agent_of_message(m, need_agents)
+            for e in earlier { agent_of_message(e, need_agents) }
+          }
+          None => ()
+        }
+      }
+    }
+    None => ()
+  }
+  match preload_session_briefs(db, need_agents, briefs) {
+    Ok(_) => ()
     Err(e) => return Err(e)
   }
   for i in 0..<needing.length() {

@@ -736,13 +736,27 @@ fn triple_index_model_of(idx : TripleModelIndex, id : String) -> Option[codec::J
   }
 }
 
-fn triple_build_search_index(options : Array[codec::Json], kinds : Array[codec::Json]) -> Array[TripleSearchEntry] {
+struct TripleSearchIndex {
+  makers : Array[codec::Json]
+  entries : Array[TripleSearchEntry]
+}
+
+fn triple_build_search_index(options : Array[codec::Json], kinds : Array[codec::Json], previous : Option[TripleSearchIndex]) -> TripleSearchIndex {
+  // A delta usually replaces one option. Each entry keeps its option, so only reuse it for that exact object.
+  let old = match previous {
+    Some(index) if physical_equal(kinds, index.makers) => index.entries
+    _ => []
+  }
   let maker_titles : collections::OrderedMap[String, String] = collections::ordered_map_new()
   for k in kinds {
     maker_titles.set(settings::text(Some(k), "id"), utf16::to_lower(settings::text(Some(k), "title")))
   }
   let out : Array[TripleSearchEntry] = []
-  for o in options {
+  for i, o in options {
+    if i < old.length() && physical_equal(o, old[i].option) {
+      out.push(old[i])
+      continue
+    }
     let ov = Some(o)
     let raw_maker = settings::text(settings::field(ov, "maker"), "id")
     let ids_lower : Array[String] = []
@@ -770,7 +784,7 @@ fn triple_build_search_index(options : Array[codec::Json], kinds : Array[codec::
       runtimes: runtimes_lower,
     })
   }
-  out
+  TripleSearchIndex::{ makers: kinds, entries: out }
 }
 
 fn triple_option_id(o : Option[codec::Json]) -> String {
@@ -859,7 +873,11 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
   // (what it keeps nearest what opened it at its foot: gone up from it, or a sheet's risen from the screen's foot)
   let up = sheet || contents.up
   let tips = sf::panel_tips_of(b)
-  let options_c = signals::computed(fn(_) { settings::items(v(), "options") }, same=fn(a, b) { physical_equal(a, b) }, loc="src/sfpages/model_triple.pion@stillfail")
+  // Read the arrays separately so a new draft or quota keeps each unchanged list and its projections.
+  let items = fn(key : String) {
+    signals::computed(fn(_) { settings::items(v(), key) }, same=fn(a, b) { physical_equal(a, b) || (a.is_empty() && b.is_empty()) }, loc="src/sfpages/model_triple.pion@stillfail")
+  }
+  let options_c = items("options")
   let options = fn() { options_c.get() }
   // (typed in its first step, where its search is)
   let words_c = signals::computed(fn(_) {
@@ -871,10 +889,10 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
   }, same=fn(a, b) { a == b }, loc="src/sfpages/model_triple.pion@stillfail")
   let words = fn() { words_c.get() }
   let searching = fn() { words() != "" }
-  let kinds_c = signals::computed(fn(_) { settings::items(v(), "makers") }, same=fn(a, b) { physical_equal(a, b) }, loc="src/sfpages/model_triple.pion@stillfail")
+  let kinds_c = items("makers")
   let kinds = fn() { kinds_c.get() }
   let model_index_c = signals::computed_by(fn(_) { triple_build_model_index(options()) }, same=fn(a, b) { physical_equal(a, b) }, loc="src/sfpages/model_triple.pion@stillfail")
-  let search_index_c = signals::computed_by(fn(_) { triple_build_search_index(options(), kinds()) }, same=fn(a, b) { physical_equal(a, b) }, loc="src/sfpages/model_triple.pion@stillfail")
+  let search_index_c = signals::computed_by(fn(was) { triple_build_search_index(options(), kinds(), was) }, same=fn(a, b) { physical_equal(a, b) }, loc="src/sfpages/model_triple.pion@stillfail")
   let listed_c = signals::computed(fn(_) {
     let w = words()
     if w == "" {
@@ -887,7 +905,7 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
       }
     }
     let out : Array[codec::Json] = []
-    for entry in search_index_c.get() {
+    for entry in search_index_c.get().entries {
       let mut all_ok = true
       for let mut ti = 0; ti < tokens.length(); ti = ti + 1 {
         let tok = tokens[ti]
@@ -933,18 +951,20 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
   // (as the core says them now: one taken out (`pick.forget`) leaves the panel as it is taken out, its room closing as
   // the next of them comes in its place, the user, 2026-11-13: 「删掉常用模型，只有 x 会消失，然后关掉重新打开才能刷新」
   // 「去掉后要有补位（如果有的话），还要有动效」)
+  let combos_src = items("combos")
   let combos_c = signals::computed(fn(_) -> Array[codec::Json] {
-    collections::arr_filter(settings::items(v(), "combos"), fn(x) { x is codec::Json::Object(_) && model_of(settings::text(Some(x), "model")) is Some(_) })
-  }, same=fn(a, b) { physical_equal(a, b) }, loc="src/sfpages/model_triple.pion@stillfail")
+    collections::arr_filter(combos_src.get(), fn(x) { x is codec::Json::Object(_) && model_of(settings::text(Some(x), "model")) is Some(_) })
+  }, same=fn(a, b) { physical_equal(a, b) || (a.is_empty() && b.is_empty()) }, loc="src/sfpages/model_triple.pion@stillfail")
   let combos = fn() { combos_c.get() }
+  let liked_src = items("liked")
   let liked_c = signals::computed(fn(_) -> Array[codec::Json] {
-    collections::arr_filter_map(settings::items(v(), "liked"), fn(j) {
+    collections::arr_filter_map(liked_src.get(), fn(j) {
       match j {
         codec::Json::String(s) => model_of(s)
         _ => Option::None
       }
     })
-  }, same=fn(a, b) { physical_equal(a, b) }, loc="src/sfpages/model_triple.pion@stillfail")
+  }, same=fn(a, b) { physical_equal(a, b) || (a.is_empty() && b.is_empty()) }, loc="src/sfpages/model_triple.pion@stillfail")
   let liked = fn() { liked_c.get() }
   let kind_of = fn(o : codec::Json) -> String { settings::text(settings::field(Some(o), "maker"), "id") }
   // all of them in one list while they are few, no level past it (2026-11-10: a station of six models went through
@@ -984,7 +1004,7 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
   // one: a name over each of two series of one model each said every name twice (2026-11-10)
   let series_c = signals::computed(fn(_) -> Array[(String, Array[codec::Json])] {
     let s = searching()
-    let k = kind()
+    let k = if s { "" } else { kind() }
     let out : Array[(String, Array[codec::Json])] = []
     for o in listed() {
       if !s && kind_of(o) != k {
@@ -1015,9 +1035,10 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
   }, same=fn(a, b) { a == b }, loc="src/sfpages/model_triple.pion@stillfail")
   let by_series = fn() { by_series_c.get() }
   // (no level for the model's own: 2026-11-02 用户「思考深度不再提供默认」)
+  let efforts_src = items("efforts")
   let all_efforts_c = signals::computed(fn(_) -> Array[(String, String)] {
-    collections::arr_filter_map(settings::items(v(), "efforts"), fn(e) { if e is codec::Json::String(e) { Some((e, effort_text(e))) } else { Option::None } })
-  }, same=fn(a, b) { physical_equal(a, b) }, loc="src/sfpages/model_triple.pion@stillfail")
+    collections::arr_filter_map(efforts_src.get(), fn(e) { if e is codec::Json::String(e) { Some((e, effort_text(e))) } else { Option::None } })
+  }, same=fn(a, b) { a == b }, loc="src/sfpages/model_triple.pion@stillfail")
   let all_efforts = fn() { all_efforts_c.get() }
   // (none picked, the model's own where its runtime says it: 2026-11-02 用户「能拿到默认档就勾上它」)
   let effort_now = fn() {
@@ -1042,23 +1063,31 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
       }
     }, failed=back)
   }
-  let picked = fn() {
+  let picked_id_c = signals::computed(fn(_) {
     let d = settings::field(v(), "draft")
     if settings::text(d, "runtime") == "acp" && settings::text(d, "model") == "" && settings::text(d, "profile") != "" {
       "acp:" + settings::text(d, "profile")
     } else {
       settings::text(v(), "option")
     }
-  }
+  }, same=fn(a, b) { a == b }, loc="src/sfpages/model_triple.pion@stillfail")
+  let picked = fn() { picked_id_c.get() }
+  let current = b.selected(fn() { Some(picked()) })
   // each column's words as wide as the widest of them picked (the models' of all of them, whatever the filter leaves):
   // the panel, as wide as what it holds, as wide whichever is picked and whatever is typed (as a segmented choice's)
   // (and never narrower than it has been while it is open: a configuration taken out, its name the widest, leaves the
   // panel as wide as it was, what is at its foot where it was)
+  // Width uses the raw option even when an ACP profile supplies the selected row's id.
+  let width_choice = signals::computed(fn(_) {
+    let pick = v()
+    (settings::text(pick, "option"), triple_other_stations(pick))
+  }, same=fn(a, b) { a == b }, loc="src/sfpages/model_triple.pion@stillfail")
   let names_w_c = signals::computed(fn(_) {
     if sheet {
       return 0.0
     }
-    let w = sf::dmax(contents.names_most, triple_names_w(b, v(), combos(), all_efforts()))
+    let (option, borrow) = width_choice.get()
+    let w = sf::dmax(contents.names_most, triple_names_w(b, options(), option, borrow, combos(), all_efforts()))
     contents.names_most = w
     w
   }, same=fn(a, b) { a == b }, loc="src/sfpages/model_triple.pion@stillfail")
@@ -1284,7 +1313,7 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
     |> ignore
   }
   let model_row = fn(r : view::View, id : String, show_picked : () -> Bool, active : () -> Bool) {
-    triple_model_row_node(r, src, station, of, contents, v, fn() { model_of(id) }, id, picked, names_w, saved, close, tips, show_picked=show_picked, active=active)
+    triple_model_row_node(r, src, station, of, contents, v, fn() { model_of(id) }, id, current, names_w, saved, close, tips, show_picked=show_picked, active=active)
     brought(r, "model/" + id)
   }
   // a level's models (all that match what is typed), scrolling by themselves, under their series' names where those
@@ -1327,7 +1356,7 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
         triple_column_head_node(r, utf16::exact_view(k, start=7))
       } else if k.starts_with("model/") {
         let id = utf16::exact_view(k, start=6)
-        triple_model_row_node(r, src, station, of, contents, v, fn() { model_of(id) }, id, picked, names_w, saved, close, tips, show_picked=fn() { true }, active=fn() { active_is(id) })
+        triple_model_row_node(r, src, station, of, contents, v, fn() { model_of(id) }, id, current, names_w, saved, close, tips, show_picked=fn() { true }, active=fn() { active_is(id) })
       } else {
         r.box(fn(e) {
           sf::style_node(e, fn() { triple_empty() }, loc="src/sfpages/model_triple.pion@stillfail")
@@ -2080,7 +2109,7 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
 /// `usualMost` (falling back to `usualText`, or widest effort label for older cores when unrun), what each has spent
 /// under it, and each frequent combination's name with how it runs, so the panel stays one width whichever option or
 /// setting is toggled in it (triple_body_node's).
-fn triple_names_w(v : view::View, pick : Option[codec::Json], combos : Array[codec::Json], efforts : Array[(String, String)]) -> Double {
+fn triple_names_w(v : view::View, opts : Array[codec::Json], cur_id : String, has_borrow : Bool, combos : Array[codec::Json], efforts : Array[(String, String)]) -> Double {
   v.words_redone() |> ignore
   let ui = sf::node_sp(v, sf::theme().t.ui)
   let meta = sf::node_sp(v, sf::theme().t.meta)
@@ -2091,9 +2120,6 @@ fn triple_names_w(v : view::View, pick : Option[codec::Json], combos : Array[cod
   // Fallback for older cores that do not send `usualMost`: reserve the widest effort label on unrun rows with no
   // `usualText` yet.
   let level_w = collections::arr_fold(efforts, 0.0, fn(m, e) { sf::dmax(m, note_w(e.1)) })
-  let cur_id = settings::text(pick, "option")
-  let has_borrow = triple_other_stations(pick)
-  let opts = settings::items(pick, "options")
   // New cores omit null `usualMost` on wire; detect them once across options so missing fields on a new core mean
   // "nothing to show" rather than falling back to the older-core `level_w` reservation.
   let has_usual_most = collections::arr_iter(opts).any(fn(o) { settings::field(Some(o), "usualMost") is Some(_) })
@@ -2645,11 +2671,11 @@ fn triple_sidekick_groups(v : Option[codec::Json]) -> Array[SidekickGroup] {
 /// station it comes from; beside it at its end its star, lit while it is starred: pressed, starred or not (`pick.like`).
 /// Pressed, picked as the core says it runs picked (its `usual`): as it last ran here; one that never ran here, with
 /// what was set by hand in the panel since it opened, where it takes it.
-fn triple_model_row_node(r : view::View, src : sfbase::Source, station : String, of : String, contents : TriplePanel, v : () -> Option[codec::Json], o : () -> Option[codec::Json], id : String, picked_id : () -> String, names_w : () -> Double, saved : String, close : () -> Unit, tips : Option[sf::TipLayer], show_picked? : () -> Bool, active? : () -> Bool) -> Unit {
+fn triple_model_row_node(r : view::View, src : sfbase::Source, station : String, of : String, contents : TriplePanel, v : () -> Option[codec::Json], o : () -> Option[codec::Json], id : String, current : (String) -> Bool, names_w : () -> Double, saved : String, close : () -> Unit, tips : Option[sf::TipLayer], show_picked? : () -> Bool, active? : () -> Bool) -> Unit {
   let show_picked = match show_picked { Some(x) => x, None => fn() { true } }
   let active = match active { Some(x) => x, None => fn() { false } }
 
-  let is_current = fn() { picked_id() == id }
+  let is_current = fn() { current(id) }
   let picked = fn() { is_current() && show_picked() }
   let name = fn() { settings::text(o(), "name") }
   let runs = fn() {

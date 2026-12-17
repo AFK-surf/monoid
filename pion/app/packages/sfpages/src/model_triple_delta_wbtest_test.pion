@@ -1,0 +1,48 @@
+import "codec"
+import "collections"
+import "signals"
+import "view"
+
+///|
+test "model search reuses only unchanged options under the same makers" {
+  let maker = fn(title : String) {
+    codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("m")), ("title", codec::Json::String(title))]))
+  }
+  let makers = [maker("First")]
+  let option = fn(name : String) {
+    codec::Json::Object(collections::ordered_map_from_array([("maker", makers[0]), ("name", codec::Json::String(name))]))
+  }
+  let a = option("One")
+  let b = option("Two")
+  let index = triple_build_search_index([a, b], makers, None)
+  let replacement = option("Two")
+  let next = triple_build_search_index([a, replacement], makers, Some(index))
+  if !physical_equal(index.entries[0], next.entries[0]) || !physical_equal(next.entries[1].option, replacement) {
+    panic("search returned a stale model")
+  }
+  let changed = triple_build_search_index([replacement, a], [maker("Second")], Some(next))
+  if changed.entries[0].maker_title != "second" || changed.entries[1].name != "one" || !physical_equal(changed.entries[0].option, replacement) {
+    panic("search missed a new maker or moved model")
+  }
+}
+
+///|
+test "model name width reserves the unselected hint when borrowing and follows font scale" {
+  let o = codec::Json::Object(collections::ordered_map_from_array([
+    ("model", codec::Json::String("a")), ("name", codec::Json::String("A")),
+    ("usualMost", codec::Json::String("a long description of the usual effort")),
+  ]))
+  let node : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let t = triple_motion_tester(fn(root) { node.v = Some(root) })
+  let v = collections::opt_unwrap(node.v)
+  let width = fn(id : String, borrow : Bool) { triple_names_w(v, [o], id, borrow, [], []) }
+  let local = width("a", false)
+  let borrowed = width("a", true)
+  if local <= 0.0 || borrowed <= local || borrowed != width("b", false) { panic("wrong selected model width") }
+  t.set_font_scale(1.3)
+  t.draw()
+  if width("a", true) <= borrowed || width("a", true) != width("b", false) { panic("scaled model width") }
+  t.set_font_scale(1.0)
+  t.draw()
+  if width("a", false) != local { panic("width did not return to the original size") }
+}

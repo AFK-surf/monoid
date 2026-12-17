@@ -1242,3 +1242,75 @@ test "notched mouse wheel scrolling up from an unread line or glide jump leaves 
     panic("backoff expiry did not re-trigger chat.older via reactive asked_from (got asked=\{olders6()} first=\{l6.first.get()})")
   }
 }
+
+///|
+test "top older spinner spins only while view.older is reading, never while idle" {
+  let (_, w, h, platform) = long_screens[1]
+  new_run()
+  let older_state = signals::signal("")
+  let l = long_chat()
+  let base = long_source(l)
+  let src = sfbase::Source::{
+    ..base,
+    topic_read: fn(name, params) {
+      let raw = (base.topic_read)(name, params)
+      if name == "chat" {
+        match raw.value {
+          Some(codec::Json::Object(o)) => {
+            let st = older_state.get()
+            let m = o.copy()
+            m.set("older", codec::Json::String(st))
+            let extra = if st == "reading" { 1 } else { 0 }
+            sfbase::Topic::{ ..raw, value: Some(codec::Json::Object(m)), version: raw.version * 2 + extra }
+          }
+          _ => raw
+        }
+      } else {
+        raw
+      }
+    },
+    call: fn(name, params, done) {
+      // Hold `chat.older` without mutating `first` so the viewport stays pinned at the top `KOlder` row.
+      if name == "chat.older" {
+        l.asked.push("older-held")
+        l.held.push(fn() { done(Ok(codec::Json::Object(collections::ordered_map_from_array([("more", codec::Json::True)])))) })
+      } else {
+        (base.call)(name, params, done)
+      }
+    },
+  }
+  sfbase::open_chat(long_ref)
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=h, platform=platform, begun=fn() {
+    sfbase::window_tall.v = h
+  }, loc="src/sfapp/chat_window_wbtest_test.pion:1275:11-1277:5@stillfail")
+  long_run(t, l, long_opened_ms)
+  // Scroll all the way to the top so KOlder (at the top of the list) is visible in the viewport.
+  for _ in 0..<25 {
+    t.wheel_phase(800.0, 400.0, -240.0, 4)
+    long_frame(t, l)
+  }
+  long_run(t, l, 200.0)
+  let accent_spinner_lines_top = fn() {
+    let acc = sf::theme().p.accent
+    collections::arr_filter(t.drawn_lines(), fn(ln) { ln.5 == acc && ln.1 < 220.0 && ln.3 < 220.0 && (ln.2 - ln.0).abs() < 20.0 && (ln.3 - ln.1).abs() < 20.0 }).length()
+  }
+  // KOlder is visible at the top with `older == ""` (idle): zero top accent spinner lines.
+  let idle_lines = accent_spinner_lines_top()
+  if idle_lines != 0 {
+    panic("expected 0 top spinner lines when view.older is idle (got \{idle_lines})")
+  }
+  // Transition view.older -> "reading": spinner must appear in the top row.
+  older_state.set("reading")
+  long_run(t, l, 200.0)
+  let reading_lines = accent_spinner_lines_top()
+  if reading_lines == 0 {
+    panic("expected top spinner lines when view.older == reading (got 0)")
+  }
+  // Transition view.older -> "": spinner must disappear cleanly.
+  older_state.set("")
+  long_run(t, l, 200.0)
+  let back_lines = accent_spinner_lines_top()
+  if back_lines != 0 {
+    panic("expected 0 top spinner lines after view.older returns to idle (got \{back_lines})")
+  }
+}
