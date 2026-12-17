@@ -689,19 +689,32 @@ fn pickable(l : FindLine) -> Bool {
   }
 }
 
-fn finder_late_new_count(was : Array[FindLine], next : Array[FindLine]) -> Int {
-  let seen : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
-  for line in was { seen.set(finder_key(line), true) }
+fn finder_late_delta(was : Array[FindLine], next : Array[FindLine]) -> Int {
+  let seen : collections::OrderedMap[String, Int] = collections::ordered_map_new()
+  for i in 0..<was.length() {
+    match was[i] {
+      FindLine::Chat(_) | FindLine::Message(_) | FindLine::Item(_) | FindLine::Command(_, _) => seen.set(finder_key(was[i]), i)
+      _ => ()
+    }
+  }
   let mut added = 0
+  let mut prev = -1
+  let mut reordered = false
   for line in next {
     match line {
       FindLine::Chat(_) | FindLine::Message(_) | FindLine::Item(_) | FindLine::Command(_, _) => {
-        if !collections::ordered_map_contains_mapkey(seen, finder_key(line)) { added += 1 }
+        match collections::ordered_map_get_mapkey(seen, finder_key(line)) {
+          Some(pos) => {
+            if pos < prev { reordered = true }
+            prev = pos
+          }
+          None => added += 1
+        }
       }
       _ => ()
     }
   }
-  added
+  if added > 0 { added } else if reordered { -1 } else { 0 }
 }
 
 ///|
@@ -837,7 +850,7 @@ pub fn finder_keys_node(v : view::View, escape? : () -> Unit) -> Unit {
     finder_reset_page(); finder.kind.set(tabs[(i + (if back { tabs.length() - 1 } else { 1 })) % tabs.length()])
     true
   }
-  v.on_action("finder.refresh", fn(_) { (finder.apply_late)() }, can=fn() { finder.late_count.untracked() > 0 }) |> ignore
+  v.on_action("finder.refresh", fn(_) { (finder.apply_late)() }, can=fn() { finder.late_count.untracked() != 0 }) |> ignore
   v.on_action("finder.next", fn(_) { cycle(false) }).on_action("finder.previous", fn(_) { cycle(true) }) |> ignore
   let step = fn(by : Int) -> Bool {
     (finder.flush_batch)()
@@ -1101,8 +1114,8 @@ pub fn finder_list_node(v : view::View, combo : sf::SearchCombo, src : sfbase::S
     if streaming && !key_changed && key.query != "" && finder.pending_reset.is_none() &&
     limit == last_committed_limit.v && !(ls.length() > 1 && ls[1] is FindLine::Operator(_, _, _)) &&
     !finder.picks.untracked().is_empty() && (pinned || !at_top) {
-      let added = finder_late_new_count(was, ls)
-      if added > 0 {
+      let delta = finder_late_delta(was, ls)
+      if delta != 0 {
         pending_late.v = Some((gen, key, ready, ls, limit))
         // Keep the footer height even at the bottom of the list. The station
         // that just answered must no longer appear to be working.
@@ -1116,7 +1129,7 @@ pub fn finder_list_node(v : view::View, combo : sf::SearchCombo, src : sfbase::S
             finder.lines.set(shown)
           }
         }
-        finder.late_count.set(added)
+        finder.late_count.set(delta)
         return
       }
     }
@@ -1192,7 +1205,7 @@ pub fn finder_list_node(v : view::View, combo : sf::SearchCombo, src : sfbase::S
   finder.apply_late = fn() {
     match pending_late.v {
       Some((gen, key, ready, ls, limit)) => {
-        let active = finder.late_count.untracked() > 0
+        let active = finder.late_count.untracked() != 0
         clear_late()
         if !active || finder.released.untracked() || finder.open_gen.untracked() != gen || signals::untracked(filter) != key { return false }
         commit_lines(gen, key, ready, ls, limit, false, true)
@@ -1426,13 +1439,16 @@ pub fn finder_list_node(v : view::View, combo : sf::SearchCombo, src : sfbase::S
       }
     })
     |> ignore
-    l.show(at_once=true, fn() { finder.late_count.get() > 0 }, finder_late_banner, loc="src/sfpages/switcher.pion@stillfail")
+    l.show(at_once=true, fn() { finder.late_count.get() != 0 }, finder_late_banner, loc="src/sfpages/switcher.pion@stillfail")
   }, loc="src/sfpages/switcher.pion@stillfail")
   |> ignore
 }
 
 fn finder_late_banner(slot : view::View) -> Unit {
-  let label = fn() { sf::t("web-main.switcher.lateResults", args=[("n", finder.late_count.get().to_string())]) }
+  let label = fn() {
+    let n = finder.late_count.get()
+    if n > 0 { sf::t("web-main.switcher.lateResults", args=[("n", n.to_string())]) } else { sf::t("web-main.switcher.lateReordered") }
+  }
   sf::style_node(slot, fn() { ui::style(align=.ACenter) }, loc="src/sfpages/switcher.pion@stillfail")
   let touch = ui::pointing() is .Finger
   slot.over(.Is(true), edges=(Some(0.0), Some(if touch { 0.0 } else { 8.0 }), Some(0.0), None), loc="src/sfpages/switcher.pion@stillfail").points(.Is(false)) |> ignore

@@ -241,17 +241,21 @@ fn sql_search_candidates_with(
   " ORDER BY " + order_by + " LIMIT ?6"
 }
 
-fn sql_hydrate_listed_messages_with(extra_where : String) -> String {
-  "SELECT CAST(j.key AS INTEGER), c.id, c.last_active, c.json, e.json, c.pinned_at, c.unread " +
+fn sql_hydrate_listed_messages_with(extra_where : String, include_archived : Bool = false) -> String {
+  "SELECT CAST(j.key AS INTEGER), c.id, c.last_active, c.json, e.json, c.pinned_at, c.unread" + (if include_archived { ", c.archived " } else { " " }) +
   "FROM json_each(?1) AS j " +
-  "CROSS JOIN chat AS c INDEXED BY chat_thread ON c.station = json_extract(j.value, '$[0]') AND c.archived = 0 AND c.thread = json_extract(j.value, '$[1]') " +
+  "CROSS JOIN chat AS c INDEXED BY chat_thread ON c.station = json_extract(j.value, '$[0]')" + (if include_archived { "" } else { " AND c.archived = 0" }) + " AND c.thread = json_extract(j.value, '$[1]') " +
   "LEFT JOIN entry AS e ON e.station = c.station AND e.thread = c.thread AND e.n = json_extract(j.value, '$[2]') " +
   "WHERE coalesce(json_extract(c.json, '$.pending'), 0) <> 1 AND " + search_chat_excluded("c", "?2") + extra_where +
-  " ORDER BY CAST(j.key AS INTEGER), c.ord, c.id"
+  " ORDER BY CAST(j.key AS INTEGER), " + (if include_archived { "c.archived, " } else { "" }) + "c.ord, c.id"
 }
 
 pub fn sql_hydrate_listed_messages() -> String {
   sql_hydrate_listed_messages_with("")
+}
+
+pub fn sql_hydrate_search_messages() -> String {
+  sql_hydrate_listed_messages_with("", include_archived=true)
 }
 
 pub fn sql_hydrate_picker_messages() -> String {
@@ -291,6 +295,7 @@ fn candidate_better(
 }
 
 pub struct ListedMessage {
+  pub archived : Int
   pub station : String
   pub thread : Int
   pub seq : Int
@@ -346,7 +351,7 @@ pub fn search_listed_messages(
         None => None
       }
       ListedMessage::{
-        station: r.col_text(0), thread: r.col_int(1), seq: r.col_int(2),
+        archived: 0, station: r.col_text(0), thread: r.col_int(1), seq: r.col_int(2),
         at: r.col_opt_int64(3), text: r.col_text(4), chat_id: r.col_text(5),
         last_active: r.col_int64(6), chat_json: r.col_text(7), entry_json: r.col_text(8),
         pinned_at: r.col_opt_int64(9), unread,
@@ -587,7 +592,7 @@ fn said_terms(words : Array[String], has_post : Bool) -> SaidTerms {
 /// `chat` and `entry` read only for the `<= limit` messages found (`matched`, best first), each with the listed chat
 /// of its thread as it is now.
 fn hydrate_listed_matched(
-  db : sql::Sql, matched : Array[(String, Int, Int, Option[Int64], String, Int64)], exclude : String, exclude_led : Bool, limit : Int,
+  db : sql::Sql, matched : Array[(String, Int, Int, Option[Int64], String, Int64)], exclude : String, exclude_led : Bool, limit : Int, include_archived : Bool = false,
 ) -> sql::SqlResult[Array[ListedMessage]] {
   if matched.length() == 0 {
     return sql::SqlResult::Ok([])
@@ -598,8 +603,11 @@ fn hydrate_listed_matched(
       base_codec::json_str(m.0), base_codec::json_int(m.1), base_codec::json_int(m.2),
     ]))
   }
-  let hydrate_sql = if exclude_led { sql_hydrate_picker_messages() } else { sql_hydrate_listed_messages() }
+  let hydrate_sql = sql_hydrate_listed_messages_with(if exclude_led { " AND json_type(c.json, '$.opener.led') IS NOT 'true'" } else { "" }, include_archived=include_archived)
   let hits : Array[ListedMessage] = []
+  // A thread can have both parents during an archive transition. Each key's
+  // rows are adjacent, with the live parent first.
+  let mut previous = -1
   match db.query_each(hydrate_sql, [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(keys))), sql::SqlParam::Text(exclude)], fn(r : sql::SqlRow) -> Bool {
     if hits.length() >= limit {
       return false
@@ -608,13 +616,15 @@ fn hydrate_listed_matched(
     if idx < 0 || idx >= matched.length() {
       return true
     }
+    if include_archived && idx == previous { return true }
+    previous = idx
     let m = matched[idx]
     let unread = match r.col_opt_int64(6) {
       Some(u) => Some(u.to_int())
       None => None
     }
     hits.push(ListedMessage::{
-      station: m.0, thread: m.1, seq: m.2, at: m.3, text: m.4,
+      archived: if include_archived { r.col_int(7) } else { 0 }, station: m.0, thread: m.1, seq: m.2, at: m.3, text: m.4,
       chat_id: r.col_text(1), last_active: r.col_int64(2),
       chat_json: r.col_text(3), entry_json: r.col_text(4),
       pinned_at: r.col_opt_int64(5), unread,

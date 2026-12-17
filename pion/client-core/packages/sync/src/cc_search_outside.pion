@@ -219,3 +219,14 @@ fn search_elsewhere(topic : protocol::Topic, words : Array[String]) -> Bool {
 fn search_found_elsewhere(topic : protocol::Topic, words : Array[String]) -> Bool {
   words.length() > 0 && !(topic.param("elsewhere") is Some(base_codec::Json::Bool(false)))
 }
+
+fn ClientCore::has_other_workspaces(self : ClientCore, ws_scope : String) -> Bool {
+  let cores = match self.slot_peers { Some(p) => (p.cores)(); None => [] }
+  let all = if cores.length() <= 1 { [self] } else { cores }
+  for core in all {
+    for place in core.own_xshare_places() {
+      if place.id != ws_scope { return true }
+    }
+  }
+  false
+}

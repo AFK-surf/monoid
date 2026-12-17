@@ -1,3 +1,4 @@
+import "i18n"
 import "words"
 // Read the local message index after sending the first chat matches. A station reply only merges what is already held.
 //
@@ -735,11 +736,25 @@ fn ClientCore::search_message_author(self : ClientCore, entry : base_codec::Json
   present::search_author_name(entry, chat, me, slack_users, self.live_members_index(ws), self.lang, self.brand_name_now())
 }
 
+// Keep SQL's exact terms and the Unicode/CJK check. Reject phrases and
+// exclusions before a matching message can take a place in the bounded walk.
+fn search_body_filter(base : Option[(String) -> Bool], filters : Option[SearchFilters]) -> Option[(String) -> Bool] {
+  guard filters is Some(f) else { return base }
+  let q = f.query
+  if q.excludes.is_empty() && q.phrases.is_empty() { return base }
+  Some(fn(text : String) -> Bool {
+    if base is Some(check) && !check(text) { return false }
+    let folded = views::search_fold(text)
+    !words::query_excludes_hit(folded, q.excludes) && words::query_phrases_match(folded, q.phrases)
+  })
+}
+
 fn ClientCore::with_local_search_messages(
   self : ClientCore, doc : base_codec::Json, topic : protocol::Topic, ws : String,
   briefs : Array[views::StationBrief], words : Array[String], limit : Int, ctx : SearchWholeCtx, active : Map[String, Int64], only_station : String = "", filters : Option[SearchFilters] = None,
 ) -> base_codec::Json {
-  if words.length() == 0 || briefs.length() == 0 || limit <= 0 {
+  let operators = filters is Some(f) && f.query.has_operators
+  if (words.length() == 0 && !operators) || briefs.length() == 0 || limit <= 0 {
     return doc
   }
   let by_station : Map[String, views::StationBrief] = Map::new()
@@ -767,21 +782,31 @@ fn ClientCore::with_local_search_messages(
     held.stale = false
     held.failed = false
   }
+  // Author and room need the entry or parent chat. Read a bounded surplus
+  // for these predicates, then prepare only the rows the viewer will see.
+  let expand = filters is Some(f) && (!f.query.from.is_empty() || !f.query.in_chat.is_empty() || !f.query.excludes.is_empty())
+  let walk_limit = if !expand { limit } else if limit < 16 { 128 } else if limit > 32 { 256 } else { limit * 8 }
   let spec = match held.spec {
     Some(s) => s
     None => {
+      let include_archived = topic.name == "search" && !(topic.param("archived") is Some(base_codec::Json::Bool(false)))
+      let after = match filters { Some(f) => f.query.after_ms; None => None }
+      let before = match filters { Some(f) => f.query.before_ms; None => None }
+      let force_post = filters is Some(f) && (!f.query.excludes.is_empty() || !f.query.phrases.is_empty())
       let s = store::said_walk(
-        stations, words, topic_text(topic, "exclude"), limit + 1,
+        stations, words, topic_text(topic, "exclude"), walk_limit + 1,
         exclude_led=(topic.name == "chatSearch"), project=search_project(topic),
-        post_filter=unicode_terms_filter(words),
+        include_archived=include_archived, after_ms=after, before_ms=before, allow_empty_words=operators, force_post=force_post,
+        post_filter=search_body_filter(unicode_terms_filter(words), filters),
         char_groups=views::unicode_search_char_groups(words),
       )
-      held.page_limit = limit
+      held.page_limit = walk_limit
       held.fallback = match words::cjk_fallback_terms(words) {
         Some(terms) => Some(store::said_walk(
-          stations, terms, topic_text(topic, "exclude"), limit + 1,
+          stations, terms, topic_text(topic, "exclude"), walk_limit + 1,
           exclude_led=(topic.name == "chatSearch"), project=search_project(topic),
-          post_filter=Some(fn(text) { words::matches_all_with_cjk_fallback(text, words, folded=Some(vault_core::js_lower(text))) }),
+          include_archived=include_archived, after_ms=after, before_ms=before, force_post=force_post,
+          post_filter=search_body_filter(Some(fn(text) { words::matches_all_with_cjk_fallback(text, words, folded=Some(vault_core::js_lower(text))) }), filters),
           char_groups=views::unicode_search_char_groups(terms),
         ))
         None => None
@@ -818,26 +843,45 @@ fn ClientCore::with_local_search_messages(
   let clock = self.station_clock()
   // (the chats of the messages shown: their drafts and the unread marks they do not say, read together)
   let shown : Array[(String, Int, String, Option[Int], base_codec::Json)] = []
+  let accepted : Array[(store::ListedMessage, views::StationBrief, String)] = []
+  let mut more = hits.length() > walk_limit
   for hit in hits {
-    if shown.length() >= limit { break }
-    // (of its thread, as its row is made: what it asks read with the rest, `search_ctx_prepare`)
-    if by_station.get(hit.station).is_some() { shown.push((hit.station, 0, hit.chat_id, hit.unread, views::with_search_thread(search_decode(hit.chat_json), hit.thread))) }
-  }
-  self.search_ctx_prepare(ctx, shown)
-  let mut at = 0
-  for hit in hits {
-    if at >= shown.length() {
+    let brief = match by_station.get(hit.station) { Some(b) => b; None => continue }
+    if !operators && shown.length() >= limit { break }
+    let doc = views::with_search_thread(search_decode(hit.chat_json), hit.thread)
+    let entry = search_decode(hit.entry_json)
+    let by = self.search_message_author(entry, doc, hit.station, true)
+    if filters is Some(filter) && operators {
+      let parent = base_codec::json_obj([
+        ("title", base_codec::json_str(views::chat_row_title_opt(doc, self.lang).unwrap_or(""))),
+        ("archived", base_codec::json_bool(hit.archived != 0)),
+      ])
+      let row = base_codec::json_obj([("chat", parent), ("createdAt", base_codec::json_int64(hit.at.unwrap_or(0L)))])
+      if !filter.accepts(row, "message", body=hit.text, by=by, author=search_text(entry, "author")) { continue }
+    }
+    if shown.length() >= limit {
+      more = true
       break
     }
-    let brief = match by_station.get(hit.station) { Some(b) => b; None => continue }
+    shown.push((hit.station, hit.archived, hit.chat_id, hit.unread, doc))
+    accepted.push((hit, brief, by))
+  }
+  self.search_ctx_prepare(ctx, shown)
+  for at in 0..<accepted.length() {
+    let (hit, brief, by) = accepted[at]
     let doc = shown[at].4
-    at += 1
-    let chat = match self.search_listed_whole(ctx, briefs, hit.station, 0, hit.chat_id, doc, hit.pinned_at, hit.last_active, hit.unread) {
+    let chat = match self.search_listed_whole(ctx, briefs, hit.station, hit.archived, hit.chat_id, doc, hit.pinned_at, hit.last_active, hit.unread) {
       Some(whole) => present::as_shaped("ChatItem", present::present_times(whole, clock), tolerant=true)
       None => views::search_message_chat(
         brief, briefs.length() > 1, hit.chat_id, hit.thread, doc, hit.last_active,
         self.viewer_marks, self.lang, pinned_at=hit.pinned_at, unread=hit.unread,
       )
+    }
+    let chat = if hit.archived == 0 { chat } else {
+      search_fields(chat, [
+        ("archived", base_codec::json_bool(true)),
+        ("stateText", base_codec::json_str(i18n::tr(self.lang, "core-views.search.archived"))),
+      ])
     }
     if hit.last_active > 0L && !active.contains(search_chat_key(chat)) { active.set(search_chat_key(chat), hit.last_active) }
     let fields = search_marked(hit.text, words)
@@ -845,18 +889,15 @@ fn ClientCore::with_local_search_messages(
     fields.push(("thread", base_codec::json_int(hit.thread)))
     fields.push(("seq", base_codec::json_int(hit.seq)))
     fields.push(("chat", chat))
-    let entry = search_decode(hit.entry_json)
-    let by = self.search_message_author(entry, doc, hit.station, true)
     fields.push(("by", base_codec::json_str(by)))
     match hit.at {
       Some(at) => fields.push(("createdAt", base_codec::json_int64(at)))
       None => ()
     }
     let row = base_codec::json_obj(fields)
-    if filters is Some(filter) && !filter.accepts(row,"message",body=hit.text,by=by,author=search_text(entry,"author")) { continue }
     messages.push(present::present_times(row, clock))
   }
-  search_fields(doc, [("messages", base_codec::json_arr(messages)), ("messagesMore", base_codec::json_bool(hits.length() > limit))])
+  search_fields(doc, [("messages", base_codec::json_arr(messages)), ("messagesMore", base_codec::json_bool(more))])
 }
 
 fn search_decode(json : String) -> base_codec::Json {
