@@ -14,7 +14,7 @@ for(const file of readdirSync(assets)){
   assert.ok(file.includes("-"+hash+"."),file);
   names.set(file.replace("-"+hash,""),file);
 }
-for(const key of ["host.js","org_console_web.mjs"])assert.ok(html.includes("/assets/"+names.get(key)));
+for(const key of ["host.js","org_console_web.mjs","theme.js"])assert.ok(html.includes("/assets/"+names.get(key)));
 assert.ok(readFileSync(join(assets,names.get("host.js")),"utf8").includes(names.get("host_webgpu.js")));
 assert.ok(readFileSync(join(assets,names.get("org_console_web.mjs")),"utf8").includes("/assets/"+names.get("org_console_web.wasm")));
 const wasmBytes=readFileSync(join(assets,names.get("org_console_web.wasm")));

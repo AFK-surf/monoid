@@ -16,6 +16,9 @@ export type OrgAuditQuery = { cursor?: string | null; limit?: number; action?: s
 export const AUDIT_PAGE_MOST = 200;
 export const AUDIT_EXPORT_MOST = 10_000;
 
+/** What only the operator does to an org (directory/orgs.ts `adminCreateOrg`, `adminUpdateOrg`). */
+const OPERATOR_ACTIONS = ["org.create", "org.suspend", "org.resume"] as const;
+
 const COLUMNS = ["id", "created_at", "actor_sub", "actor_email", "action", "target_kind", "target_id", "target_label", "detail"] as const;
 
 export class OrgAudit extends DurableObject<Env> {
@@ -66,8 +69,9 @@ export class OrgAudit extends DurableObject<Env> {
   }
 
   #read(query: OrgAuditQuery, limit: number): OrgAuditEvent[] {
-    const where: string[] = [];
-    const args: SqlStorageValue[] = [];
+    // (the operator's acts written here before they were kept in the platform's `admin_audit` alone, never shown)
+    const where: string[] = [`action NOT IN (${OPERATOR_ACTIONS.map(() => "?").join(", ")})`];
+    const args: SqlStorageValue[] = [...OPERATOR_ACTIONS];
     if (query.cursor) {
       const match = /^(\d+)\.([0-9A-Za-z_-]{1,64})$/.exec(query.cursor);
       if (!match) throw new Error("invalid_cursor");
@@ -95,7 +99,7 @@ export class OrgAudit extends DurableObject<Env> {
       args.push(query.to);
     }
     return this.ctx.storage.sql.exec<Record<string, SqlStorageValue>>(
-      `SELECT ${COLUMNS.join(", ")} FROM audit_events${where.length ? ` WHERE ${where.join(" AND ")}` : ""} ORDER BY created_at DESC, id DESC LIMIT ?`,
+      `SELECT ${COLUMNS.join(", ")} FROM audit_events WHERE ${where.join(" AND ")} ORDER BY created_at DESC, id DESC LIMIT ?`,
       ...args, limit,
     ).toArray() as unknown as OrgAuditEvent[];
   }

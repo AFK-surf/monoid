@@ -233,6 +233,8 @@ export class DirectoryOrgs {
   }
 
   // ── the operator's console ──────────────────────────────────────────
+  // (what the operator does is kept in the platform's own `admin_audit` (org-api.ts `audited`), never in the org's log:
+  // its people would read of acts none of them can do, by an operator's account they were never told of)
 
   /** An org made by the operator: its name, its pool, its first owner (an account now, or by email at its first sign-in). */
   adminCreateOrg(by: string, input: Record<string, unknown>): OrgView {
@@ -245,7 +247,6 @@ export class DirectoryOrgs {
       this.#db.run(`INSERT INTO orgs (id, name, status, max_seats, max_workspaces, max_stations, max_rigs, created_by, created_at) VALUES (?, ?, 'active', ?, ?, ?, ?, ?, ?)`,
         id, name, max.max_seats, max.max_workspaces, max.max_stations, max.max_rigs, by, now);
       this.#put(id, owner!, "owner", by);
-      this.#audit(id, by, "org.create", { kind: "org", id, label: name }, { owner_email: owner, max });
     });
     this.#told(id, "overview", "members");
     return this.#view(this.#org(id));
@@ -265,8 +266,8 @@ export class DirectoryOrgs {
   }
 
   /** The operator renames an org, changes its pool, suspends it or lets it be again. */
-  adminUpdateOrg(by: string, id: string, input: Record<string, unknown>): OrgView {
-    const row = this.#org(id);
+  adminUpdateOrg(id: string, input: Record<string, unknown>): OrgView {
+    this.#org(id);
     const name = input.name === undefined ? undefined : cleanName(input.name) ?? fail(400, "invalid_name");
     const status = input.status === undefined ? undefined : input.status === "active" || input.status === "suspended" ? input.status : fail(400, "invalid_status");
     const max = this.#limits(input, false);
@@ -275,7 +276,6 @@ export class DirectoryOrgs {
       if (name !== undefined) this.#db.run("UPDATE orgs SET name = ? WHERE id = ?", name, id);
       if (status !== undefined) this.#db.run("UPDATE orgs SET status = ? WHERE id = ?", status, id);
       for (const [column, value] of Object.entries(max)) this.#db.run(`UPDATE orgs SET ${column} = ? WHERE id = ?`, value, id);
-      this.#audit(id, by, status === "suspended" ? "org.suspend" : status === "active" && row.status !== "active" ? "org.resume" : "org.update", { kind: "org", id, label: name ?? (row.name as string) }, { ...(name !== undefined ? { name } : {}), ...(status !== undefined ? { status } : {}), ...max });
     });
     // (its workspaces' members list it by name; suspended, their credentials are refused as asked again)
     if (name !== undefined || status !== undefined) for (const w of this.#db.rows("SELECT id FROM workspaces WHERE org = ?", id)) this.#host.changed(w.id as string, true, [], null, "none");

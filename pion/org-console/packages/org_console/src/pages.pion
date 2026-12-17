@@ -74,7 +74,7 @@ fn toolbar(n : view::View,a : App,layer : comma_ui::Layer) -> Unit {
           .ground(fn(){let _=a.redraw.get();if a.busy {c.bg_disabled}else{c.bg_brand_solid}})
           comma_ui::icon_node(face,comma_icons::outlined_plus_large,18.0,fn(){c.text_white})
         })
-      },disabled=fn(){let _=a.redraw.get();a.busy})
+      },disabled=fn(){let _=a.redraw.get();a.busy},hover_ground=false)
       if spaces {
         comma_ui::menu_node(layer,add,menu,fn(){
           [comma_ui::menu_item(tr(a,"create"),fn(){open_dialog(a,"create",a.info)}),comma_ui::menu_item(tr(a,"adopt"),fn(){open_dialog(a,"adopt",a.info)})]
@@ -136,7 +136,7 @@ fn search_box(r : view::View,a : App,layer : comma_ui::Layer) -> Unit {
 
 fn audit_filters(n : view::View,a : App,layer : comma_ui::Layer) -> Unit {
   line(n,a,fn(r){
-    r.pad_xy(if a.narrow {16.0}else{24.0},if a.narrow {8.0}else{2.0}).gap(8.0)
+    r.pad_xy(if a.narrow {16.0}else{24.0},8.0).gap(8.0)
     let open=signals::signal(false)
     let action=comma_ui::button_node(r,fn(){
       let _=a.redraw.get()
@@ -202,8 +202,11 @@ fn workspace(n : view::View,a : App,layer : comma_ui::Layer) -> Unit {
       },fn(p,_){
         p.rigid()
         if a.error!="" && a.dialog=="" {
-          caution(p,a.error)
-          command(p,a,tr(a,"retry"),fn(){choose(a,a.org,a.page)})
+          p.box(fn(e){
+            e.pad_xy(if a.narrow {16.0}else{24.0},12.0).gap(8.0)
+            caution(e,a.error)
+            e.box(fn(l){l.margin((-8.0,0.0,0.0,0.0));command(l,a,tr(a,"retry"),fn(){choose(a,a.org,a.page)},quiet=true)})
+          })
         }
         if str(a.info,"role")!="" {
           if section(a)=="policies" {policy_list(p,a)} else {
@@ -218,7 +221,7 @@ fn workspace(n : view::View,a : App,layer : comma_ui::Layer) -> Unit {
             }
           }
         }
-        if a.busy && records(a).length()==0 {text(p,tr(a,"loading"),page_colors().text_tertiary)}
+        if a.busy && records(a).length()==0 {p.box(fn(l){l.center().height(160.0);text(l,tr(a,"loading"),page_colors().text_tertiary)})}
       })
     },scroll=a.scroll).min_width(0.0)
     if !a.tight {
@@ -242,22 +245,24 @@ fn risk_bar(n : view::View,a : App) -> Unit {
   for s in a.stations {if warned(s){flagged+=1}}
   let count=if home {str(a.info,"multi_workspace_warnings")}else{flagged.to_string()}
   if count=="" || count=="0" {
-    if a.warnings {command(n,a,tr(a,"all"),fn(){a.warnings=false;draw(a)})}
+    if a.warnings {n.box(fn(l){l.rigid().pad_xy(if a.narrow {16.0}else{24.0},12.0);command(l,a,tr(a,"all"),fn(){a.warnings=false;draw(a)})})}
     return
   }
   let label=tr(a,if home {"reviewRisk"}else if a.warnings {"all"}else if a.narrow {"reviewRisk"}else{"warningOnly"})
   compact(n,fn(r){
-    r.pad_xy(if a.narrow {16.0}else{24.0},0.0).ground(comma_ui::alpha(c.fg_warning_primary,0.08))
-    comma_ui::plain_button_node(r,fn(){label},fn(){
+    r.pad_xy(if a.narrow {16.0}else{24.0},0.0)
+    let press=comma_ui::plain_button_node(r,fn(){label},fn(){
       if a.writing {return}
       if home {go(a,"stations",warnings=true)}else{a.detail="";a.warnings=!a.warnings;draw(a)}
     },fn(b){
-      b.fill().row(true).lines_up(view::Along::Middle).gap(8.0).min_height(if a.narrow {44.0}else{40.0})
+      b.fill().row(true).lines_up(view::Along::Middle).gap(8.0).min_height(if a.narrow {44.0}else{40.0}).radius(comma_tokens::radius_sm)
       comma_ui::icon_node(b,comma_icons::outlined_exclamation_triangle,16.0,fn(){c.fg_warning_primary})
       b.box(fn(l){l.fill();text(l,tr(a,"riskCount").replace("{n}",count),c.text_primary,role=if a.narrow {comma_tokens::type_mini}else{body_type})})
       text(b,label,c.utility_warning_700,role=comma_tokens::type_mini,weight=500)
       if home {comma_ui::icon_node(b,comma_icons::outlined_chevron_right_small,16.0,fn(){c.utility_warning_700})}
-    },disabled=fn(){a.writing})
+    },disabled=fn(){a.writing},hover_ground=false)
+    // (pointed, the amber deepens: no grey laid on it)
+    r.ground(fn(){comma_ui::alpha(c.fg_warning_primary,if !a.writing && (hovering(press) || press.pressed()) {0.13}else{0.08})})
     if !home && !a.tight {r.gap(24.0);command(r,a,tr(a,"events"),fn(){go(a,"audit")},quiet=true,trailing=true)}
   })
   comma_ui::divider_node(n)
@@ -270,12 +275,13 @@ fn amount(v : codec::Json,key : String) -> Double {
 fn metrics(n : view::View,a : App) -> Unit {
   let c=page_colors()
   let inset=if a.narrow {16.0}else{24.0}
+  // (each quota's button 10×8 round its words, what holds them as much less: its words and bar where the rows' are)
   n.box(fn(r){
-    r.row(true).rigid().pad(inset).gap(inset)
+    r.row(true).rigid().pad_xy(inset-10.0,inset-8.0).gap(inset-10.0)
     for k in ["seats","workspaces","stations"] {
       if k!="seats" {comma_ui::divider_node(r,vertical=true)}
       let body=fn(col : view::View) -> Unit {
-        col.fill().gap(4.0).min_height(44.0)
+        col.fill().gap(4.0).min_height(44.0).pad_xy(10.0,8.0)
         let used=get(a.info,"used")
         let cap=get(a.info,"max")
         col.box(fn(title){
@@ -285,10 +291,14 @@ fn metrics(n : view::View,a : App) -> Unit {
         })
         heading(col,str(used,k)+" / "+str(cap,k))
         col.box(fn(track){
-          track.height(3.0).ground(c.bg_tertiary).radius(2.0)
+          track.height(3.0).ground(c.bg_tertiary).radius(2.0).clip()
           if amount(cap,k)>0.0 {
             let ratio=amount(used,k)/amount(cap,k)
-            track.box(fn(fill){fill.height(3.0).width_share(if ratio>1.0 {1.0}else{ratio}).ground(c.text_secondary).radius(2.0)})
+            track.box(fn(fill){
+              fill.height(3.0).width_share(if ratio>1.0 {1.0}else{ratio}).ground(c.text_secondary).radius(2.0)
+              // (one of fifty still shows)
+              if amount(used,k)>0.0 {fill.min_width(4.0)}
+            })
           }
         })
       }

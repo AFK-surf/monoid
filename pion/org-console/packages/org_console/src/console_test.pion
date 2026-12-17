@@ -979,3 +979,153 @@ test "a save broadcast during a read coalesces into one silent reload and polici
   if a.busy || a.changed != "" || str(a.info,"allow_guests") != "true" || t.find(tr(a,"newEvents")).is_some() { panic("unexpected audit prompt") }
   t.dispose()
 }
+
+// (the drawn ground of `ink` holding all of `within`, if any)
+fn ground_round(t : ui::Tester, ink : Int64, within : Array[(Double, Double, Double, Double)]) -> Option[(Double, Double, Double, Double)] {
+  // (the least of them: a page's own ground may be of the same ink)
+  let mut best : Option[(Double, Double, Double, Double)] = None
+  for g in t.drawn_rects() {
+    if g.4 != ink { continue }
+    let mut holds = true
+    for r in within {
+      if r.0 < g.0 - 0.5 || r.1 < g.1 - 0.5 || r.0 + r.2 > g.0 + g.2 + 0.5 || r.1 + r.3 > g.1 + g.3 + 0.5 { holds = false }
+    }
+    if holds {
+      match best {
+        Some(b) => if g.2 * g.3 < b.2 * b.3 { best = Some((g.0, g.1, g.2, g.3)) }
+        None => best = Some((g.0, g.1, g.2, g.3))
+      }
+    }
+  }
+  best
+}
+
+test "a row's chosen and pointed ground holds its trailing menu, 8pt past its words, clear of the lines" {
+  let a = sample("workspaces", false)
+  let c = page_colors()
+  let t = ui::Tester::tree(fn(root) { render(root, a) }, w=1440.0, h=900.0)
+  t.run_shown(300.0)
+  t.click(view::Role::Button, label="Design studio")
+  t.run_shown(400.0)
+  let name = t.get(view::Role::Button, label="Design studio").rect
+  let menu = t.get(view::Role::Button, label=tr(a, "actions") + " Design studio").rect
+  // (the owner column's header and a row's words in it: the inspector shows the chosen row's owner alone)
+  let header = t.drawn_of(tr(a, "owner")).unwrap_or((-999.0, -999.0))
+  let cell = t.drawn_of("chen@example.com").unwrap_or((-999.0, -999.0))
+  match ground_round(t, c.bg_active, [name, menu]) {
+    Some(g) => {
+      if name.0 - g.0 < 7.5 { panic("chosen ground touches the row's words") }
+      if (cell.0 - header.0).abs() > 0.5 { panic("row words leave the header's column") }
+      if g.3 > 40.5 { panic("chosen ground reaches the lines between rows: ") }
+    }
+    None => panic("chosen ground leaves out the row menu")
+  }
+  // Pointed at its words, then at its menu: one ground, the menu within it.
+  let other = t.get(view::Role::Button, label="Research").rect
+  let more = t.get(view::Role::Button, label=tr(a, "actions") + " Research").rect
+  for at in [(other.0 + 20.0, other.1 + other.3 / 2.0), (more.0 + more.2 / 2.0, more.1 + more.3 / 2.0)] {
+    t.move_to(at.0, at.1)
+    t.run_shown(300.0)
+    match ground_round(t, c.bg_secondary_hover, [other, more]) {
+      Some(g) => if other.0 - g.0 < 7.5 { panic("hover touches the row's words") }
+      None => panic("hover leaves out the row menu")
+    }
+  }
+  if a.detail != "workspaces" || str(a.record, "id") != "ws1" { panic("pointing changed the record") }
+  // The events' chevron is the row's own: one press, one ground.
+  let e = sample("overview", false)
+  let te = ui::Tester::tree(fn(root) { render(root, e) }, w=1440.0, h=900.0)
+  te.run_shown(300.0)
+  let first = te.get(view::Role::Button, label=title_of(e, "events", e.recent[0])).rect
+  if first.2 < 1000.0 { panic("event row's press leaves out its chevron") }
+  te.move_to(first.0 + first.2 - 10.0, first.1 + first.3 / 2.0)
+  te.run_shown(300.0)
+  if ground_round(te, c.bg_secondary_hover, [first]) is None { panic("event row hover cut before its chevron") }
+  t.dispose()
+  te.dispose()
+}
+
+test "quota buttons keep 8pt round their words, which stay on the rows' column" {
+  for narrow in [false, true] {
+    let a = sample("overview", false)
+    let t = ui::Tester::tree(fn(root) { render(root, a) }, w=if narrow { 390.0 } else { 1440.0 }, h=844.0)
+    t.run_shown(300.0)
+    let b = t.get(view::Role::Button, label=tr(a, "seats") + " 32").rect
+    let words = t.drawn_of("32 / 48").unwrap_or((-999.0, -999.0))
+    let recent = t.drawn_of(tr(a, "recent")).unwrap_or((-999.0, -999.0))
+    if words.0 - b.0 < 8.0 || words.1 - b.1 < 8.0 { panic("quota words touch their button's edge") }
+    if (words.0 - recent.0).abs() > 0.5 { panic("quota words leave the rows' column") }
+    t.dispose()
+  }
+}
+
+test "narrow rows part their details by space alone" {
+  for page in ["workspaces", "members", "stations", "overview"] {
+    let a = sample(page, false)
+    let t = ui::Tester::tree(fn(root) { render(root, a) }, w=390.0, h=844.0)
+    t.run_shown(300.0)
+    if t.drawn_of("·") is Some(_) { panic("middle dot in " + page) }
+    t.dispose()
+  }
+}
+
+test "times and audit dates are the reader's local ones" {
+  let sent : Array[String] = []
+  let a = sample("audit", false)
+  let b = app(fn(s) { sent.push(s) })
+  let t = ui::Tester::tree(fn(root) { render(root, a) }, w=1440.0, h=900.0)
+  t.set_utc_offset(480)
+  t.frame(ms=16.0)
+  // (the table made again under the zone now told)
+  a.seq += 1
+  draw(a)
+  t.run_shown(300.0)
+  // 1797421000 is 2026-12-16 11:36 UTC, 19:36 eight hours east.
+  if t.drawn_of("2026-12-16 19:36") is None || t.drawn_of("11:36") is Some(_) { panic("time not local ") }
+  if t.drawn_of("UTC") is Some(_) { panic("zone named") }
+  b.filter[1].set("2026-12-16")
+  b.filter[2].set("2026-12-16")
+  audit(b, false, "")
+  let query = get(json(sent[sent.length() - 1]), "query")
+  // Local 2026-12-16 00:00 and 23:59:59 at UTC+8.
+  if str(query, "from") != "1797350400" || str(query, "to") != "1797436799" { panic("dates not local: " + query.stringify()) }
+  t.dispose()
+}
+
+test "a finger's press lights a row and the risk banner, never a row through its menu" {
+  ui::set_pointing(Some(ui::Pointing::Finger))
+  let a = sample("workspaces", false)
+  let c = page_colors()
+  let t = ui::Tester::tree(fn(root) { render(root, a) }, w=1440.0, h=900.0)
+  t.run_shown(300.0)
+  let row = t.get(view::Role::Button, label="Engineering").rect
+  let menu = t.get(view::Role::Button, label=tr(a, "actions") + " Engineering").rect
+  // Resting, nothing lit: the finger shows no hover.
+  t.move_to(row.0 + 20.0, row.1 + row.3 / 2.0)
+  t.run_shown(300.0)
+  if ground_round(t, c.bg_secondary_hover, [row, menu]) is Some(_) { panic("a finger lit a row unpressed") }
+  t.touch(0, row.0 + 20.0, row.1 + row.3 / 2.0)
+  t.run_shown(300.0)
+  if ground_round(t, c.bg_secondary_hover, [row, menu]) is None { panic("pressed row not lit") }
+  t.touch(3, row.0 + 20.0, row.1 + row.3 / 2.0)
+  t.run_shown(300.0)
+  t.touch(0, menu.0 + menu.2 / 2.0, menu.1 + menu.3 / 2.0)
+  t.run_shown(300.0)
+  if ground_round(t, c.bg_secondary_hover, [row, menu]) is Some(_) { panic("menu press lit its row") }
+  t.touch(3, menu.0 + menu.2 / 2.0, menu.1 + menu.3 / 2.0)
+  t.run_shown(300.0)
+  if a.detail != "" { panic("a called-off press opened the record") }
+  t.dispose()
+  let o = sample("overview", false)
+  let to = ui::Tester::tree(fn(root) { render(root, o) }, w=1440.0, h=900.0)
+  to.run_shown(300.0)
+  let bar = to.get(view::Role::Button, label=tr(o, "reviewRisk")).rect
+  let lit = comma_ui::alpha(c.fg_warning_primary, 0.13)
+  if ground_round(to, lit, [bar]) is Some(_) { panic("banner lit at rest") }
+  to.touch(0, bar.0 + 40.0, bar.1 + bar.3 / 2.0)
+  to.run_shown(300.0)
+  if ground_round(to, lit, [bar]) is None { panic("pressed banner not deepened") }
+  to.touch(3, bar.0 + 40.0, bar.1 + bar.3 / 2.0)
+  to.dispose()
+  ui::set_pointing(None)
+}

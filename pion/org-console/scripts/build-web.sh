@@ -42,7 +42,7 @@ unset PION_NO_WASM_OPT
 echo "Optimizing with $PION_WASM_OPT"
 "${PIONC:-pionc}" build --release --target wasm32 "$here/packages/org_console_web" -o "$out/org_console_web.wasm"
 cp "$here/web/index.html" "$out/"
-for file in "$web"/{host.js,host_webgpu.js,pion_host_bridge.mjs,pion_wasm_rt_web.mjs} "$here"/web/*.mjs; do
+for file in "$web"/{host.js,host_webgpu.js,pion_host_bridge.mjs,pion_wasm_rt_web.mjs} "$here"/web/*.mjs "$here"/web/theme.js; do
   target="$out/$(basename "$file")"
   if command -v "${ESBUILD:-esbuild}" >/dev/null; then
     "${ESBUILD:-esbuild}" "$file" --minify --target=es2022 --outfile="$target"
@@ -78,11 +78,11 @@ def emit(name):
     names[name]=target
     return data
 b=emit('org_console_web.wasm')
-for name in ['host_webgpu.js','host.js','pion_wasm_rt_web.mjs','pion_host_bridge.mjs','org_bridge.mjs','fonts.mjs','org_console_web.mjs']:
+for name in ['theme.js','host_webgpu.js','host.js','pion_wasm_rt_web.mjs','pion_host_bridge.mjs','org_bridge.mjs','fonts.mjs','org_console_web.mjs']:
     emit(name)
 index=out/'index.html'
 html=index.read_text()
-for name in ['org_console_web.mjs','host.js']:
+for name in ['org_console_web.mjs','host.js','theme.js']:
     html=html.replace('/'+name,'/assets/'+names[name])
 index.write_text(html)
 (out/'.org-build').unlink()
