@@ -553,6 +553,13 @@ fn md_font_cp(cp : Int) -> Int {
   if cp == 0xE020 { 0x338 } else { cp }
 }
 
+///| How far right of where `texmath` put it a glyph of `laid` is drawn, in ems: KaTeX's U+E020 reaches right, over the
+/// relation after it, while MathJax's U+0338 combines with what is before it, all its ink left of its origin (-0.639 to
+/// -0.14 em). Drawn an `=`'s width (0.778 em) on, it stands over that relation's middle as KaTeX draws it.
+fn md_font_dx(laid : Int) -> Double {
+  if laid == 0xE020 { 0.778 } else { 0.0 }
+}
+
 ///| `ch` drawn in `font` at scale `s` from `(x, y)`: each character the font has as its glyph, those it has not as
 /// words. Its width drawn.
 fn md_chars(o : MdOut, ch : String, given : String, s : Double, x : Double, y : Double) -> Double {
@@ -572,7 +579,7 @@ fn md_chars(o : MdOut, ch : String, given : String, s : Double, x : Double, y : 
           run = -1
           run_chars = 0
         }
-        md_put_glyph(o, g, s, s, cx, y)
+        md_put_glyph(o, g, s, s, cx + md_font_dx(laid) * s, y)
         cx = cx + g.w.to_double() / 1000.0 * s
       }
       None => {
@@ -912,7 +919,13 @@ fn md_radical(
   let sw = md_surd(o, s, theta, g.height + g.depth, x + ix, y + g.height)
   let ig = texmath::box_geom(inner)
   let bx = x + ix + sw
-  let e = md_box(o, inner, bx + ig.x, y + ig.y)
+  let body = md_out_of(o)
+  let mut e = md_box(body, inner, 0.0, 0.0)
+  md_append(o, body, bx + ig.x, y + ig.y)
+  // A body laid out of no width whose ink reaches past it (a `\not` alone) is covered by the bar, as wide as its ink.
+  if ig.width + e <= 0.0 && body.right > 0.0 {
+    e = body.right - ig.width
+  }
   md_put_rect(o, bx, y + g.height - theta, ig.width + e, theta)
   // texmath leaves the surd 0.833 em (the font's smallest): a larger one is wider.
   index_wider + md_max(0.0, sw - 0.833 * s) + e

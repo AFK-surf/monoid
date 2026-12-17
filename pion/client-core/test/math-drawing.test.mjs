@@ -41,6 +41,8 @@ const FORMULAS = [
   ["\\text{Score}(u, i) = \\widehat{\\text{CTR}}^\\alpha \\times \\left( w_t \\cdot f(\\widehat{T}) + w_l \\widehat{p}_{\\text{like}} + w_c \\widehat{p}_{\\text{collect}} + \\dots \\right)", true],
   ["\\widehat{p}_{\\text{like}}, \\widetilde{xyz}, \\widecheck{A}, \\dots", false],
   ["\\overrightarrow{AB} + \\overleftrightarrow{x} + \\underrightarrow{AB} + \\text{a\\textemdash b \\c{C} \\textcircled{a} \\={o}}", false],
+  ["x_\\not", false],
+  ["\\sqrt\\not", false],
 ];
 
 // The UIs' outline table: a u32 count, the ids sorted, then their offsets (`sf`'s `assets.pion` `math_outline`).
