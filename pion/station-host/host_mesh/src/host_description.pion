@@ -128,6 +128,22 @@ pub fn PlaneInbox::host_scheduling_in(self : PlaneInbox, workspace : String) -> 
   if any { base_codec::json_obj(fields) } else { base_codec::json_null() }
 }
 
+// Sorted, deduplicated runtimes enabled for `workspace` as published by `account_summaries_text`,
+// or None when no summary (or no `runtimes` map) has been published yet.
+pub fn PlaneInbox::host_runtimes_in(self : PlaneInbox, workspace : String) -> Option[base_codec::Json] {
+  let raw = self.account_summary.lock()
+  self.account_summary.unlock()
+  if raw == "" { return None }
+  let said = decoded(raw)
+  match base_codec::json_get(said,"runtimes") {
+    Some(rts_obj) if rts_obj is Obj(_) => match base_codec::json_get(rts_obj,workspace) {
+      Some(Arr(items)) => Some(base_codec::json_arr(items))
+      _ => Some(base_codec::json_arr([]))
+    }
+    _ => None
+  }
+}
+
 fn Plane::hub_described(self : Plane, workspace : String) -> base_codec::Json {
   let value = self.described(workspace)
   if self.hub.machine.connectors {
@@ -220,12 +236,16 @@ fn PlaneInbox::add_host_description(self : PlaneInbox, fields : Array[(String,ba
     Obj(sched) => base_codec::json_obj_set(fields,"scheduling",base_codec::json_obj(sched))
     _ => ()
   }
+  match self.host_runtimes_in(workspace) {
+    Some(rts) => base_codec::json_obj_set(fields,"runtimes",rts)
+    None => ()
+  }
 }
 
 pub fn described_station(row : base_codec::Json, answer : base_codec::Json) -> base_codec::Json {
   match row {
     Obj(fields) => {
-      for key in ["protocol","version","os","arch","tasks","sessions","messages","reads","files","chats","acceptAutoChats","sync","smallTasks","fileChunkBytes","maxFileBytes","diskLow","load","sandboxes","rescueId","rescueBindSig","rescueDirectAddrs","rescueDirectExpiryMs","scheduling","pressure"] {
+      for key in ["protocol","version","os","arch","tasks","sessions","messages","reads","files","chats","acceptAutoChats","sync","smallTasks","fileChunkBytes","maxFileBytes","diskLow","load","sandboxes","rescueId","rescueBindSig","rescueDirectAddrs","rescueDirectExpiryMs","scheduling","pressure","runtimes"] {
         match base_codec::json_get(answer,key) { Some(v) => base_codec::json_obj_set(fields,key,v); None => () }
       }
       row

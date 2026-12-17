@@ -357,6 +357,36 @@ fn summary_accounts(usable : Array[UsableAccount], policies : Array[sched_core::
   out
 }
 
+// Sorted, deduplicated runtimes with at least one enabled profile allowed in `ws`
+// (matching Node `station/src/sessions/config.ts` `allowedIn` and `hubConfig`).
+fn enabled_runtimes_in(cfg : base_codec::Json, home : Option[String], ws : String) -> Array[String] {
+  let off = string_items(prop(cfg,"disabledRuntimes"))
+  let at = if ws != "" { ws } else { home.unwrap_or("") }
+  let out : Array[String] = []
+  for entry in values(prop(cfg,"profiles")) {
+    if prop(entry,"enabled") is Bool(false) { continue }
+    let share = prop(entry,"share")
+    let allowed = if prop(share,"borrowed") is Bool(true) {
+      if at == "" { true } else {
+        match prop(share,"workspaces") {
+          Arr(_) => has_name(string_items(prop(share,"workspaces")),at)
+          _ => true
+        }
+      }
+    } else {
+      at == "" || !has_name(string_items(prop(entry,"withheld")),at)
+    }
+    if !allowed { continue }
+    for rt in resolved_profile_runtimes(entry) {
+      if has_name(off,rt) { continue }
+      if rt == "acp" && at != "" && home != Some(at) { continue }
+      if !out.contains(rt) { out.push(rt) }
+    }
+  }
+  sched_core::stable_sort(out,fn(a : String, b : String) -> Int { sched_core::str_cmp(a,b) })
+  out
+}
+
 // What the plane is told (`PlaneInbox::set_host_account_summary`): each of this station's workspaces' summary, the
 // turns under way here where config.json's `scheduling` caps the station's sessions (`maxSessions`: said only
 // then, so a station with no cap tells nobody of every turn), and each workspace's turns where its policy holds people
@@ -369,14 +399,18 @@ fn account_summaries_text(w_opt : Option[World], db : sql_db::Db, owner : TurnOw
   let usable = usable_profiles(db,owner,cfg,active_by_account(owner),owner.borrow.slots_snapshot(),now_ms)
   let egress = station_egress_of(cfg)
   let summaries : Array[(String,base_codec::Json)] = []
+  let runtimes_by_ws : Array[(String,base_codec::Json)] = []
   let fair : Array[String] = []
   for ws in workspaces {
     let kept = match sched_route_kept(db,ws) { Ok(k) => k; Err(_) => return None }
     let policies = match kept { Some(k) => k.said; None => [] }
     summaries.push((ws,account_summary_of(summary_accounts(usable_in(usable,cfg,owner.data,home,ws),policies,here,egress,now_ms))))
+    let rts : Array[base_codec::Json] = []
+    for rt in enabled_runtimes_in(cfg,home,ws) { rts.push(base_codec::json_str(rt)) }
+    runtimes_by_ws.push((ws,base_codec::json_arr(rts)))
     match kept { Some(k) if k.fair => fair.push(ws); _ => () }
   }
-  let fields : Array[(String,base_codec::Json)] = [("summaries",base_codec::json_obj(summaries))]
+  let fields : Array[(String,base_codec::Json)] = [("summaries",base_codec::json_obj(summaries)),("runtimes",base_codec::json_obj(runtimes_by_ws))]
   match prop(host_upkeep::station_scheduling_of(cfg),"maxSessions") { Num(_,_) => fields.push(("activeSessions",base_codec::json_int(owner.active.length()))); _ => () }
   // (the turns here of each workspace whose policy holds people to a fair share, and whose they are, by key alone:
   // scheduling_fair_share.pion; none for another, so its stations are told of no turn that changes nothing)

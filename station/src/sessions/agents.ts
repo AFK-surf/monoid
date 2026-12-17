@@ -531,6 +531,15 @@ export const AgentsLive = (control: Control) =>
         places: hub.places,
         bus: meshBus,
         acceptAutoChats: () => config.raw()?.acceptAutoChats === true,
+        runtimes: (ws) => {
+          const home = cloud.home();
+          const out = new Set<string>();
+          for (const p of hub.config().profiles) {
+            if (p.enabled === false || !allowedIn(p, ws ?? null, home)) continue;
+            for (const r of p.runtimes) out.add(r);
+          }
+          return [...out].sort();
+        },
         traces: () => meshSide.traces ?? null,
         rescueBinding: () => readOwnRescueBinding(data, key),
         rescuePeerCache,
