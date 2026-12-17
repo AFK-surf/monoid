@@ -348,6 +348,7 @@ fn ClientCore::opened_over_unread(self : ClientCore, st : String, c : store::Cha
   let agent = self.db.table_generation("chat_agent")
   self.job_chats_memo.advance_over_chat_writes(self.db, station, keys, c.gen_before, c.gen_after, agent, agent, drop_station_all=c.legacy > 0)
   self.opened_meta.advance_over_chat_writes(self.db, station, keys, c.gen_before, c.gen_after, drop_station_all=c.legacy > 0)
+  self.opened_pack.advance_over_chat_writes(self.db, station, keys, c.gen_before, c.gen_after, drop_station_all=c.legacy > 0)
   self.advance_opened_lists(station, keys, c.legacy > 0, (c.gen_before, c.gen_after), (before, self.chat_gen_now()), c.writes)
 }
 
@@ -382,6 +383,7 @@ fn ClientCore::opened_chats_committed(
     let (before, after, rewritten) = committed_opened(rows, archived)
     self.opened_meta.advance_over_chat_writes(self.db, station, touched_keys, span.0, span.1, named_gen_before=before, named_gen_after=after, rewritten~)
   }
+  self.opened_pack.advance_over_chat_writes(self.db, station, touched_keys, span.0, span.1, drop_station_all=archived_all)
   self.advance_opened_lists(station, touched_keys, archived_all, span, (gen_before, gen_after), span.1 - span.0)
 }
 

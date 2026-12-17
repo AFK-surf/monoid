@@ -11,7 +11,7 @@
 // (`OpenedMetaPending::flush`), never where `chat` was written since they were read. A target is kept only where no
 // write its triggers leave (a place alone) could change what it names: its one candidate, its listed chat by that id,
 // or none. A chat's links (`columns_only`) keep their listed ones too, of their columns alone (`json` none): the opened
-// list reads such a row as not kept and keeps its record over it, and a links' row put never takes a record kept away.
+// list adds the record by primary key, and a links' row put never takes a record kept away.
 // A read of it takes an archived one's record only where the links read records (`opened_records_param`), so the
 // archived ones an opened list names stay on their overflow pages, and what is held never loses a record so left unread.
 // A record kept before its nested fields were cut (no `OPENED_SLIM_MARK`, longer than `OPENED_SLIM_AGAIN_ABOVE`) is shown
@@ -467,6 +467,38 @@ fn named_thread(r : sql::SqlRow, i : Int) -> Option[Int] {
   }
 }
 
+/// Read cycle keys from the document. Older rows can differ from the lookup columns.
+/// Select the winner as the rows arrive so SQLite does not need a temporary sort.
+pub fn chat_lineage_one(db : sql::Sql, station : String, req_id : String) -> sql::SqlResult[Option[ChatNamed]] {
+  let stmt = "SELECT id, archived, ord, title, thread, archived_mark, mine, CASE WHEN json_valid(json) THEN " +
+  "json_object('id',json_extract(json,'$.id'),'session',json_extract(json,'$.session'),'opener',json_extract(json,'$.opener')) END " +
+  "FROM chat WHERE station=?1 AND archived IN (0,1) AND id=?2 UNION ALL " +
+  "SELECT id, archived, ord, title, thread, archived_mark, mine, CASE WHEN json_valid(json) THEN " +
+  "json_object('id',json_extract(json,'$.id'),'session',json_extract(json,'$.session'),'opener',json_extract(json,'$.opener')) END " +
+  "FROM chat WHERE station=?1 AND session=?2 AND id<>?2"
+  let best : Array[Option[(NamedCandidate, String)]] = [None]
+  match db.query_each(stmt, [sql::SqlParam::Text(station), sql::SqlParam::Text(req_id)], fn(r : sql::SqlRow) -> Bool {
+    let c = NamedCandidate::{
+      station, id: r.col_text(0), archived: r.col_int(1) != 0, ord: r.col_double(2), title: r.col_opt_text(3),
+      thread: named_thread(r, 4), marked: r.col_int(5) != 0, mine: r.col_int(6) != 0, creator: None,
+    }
+    match best[0] {
+      Some((was, _)) if !named_before(c, was, req_id) => ()
+      _ => best[0] = Some((c, r.col_opt_text(7).unwrap_or("null")))
+    }
+    c.archived || c.id != req_id
+  }) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => ()
+  }
+  sql::SqlResult::Ok(match best[0] {
+    Some((c, doc)) => Some(ChatNamed::{
+      id: c.id, archived: c.archived, title: c.title, thread: c.thread, marked: c.marked, mine: c.mine, creator: None, json: Some(doc),
+    })
+    None => None
+  })
+}
+
 /// `chatNamedMany(targets, {archivedRecords})`: each target found, by `station + "\u{1}" + id`.
 /// `opened_meta`: read for a chat's opened list, each record as `chat_opened_slim_json` makes it, each target as
 /// `chat_opened_named` keeps it where it does, those it does not held to be written after the view.
@@ -574,6 +606,7 @@ fn named_read(
   slim : Bool,
   creator~ : Bool = true,
   archived_slim~ : Bool = false,
+  need_record~ : Array[(String, String, ChatNamed)] = [],
 ) -> sql::SqlResult[NamedRead] {
   let pairs : Array[base_codec::Json] = []
   for t in asked_pairs {
@@ -585,36 +618,38 @@ fn named_read(
   let cands : Map[String, Int] = Map::new()
   // (a chat found by both arms, its id its own session, is one candidate: `k \u{1} archived \u{1} id`)
   let cand_seen : Map[String, Bool] = Map::new()
-  match db.query_each(stmt, [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(pairs)))], fn(r : sql::SqlRow) -> Bool {
-    let c = NamedCandidate::{
-      marked: !jobs && r.col_int(7) != 0,
-      station: r.col_text(0),
-      archived: r.col_int(1) != 0,
-      id: r.col_text(2),
-      ord: r.col_double(4),
-      title: r.col_opt_text(5),
-      thread: if jobs { None } else { named_thread(r, 6) },
-      mine: r.col_int(if jobs { 6 } else { 8 }) != 0,
-      creator: if jobs { r.col_opt_text(7) } else { None },
-    }
-    let req = r.col_text(3)
-    let k = c.station + "\u{1}" + req
-    let ck = k + "\u{1}" + (if c.archived { "1" } else { "0" }) + "\u{1}" + c.id
-    if !cand_seen.contains(ck) {
-      cand_seen.set(ck, true)
-      cands.set(k, cands.get(k).unwrap_or(0) + 1)
-    }
-    match best.get(k) {
-      Some(was) => if named_before(c, was, req) { best.set(k, c) }
-      None => {
-        best.set(k, c)
-        order.push(k)
+  if pairs.length() > 0 {
+    match db.query_each(stmt, [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(pairs)))], fn(r : sql::SqlRow) -> Bool {
+      let c = NamedCandidate::{
+        marked: !jobs && r.col_int(7) != 0,
+        station: r.col_text(0),
+        archived: r.col_int(1) != 0,
+        id: r.col_text(2),
+        ord: r.col_double(4),
+        title: r.col_opt_text(5),
+        thread: if jobs { None } else { named_thread(r, 6) },
+        mine: r.col_int(if jobs { 6 } else { 8 }) != 0,
+        creator: if jobs { r.col_opt_text(7) } else { None },
       }
+      let req = r.col_text(3)
+      let k = c.station + "\u{1}" + req
+      let ck = k + "\u{1}" + (if c.archived { "1" } else { "0" }) + "\u{1}" + c.id
+      if !cand_seen.contains(ck) {
+        cand_seen.set(ck, true)
+        cands.set(k, cands.get(k).unwrap_or(0) + 1)
+      }
+      match best.get(k) {
+        Some(was) => if named_before(c, was, req) { best.set(k, c) }
+        None => {
+          best.set(k, c)
+          order.push(k)
+        }
+      }
+      true
+    }) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
     }
-    true
-  }) {
-    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(_) => ()
   }
   let chosen : Array[(String, NamedCandidate)] = []
   for k in order {
@@ -626,17 +661,18 @@ fn named_read(
   // (the records of those read whole, each once, in one statement)
   let keys : Array[base_codec::Json] = []
   let wanted : Map[String, Bool] = Map::new()
-  for kf in chosen {
-    let f = kf.1
-    if columns_only || (f.archived && !archived_records) {
-      continue
-    }
-    let rk = named_record_key(f)
+  let want = fn(station : String, archived : Bool, id : String) -> Unit {
+    let rk = named_record_key(station, archived, id)
     if !wanted.contains(rk) {
       wanted.set(rk, true)
-      keys.push(base_codec::json_arr([base_codec::json_str(f.station), base_codec::json_int(if f.archived { 1 } else { 0 }), base_codec::json_str(f.id)]))
+      keys.push(base_codec::json_arr([base_codec::json_str(station), base_codec::json_int(if archived { 1 } else { 0 }), base_codec::json_str(id)]))
     }
   }
+  for kf in chosen {
+    let f = kf.1
+    if !columns_only && (!f.archived || archived_records) { want(f.station, f.archived, f.id) }
+  }
+  for item in need_record { want(item.0, item.2.archived, item.2.id) }
   let records : Map[String, String] = Map::new()
   let record_rows : Array[Int] = [0]
   if keys.length() > 0 {
@@ -656,8 +692,8 @@ fn named_read(
   sql::SqlResult::Ok(NamedRead::{ chosen, cands, records, record_rows: record_rows[0] })
 }
 
-fn named_record_key(f : NamedCandidate) -> String {
-  f.station + "\u{1}" + (if f.archived { "1" } else { "0" }) + "\u{1}" + f.id
+fn named_record_key(station : String, archived : Bool, id : String) -> String {
+  station + "\u{1}" + (if archived { "1" } else { "0" }) + "\u{1}" + id
 }
 
 /// A target's first candidate as `chatNamedMany` gives it: none where its record was to be read and is gone.
@@ -665,7 +701,7 @@ fn named_of(f : NamedCandidate, records : Map[String, String], archived_records 
   if columns_only || (f.archived && !archived_records) {
     return Some(ChatNamed::{ id: f.id, marked: f.marked, json: None, title: f.title, thread: f.thread, archived: f.archived, mine: f.mine, creator: f.creator })
   }
-  match records.get(named_record_key(f)) {
+  match records.get(named_record_key(f.station, f.archived, f.id)) {
     Some(j) => Some(ChatNamed::{ id: f.id, marked: f.marked, json: Some(j), title: f.title, thread: f.thread, archived: f.archived, mine: f.mine, creator: f.creator })
     None => None
   }
@@ -723,6 +759,7 @@ fn read_opened_named(
   pending.cache_settle(db)
   let pairs : Array[(String, String)] = []
   // (kept rows made again as they are read: written after the view, as those read of `chat` are)
+  let need_record : Array[(String, String, ChatNamed)] = []
   let again : Array[(String, String, ChatNamed)] = []
   for t in asked_pairs {
     let k = t.0 + "\u{1}" + t.1
@@ -739,6 +776,12 @@ fn read_opened_named(
             None => held
           }
           _ => held
+        }
+        // A list can leave an archived record unread on disk. Only a listed row proves it is absent.
+        if !columns_only && kept is Some(n) && !n.archived && n.json.is_none() {
+          need_record.push((t.0, t.1, n))
+          hit_keys.set(k, true)
+          continue
         }
         if opened_named_take(k, kept, columns_only, archived_records, pending, out) {
           hit_keys.set(k, true)
@@ -783,7 +826,10 @@ fn read_opened_named(
       }
       // (one whose record was left unread held with the record held of the same chat, never held without it)
       pending.cache_fill(k, kept)
-      if opened_named_take(k, kept, columns_only, archived_records, pending, out) { hit_keys.set(k, true) }
+      if !opened_named_take(k, kept, columns_only, archived_records, pending, out) {
+        match kept { Some(n) => need_record.push((r.col_text(0), r.col_text(1), n)); None => () }
+      }
+      hit_keys.set(k, true)
       true
     }) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -800,16 +846,28 @@ fn read_opened_named(
   for t in asked_pairs {
     if !hit_keys.contains(t.0 + "\u{1}" + t.1) { missing.push(t) }
   }
-  if missing.length() == 0 {
+  if missing.length() == 0 && need_record.length() == 0 {
     return sql::SqlResult::Ok(out)
   }
-  let read = match named_read(db, missing, archived_records, columns_only, false, !columns_only, archived_slim=true) {
+  let read = match named_read(db, missing, archived_records, columns_only, false, !columns_only, archived_slim=true, need_record~) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(r) => r
   }
   pending.misses += read.record_rows
   let best : Map[String, NamedCandidate] = Map::new()
   for kf in read.chosen { best.set(kf.0, kf.1) }
+  for item in need_record {
+    let (station, req_id, n) = item
+    let raw = match read.records.get(named_record_key(station, n.archived, n.id)) {
+      Some(j) => j
+      None => continue
+    }
+    let k = station + "\u{1}" + req_id
+    let whole = ChatNamed::{ ..n, json: Some(raw) }
+    out.set(k, whole)
+    if pending.cache_stands(db) { pending.cache_fill(k, Some(whole)) }
+    if fill { pending.hold_fill(db, gen, station, req_id, Some(whole)) }
+  }
   for t in missing {
     let (station, req_id) = t
     let k = station + "\u{1}" + req_id
