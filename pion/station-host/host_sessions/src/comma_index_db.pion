@@ -232,93 +232,112 @@ fn comma_task_title_at(data : String, eff_ws : String, key_ref : String) -> Resu
 
 let INDEX_LOOKUP_BATCH : Int = 256
 
-// The active bodies of the `given` keys `kept_json` does not hold yet, read into it in batches.
-fn RevIndex::prefetch_active(self : RevIndex, given : Array[(String, String, String)], kept_json : Map[String, String]) -> Result[Unit, String] {
-  let seen : Map[String, Bool] = Map::new()
-  let unique : Array[String] = []
-  for g in given {
-    let key = g.0
-    let hex = bytes_hex_lower(key.to_bytes())
-    if !seen.contains(hex) && !kept_json.contains(hex) {
-      seen.set(hex, true)
-      unique.push(key)
-    }
+// The active bodies of `keys` (at most `INDEX_LOOKUP_BATCH`, each once) read into `into` by their keys' hex.
+fn RevIndex::prefetch_active(self : RevIndex, keys : Array[String], into : Map[String, String]) -> Result[Unit, String] {
+  if keys.length() == 0 { return Ok(()) }
+  let sb = StringBuilder::new()
+  sb.write_string("SELECT lower(hex(CAST(key AS BLOB))) AS k, json FROM ")
+  sb.write_string(self.name)
+  sb.write_string(" WHERE removed IS 0 AND key IN (")
+  let params : Array[base_codec::Json] = []
+  for i in 0..<keys.length() {
+    if i > 0 { sb.write_string(",") }
+    sb.write_string("?")
+    sb.write_string((i + 1).to_string())
+    // (bound with its length: a key's NULs are kept)
+    params.push(base_codec::json_str(keys[i]))
   }
-  let mut off = 0
-  while off < unique.length() {
-    let end = if off + INDEX_LOOKUP_BATCH < unique.length() { off + INDEX_LOOKUP_BATCH } else { unique.length() }
-    let sb = StringBuilder::new()
-    sb.write_string("SELECT lower(hex(CAST(key AS BLOB))) AS k, json FROM ")
-    sb.write_string(self.name)
-    sb.write_string(" WHERE removed IS 0 AND key IN (")
-    let params : Array[base_codec::Json] = []
-    for i in off..<end {
-      if i > off { sb.write_string(",") }
-      sb.write_string("?")
-      sb.write_string((i - off + 1).to_string())
-      params.push(base_codec::json_str(unique[i]))
-    }
-    sb.write_string(")")
-    ix(self.db.each_row(sb.to_string(), params, fn(cur : sql_db::RowCursor) -> Unit { kept_json.set(cur.str(0), cur.str(1)) }))?
-    off = end
-  }
-  Ok(())
+  sb.write_string(")")
+  ix(self.db.each_row(sb.to_string(), params, fn(cur : sql_db::RowCursor) -> Unit { into.set(cur.str(0), cur.str(1)) }))
 }
 
 // The rows `given` (key -> (kind, json)), written where they changed; a row not given is tombstoned where `drop` says
 // (`scan`: false looks at none, a chats-only build's Stats rows: stats.ts `write(stats, () => false, () => [])`).
+// The rows looked at for tombstones are `each_candidate`'s when given (active rows read in this transaction, in rowid
+// order, each its key's hex and its body read only when asked), else `candidates`', else with `scan` every active row.
 // Inside the caller's transaction; how many rows changed.
-fn RevIndex::write(self : RevIndex, given : Array[(String, String, String)], drop : (base_codec::Json) -> Bool, scan : Bool = true, candidates : Option[Array[(String, String)]] = None, drop_err : Option[(base_codec::Json) -> Result[Bool, String]] = None) -> Result[Int, String] {
+//
+// Nothing of the whole index is held at once: the given rows are compared a batch at a time with what the index keeps
+// of that batch's keys (a key given twice in two batches reads what the first wrote, in this transaction), and the rows
+// looked at for tombstones are read one at a time, a given key's body never read. The tombstones go after that read, in
+// its order, so revisions, counts and errors are as when every row was read before any write.
+fn RevIndex::write(
+  self : RevIndex,
+  given : Array[(String, String, String)],
+  drop : (base_codec::Json) -> Bool,
+  scan : Bool = true,
+  candidates : Option[Array[(String, String)]] = None,
+  drop_err : Option[(base_codec::Json) -> Result[Bool, String]] = None,
+  each_candidate : Option[((String, () -> String) -> Unit) -> Result[Unit, String]] = None,
+) -> Result[Int, String] {
   let mut rev = self.rev()
   let mut changed = 0
-  let kept_json : Map[String, String] = Map::new()
-  // Read active rows before writing so unchanged rows are compared in memory without per-row SELECTs.
-  let kept : Array[(String, String)] = match candidates {
-    Some(cs) => {
-      // The candidates are the active rows read in this transaction: their bodies are what a given key keeps, so only
-      // given keys not among them (an older day's row, a new one) are looked up.
-      for c in cs { kept_json.set(c.0, c.1) }
-      self.prefetch_active(given, kept_json)?
-      cs
-    }
-    None => if scan {
-      let pairs : Array[(String, String)] = []
-      ix(self.db.each_row("SELECT lower(hex(CAST(key AS BLOB))) AS k, json FROM " + self.name + " WHERE removed IS 0 ORDER BY rowid", [], fn(cur : sql_db::RowCursor) -> Unit {
-        let hex = cur.str(0)
-        let body = cur.str(1)
-        kept_json.set(hex, body)
-        pairs.push((hex, body))
-      }))?
-      pairs
-    } else {
-      self.prefetch_active(given, kept_json)?
-      []
-    }
+  // (candidates given whole stand for what the index keeps of their keys, as they did before any write)
+  let known : Map[String, String] = Map::new()
+  match candidates {
+    Some(cs) => { for c in cs { known.set(c.0, c.1) } }
+    None => ()
   }
   let keys : Map[String, Bool] = Map::new()
-  for g in given {
-    let (key, kind, json) = g
-    let hex = bytes_hex_lower(key.to_bytes())
-    keys.set(hex, true)
-    let same = match kept_json.get(hex) {
-      Some(t) => t == json
-      None => false
+  let mut off = 0
+  while off < given.length() {
+    let end = if off + INDEX_LOOKUP_BATCH < given.length() { off + INDEX_LOOKUP_BATCH } else { given.length() }
+    let kept : Map[String, String] = Map::new()
+    let asked : Map[String, Bool] = Map::new()
+    let lookup : Array[String] = []
+    for i in off..<end {
+      let key = given[i].0
+      let hex = bytes_hex_lower(key.to_bytes())
+      match known.get(hex) {
+        Some(t) => kept.set(hex, t)
+        None => if !asked.contains(hex) { asked.set(hex, true); lookup.push(key) }
+      }
     }
-    if same { continue }
-    rev = rev + 1L
-    let _ = ix(self.db.run("INSERT INTO " + self.name + " (key, source, kind, rev, json, removed) VALUES (?1, ?2, ?3, ?4, ?5, 0) ON CONFLICT (key) DO UPDATE SET rev = excluded.rev, json = excluded.json, removed = 0", [base_codec::json_str(key), base_codec::json_str(COMMA_SOURCE), base_codec::json_str(kind), sql_db::int64_to_json(rev), base_codec::json_str(json)]))?
-    kept_json.set(hex, json)
-    changed = changed + 1
+    self.prefetch_active(lookup, kept)?
+    for i in off..<end {
+      let (key, kind, json) = given[i]
+      let hex = bytes_hex_lower(key.to_bytes())
+      keys.set(hex, true)
+      let same = match kept.get(hex) {
+        Some(t) => t == json
+        None => false
+      }
+      if same { continue }
+      rev = rev + 1L
+      let _ = ix(self.db.run("INSERT INTO " + self.name + " (key, source, kind, rev, json, removed) VALUES (?1, ?2, ?3, ?4, ?5, 0) ON CONFLICT (key) DO UPDATE SET rev = excluded.rev, json = excluded.json, removed = 0", [base_codec::json_str(key), base_codec::json_str(COMMA_SOURCE), base_codec::json_str(kind), sql_db::int64_to_json(rev), base_codec::json_str(json)]))?
+      kept.set(hex, json)
+      if known.contains(hex) { known.set(hex, json) }
+      changed = changed + 1
+    }
+    off = end
   }
-  for k in kept {
-    let (hex, raw_json) = k
-    if keys.contains(hex) { continue }
-    let body = match base_codec::json_parse(raw_json) { Ok(j) => j; Err(e) => return Err("malformed stored index row: " + e) }
-    let should_drop = match drop_err {
-      Some(f) => f(body)?
-      None => drop(body)
+  let to_drop : Array[String] = []
+  let mut first_err : Option[String] = None
+  let look = fn(hex : String, body : () -> String) -> Unit {
+    if first_err is Some(_) || keys.contains(hex) { return }
+    let row = match base_codec::json_parse(body()) {
+      Ok(j) => j
+      Err(e) => { first_err = Some("malformed stored index row: " + e); return }
     }
-    if !should_drop { continue }
+    let should_drop = match drop_err {
+      Some(f) => match f(row) { Ok(b) => b; Err(e) => { first_err = Some(e); return } }
+      None => drop(row)
+    }
+    if should_drop { to_drop.push(hex) }
+  }
+  match each_candidate {
+    Some(each) => each(look)?
+    None => match candidates {
+      Some(cs) => { for c in cs { let raw = c.1; look(c.0, fn() -> String { raw }) } }
+      None => if scan {
+        ix(self.db.each_row("SELECT lower(hex(CAST(key AS BLOB))) AS k, json FROM " + self.name + " WHERE removed IS 0 ORDER BY rowid", [], fn(cur : sql_db::RowCursor) -> Unit {
+          look(cur.str(0), fn() -> String { cur.str(1) })
+        }))?
+      }
+    }
+  }
+  match first_err { Some(e) => return Err(e); None => () }
+  for hex in to_drop {
     rev = rev + 1L
     // (the key as its bytes are kept: a text bound from here would stop at a NUL)
     let _ = ix(self.db.run("UPDATE " + self.name + " SET removed = 1, rev = ?1 WHERE key = CAST(x'" + hex + "' AS TEXT)", [sql_db::int64_to_json(rev)]))?

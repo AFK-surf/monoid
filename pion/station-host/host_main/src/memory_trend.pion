@@ -10,12 +10,12 @@ import "station_sys"
 // `memory.trend`: per process a least-squares slope after its warm-up, per release what each stage of uptime holds.
 
 let TREND_FILE : String = "memory-trend.jsonl"
-// At 30 s per sample, cut the log from 24 h to the newest 12 h when it exceeds 2880 lines or 4 MiB.
-// Both limits (4 MiB before the cut, 2 MiB after it) allow 1456 bytes per line including the newline.
-let TREND_MOST_LINES : Int = 2880
-let TREND_MOST_BYTES : Int64 = 4194304L
-let TREND_KEEP_LINES : Int = 1440
-let TREND_KEEP_BYTES : Int64 = 2097152L
+// At 30 s per sample, cut the log from 72 h to the newest 36 h when it exceeds 8640 lines or 12 MiB.
+// Both limits (12 MiB before the cut, 6 MiB after it) allow 1456 bytes per line including the newline.
+let TREND_MOST_LINES : Int = 8640
+let TREND_MOST_BYTES : Int64 = 12582912L
+let TREND_KEEP_LINES : Int = 4320
+let TREND_KEEP_BYTES : Int64 = 6291456L
 let TREND_WARMUP_MS : Int64 = 900000L
 let TREND_MIB : Double = 1048576.0
 let TREND_HOUR_MS : Double = 3600000.0

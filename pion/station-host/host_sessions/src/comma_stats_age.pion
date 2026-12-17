@@ -344,7 +344,9 @@ fn stats_age_probe(db : sql_db::Db, day : String, names : Array[String], large :
   Ok(ix(db.first(sql, args))?.is_some())
 }
 
-fn stats_age_candidates(db : sql_db::Db, from_day : String, stations : Option[Array[String]] = None) -> Result[Array[(Int64, String, String)], String] {
+// The statement (and its parameters) reading the active rows a usage build may tombstone, chosen by what
+// `comma_stats_age` holds before any of the build's writes: id, key hex and body, in rowid order.
+fn stats_age_candidates_query(db : sql_db::Db, from_day : String, stations : Option[Array[String]] = None) -> Result[(String, Array[base_codec::Json]), String] {
   let day = stats_age_day_key(from_day)
   let selected = stats_age_scope(stations)
   let omitted = match selected {
@@ -362,22 +364,36 @@ fn stats_age_candidates(db : sql_db::Db, from_day : String, stations : Option[Ar
       }
     }
   }
-  let out : Array[(Int64, String, String)] = []
-  let take = fn(cur : sql_db::RowCursor) -> Unit { out.push((cur.i64(0, 0L), cur.str(1), cur.str(2))) }
   if !omitted {
-    ix(db.each_row("SELECT rowid AS id, lower(hex(CAST(key AS BLOB))) AS k, json FROM stats_index WHERE removed = 0 ORDER BY rowid", [], take))?
-  } else {
-    match selected {
-      None => ix(db.each_row(STATS_AGE_CANDIDATES, [base_codec::json_str(day)], take))?
-      Some(names) => {
-        let items : Array[base_codec::Json] = []
-        for name in names { items.push(base_codec::json_str(name)) }
-        let encoded = base_codec::json_stringify(base_codec::json_arr(items))
-        ix(db.each_row(STATS_AGE_CANDIDATES_SCOPED, [base_codec::json_str(day), base_codec::json_str(encoded)], take))?
-      }
+    return Ok(("SELECT rowid AS id, lower(hex(CAST(key AS BLOB))) AS k, json FROM stats_index WHERE removed = 0 ORDER BY rowid", []))
+  }
+  match selected {
+    None => Ok((STATS_AGE_CANDIDATES, [base_codec::json_str(day)]))
+    Some(names) => {
+      let items : Array[base_codec::Json] = []
+      for name in names { items.push(base_codec::json_str(name)) }
+      let encoded = base_codec::json_stringify(base_codec::json_arr(items))
+      Ok((STATS_AGE_CANDIDATES_SCOPED, [base_codec::json_str(day), base_codec::json_str(encoded)]))
     }
   }
+}
+
+fn stats_age_candidates(db : sql_db::Db, from_day : String, stations : Option[Array[String]] = None) -> Result[Array[(Int64, String, String)], String] {
+  let (sql, params) = stats_age_candidates_query(db, from_day, stations=stations)?
+  let out : Array[(Int64, String, String)] = []
+  ix(db.each_row(sql, params, fn(cur : sql_db::RowCursor) -> Unit { out.push((cur.i64(0, 0L), cur.str(1), cur.str(2))) }))?
   Ok(out)
+}
+
+// `stats_age_candidates` as `RevIndex::write` streams it: the statement chosen now, its rows read once the given rows
+// are written, a row's body only for a key not given. Rows the build did not give are the same either way (its writes
+// change only its own keys' rows and age marks), so the rows looked at and their order are those read before the
+// writes.
+fn stats_age_each_candidate(db : sql_db::Db, from_day : String, stations : Option[Array[String]] = None) -> Result[((String, () -> String) -> Unit) -> Result[Unit, String], String] {
+  let (sql, params) = stats_age_candidates_query(db, from_day, stations=stations)?
+  Ok(fn(look : (String, () -> String) -> Unit) -> Result[Unit, String] {
+    ix(db.each_row(sql, params, fn(cur : sql_db::RowCursor) -> Unit { look(cur.str(1), fn() -> String { cur.str(2) }) }))
+  })
 }
 
 fn is_busy_err_msg(msg : String) -> Bool {
@@ -426,7 +442,7 @@ fn stats_row_day_ge(row : base_codec::Json, from_day : String) -> Result[Bool, S
 // Bounded preparation + fair application (`CommaStats.#applyBuild` in `station/src/comma/stats.ts`):
 // prepares `comma_stats_age` in bounded steps, tracks `PRAGMA data_version` so a steady older writer
 // cannot starve a build (`ACTIVE_REPAIR_TURNS`), retries SQLITE_BUSY/LOCKED with backoff, checks
-// `valid()` before applying, and uses `stats_age_candidates` inside the write transaction. `usage_scope`: the stations
+// `valid()` before applying, and streams `stats_age_each_candidate` inside the write transaction. `usage_scope`: the stations
 // whose usage was read when not every station's was (stats.ts `spentBy`): a usage row of another is kept.
 fn comma_prepare_and_apply_stats(
   idb : sql_db::Db,
@@ -461,20 +477,11 @@ fn comma_prepare_and_apply_stats(
           return Ok(None)
         }
         let sc = if usage {
-          let cands : Option[Array[(String, String)]] = if use_age {
-            let raw = stats_age_candidates(t, from_day, stations=usage_scope)?
-            let pairs : Array[(String, String)] = []
-            for item in raw {
-              pairs.push((item.1, item.2))
-            }
-            Some(pairs)
-          } else {
-            None
-          }
+          let each = if use_age { Some(stats_age_each_candidate(t, from_day, stations=usage_scope)?) } else { None }
           stats.write(
             stats_rows,
             fn(_row : base_codec::Json) -> Bool { false },
-            candidates=cands,
+            each_candidate=each,
             drop_err=Some(fn(row : base_codec::Json) -> Result[Bool, String] {
               let ge = stats_row_day_ge(row, from_day)?
               Ok(ge && usage_read(row))
