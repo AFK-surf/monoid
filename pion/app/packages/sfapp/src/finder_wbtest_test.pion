@@ -1527,3 +1527,22 @@ test "finder search streaming switching tabs resets before files arrive" {
   t.draw()
   finder_stream_selected(t, "File_Old1")
 }
+
+test "finder search streaming preserves the hovered message below the top" {
+  let (t, wave, _) = finder_stream()
+  wave.set(1)
+  t.draw()
+  let list = switcher_lists(t, switcher_panel_rect(t))[0]
+  t.wheel(list.x + list.w / 2.0, list.y + list.h / 2.0, 135.0)
+  t.run_for(ui::move_most_ms)
+  let (offset, limit) = scrolled_lists(t, fn(b) { b.index == list.index })[0]
+  if offset <= 100.0 || limit - offset < sf::theme().chat_list.found.quiet_h { panic("Expected a scroll away from both ends") }
+  let (_, y, _, h) = collections::opt_unwrap(board_words_at(t, "Msg4"))
+  t.move_to(list.x + list.w / 2.0, y + h / 2.0)
+  t.run_for(ui::move_most_ms)
+  finder_stream_selected(t, "Msg4", top=false)
+  wave.set(2)
+  t.draw()
+  if (collections::opt_unwrap(board_words_at(t, "Msg4")).1 - y).abs() >= 0.5 { panic("The hovered message moved") }
+  finder_stream_selected(t, "Msg4", top=false)
+}

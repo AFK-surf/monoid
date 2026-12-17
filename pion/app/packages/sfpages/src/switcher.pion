@@ -932,6 +932,8 @@ pub fn finder_list_node(v : view::View, combo : sf::SearchCombo, src : sfbase::S
         finder.chosen.set(0)
         finder_lock(v.tree)
       }
+    } else if finder.pending_reset.is_none() && chosen > 0 && chosen < finder.picks.untracked().length() {
+      finder_relocate(was, chosen, ls, picks)
     }
     finder.lines.set(ls)
     finder.picks.set(picks)
