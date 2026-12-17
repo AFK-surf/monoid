@@ -1,3 +1,5 @@
+// Every write the console makes: dialogs' submissions and the pages' own inline saves, each waiting for the server
+// and refreshing the list it changed.
 import "codec"
 
 fn has(xs : Array[String], key : String) -> Bool {
@@ -13,24 +15,46 @@ fn toggle(xs : Array[String], key : String) -> Array[String] {
 }
 
 fn write(a : App, method : String, path : String, body : String) -> Unit {
-  if a.busy || str(a.info, "role") == "auditor" { return }
-  let args = [("method", q(method)), ("path", q("/v1/orgs/" + a.org + path))]
-  if body != "" { args.push(("body", body)) }
+  write_chain(a, [(method, path, body)])
+}
+
+// Several writes in order (a member into several workspaces), the first refusal ending the chain where it stands.
+fn write_chain(a : App, steps : Array[(String, String, String)]) -> Unit {
+  if a.busy || str(a.info, "role") == "auditor" || steps.length() == 0 { return }
+  let step = steps[0]
+  let args = [("method", q(step.0)), ("path", q("/v1/orgs/" + a.org + step.1))]
+  if step.2 != "" { args.push(("body", step.2)) }
   ask(a, "api", args, fn(data) {
+    if steps.length() > 1 {
+      let rest : Array[(String, String, String)] = []
+      for i in 1..<steps.length() { rest.push(steps[i]) }
+      write_chain(a, rest)
+      return
+    }
     let change = a.dialog
     close(a)
     if str(data, "key") != "" || str(data, "install") != "" {
       open_dialog(a, "once", data)
     } else {
       if has(["delete","release","offboard","withdraw","revoke"],change) { a.detail = ""; a.record = json("{}") }
+      // (what was deleted or released leaves its own detail view)
+      if change == "delete" || change == "release" { leave_detail(a) }
       a.feedback = tr(a,"saved")
       reload_current(a)
     }
   })
 }
 
+fn current_station(a : App) -> codec::Json {
+  match find(a.stations, "id", a.sub_id) { Some(s) => s, None => json("{}") }
+}
+
+fn current_space(a : App) -> codec::Json {
+  match find(a.spaces, "id", a.sub_id) { Some(s) => s, None => json("{}") }
+}
+
 fn binding(a : App, id : String) -> codec::Json {
-  for b in a.bindings { if str(b, "workspace") == id { return b } }
+  for b in a.draft { if str(b, "workspace") == id { return b } }
   json("{}")
 }
 
@@ -45,9 +69,10 @@ fn caps_of(b : codec::Json) -> Array[String] {
   out
 }
 
+// Changes one workspace's access in the station's draft; any change asks the shared-host consent again.
 fn change_binding(a : App, id : String, access : String, caps : Array[String]) -> Unit {
   let out : Array[codec::Json] = []
-  for b in a.bindings { if str(b, "workspace") != id { out.push(b) } }
+  for b in a.draft { if str(b, "workspace") != id { out.push(b) } }
   if access != "" {
     let pairs = [("workspace", q(id)), ("access", q(access))]
     if access == "oneway" {
@@ -57,10 +82,25 @@ fn change_binding(a : App, id : String, access : String, caps : Array[String]) -
     }
     out.push(json(obj(pairs)))
   }
-  a.bindings = out
-  a.checked = false
+  a.draft = out
+  a.draft_ok = false
   draw(a)
 }
+
+// (a draft said in the workspaces' order, each with its access and capabilities, to compare two of them)
+fn access_key(a : App, list : Array[codec::Json]) -> String {
+  let parts : Array[String] = []
+  let seen : Array[String] = []
+  for w in a.spaces {
+    let id = str(w, "id")
+    seen.push(id)
+    for b in list { if str(b, "workspace") == id { parts.push(id + ":" + str(b, "access") + ":" + caps_of(b).join("+")) } }
+  }
+  for b in list { if !has(seen, str(b, "workspace")) { parts.push(b.stringify()) } }
+  parts.join("|")
+}
+
+fn same_access(a : App, x : Array[codec::Json], y : Array[codec::Json]) -> Bool { access_key(a, x) == access_key(a, y) }
 
 fn external_count(station : codec::Json) -> Int {
   let mut count = 0
@@ -70,7 +110,55 @@ fn external_count(station : codec::Json) -> Int {
   count
 }
 
-fn shared(a : App) -> Bool { str(a.item, "isolated") != "true" && a.bindings.length() + external_count(a.item) > 1 }
+// Whether the emergency join is worth offering: not to someone already this workspace's owner or admin (the join only
+// raises to admin), and to anyone else, or while who is signed in is not yet known.
+fn can_break_glass(a : App, ws_id : String) -> Bool {
+  let sub = str(a.me, "sub")
+  let email = ascii_lower(str(a.me, "email"))
+  for m in a.members {
+    let mine = sub != "" && str(m, "sub") == sub || email != "" && ascii_lower(str(m, "email")) == email
+    if !mine { continue }
+    for w in rows(m, "workspaces") {
+      if str(w, "id") == ws_id && (str(w, "role") == "owner" || str(w, "role") == "admin") { return false }
+    }
+  }
+  true
+}
+
+fn ascii_lower(s : String) -> String {
+  let bytes = s.to_bytes()
+  let sb = StringBuilder::new()
+  for i in 0..<bytes.length() {
+    let b = bytes[i].to_int()
+    if b >= 65 && b <= 90 { sb.write_byte((b + 32) as Byte) } else { sb.write_byte(bytes[i]) }
+  }
+  sb.to_string()
+}
+
+fn shared_of(station : codec::Json, bindings : Array[codec::Json]) -> Bool {
+  str(station, "isolated") != "true" && bindings.length() + external_count(station) > 1
+}
+
+fn shared(a : App) -> Bool { shared_of(current_station(a), a.draft) }
+
+fn dirty(a : App) -> Bool { !same_access(a, a.draft, a.draft_base) }
+
+// Whether the station's access may be saved: something changed, every one-way grant has a capability, and a shared
+// host's risk has been accepted.
+fn access_ok(a : App) -> Bool {
+  if a.busy || str(a.info, "role") == "auditor" || !dirty(a) { return false }
+  for b in a.draft {
+    if str(b, "access") == "oneway" && caps_of(b).length() == 0 { return false }
+  }
+  !shared(a) || a.draft_ok
+}
+
+fn save_access(a : App) -> Unit {
+  if !access_ok(a) { return }
+  let entries : Array[String] = []
+  for b in a.draft { entries.push(b.stringify()) }
+  write(a, "PUT", "/stations/" + a.sub_id + "/bindings", obj([("bindings", "[" + entries.join(",") + "]")]))
+}
 
 fn valid_days(value : String) -> Bool {
   if value == "" { return true }
@@ -81,23 +169,29 @@ fn valid_days(value : String) -> Bool {
   }
 }
 
+// The emails a workspace's members dialog would send (picked members, or the ones typed).
+fn arranged(a : App) -> Array[String] {
+  if a.option == "pick" { return a.selected.copy() }
+  let out : Array[String] = []
+  for part in a.fields[0].text().replace("\n", ",").split(",") {
+    let email = part.trim()
+    if email != "" { out.push(email) }
+  }
+  out
+}
+
 fn allowed(a : App) -> Bool {
   if a.busy || str(a.info, "role") == "auditor" { return false }
-  if has(["role", "offboard", "restore"], a.dialog) && str(a.item, "role") == "owner" && str(a.info, "role") != "owner" { return false }
-  if a.role == "owner" && a.dialog != "arrange" && str(a.info, "role") != "owner" { return false }
+  if has(["offboard", "restore"], a.dialog) && str(a.item, "role") == "owner" && str(a.info, "role") != "owner" { return false }
+  if a.role == "owner" && a.dialog != "arrange" && a.dialog != "assign" && str(a.info, "role") != "owner" { return false }
   match a.dialog {
     "newKey" => a.fields[0].text().trim() != "" && valid_days(a.fields[1].text().trim())
-    "add" | "arrange" => a.fields[0].text().replace(",", "").trim() != ""
+    "add" => a.fields[0].text().replace(",", "").trim() != ""
+    "arrange" => arranged(a).length() > 0
+    "assign" => a.selected.length() > 0
     "claim" | "restore" => a.checked
-    "matrix" => {
-      for b in a.bindings {
-        if str(b, "access") == "oneway" && caps_of(b).length() == 0 { return false }
-      }
-      !shared(a) || a.checked
-    }
     "adoptConfirm" | "delete" | "offboard" | "release" | "revoke" | "withdraw" | "remove" => a.checked
     "password" => a.fields[0].text().trim() != "" && a.fields[1].text() != ""
-    "role" => true
     _ => a.fields[0].text().trim() != ""
   }
 }
@@ -115,34 +209,34 @@ fn submit(a : App) -> Unit {
       open_dialog(a, "adoptConfirm", data)
     })
     "adoptConfirm" => write(a, "POST", "/workspaces/adopt", obj([("workspace", q(str(a.item, "workspace")))]))
-    "rename" => write(a, "PATCH", "/workspaces/" + id, obj([("name", q(value)), ("hub_enabled", a.flag.to_string())]))
     "delete" => write(a, "DELETE", "/workspaces/" + id, "")
     "join" => write(a, "POST", "/workspaces/" + id + "/join-self", obj([("reason", q(value))]))
     "offboard" => write(a, "POST", "/members/" + sub + "/offboard", obj([("mode", q(a.mode))]))
-    "role" => write(a, "PATCH", "/members/" + sub, obj([("role", q(a.role))]))
     "withdraw" => write(a, "DELETE", "/added/" + codec::encode_uri_component(str(a.item, "email")), "")
-    "add" | "arrange" => {
+    "add" => {
       let emails : Array[String] = []
-      let members : Array[String] = []
       for part in value.replace("\n", ",").split(",") {
         let email = part.trim()
-        if email != "" {
-          emails.push(q(email))
-          members.push(obj([("email", q(email)), ("role", q(a.role))]))
-        }
+        if email != "" { emails.push(q(email)) }
       }
       let ws : Array[String] = []
       for w in a.selected { ws.push(obj([("id", q(w)), ("role", q("member"))])) }
-      if a.dialog == "add" {
-        write(a, "POST", "/members", obj([("emails", "[" + emails.join(",") + "]"), ("role", q(a.role)), ("workspaces", "[" + ws.join(",") + "]")]))
-      } else {
-        write(a, "PUT", "/workspaces/" + id + "/members", obj([("members", "[" + members.join(",") + "]")]))
-      }
+      write(a, "POST", "/members", obj([("emails", "[" + emails.join(",") + "]"), ("role", q(a.role)), ("workspaces", "[" + ws.join(",") + "]")]))
+    }
+    "arrange" => {
+      let members : Array[String] = []
+      for email in arranged(a) { members.push(obj([("email", q(email)), ("role", q(a.role))])) }
+      write(a, "PUT", "/workspaces/" + id + "/members", obj([("members", "[" + members.join(",") + "]")]))
+    }
+    "assign" => {
+      let steps : Array[(String, String, String)] = []
+      let member = obj([("members", "[" + obj([("email", q(str(a.item, "email"))), ("role", q(a.role))]) + "]")])
+      for w in a.selected { steps.push(("PUT", "/workspaces/" + w + "/members", member)) }
+      write_chain(a, steps)
     }
     "remove" => write(a, "DELETE", "/workspaces/" + id + "/members/" + sub, "")
     "restore" => write(a, "PATCH", "/members/" + sub, obj([("status", q("active"))]))
     "claim" => write(a, "POST", "/stations/" + id + "/claim", "{}")
-    "stationDetails" => write(a, "PATCH", "/stations/" + id, obj([("name", q(value)), ("isolated", a.flag.to_string())]))
     "newKey" => {
       let days = a.fields[1].text().trim()
       write(a, "POST", "/provision-keys", if days == "" { named } else { obj([("name", q(value)), ("days", days)]) })
@@ -153,12 +247,19 @@ fn submit(a : App) -> Unit {
       if a.option != "" { data.push(("workspace", q(a.option))) }
       write(a, "POST", "/stations/enrollments", obj(data))
     }
-    "matrix" => {
-      let entries : Array[String] = []
-      for b in a.bindings { entries.push(b.stringify()) }
-      write(a, "PUT", "/stations/" + id + "/bindings", obj([("bindings", "[" + entries.join(",") + "]")]))
-    }
     "release" => write(a, "DELETE", "/stations/" + id, "")
     _ => ()
   }
+}
+
+// Which organization members are not yet in workspace `id` (the members dialog's picks).
+fn candidates(a : App, id : String) -> Array[codec::Json] {
+  let out : Array[codec::Json] = []
+  for m in a.members {
+    if str(m, "status") == "suspended" || str(m, "email") == "" { continue }
+    let mut inside = false
+    for w in rows(m, "workspaces") { if str(w, "id") == id { inside = true } }
+    if !inside { out.push(m) }
+  }
+  out
 }

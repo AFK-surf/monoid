@@ -47,7 +47,7 @@ fn obj(pairs : Array[(String, String)]) -> String {
   "{" + parts.join(",") + "}"
 }
 
-let pages : Array[String] = ["overview", "workspaces", "members", "stations", "audit"]
+let pages : Array[String] = ["overview", "workspaces", "members", "stations", "audit", "settings"]
 let policies : Array[String] = ["allow_member_create_ws", "allow_guests", "allow_external_xshare", "allow_byod_station", "hub_default"]
 let roles : Array[String] = ["owner", "admin", "auditor", "member"]
 
@@ -70,7 +70,6 @@ struct App {
   mut unclaimed : Array[codec::Json]
   mut mode : String
   mut option : String
-  mut flag : Bool
   mut seq : Int
   mut lang : String
   mut dark : Bool
@@ -103,7 +102,6 @@ struct App {
   mut checked : Bool
   mut role : String
   mut fields : Array[ui::Field]
-  mut bindings : Array[codec::Json]
   mut selected : Array[String]
   mut pending : (codec::Json) -> Unit
   // The ways this cloud signs in, as the bridge last read them (`auth`).
@@ -111,10 +109,27 @@ struct App {
   mut auth_afk_name : String
   mut auth_other : Bool
   mut auth_password : Bool
+  // Who is signed in (`GET /v1/me`'s `user`), for the sidebar's identity.
+  mut me : codec::Json
+  // A page's own detail view (`ws` or `station`) and what it shows, and that view's own tab.
+  mut subview : String
+  mut sub_id : String
+  mut sub_tab : String
+  // The members' state filter and the audit's time preset (`24h`, `7d`, `30d`, `custom`).
+  mut status_filter : String
+  mut range : String
+  // The station detail's access draft, the server's bindings it was made from, and the shared-host consent.
+  mut draft : Array[codec::Json]
+  mut draft_base : Array[codec::Json]
+  mut draft_ok : Bool
+  // A page's inline edit (an organization, workspace or station name, a station's isolation) and the drawer's role.
+  mut edit : ui::Field
+  mut edit_flag : Bool
+  mut role_draft : String
 }
 
 fn app(send : (String) -> Unit) -> App {
-  App::{tab:"",detail:"",record:json("{}"),search:ui::Field::new(),role_filter:"",filters_open:false,dialog_generation:0,send, scroll: view::Scroll::new(), product: "", writing: false, feedback: "", copy_id: 0, unclaimed: [], mode: "suspend", option: "", flag: false, redraw: signals::signal(0), form_tick: signals::signal(0), seq: 0, lang: "en", dark: false, reduce: false, narrow: false, tight: false, demo_mode: false, reload_pending: false, changed: "", animate: false, busy: false, error: "", page: "loading", org: "", orgs: [], info: json("{}"), spaces: [], members: [], stations: [], keys: [], recent: [], events: [], cursor: "", applied_filters: [], audit_action: "", filter: inputs(), warnings: false, dialog: "", item: json("{}"), checked: false, role: "member", fields: inputs(), bindings: [], selected: [], pending: fn(_) { () }, auth_afk: false, auth_afk_name: "AFK", auth_other: true, auth_password: false}
+  App::{tab:"",detail:"",record:json("{}"),search:ui::Field::new(),role_filter:"",filters_open:false,dialog_generation:0,send, scroll: view::Scroll::new(), product: "", writing: false, feedback: "", copy_id: 0, unclaimed: [], mode: "suspend", option: "", redraw: signals::signal(0), form_tick: signals::signal(0), seq: 0, lang: "en", dark: false, reduce: false, narrow: false, tight: false, demo_mode: false, reload_pending: false, changed: "", animate: false, busy: false, error: "", page: "loading", org: "", orgs: [], info: json("{}"), spaces: [], members: [], stations: [], keys: [], recent: [], events: [], cursor: "", applied_filters: [], audit_action: "", filter: inputs(), warnings: false, dialog: "", item: json("{}"), checked: false, role: "member", fields: inputs(), selected: [], pending: fn(_) { () }, auth_afk: false, auth_afk_name: "AFK", auth_other: true, auth_password: false, me: json("{}"), subview: "", sub_id: "", sub_tab: "", status_filter: "", range: "", draft: [], draft_base: [], draft_ok: false, edit: ui::Field::new(), edit_flag: false, role_draft: ""}
 }
 
 fn inputs() -> Array[ui::Field] {
@@ -162,13 +177,11 @@ fn close(a : App) -> Unit {
   a.copy_id += 1
   a.mode = "suspend"
   a.option = ""
-  a.flag = false
   a.dialog = ""
   a.item = json("{}")
   a.fields = inputs()
   a.checked = false
   a.selected = []
-  a.bindings = []
   a.error = ""
   a.role = "member"
 }
@@ -179,13 +192,10 @@ fn open_dialog(a : App, kind : String, item : codec::Json) -> Unit {
   a.dialog = kind
   a.dialog_generation += 1
   a.item = item
-  if kind == "rename" || kind == "stationDetails" {
-    a.fields[0].set(str(item, "name"))
-    a.flag = str(item, if kind == "rename" { "hub_enabled" } else { "isolated" }) == "true"
-  }
   if kind == "once" { a.option = "install" }
-  a.bindings = rows(item, "bindings").copy()
-  if kind == "role" && str(item, "role") != "" { a.role = str(item, "role") }
+  // (the organization's own members first, an email for anyone else)
+  if kind == "arrange" { a.option = if candidates(a, str(item, "id")).length() > 0 { "pick" } else { "email" } }
+  if kind == "assign" { a.role = "member" }
   draw(a)
 }
 
@@ -211,23 +221,38 @@ fn clear_org(a : App) -> Unit {
   a.cursor = ""
   a.warnings = false
   a.busy = false
+  leave_detail(a)
+  a.status_filter = ""
+  a.range = ""
   close(a)
+}
+
+// Back from a page's detail view to its list, its drafts let go.
+fn leave_detail(a : App) -> Unit {
+  a.subview = ""
+  a.sub_id = ""
+  a.sub_tab = ""
+  a.draft = []
+  a.draft_base = []
+  a.draft_ok = false
+  a.edit = ui::Field::new()
+  a.edit_flag = false
 }
 
 fn receive(a : App, raw : String) -> Unit {
   let r = json(raw)
   if str(r, "op") == "orgEvent" {
     if a.org == "" || str(r, "org") != a.org { return }
-    let policy = a.page == "audit" && a.tab == "policies"
-    let events = a.page == "audit" && !policy
-    let wanted = q(if policy { "overview" } else { a.page })
+    let events = a.page == "audit"
+    let wanted = watched(a)
     let mut relevant = events
     for list in rows(r, "lists") {
-      if list.stringify() == wanted { relevant = true }
+      for w in wanted { if list.stringify() == q(w) { relevant = true } }
     }
     if !relevant { return }
-    if events || a.writing || a.dialog != "" {
-      a.changed = if policy { "policies" } else { a.page }
+    // (an unsaved station access draft is never reloaded under the hand editing it)
+    if events || a.writing || a.dialog != "" || a.subview == "station" && dirty(a) {
+      a.changed = a.page
       draw(a)
     } else if a.busy {
       // Coalesce notifications until the last read in a page load completes.
@@ -289,6 +314,15 @@ fn receive(a : App, raw : String) -> Unit {
   draw(a)
 }
 
+// The lists a view reads: settings read the organization's own, a workspace's detail its members and stations too.
+fn watched(a : App) -> Array[String] {
+  match a.page {
+    "settings" => ["overview"]
+    "workspaces" => if a.subview == "ws" { ["workspaces", "members", "stations"] } else { ["workspaces"] }
+    p => [p]
+  }
+}
+
 // Each operation owns its continuation. A new organization invalidates every older reply.
 fn ask(a : App, op : String, args : Array[(String, String)], done : (codec::Json) -> Unit) -> Unit {
   if a.writing { return }
@@ -322,6 +356,7 @@ fn apply_filters(a : App, clear : Bool) -> Unit {
   if a.busy { return }
   if clear {
     a.audit_action = ""
+    a.range = ""
     for f in a.filter { f.set("") }
   }
   a.detail = ""
@@ -342,7 +377,10 @@ fn audit(a : App, more : Bool, format : String) -> Unit {
     a.applied_filters.copy()
   } else {
     let filters = [("action", q(a.audit_action)), ("actor", q(a.filter[0].text().trim()))]
+    let span = match a.range { "24h" => 86400.0, "7d" => 604800.0, "30d" => 2592000.0, _ => 0.0 }
+    if span > 0.0 { filters.push(("from", q((ui::wall_ms() / 1000.0 - span).to_int64().to_string()))) }
     for i in 1..<3 {
+      if a.range != "custom" { break }
       let date = a.filter[i].text().trim()
       if date != "" {
         match time::Timestamp::parse_rfc3339(date + (if i == 1 { "T00:00:00Z" } else { "T23:59:59Z" })) {
@@ -378,19 +416,18 @@ fn refresh_record(a : App, kind : String) -> Unit {
   let key = if kind != "members" { "id" } else if str(a.record, "sub") == "" { "email" } else { "sub" }
   let id = str(a.record, key)
   for x in records(a) {
-    if id != "" && str(x,key) == id { a.record = x; return }
+    if id != "" && str(x,key) == id {
+      // (the drawer's role follows the server unless it holds an unsaved choice)
+      if kind == "members" && a.role_draft == str(a.record, "role") { a.role_draft = str(x, "role") }
+      a.record = x
+      return
+    }
   }
   a.detail = ""
   a.record = json("{}")
 }
 
-fn reload_current(a : App) -> Unit {
-  if a.page == "audit" && a.tab == "policies" {
-    a.reload_pending = false
-    if a.changed == "policies" { a.changed = "" }
-    api(a, "", fn(v) { a.info = v })
-  } else { load_page(a) }
-}
+fn reload_current(a : App) -> Unit { load_page(a) }
 
 fn load_page(a : App) -> Unit {
   a.changed = ""
@@ -400,9 +437,18 @@ fn load_page(a : App) -> Unit {
   match a.page {
     "overview" => api(a, "", fn(v) {
       a.info = v
-      ask(a, "api", [("path", q("/v1/orgs/" + a.org + "/audit")), ("query", obj([("limit", q("8"))]))], fn(data) { a.recent = rows(data, "events") })
+      overview_reads(a, a.org)
     })
-    "workspaces" => api(a, "/workspaces", fn(v) { a.spaces = rows(v, "workspaces"); refresh_record(a, "workspaces") })
+    "workspaces" => api(a, "/workspaces", fn(v) {
+      a.spaces = rows(v, "workspaces")
+      if a.subview == "ws" {
+        if find(a.spaces, "id", a.sub_id) is None { a.subview = ""; return }
+        api(a, "/members", fn(m) {
+          a.members = rows(m, "members")
+          api(a, "/stations", fn(s) { a.stations = rows(s, "stations"); a.unclaimed = rows(s, "unclaimed") })
+        })
+      }
+    })
     "members" => api(a, "/members", fn(v) {
       a.members = rows(v, "members"); refresh_record(a, "members")
       api(a, "/workspaces", fn(w) { a.spaces = rows(w, "workspaces") })
@@ -411,13 +457,49 @@ fn load_page(a : App) -> Unit {
       a.stations = rows(v, "stations"); refresh_record(a, "stations")
       a.unclaimed = rows(v, "unclaimed")
       refresh_record(a, "pendingStations")
+      // (a station removed elsewhere closes its page at once)
+      if a.subview == "station" && find(a.stations, "id", a.sub_id) is None { leave_detail(a) }
       api(a, "/workspaces", fn(w) {
         a.spaces = rows(w, "workspaces")
+        // (after the workspaces: comparing drafts follows their order)
+        sync_draft(a)
         api(a, "/provision-keys", fn(k) { a.keys = rows(k, "keys"); refresh_record(a, "keys") })
       })
     })
     "audit" => audit(a, false, "")
+    "settings" => api(a, "", fn(v) { a.info = v })
     _ => ()
+  }
+}
+
+// The overview's activity, then (for those who manage stations) the stations its alerts count.
+fn overview_reads(a : App, id : String) -> Unit {
+  ask(a, "api", [("path", q("/v1/orgs/" + id + "/audit")), ("query", obj([("limit", q("8"))]))], fn(data) {
+    a.recent = rows(data, "events")
+    if str(a.info, "role") != "auditor" {
+      ask(a, "api", [("path", q("/v1/orgs/" + id + "/stations"))], fn(s) { a.stations = rows(s, "stations"); a.unclaimed = rows(s, "unclaimed") })
+    }
+  })
+}
+
+fn find(list : Array[codec::Json], key : String, id : String) -> Option[codec::Json] {
+  for x in list { if id != "" && str(x, key) == id { return Some(x) } }
+  None
+}
+
+// The station detail's draft follows the server while it is unedited (or equals what the server now says).
+fn sync_draft(a : App) -> Unit {
+  if a.subview != "station" { return }
+  match find(a.stations, "id", a.sub_id) {
+    Some(s) => {
+      let fresh = rows(s, "bindings").copy()
+      if same_access(a, a.draft, a.draft_base) || same_access(a, a.draft, fresh) {
+        a.draft = fresh.copy()
+        a.draft_ok = false
+      }
+      a.draft_base = fresh
+    }
+    None => leave_detail(a)
   }
 }
 
@@ -428,18 +510,21 @@ fn choose(a : App, id : String, tab : String) -> Unit {
   for p in pages { if tab == p { a.page = tab } }
   api(a, "", fn(v) {
     a.info = v
+    // (settings are the owners' and admins'; an auditor reads the audit alone)
+    if a.page == "settings" && str(v, "role") != "owner" && str(v, "role") != "admin" { a.page = "overview" }
     if str(v, "role") == "auditor" { a.page = "audit" }
     if a.page == "overview" {
       route(a)
-      ask(a, "api", [("path", q("/v1/orgs/" + id + "/audit")), ("query", obj([("limit", q("8"))]))], fn(data) { a.recent = rows(data, "events") })
-    } else { load_page(a) }
+      overview_reads(a, id)
+    } else if a.page == "settings" { a.edit.set(str(v, "name")); route(a) } else { load_page(a) }
   })
 }
 
 fn signed(a : App) -> Unit {
   let tab = a.page
   a.page = "loading"
-  ask(a, "api", [("path", q("/v1/me"))], fn(_) {
+  ask(a, "api", [("path", q("/v1/me"))], fn(me) {
+    a.me = get(me, "user")
     ask(a, "api", [("path", q("/v1/orgs"))], fn(v) {
       a.orgs = []
       let mut id = ""

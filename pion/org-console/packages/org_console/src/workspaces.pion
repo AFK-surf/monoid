@@ -1,0 +1,245 @@
+// Workspaces: the list, and a workspace's own page (its members, the stations it reaches, its settings).
+import "comma_tokens"
+import "comma_ui"
+import "comma_icons"
+import "codec"
+import "ui"
+import "view"
+
+fn spaces_page(p : view::View,a : App,layer : comma_ui::Layer) -> Unit {
+  let (w,px,py)=page_width(a)
+  frame(p,a,w,(px,py),fn(col){
+    if a.tight {compact(col,fn(r){r.margin((0.0,0.0,0.0,8.0));search_box(r,a,layer)})}
+    let data=shown(a)
+    if data.length()==0 {
+      if a.busy {loading_line(col,a)}
+      else if searched(a)!="" {empty_state(col,a,comma_icons::outlined_magnifying_glass,tr(a,"noMatch"),"",fn(r){command(r,a,tr(a,"clearFilters"),fn(){a.search.set("");draw(a)})})}
+      else {
+        empty_state(col,a,comma_icons::outlined_folder_1,tr(a,"noSpaces"),tr(a,"noSpacesHint"),fn(r){
+          if str(a.info,"role")!="auditor" {
+            command(r,a,tr(a,"adopt"),fn(){ if !a.busy {open_dialog(a,"adopt",a.info)} })
+            command(r,a,tr(a,"create"),fn(){ if !a.busy {open_dialog(a,"create",a.info)} },primary=true)
+          }
+        })
+      }
+    } else {table(col,a,layer,data)}
+  })
+}
+
+fn open_space(a : App,x : codec::Json) -> Unit {
+  if a.writing {return}
+  close(a)
+  a.detail=""
+  a.subview="ws"
+  a.sub_id=str(x,"id")
+  a.sub_tab="members"
+  a.edit=ui::Field::new()
+  a.edit.set(str(x,"name"))
+  a.scroll.put(0.0)
+  load_page(a)
+}
+
+fn space_members(a : App,id : String) -> Array[(codec::Json,String)] {
+  let out : Array[(codec::Json,String)]=[]
+  for m in a.members {
+    for w in rows(m,"workspaces") { if str(w,"id")==id { out.push((m,str(w,"role"))) } }
+  }
+  out
+}
+
+fn space_stations(a : App,id : String) -> Array[(codec::Json,codec::Json)] {
+  let out : Array[(codec::Json,codec::Json)]=[]
+  for s in a.stations {
+    for b in rows(s,"bindings") { if str(b,"workspace")==id { out.push((s,b)) } }
+  }
+  out
+}
+
+// (a label 12/16 over its value, the detail pages' meta line)
+fn meta(n : view::View,label : String,body : (view::View) -> Unit) -> Unit {
+  n.box(fn(m){
+    m.rigid().gap(2.0)
+    text(m,label,page_colors().text_tertiary,role=small_type)
+    m.box(fn(v){v.row(true).lines_up(view::Along::Middle).gap(6.0).min_height(20.0);body(v)})
+  })
+}
+
+fn meta_line(n : view::View,a : App,body : (view::View) -> Unit) -> Unit {
+  n.box(fn(r){
+    r.rigid().row(true).lines_up(view::Along::Start).gap(if a.narrow {16.0} else {24.0}).wrap_on(line_gap=12.0)
+    body(r)
+  })
+}
+
+fn copyable(n : view::View,a : App,id : String) -> Unit {
+  mono_cell(n,short_id(id))
+  comma_ui::icon_button_node(n,comma_icons::outlined_square_behind_square_6,fn(){tr(a,"copy")+" "+id},fn(){copy_value(a,id)},size=comma_ui::Size::Xs,disabled=fn(){locked(a)}).margin((-4.0,-6.0,0.0,-6.0)) |> ignore
+}
+
+fn space_page(p : view::View,a : App,layer : comma_ui::Layer) -> Unit {
+  let c=page_colors()
+  let ws=current_space(a)
+  let id=a.sub_id
+  let (w,px,py)=page_width(a)
+  frame(p,a,w,(px,py),fn(col){
+    col.gap(24.0)
+    meta_line(col,a,fn(r){
+      meta(r,"ID",fn(v){copyable(v,a,id)})
+      meta(r,tr(a,"owner"),fn(v){single(v,summary(rows(ws,"owners"),"email"),c.text_primary)})
+      meta(r,tr(a,"hub"),fn(v){
+        let on=str(ws,"hub_enabled")=="true"
+        dot(v,if on {c.fg_success_primary} else {c.fg_quaternary})
+        text(v,tr(a,if on {"on"} else {"off"}),c.text_primary)
+      })
+      meta(r,tr(a,"members"),fn(v){text(v,str(ws,"members"),c.text_primary)})
+      meta(r,tr(a,"stations"),fn(v){text(v,str(ws,"stations"),c.text_primary)})
+    })
+    let people=space_members(a,id)
+    let hosts=space_stations(a,id)
+    let keys=if str(a.info,"role")=="auditor" {["members","stations"]} else {["members","stations","settings"]}
+    let labels : Array[String]=[]
+    for k in keys {
+      let n=match k {"members"=>people.length(),"stations"=>hosts.length(),_=>-1}
+      labels.push(tr(a,if k=="stations" {"boundStations"} else if k=="settings" {"spaceSettings"} else {k})+(if n>0 {" "+n.to_string()} else {""}))
+    }
+    col.box(fn(t){t.rigid();segments(t,a,tr(a,"workspace"),keys,labels,fn(){if a.sub_tab=="" {"members"} else {a.sub_tab}},fn(k){a.sub_tab=k;draw(a)})})
+    match a.sub_tab {
+      "stations" => space_hosts(col,a,hosts)
+      "settings" => space_settings(col,a,ws)
+      _ => space_people(col,a,ws,people)
+    }
+    let _ = layer
+  })
+}
+
+fn space_people(n : view::View,a : App,ws : codec::Json,people : Array[(codec::Json,String)]) -> Unit {
+  let c=page_colors()
+  if people.length()==0 {
+    if a.busy {loading_line(n,a);return}
+    empty_state(n,a,comma_icons::outlined_people_group_2,tr(a,"noSpaceMembers"),tr(a,"noSpaceMembersHint"),fn(r){
+      if str(a.info,"role")!="auditor" {command(r,a,tr(a,"add"),fn(){ if !a.busy {open_dialog(a,"arrange",ws)} },primary=true)}
+    })
+    return
+  }
+  n.box(fn(list){
+    list.rigid()
+    for i in 0..<people.length() {
+      let (m,role)=people[i]
+      if i>0 {comma_ui::divider_node(list)}
+      compact(list,fn(r){
+        r.min_height(if a.narrow {60.0} else {48.0}).gap(12.0)
+        comma_ui::avatar_node(r,fn(){ let n=str(m,"name"); if n=="" {str(m,"email")} else {n} },size=comma_ui::AvatarSize::AvatarXs) |> ignore
+        r.box(fn(t){
+          t.fill().min_width(0.0)
+          if a.narrow {t.gap(2.0)} else {t.row(true).lines_up(view::Along::Middle).gap(8.0)}
+          single(t,str(m,"email"),c.text_primary,strong=true)
+          if str(m,"name")!="" {single(t,str(m,"name"),c.text_tertiary,small=true)}
+        })
+        comma_ui::badge_node(r,fn(){tr(a,role)},kind=comma_ui::BadgeKind::BadgeModern,size=comma_ui::BadgeSize::BadgeSm) |> ignore
+        if str(a.info,"role")!="auditor" && str(m,"sub")!="" {
+          let item=json(obj([("id",q(str(ws,"id"))),("name",q(str(ws,"name"))),("email",q(str(m,"email"))),("sub",q(str(m,"sub")))]))
+          command(r,a,tr(a,"remove"),fn(){ if !a.busy {open_dialog(a,"remove",item)} },quiet=true,trailing=true)
+        }
+      })
+    }
+  })
+}
+
+fn space_hosts(n : view::View,a : App,hosts : Array[(codec::Json,codec::Json)]) -> Unit {
+  let c=page_colors()
+  if hosts.length()==0 {
+    if a.busy {loading_line(n,a);return}
+    empty_state(n,a,comma_icons::outlined_devices,tr(a,"noSpaceStations"),tr(a,"noSpaceStationsHint"),fn(r){
+      command(r,a,tr(a,"toStations"),fn(){go(a,"stations")})
+    })
+    return
+  }
+  n.box(fn(list){
+    list.rigid()
+    for i in 0..<hosts.length() {
+      let (s,b)=hosts[i]
+      if i>0 {comma_ui::divider_node(list)}
+      list.box(fn(slot){
+        slot.rigid().margin((-8.0,2.0,-8.0,2.0))
+        let press=comma_ui::plain_button_node(slot,fn(){str(s,"name")},fn(){open_station(a,s)},fn(r){
+          r.row(true).lines_up(view::Along::Middle).gap(12.0).min_height(if a.narrow {56.0} else {44.0}).pad_xy(8.0,0.0).radius(comma_tokens::radius_sm)
+          r.box(fn(t){
+            t.fill().min_width(0.0).row(true).lines_up(view::Along::Middle).gap(8.0)
+            dot(t,if online(s) {c.fg_success_primary} else {c.fg_quaternary})
+            single(t,str(s,"name"),c.text_primary,strong=true)
+            if !a.narrow {mono_cell(t,str(s,"version"))}
+          })
+          if warned(s) {comma_ui::icon_node(r,comma_icons::outlined_exclamation_triangle,16.0,fn(){c.fg_warning_primary}) |> ignore}
+          if !a.narrow && str(b,"access")=="oneway" {
+            let caps : Array[String]=[]
+            for cap in caps_of(b) {caps.push(tr(a,"cap."+cap))}
+            single(r,caps.join(" / "),c.text_tertiary,small=true)
+          }
+          comma_ui::badge_node(r,fn(){tr(a,str(b,"access"))},kind=comma_ui::BadgeKind::BadgeModern,size=comma_ui::BadgeSize::BadgeSm) |> ignore
+          comma_ui::icon_node(r,comma_icons::outlined_chevron_right_small,16.0,fn(){c.text_tertiary}) |> ignore
+        },disabled=fn(){a.writing},hover_ground=false)
+        press.ground(fn(){if !a.writing && (hovering(press) || press.pressed()) {c.bg_secondary_hover} else {0L}})
+      })
+    }
+  })
+}
+
+// One row of a settings block: its title and hint, and its control at the trailing edge.
+fn setting_row(n : view::View,a : App,title : String,hint : String,control : (view::View) -> Unit) -> Unit {
+  let c=page_colors()
+  line(n,a,fn(r){
+    r.pad_xy(20.0,12.0).gap(if a.narrow {12.0} else {24.0})
+    r.box(fn(t){
+      if !a.narrow {t.fill()}
+      t.min_width(0.0).gap(2.0)
+      text(t,title,c.text_primary,weight=500)
+      if hint!="" {text(t,hint,c.text_tertiary,role=small_type)}
+    })
+    r.box(fn(k){k.rigid().row(true).lines_up(view::Along::Middle).gap(8.0).min_height(32.0);control(k)})
+  })
+}
+
+// (the save beside a name tracks the field as it is typed)
+fn live_save(n : view::View,a : App,current : () -> String,save : (String) -> Unit) -> Unit {
+  n.box(fn(f){f.width(if a.narrow {180.0} else {240.0});toolbar_field(comma_ui::input_node(f,a.edit,label=tr(a,"name"),placeholder=tr(a,"name"),size=comma_ui::ControlSize::ControlSm,edited=fn(_){draw(a)},disabled=fn(){let _=a.redraw.get();a.writing}),a.narrow)})
+  comma_ui::button_node(n,fn(){tr(a,"save")},fn(){ let v=a.edit.text().trim(); if v!="" && v!=current() && !a.busy {save(v)} },hierarchy=comma_ui::Hierarchy::SecondaryGray,size=comma_ui::Size::Xs,height=if a.narrow {44.0} else {32.0},
+    disabled=fn(){ let _=a.redraw.get(); let v=a.edit.text().trim(); a.busy || v=="" || v==current() }) |> ignore
+}
+
+// The danger zone at a settings page's foot: a thin red edge, one irreversible action.
+fn danger_zone(n : view::View,a : App,title : String,hint : String,label : String,press : () -> Unit) -> Unit {
+  let c=page_colors()
+  n.box(fn(z){
+    z.rigid().radius(comma_tokens::radius_lg).edge((0.5,comma_ui::alpha(c.fg_error_primary,0.45)))
+    line(z,a,fn(r){
+      r.pad_xy(20.0,16.0).gap(if a.narrow {12.0} else {24.0})
+      r.box(fn(t){
+        if !a.narrow {t.fill()}
+        t.min_width(0.0).gap(2.0)
+        text(t,title,c.text_primary,weight=500)
+        text(t,hint,c.text_tertiary,role=small_type)
+      })
+      command(r,a,label,press,risk=true)
+    })
+  })
+}
+
+fn space_settings(n : view::View,a : App,ws : codec::Json) -> Unit {
+  let id=str(ws,"id")
+  n.box(fn(form){
+    form.rigid().max_width(640.0).gap(24.0)
+    panel(form,a,fn(box){
+      setting_row(box,a,tr(a,"name"),"",fn(k){live_save(k,a,fn(){str(current_space(a),"name")},fn(v){write(a,"PATCH","/workspaces/"+id,obj([("name",q(v))]))})})
+      comma_ui::divider_node(box)
+      setting_row(box,a,tr(a,"hub"),tr(a,"hubHint"),fn(k){
+        let on=str(ws,"hub_enabled")=="true"
+        comma_ui::toggle_node(k,fn(){on},fn(v){ if !a.busy {write(a,"PATCH","/workspaces/"+id,obj([("hub_enabled",v.to_string())]))} },fn(){tr(a,"hub")},disabled=fn(){let _=a.redraw.get();a.busy},under=fn(){surface_ground(a)}) |> ignore
+      })
+      if can_break_glass(a,id) {
+        comma_ui::divider_node(box)
+        setting_row(box,a,tr(a,"join"),tr(a,"joinHint"),fn(k){command(k,a,tr(a,"join"),fn(){ if !a.busy {open_dialog(a,"join",ws)} })})
+      }
+    }) |> ignore
+    danger_zone(form,a,tr(a,"delete"),tr(a,"deleteHint"),tr(a,"delete"),fn(){ if !a.busy {open_dialog(a,"delete",ws)} })
+  })
+}

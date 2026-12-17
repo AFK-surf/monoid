@@ -1,77 +1,119 @@
 import "view"
 
-fn sample(page : String, dark : Bool) -> App {
-  let a = app(fn(_) { () })
+// (a fictional organization for the pictures and tests: no real person, customer or machine)
+fn person(name : String, mail : String, role : String, status : String, spaces : Array[(String, String, String)]) -> String {
+  let ws : Array[String] = []
+  for s in spaces { ws.push(obj([("id", q(s.0)), ("name", q(s.1)), ("role", q(s.2))])) }
+  obj([("name", q(name)), ("sub", if status == "pending" { "null" } else { q(mail) }), ("email", q(mail + "@example.com")), ("role", q(role)), ("status", q(if status == "pending" { "pending" } else { status })), ("workspaces", "[" + ws.join(",") + "]")])
+}
+
+fn sample(page : String, dark : Bool, send~ : (String) -> Unit = fn(_) { () }) -> App {
+  let a = app(send)
   a.dark = dark
   a.demo_mode = true
   a.product = "still.fail"
   a.org = "org_8f3a0000000000000000002c9e"
   a.orgs = [json(obj([("id", q(a.org)), ("name", q("Acme Robotics"))])), json(obj([("id", q("org_next")), ("name", q("Studio North"))]))]
+  a.me = json("{\"sub\":\"lin\",\"email\":\"lin@example.com\",\"name\":\"Lin Qiao\"}")
   a.page = page
   a.auth_afk = true
   a.auth_afk_name = "AFK"
   a.auth_other = true
   a.auth_password = false
   if page == "loginFallback" { a.page = "login"; a.auth_afk = false; a.auth_other = true; a.auth_password = false }
-  a.info = json("{\"name\":\"Acme Robotics\",\"role\":" + q(if page=="readPolicy" {"admin"}else{"owner"}) + ",\"used\":{\"seats\":32,\"workspaces\":6,\"stations\":6},\"max\":{\"seats\":48,\"workspaces\":12,\"stations\":20},\"multi_workspace_warnings\":1,\"allow_member_create_ws\":true,\"allow_external_xshare\":false,\"allow_byod_station\":false,\"allow_guests\":true,\"hub_default\":true}")
-  a.spaces = [json("{\"id\":\"ws1\",\"name\":\"Design studio\",\"members\":12,\"stations\":1,\"hub_enabled\":true,\"owners\":[{\"email\":\"lin@example.com\"}]}"), json("{\"id\":\"ws2\",\"name\":\"Engineering\",\"members\":24,\"stations\":2,\"hub_enabled\":true,\"owners\":[{\"email\":\"chen@example.com\"}]}")]
-  a.members = [json("{\"name\":\"Lin\",\"sub\":\"lin\",\"email\":\"lin@example.com\",\"role\":\"owner\",\"status\":\"active\",\"workspaces\":[{\"id\":\"ws1\",\"name\":\"Design studio\",\"role\":\"owner\"}]}"), json("{\"name\":\"Chen\",\"sub\":\"chen\",\"email\":\"chen@example.com\",\"role\":\"member\",\"status\":\"active\",\"workspaces\":[{\"id\":\"ws2\",\"name\":\"Engineering\",\"role\":\"owner\"}]}")]
-  a.stations = [json("{\"id\":\"afc348000000000000005cef\",\"name\":\"acme-dev-01\",\"version\":\"1.0.2\",\"org_capable\":true,\"last_seen\":1797421000,\"bindings\":[{\"workspace\":\"ws1\",\"workspace_name\":\"Design studio\",\"access\":\"full\"},{\"workspace\":\"ws2\",\"workspace_name\":\"Engineering\",\"access\":\"full\"}],\"multi_workspace_warning\":{\"shared_count\":2,\"workspaces\":[{\"id\":\"ws1\"},{\"id\":\"ws2\"}]}}")]
+  a.info = json("{\"name\":\"Acme Robotics\",\"role\":" + q(if page=="readPolicy" {"admin"}else{"owner"}) + ",\"used\":{\"seats\":9,\"workspaces\":6,\"stations\":6},\"max\":{\"seats\":25,\"workspaces\":12,\"stations\":20},\"multi_workspace_warnings\":1,\"allow_member_create_ws\":true,\"allow_external_xshare\":false,\"allow_byod_station\":false,\"allow_guests\":true,\"hub_default\":true}")
+  let teams = [("ws1","Design studio"),("ws2","Engineering"),("ws3","Research"),("ws4","Operations"),("ws5","Field testing"),("ws6","Customer care")]
+  let owners = ["lin","chen","alex","jun","kai","sam"]
+  let counts = [4, 3, 2, 1, 1, 1]
+  let hosts = [1, 2, 1, 1, 1, 1]
+  for i in 0..<teams.length() {
+    a.spaces.push(json(obj([("id", q(teams[i].0)), ("name", q(teams[i].1)), ("members", counts[i].to_string()), ("stations", hosts[i].to_string()), ("hub_enabled", (i != 3).to_string()), ("owners", "[" + obj([("email", q(owners[i] + "@example.com"))]) + "]")])))
+  }
+  for raw in [
+    person("Lin Qiao", "lin", "owner", "active", [("ws1","Design studio","owner"),("ws2","Engineering","admin")]),
+    person("Chen Wei", "chen", "member", "active", [("ws2","Engineering","owner")]),
+    person("Alex Rivera", "alex", "admin", "active", [("ws1","Design studio","admin"),("ws3","Research","owner")]),
+    person("Maya Patel", "maya", "auditor", "active", []),
+    person("Jun Park", "jun", "member", "active", [("ws1","Design studio","member"),("ws4","Operations","owner")]),
+    person("Kai Brandt", "kai", "member", "active", [("ws5","Field testing","owner"),("ws3","Research","member")]),
+    person("Noor Hassan", "noor", "member", "suspended", []),
+    person("Sam Lee", "sam", "member", "active", [("ws6","Customer care","owner"),("ws1","Design studio","member")]),
+    person("", "riley", "member", "pending", [("ws2","Engineering","member")]),
+  ] { a.members.push(json(raw)) }
+  // (the stations seen in the minutes round the latest activity, one three days before, one never)
+  let now = 1797421000 + 300
+  a.stations = [json("{\"id\":\"afc348000000000000005cef\",\"name\":\"acme-dev-01\",\"version\":\"1.0.2\",\"org_capable\":true,\"last_seen\":" + (now - 90).to_string() + ",\"bindings\":[{\"workspace\":\"ws1\",\"workspace_name\":\"Design studio\",\"access\":\"full\"},{\"workspace\":\"ws2\",\"workspace_name\":\"Engineering\",\"access\":\"full\"}],\"multi_workspace_warning\":{\"shared_count\":2,\"workspaces\":[{\"id\":\"ws1\"},{\"id\":\"ws2\"}]}}")]
+  let names = ["acme-build-02","acme-lab-03","acme-ops-01","acme-field-04","acme-care-01"]
+  for i in 0..<5 {
+    let oneway = i == 0 || i == 3
+    let binding = obj([("workspace", q(teams[i + 1].0)), ("workspace_name", q(teams[i + 1].1)), ("access", q(if oneway { "oneway" } else { "full" })), ("caps", if oneway { "[\"tasks\",\"forward\"]" } else { "[]" })])
+    let seen = if i == 4 { "null" } else if i == 2 { (now - 86400 * 3).to_string() } else { (now - 60 - i * 300).to_string() }
+    a.stations.push(json(obj([("id", q("st_acme_000" + i.to_string())), ("name", q(names[i])), ("org_capable", (i != 3).to_string()), ("version", q(if i < 3 { "1.0.2" } else { "1.0.1" })), ("last_seen", seen), ("isolated", (i == 1).to_string()), ("bindings", "[" + binding + "]")])))
+  }
   a.keys = [json("{\"id\":\"key1\",\"name\":\"Engineering fleet\",\"prefix\":\"sfopk_demo\"}")]
   a.keys.push(json("{\"id\":\"key2\",\"name\":\"Lab deployments\",\"prefix\":\"sfopk_lab\",\"revoked_at\":1797300000}"))
   a.keys.push(json("{\"id\":\"key3\",\"name\":\"Field trials\",\"prefix\":\"sfopk_field\",\"expires_at\":1767225600}"))
-  a.unclaimed=[json("{\"id\":\"st_spare_019\",\"name\":\"acme-spare-01\",\"workspaces\":[{\"name\":\"Engineering\"}]}")]
-  let teams=["Design studio","Engineering","Research","Operations","Field testing","Customer care"]
-  let people=["Lin","Chen","Alex","Maya","Jun","Kai","Noor","Sam"]
-  let mails=["lin","chen","alex","maya","jun","kai","noor","sam"]
-  for i in 2..<8 {
-    let j=if i<6 {i}else{i-5}
-    let email=mails[i]+"@example.com"
-    let id="ws"+(j+1).to_string()
-    let ws=obj([("id",q(id)),("name",q(teams[j])),("role",q(if i<6 {"owner"}else{"member"}))])
-    a.members.push(json(obj([("name",q(people[i])),("email",q(email)),("sub",q(mails[i])),("role",q(if i==2 {"admin"}else if i==3 {"auditor"}else{"member"})),("status",q(if i==6 {"suspended"}else{"active"})),("workspaces",if i==6 {"[]"}else{"["+ws+"]"})])))
-    if i<6 {
-      a.spaces.push(json(obj([("id",q(id)),("name",q(teams[i])),("members",(18-i*2).to_string()),("stations","1"),("hub_enabled",(i!=4).to_string()),("owners","["+obj([("email",q(email))])+"]")])))
-    }
-  }
-  let hosts=["acme-build-02","acme-lab-03","acme-ops-01","acme-field-04","acme-care-01"]
-  for i in 0..<5 {
-    let binding=obj([("workspace",q("ws"+(i+2).to_string())),("workspace_name",q(teams[i+1])),("access",q(if i==0 || i==3 {"oneway"}else{"full"})),("caps",if i==0 || i==3 {"[\"tasks\",\"forward\"]"}else{"[]"})])
-    a.stations.push(json(obj([("id",q("st_acme_000"+i.to_string())),("name",q(hosts[i])),("org_capable","true"),("version",q(if i<3 {"1.0.2"}else{"1.0.1"})),("last_seen",if i==4 {"null"}else{(1797420900-i*i*72000).to_string()}),("isolated",(i==1).to_string()),("bindings","["+binding+"]")])))
-  }
-  let events=["station.bindings_set","workspace.create","member.add","station.claim","provision_key.create","workspace.update","member.update","workspace.members_put"]
-  let targets=["acme-dev-01","Engineering","kai@example.com","acme-lab-03","Engineering fleet","Research","chen@example.com","Field testing"]
+  a.unclaimed = [json("{\"id\":\"st_spare_019\",\"name\":\"acme-spare-01\",\"workspaces\":[{\"name\":\"Engineering\"}]}")]
+  let events = ["station.bindings_set","workspace.create","member.add","station.claim","provision_key.create","workspace.update","member.update","workspace.members_put"]
+  let targets = ["acme-dev-01","Engineering","kai@example.com","acme-lab-03","Engineering fleet","Research","chen@example.com","Field testing"]
   for i in 0..<events.length() {
-    let detail=if i==0 {obj([("bindings","["+obj([("workspace",q("ws1")),("access",q("full"))])+","+obj([("workspace",q("ws2")),("access",q("full"))])+"]")])}else{"{}"}
-    a.events.push(json(obj([("detail",q(detail)),("action",q("org."+events[i])),("actor_email",q(if i%3==0 {"lin@example.com"}else{"alex@example.com"})),("target_label",q(targets[i])),("created_at",(1797421000-i*1720-i*i*60).to_string())])))
+    let detail = match i {
+      0 => obj([("bindings", "[" + obj([("workspace", q("ws1")), ("access", q("oneway")), ("caps", "[\"tasks\",\"forward\"]")]) + "," + obj([("workspace", q("ws2")), ("access", q("full"))]) + "]")])
+      5 => obj([("name", q("Research")), ("hub_enabled", "true")])
+      6 => obj([("role", q("admin")), ("was", q("member"))])
+      _ => "{}"
+    }
+    a.events.push(json(obj([("detail", q(detail)), ("action", q("org." + events[i])), ("actor_email", q(if i % 3 == 0 { "lin@example.com" } else { "alex@example.com" })), ("target_label", q(targets[i])), ("created_at", (1797421000 - i * 1720 - i * i * 60).to_string())])))
   }
-  a.recent=a.events.copy()
+  a.recent = a.events.copy()
+  if page == "overview_empty" {
+    a.page = "overview"
+    a.info = json("{\"name\":\"Acme Robotics\",\"role\":\"owner\",\"used\":{\"seats\":1,\"workspaces\":0,\"stations\":0},\"max\":{\"seats\":25,\"workspaces\":12,\"stations\":20},\"multi_workspace_warnings\":0}")
+    a.spaces = []
+    a.members = [a.members[0]]
+    a.stations = []
+    a.unclaimed = []
+    a.keys = []
+    a.events = []
+    a.recent = []
+  }
   a
 }
 
 pub fn demo(root : view::View, page : String, dark : Bool, lang~ : String = "en") -> Unit {
   let a = sample(page, dark)
   a.lang = lang
-  if page=="oneway" {
-    a.page="stations"
-    open_dialog(a,"matrix",a.stations[0])
-    change_binding(a,"ws1","oneway",["tasks","forward"])
-  }
-  if page == "bind" { a.page = "stations"; open_dialog(a, "matrix", a.stations[0]) }
-  if page == "offboard" { a.page = "members"; open_dialog(a, "offboard", a.members[1]) }
-  if page=="stationDetail" {a.page="stations";inspect(a,a.stations[0])}
-  if page=="spaceDetail" {a.page="workspaces";inspect(a,a.spaces[0])}
-  if page=="memberDetail" {a.page="members";inspect(a,a.members[1])}
-  if page=="eventDetail" {a.page="audit";inspect(a,a.events[0])}
-  if page=="policies" {a.page="audit";a.tab=page}
-  if page=="pendingStations" || page=="keys" {a.page="stations";a.tab=page}
-  if page=="keyDetail" {a.page="stations";a.tab="keys";inspect(a,a.keys[2])}
-  if page=="arrange" {a.page="workspaces";open_dialog(a,"arrange",a.spaces[1])}
-  if page=="readPolicy" {a.page="audit";a.tab="policies"}
-  if page=="enroll" {a.page="stations";open_dialog(a,"enroll",a.info)}
+  stage(a, page)
   render(root, a)
 }
 
+// The views the pictures and tests open beyond a page's own list.
+fn stage(a : App, page : String) -> Unit {
+  match page {
+    "workspace_detail" | "workspace_stations" | "workspace_settings" => {
+      a.page = "workspaces"
+      open_space(a, a.spaces[0])
+      a.sub_tab = match page { "workspace_stations" => "stations", "workspace_settings" => "settings", _ => "members" }
+    }
+    "station_detail" | "oneway" => {
+      a.page = "stations"
+      open_station(a, a.stations[0])
+      change_binding(a, "ws1", "oneway", ["tasks", "forward"])
+    }
+    "members_drawer" | "memberDetail" => { a.page = "members"; inspect(a, a.members[2]) }
+    "audit_drawer" | "eventDetail" => { a.page = "audit"; a.range = "7d"; inspect(a, a.events[0]) }
+    "offboard" => { a.page = "members"; open_dialog(a, "offboard", a.members[1]) }
+    "assign" => { a.page = "members"; inspect(a, a.members[1]); open_dialog(a, "assign", a.members[1]) }
+    "pendingStations" | "keys" => { a.page = "stations"; a.tab = page }
+    "keyDetail" => { a.page = "stations"; a.tab = "keys"; inspect(a, a.keys[2]) }
+    "arrange" => { a.page = "workspaces"; open_space(a, a.spaces[1]); open_dialog(a, "arrange", a.spaces[1]) }
+    "readPolicy" => { a.page = "settings"; a.edit.set("Acme Robotics") }
+    "settings" => a.edit.set("Acme Robotics")
+    "enroll" => { a.page = "stations"; open_dialog(a, "enroll", a.info) }
+    _ => ()
+  }
+}
+
 pub fn binding_script() -> String {
-  "wait 500\ntap =查看风险\nwait 700\ntap =acme-dev-01\nwait 650\ntap =配置访问权限\nwait 800\ntap =单向授权\nwait 800\ntap TCP 端口转发\nwait 800\ntap 我已了解共用此机的风险\nwait 900\ntap 取消\nwait 600\nexit"
+  "wait 500\ntap =查看风险\nwait 700\ntap =acme-dev-01\nwait 650\ntap =单向授权\nwait 800\ntap TCP 端口转发\nwait 800\ntap 我已了解共用此机的风险\nwait 900\ntap =重置修改\nwait 600\nexit"
 }
