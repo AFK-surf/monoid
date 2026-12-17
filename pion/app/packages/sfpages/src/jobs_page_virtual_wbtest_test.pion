@@ -63,8 +63,8 @@ fn jpv_view(n : Int) -> codec::Json {
 ///|
 /// 后台任务 `w` by `h` over `jpv_view(n)`, pointed at as `platform` says, every call the core is asked kept in `calls`
 /// with what it is answered by (none answered until the test does), what its frames did kept from its making.
-fn jpv_open(n : Int, w : Double, h : Double, platform : Int, calls? : Array[(String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit)], comma? : Bool) -> ui::Tester {
-  let view = jpv_view(n)
+fn jpv_open(n : Int, w : Double, h : Double, platform : Int, calls? : Array[(String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit)], comma? : Bool, view? : codec::Json) -> ui::Tester {
+  let view = view.unwrap_or(jpv_view(n))
   let comma = comma.unwrap_or(false)
   let t = setting_tester(.Jobs, w, platform=platform, h=h, host=fn(t) {
     t.tree_frames_from_now()
@@ -453,6 +453,18 @@ test "a job where it runs: its station's name where the core says it, never its 
   // (none named but said first, before a chat of another title)
   let said = job([("whereText", s("Maple · 用量日报")), ("chat", so_obj([("title", s("用量日报"))]))])
   if job_source(said) != ("Maple", "用量日报", false) { panic("said: \{job_source(said).0} / \{job_source(said).1}") }
+  // (a title holding ` · ` itself: whole, never cut at it, archived or not)
+  let dotted = job([("stationName", s("Willow")), ("whereText", s("Willow · 发布 · 周报")), ("chat", so_obj([("title", s("发布 · 周报"))]))])
+  if job_source(dotted) != ("Willow", "发布 · 周报", false) { panic("dotted: \{job_source(dotted).0} / \{job_source(dotted).1}") }
+  let dotted_gone = job([("stationName", s("Willow")), ("whereText", s("Willow · 发布 · 周报 · 已归档")), ("chat", so_obj([("title", s("发布 · 周报")), ("archived", codec::Json::True)]))])
+  if job_source(dotted_gone) != ("Willow", "发布 · 周报", true) { panic("dotted archived: \{job_source(dotted_gone).0} / \{job_source(dotted_gone).1}") }
+  let unnamed = job([("whereText", s("Maple · 发布 · 周报")), ("chat", so_obj([("title", s("发布 · 周报"))]))])
+  if job_source(unnamed) != ("Maple", "发布 · 周报", false) { panic("unnamed dotted: \{job_source(unnamed).0} / \{job_source(unnamed).1}") }
+  // (a station's name holding ` · `: whole, its chat after it, a job of no title what follows that name whole)
+  let host = job([("stationName", s("Lab · East")), ("whereText", s("Lab · East · 用量日报")), ("chat", so_obj([("title", s("用量日报"))]))])
+  if job_source(host) != ("Lab · East", "用量日报", false) { panic("dotted host: \{job_source(host).0} / \{job_source(host).1}") }
+  let untitled = job([("stationName", s("Lab · East")), ("whereText", s("Lab · East · npm run dev · 3000"))])
+  if job_source(untitled) != ("Lab · East", "npm run dev · 3000", false) { panic("dotted host, no chat: \{job_source(untitled).0} / \{job_source(untitled).1}") }
 }
 
 ///|
@@ -478,4 +490,34 @@ test "后台任务 wide: what a job's chat is doing at its last line's end, wher
     }
     sf::set_comma_look(false)
   }
+}
+
+///|
+test "后台任务 wide: a station's name too long for its line cut, what its chat is doing kept whole at the line's end" {
+  let s = fn(x : String) { codec::Json::String(x) }
+  let host = "build-farm-" + collections::arr_makei(40, fn(i) { "rack\{i}" }).join("-")
+  let job = so_obj([
+    ("station", s("ws1/m0")), ("id", s("job-long")), ("name", s("job-long")), ("tone", s("running")), ("stationName", s(host)),
+    ("whereText", s(host + " · 发布 · 周报")), ("age", s("3 分钟")),
+    ("chat", so_obj([("id", s("c-long")), ("title", s("发布 · 周报")), ("working", codec::Json::True)])),
+  ])
+  let view = so_obj([("groups", codec::Json::Array([jpv_group("jobs", "后台任务", [job])])), ("otherGroups", codec::Json::Array([]))])
+  let w = 900.0
+  let t = jpv_open(1, w, 700.0, 0, view~)
+  let said = match collections::arr_iter(t.words()).find_first(fn(y) { y.0 == "对话进行中" && y.5 > 0.0 }) {
+    Some(y) => y
+    _ => panic("对话进行中 pushed off its line: " + collections::arr_map(t.words(), fn(y) { y.0 }).join("|"))
+  }
+  let hosts = collections::arr_filter(t.words(), fn(y) { y.0.starts_with("build-farm-") && y.5 > 0.0 })
+  if hosts.length() != 1 { panic("its station's name not on one line") }
+  let hw = hosts[0]
+  if !((hw.2 - said.2).abs() <= 1.0) { panic("its station's name and its chat's word on two lines") }
+  if !(hw.1 + hw.3 <= said.1) { panic("its station's name at \{dmath::format_double_shortest(hw.1 + hw.3)} over 对话进行中 at \{dmath::format_double_shortest(said.1)}") }
+  if !(said.1 + said.3 <= w) { panic("对话进行中 past the page's end") }
+  // (its chat's title kept beside it, the two cut alike: never the name's alone)
+  match collections::arr_iter(t.words()).find_first(fn(y) { y.0.starts_with("发布") && y.5 > 0.0 }) {
+    Some(y) => if !(y.3 >= 40.0 && y.1 >= hw.1 + hw.3 && y.1 + y.3 <= said.1) { panic("its chat's title squeezed: \{y.1} w=\{y.3}, the name's end \{hw.1 + hw.3}") }
+    _ => panic("its chat's title gone")
+  }
+  if !(t.corner_faults() == []) { panic("corners: " + t.corner_faults().join(" | ")) }
 }

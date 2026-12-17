@@ -531,14 +531,11 @@ fn open_job_node(parent : view::View, src : sfbase::Source, job : () -> Option[c
 
 ///|
 /// The list the sidebar's foot opens (open_jobs_pop_node), in `v`: the viewer's own groups whole, each under its kind
-/// and how many, a hairline between them, its rows as they come (open_job_alone_node); with none of the viewer's own,
-/// the others' as the viewer's would be (a list of none would only send the viewer on). A row pressed closes it
-/// (`close`).
+/// and how many, a hairline between them, its rows as they come (open_job_alone_node); the others' never (the chip
+/// counts the viewer's alone, and the jobs' page has theirs). A row pressed closes it (`close`).
 fn open_jobs_alone_node(v : view::View, src : sfbase::Source, w : sfbase::Workspace, close : () -> Unit) -> Unit {
-  let all = fn() {
-    let own = open_jobs_groups(src, w, "groups")
-    if own.is_empty() { open_jobs_groups(src, w, "otherGroups") } else { own }
-  }
+  // (the viewer's own alone, as many as the chip under it counts: the others' never stand in for them)
+  let all = fn() { open_jobs_groups(src, w, "groups") }
   // (the kind picked over the list, "" all of them: all of them again once none of it is left)
   let kind : signals::Signal[String] = signals::signal("")
   let picked = fn() {
@@ -649,9 +646,15 @@ fn open_job_alone_node(parent : view::View, src : sfbase::Source, job : () -> Op
   parent.box(fn(o) {
     sf::style_node(o, fn() { open_job_box() }, loc="src/sfdesk/open_jobs.pion@stillfail")
     o.box(fn(b) {
-      sf::presses_node(b, fn() { open_job_go(src, signals::untracked(job), close) }, on=leads)
+      // (taking presses and the keyboard's focus whether it leads anywhere or not, so its stop in it is pressed and
+      // reached by Tab: it goes somewhere only where it leads (a link), a group of its name and its stop where it does
+      // not, a press or Enter on it nothing)
+      let go = fn() { if signals::untracked(leads) { open_job_go(src, signals::untracked(job), close) } }
+      b.presses(.Is(true)).focusable(.Is(true)).focus_ring_theme(loc="src/sfdesk/open_jobs.pion@stillfail").on_press(go) |> ignore
+      let on_it = fn(d : view::Drag) { b.finger_target(d.wx, d.wy) }
+      b.gesture(ui::touch_slop(), tap=fn(d) { if on_it(d) { go() } }, drag=fn(d) { if d.kind == view::DragIs::Up && ui::pointing() is .Mouse && on_it(d) { go() } }) |> ignore
       sf::style_node(b, fn() { open_job_row_alone().then(jobs_pop_round()) }, loc="src/sfdesk/open_jobs.pion@stillfail")
-      b.says(.By(fn() { if leads() { Some(view::said(.Link, label=settings::text(job(), "name"))) } else { Option::None } }), loc="src/sfdesk/open_jobs.pion@stillfail") |> ignore
+      b.says(.By(fn() { Some(view::said(if leads() { .Link } else { .Group }, label=settings::text(job(), "name"))) }), loc="src/sfdesk/open_jobs.pion@stillfail") |> ignore
       sf::hover_ground_node(b, lit=Some(fn() { leads() && sf::lit_in_node(o) }))
       let name_line = fn() { sf::node_sp(b, ui::tree_theme().text_size(.Ui).1) }
       let end = fn() -> OpenJobEnd {

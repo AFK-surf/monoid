@@ -137,7 +137,7 @@ fn job_fleet_changed(row : RowTold) -> Bool {
 fn JobChatsMemo::advance_over_chat_writes(
   self : JobChatsMemo, db : sql::Sql, station : String, touched : Map[String, Bool],
   before : Int64, after : Int64, agent_before : Int64, agent_after : Int64,
-  rows~ : Array[RowTold] = [], drop_station_all~ : Bool = false, archived~ : Bool = false,
+  rows~ : Array[RowTold] = [], drop_station_all~ : Bool = false, archived~ : Bool = false, archived_keys~ : Array[String] = [],
 ) -> Unit {
   if db.id != self.db_id || before != self.chat_gen || after != db.table_generation("chat") ||
   agent_before != self.agent_gen || agent_after != db.table_generation("chat_agent") ||
@@ -154,17 +154,25 @@ fn JobChatsMemo::advance_over_chat_writes(
     return
   }
   if drop_station_all || archived { self.dirty = self.dirty | 1 }
-  // (whether a chat asked of is at work carried over the rows told; a station's let go of where its write is not told
-  // row by row)
+  // (whether a chat asked of is at work carried over the rows told, each by its own row; one archived by the burst
+  // (`archived_keys`: its id or session) let go of; a station's let go of where its write is told neither way)
   if self.running.length() > 0 {
-    if drop_station_all || rows.length() == 0 {
+    if drop_station_all || (rows.length() == 0 && archived_keys.length() == 0) {
       let head = job_chat_key(station, "")
       let gone : Array[String] = []
       for k in self.running.keys() {
         if k.starts_with(head) { gone.push(k) }
       }
       for k in gone { self.running.remove(k) }
+      if gone.length() > 0 { self.dirty = self.dirty | 4 }
     } else {
+      for ak in archived_keys {
+        let k = job_chat_key(station, ak)
+        if self.running.contains(k) {
+          self.running.remove(k)
+          self.dirty = self.dirty | 4
+        }
+      }
       for row in rows {
         let k = job_chat_key(station, row.id)
         match self.running.get(k) {
@@ -176,7 +184,7 @@ fn JobChatsMemo::advance_over_chat_writes(
               continue
             }
             let now = match row.after {
-              Some(a) => !archived && !present::cj_is_obj(present::cj_at(a, "archived")) && session_state::row_state(session_state::raw_sessions_of_row(a)) == Some("run")
+              Some(a) => !present::cj_is_obj(present::cj_at(a, "archived")) && session_state::row_state(session_state::raw_sessions_of_row(a)) == Some("run")
               None => false
             }
             if now != was {
@@ -238,6 +246,8 @@ struct JobChats {
   wanted : Array[(String, String)]
   asked : Map[String, Bool]
   found : Map[String, Option[(String, Option[String], Bool, Bool, Option[String])]]
+  /// Whether any chat was asked whether it is at work (`running`): what the view made of it depends on the chats then.
+  mut asked_running : Bool
 }
 
 fn job_chat_key(station : String, key : String) -> String {
@@ -255,12 +265,13 @@ fn ClientCore::job_chats(self : ClientCore, topic : String, need_creator~ : Bool
     wanted: [],
     asked: Map::new(),
     found: Map::new(),
+    asked_running: false,
   }
 }
 
 /// Whether any chat was asked for: where none was, what the view made of it reads no chat.
 fn JobChats::has_asked(self : JobChats) -> Bool {
-  self.asked.length() > 0
+  self.asked.length() > 0 || self.asked_running
 }
 
 /// Asks for the chat `key` names on `station`, read with the others at the next `read`; one kept as the database
@@ -349,7 +360,17 @@ fn JobChats::running(self : JobChats, keys : Array[(String, String)]) -> Map[Str
   if !read_only { self.memo.sync(self.db) }
   let out : Map[String, Bool] = Map::new()
   let missing : Array[(String, String)] = []
+  // (what the view made of them depends on these chats: told again as they are written, kept or read)
+  let mut any = false
   for t in keys {
+    if t.1 != "" { any = true }
+  }
+  if any {
+    self.asked_running = true
+    if !read_only { self.memo.served_topics.set(self.topic, true) }
+  }
+  for t in keys {
+    if t.1 == "" { continue }
     let k = job_chat_key(t.0, t.1)
     if out.contains(k) { continue }
     match (if read_only { None } else { self.memo.running.get(k) }) {
@@ -373,8 +394,9 @@ fn JobChats::running(self : JobChats, keys : Array[(String, String)]) -> Map[Str
         out.set(k, v)
         if keep { self.memo.running.set(k, v) }
       }
+      if !keep && !read_only { self.memo.incomplete = self.memo.incomplete | job_topic_mask(self.topic) }
     }
-    sql::SqlResult::Err(_) => ()
+    sql::SqlResult::Err(_) => if !read_only { self.memo.incomplete = self.memo.incomplete | job_topic_mask(self.topic) }
   }
   out
 }

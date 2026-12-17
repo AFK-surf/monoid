@@ -326,3 +326,94 @@ test "longJobs: whether a job's chat is at work, carried over the rows told, let
   memo.advance_over_chat_writes(core.db, st, Map::new(), gen, gen, agent, agent, rows=[RowTold::{ opened: None, id: "busy", before: None, after: None, counts: None }])
   ljc_must(memo.running.get(k).is_none() && (memo.dirty & 4) == 4, "an unknown write let go of, never kept as not at work")
 }
+
+/// The jobs whose chat says it is at work, of `groups` and `otherGroups`, sorted.
+fn ljc_working(v : base_codec::Json) -> String {
+  let ids : Array[String] = []
+  for of in ["groups", "otherGroups"] {
+    for g in present::cj_arr(v, of) {
+      for j in present::cj_arr(g, "jobs") {
+        if present::cj_true(present::cj_at(j, "chat"), "working") { ids.push(present::cj_string(j, "id").unwrap_or("")) }
+      }
+    }
+  }
+  ids.sort()
+  ids.join(",")
+}
+
+/// Chat `id`'s row on `st1` as the station's stream says it, its agent at work or not.
+fn ljc_row(core : ClientCore, id : String, ord : Int, running : Bool) -> String {
+  "{\"id\":\"" + id + "\",\"session\":\"" + id + "\",\"thread\":" + ord.to_string() + ",\"title\":\"T " + id +
+  "\",\"mine\":true,\"agents\":[{\"key\":\"" + id + "\",\"process\":\"" + (if running { "running" } else { "idle" }) +
+  "\"}],\"lastActiveAt\":" + (core.rt.now() - 1000L).to_string() + "}"
+}
+
+test "longJobs: one burst writing one job's chat to work and archiving another's carries each by its own row, as a cold read says" {
+  let rt = effect::Runtime::new()
+  rt.advance(1800000000)
+  let core = ljc_core(rt, "1")
+  ljc_chat_state(core, "a", 1, "")
+  ljc_chat_state(core, "b", 2, "run")
+  ljc_jobs(core, [("j-a", "a"), ("j-b", "b")])
+  let v = ch_topic(core, 1, "{\"topic\":\"longJobs\",\"scope\":\"" + CH_WS + "\"}")
+  ljc_must(ljc_working(v) == "j-b", "b at work first: " + base_codec::json_stringify(v))
+  let st = ch_st("st1")
+  let memo = core.job_chats_memo
+  let ka = job_chat_key(st, "a")
+  let kb = job_chat_key(st, "b")
+  ljc_must(memo.running.get(ka) == Some(false) && memo.running.get(kb) == Some(true), "both kept")
+  let gen = core.db.table_generation("chat")
+  let agent = core.db.table_generation("chat_agent")
+  // (one burst: a's agent at work, b archived)
+  ljc_chat_state(core, "a", 1, "run")
+  let _ = core.db.run("DELETE FROM chat WHERE station = ? AND archived = 0 AND id = ?", params=[base_codec::json_str(st), base_codec::json_str("b")])
+  memo.dirty = 0
+  let was = ljc_parse("{\"id\":\"a\",\"agents\":[{\"key\":\"a\",\"process\":\"idle\"}]}")
+  let now = ljc_parse("{\"id\":\"a\",\"agents\":[{\"key\":\"a\",\"process\":\"running\"}]}")
+  memo.advance_over_chat_writes(core.db, st, Map::new(), gen, core.db.table_generation("chat"), agent, core.db.table_generation("chat_agent"),
+    rows=[RowTold::{ opened: None, id: "a", before: Some(was), after: Some(now), counts: None }], archived=true, archived_keys=["b"])
+  ljc_must(memo.running.get(ka) == Some(true), "the unarchived row's own word kept: at work")
+  ljc_must(memo.running.get(kb).is_none(), "the archived one let go of")
+  ljc_must((memo.dirty & 4) == 4, "longJobs made again")
+  let warm = ljc_working(ch_topic(core, 2, "{\"topic\":\"longJobs\",\"scope\":\"" + CH_WS + "\"}"))
+  memo.running.clear()
+  let cold = ljc_working(ch_topic(core, 3, "{\"topic\":\"longJobs\",\"scope\":\"" + CH_WS + "\"}"))
+  ljc_must(warm == "j-a" && warm == cold, "carried as read cold: warm " + warm + " cold " + cold)
+}
+
+test "longJobs: a lone member's job whose chat's agent stops is told so as the station's row comes, without asking again" {
+  let rt = effect::Runtime::new()
+  rt.advance(1800000000)
+  let core = ljc_core(rt, "1")
+  let _ = core.events.apply_sse_batch([wire::Event::{ id: Some("e1"), name: "chat-shared", data: ljc_row(core, "busy", 1, true) }])
+  let _ = rt.run_ready()
+  // (the job's chat as the station's job says it, embedded: a lone member asks no chat of it by key)
+  ljc_jobs(core, [("j-busy", "busy")])
+  let started = (rt.now() - 2L * 3600000L).to_string()
+  core.events.authoritative_jobs_by_id.set("j-busy", ljc_parse("{\"id\":\"j-busy\",\"session\":\"busy\",\"name\":\"j-busy\",\"state\":\"running\",\"port\":null,\"startedAt\":" + started + ",\"chat\":{\"id\":\"busy\",\"title\":\"T busy\"}}"))
+  // (whether it is at work read once and kept: the page asked after finds it kept, reading no chat)
+  let _ = ch_topic(core, 9, "{\"topic\":\"longJobs\",\"scope\":\"" + CH_WS + "\"}")
+  let _ = core.handle_wire("{\"id\":9,\"unsubscribe\":true}")
+  ljc_must(core.job_chats_memo.running.get(job_chat_key(ch_st("st1"), "busy")) == Some(true), "kept at work")
+  let v = ch_topic(core, 1, "{\"topic\":\"longJobs\",\"scope\":\"" + CH_WS + "\"}")
+  ljc_must(ljc_working(v) == "j-busy", "at work as subscribed: " + base_codec::json_stringify(v))
+  cw_told(core)
+  let _ = core.drain_pending_wire_events()
+  // (its agent done, as the station's stream says it: the subscription told, never asked again)
+  let _ = core.events.apply_sse_batch([wire::Event::{ id: Some("e2"), name: "chat-shared", data: ljc_row(core, "busy", 1, false) }])
+  let _ = rt.run_ready()
+  cw_told(core)
+  let mut told = false
+  let mut last = ""
+  for ev in core.drain_pending_wire_events() {
+    match base_codec::json_parse(ev.0) {
+      base_codec::JsonParseResult::Ok(j) => if present::cj_num(j, "id") == Some(1.0) {
+        told = true
+        last = base_codec::json_stringify(j)
+      }
+      base_codec::JsonParseResult::Err(_) => ()
+    }
+  }
+  ljc_must(told, "the subscription told of its chat's agent done")
+  ljc_must(last.contains("\"path\":[\"groups\",0,\"jobs\",0,\"chat\",\"working\"],\"remove\":true"), "no longer at work: " + last)
+}

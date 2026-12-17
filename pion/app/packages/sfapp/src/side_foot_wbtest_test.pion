@@ -307,12 +307,18 @@ fn foot_long(mine : Bool) -> codec::Json {
 ///|
 /// The wide frame with no bell in its rail (home-foot), what is left up long `long`, 收件箱 on where `inbox`, and the
 /// stations' trouble (Maple 离线) on the sidebar's foot where `trouble`.
-fn foot_jobs_tester(long : codec::Json, inbox : Bool, trouble : Bool, comma? : Bool, locale? : String) -> ui::Tester {
+fn foot_jobs_tester(long : codec::Json, inbox : Bool, trouble : Bool, comma? : Bool, locale? : String, asked? : Array[String]) -> ui::Tester {
   let comma = comma.unwrap_or(false)
   let locale = locale.unwrap_or("")
   new_run()
   let base = sffixture::fixture("home-foot")
-  let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+  let src : sfbase::Source = sfbase::Source::{ ..base, call: fn(name, params, done) {
+    match asked {
+      Some(a) => a.push(name + " " + params.stringify())
+      _ => ()
+    }
+    (base.call)(name, params, done)
+  }, topic_read: fn(name, params) {
     let got = (base.topic_read)(name, params)
     if name == "longJobs" {
       return sfbase::Topic::{ ..got, value: Some(long) }
@@ -401,12 +407,105 @@ test "wide, 收件箱 on, with the stations' trouble: the chip at the foot's end
 }
 
 ///|
-test "wide, 收件箱 off, no bell: with the others' alone 运行中 1 opens straight on their rows, no 其他运行中 to press first" {
+test "wide, 收件箱 off, no bell: the others' left up long alone put no 运行中 on the sidebar's foot either" {
   let t = foot_jobs_tester(foot_long(false), false, true)
-  if !(t.find("运行中 1") is Some(_)) { panic("no 运行中 1: " + collections::arr_map(t.words(), fn(w) { w.0 }).join("|")) }
+  if !(t.find("运行中 1") is Option::None) { panic("运行中 shown for the others' alone: " + collections::arr_map(t.words(), fn(w) { w.0 }).join("|")) }
+  if !(t.query(.Button, label="长时间运行的服务和任务") is Option::None) { panic("the 运行中 chip on the foot for the others' alone") }
+}
+
+///|
+/// The viewer's own job `mine` in `groups`, a colleague's service in `otherGroups`.
+fn foot_long_mixed(mine : codec::Json) -> codec::Json {
+  let group = fn(key : String, head : String, job : codec::Json) {
+    codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String(key)), ("head", codec::Json::String(head)), ("jobs", codec::Json::Array([job]))]))])
+  }
+  let theirs = match sffixture::long_job() {
+    codec::Json::Object(m) => {
+      let o = m.copy()
+      o.set("id", codec::Json::String("j-theirs"))
+      o.set("name", codec::Json::String("colleague-svc"))
+      o.set("whereText", codec::Json::String("Willow · 同事的服务"))
+      o.set("chat", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("s-c9")), ("title", codec::Json::String("同事的服务")), ("archived", codec::Json::False)])))
+      codec::Json::Object(o)
+    }
+    j => j
+  }
+  codec::Json::Object(collections::ordered_map_from_array([("groups", group("services", "开了很久的网页服务 · 1", mine)), ("lit", codec::Json::True), ("ids", codec::Json::Array([])), ("otherGroups", group("services", "开了很久的网页服务 · 1", theirs)), ("otherCount", codec::Json::Number(1.0, Option::None)), ("otherText", codec::Json::String("其他运行中 · 1"))]))
+}
+
+///|
+/// A job of the viewer's own that leads nowhere: no chat, no screen, terminal or page of its own.
+fn foot_job_nowhere() -> codec::Json {
+  match sffixture::long_job() {
+    codec::Json::Object(m) => {
+      let o = m.copy()
+      o.remove("chat")
+      o.remove("service")
+      o.set("name", codec::Json::String("nightly-sync"))
+      o.set("whereText", codec::Json::String("Willow"))
+      codec::Json::Object(o)
+    }
+    j => j
+  }
+}
+
+///|
+test "wide: with the viewer's own and the others' up, 运行中 counts the viewer's alone, its panel lists as many, stopping the last never shows the others'" {
+  for inbox in [true, false] {
+    let asked : Array[String] = []
+    let t = foot_jobs_tester(foot_long_mixed(sffixture::long_job()), inbox, true, asked~)
+    if !(t.find("运行中 1") is Some(_)) { panic("not 运行中 1 (inbox \{inbox}): " + collections::arr_map(t.words(), fn(w) { w.0 }).join("|")) }
+    foot_jobs_opened(t) |> ignore
+    let rows = collections::arr_filter(t.semantics(), fn(r) { !r.hidden && (r.role == view::Role::Link || r.role == view::Role::Group) && (r.label == "web" || r.label == "colleague-svc") })
+    if rows.length() != 1 || rows[0].label != "web" { panic("the panel's rows not the chip's one: " + collections::arr_map(rows, fn(r) { r.label }).join("|")) }
+    if !(t.find("同事的服务") is Option::None) { panic("the others' service in the panel") }
+    // (its own stopped: the chip gone, the others' never in their place)
+    let (nx, ny, _, nh) = match t.rect_of("web") {
+      Some(r) => r
+      _ => panic("no web row")
+    }
+    t.move_to(nx + 4.0, ny + nh / 2.0)
+    t.run_for(ui::move_most_ms)
+    match collections::arr_iter(t.semantics()).find_first(fn(s) { s.role == view::Role::Button && !s.hidden && s.label.contains("web") }) {
+      Some(stop) => t.tap(stop.rect.0 + stop.rect.2 / 2.0, stop.rect.1 + stop.rect.3 / 2.0)
+      _ => panic("no stop under the hand")
+    }
+    t.run_for(ui::move_most_ms)
+    if !collections::arr_iter(asked).any(fn(a) { a.starts_with("job.stop ") }) { panic("no job.stop asked: " + asked.join("|")) }
+    if !(t.find("同事的服务") is Option::None) || !(t.find("colleague-svc") is Option::None) { panic("the others' shown once the viewer's own was stopped") }
+    if !(t.find("运行中 1") is Option::None) { panic("运行中 1 still on the foot with none of the viewer's own left") }
+  }
+}
+
+///|
+test "wide: a row of the viewer's own leading nowhere is reached by the keyboard alone, its stop after it, Enter on it stopping it" {
+  let asked : Array[String] = []
+  let t = foot_jobs_tester(foot_long_mixed(foot_job_nowhere()), true, false, asked~)
   foot_jobs_opened(t) |> ignore
-  if !(t.find("整理发布清单") is Some(_)) { panic("the others' service not shown at once: " + collections::arr_map(t.words(), fn(w) { w.0 }).join("|")) }
-  if collections::arr_iter(t.words()).any(fn(w) { w.0.starts_with("其他运行中") }) { panic("a fold of the others' alone still asks a second press") }
+  match collections::arr_iter(t.semantics()).find_first(fn(r) { !r.hidden && r.label == "nightly-sync" }) {
+    Some(r) => if r.role != view::Role::Group { panic("a row leading nowhere said as a link") }
+    _ => panic("no nightly-sync row")
+  }
+  // (Tab to the row: its stop shown, Enter on the row nothing)
+  let mut n = 0
+  while !t.focus_said().contains("nightly-sync") && n < 40 {
+    t.key(ui::key_tab)
+    t.run_for(ui::move_most_ms)
+    n += 1
+  }
+  if !t.focus_said().contains("nightly-sync") { panic("the row never taken by Tab: " + t.focus_said()) }
+  if collections::arr_iter(t.semantics()).find_first(fn(s) { s.role == view::Role::Button && !s.hidden && s.label.contains("nightly-sync") }) is Option::None { panic("its stop not shown with the row focused") }
+  t.key(ui::key_code_enter)
+  t.run_for(ui::move_most_ms)
+  if collections::arr_iter(asked).any(fn(a) { a.starts_with("job.") }) { panic("Enter on a row leading nowhere stopped it: " + asked.join("|")) }
+  if !(sfdesk::wide.jobs_open.get()) { panic("Enter on a row leading nowhere closed the panel") }
+  // (Tab on to its stop, Enter: stopped)
+  t.key(ui::key_tab)
+  t.run_for(ui::move_most_ms)
+  if !t.focus_said().contains("nightly-sync") || t.focus_said() == "" { panic("Tab past the row did not take its stop: " + t.focus_said()) }
+  t.key(ui::key_code_enter)
+  t.run_for(ui::move_most_ms)
+  if !collections::arr_iter(asked).any(fn(a) { a.starts_with("job.stop ") }) { panic("its stop pressed by Enter asked no job.stop: " + asked.join("|")) }
 }
 
 ///|

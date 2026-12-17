@@ -63,29 +63,40 @@ pub fn job_signal(job : Option[codec::Json]) -> (String, String, Bool) {
 /// Where it runs: its station's name, its chat's title (what else `whereText` says of it when it is in none), and
 /// whether that chat is archived.
 pub fn job_source(job : Option[codec::Json]) -> (String, String, Bool) {
-  let archived = settings::flag(settings::field(job, "chat"), "archived")
-  let parts = settings::text(job, "whereText").split(" · ")
-  // (its station's name the core's where it says it, `whereText`'s first part then too; else that part where it is not
-  // its chat's title (a workspace of one station says none: its `whereText` its chat alone))
-  let name = settings::text(job, "stationName")
-  let title = settings::text(settings::field(job, "chat"), "title")
-  let (host, from) = if name != "" {
-    (name, if parts.length() > 0 && parts[0] == name { 1 } else { 0 })
-  } else if parts.length() >= 2 && parts[0] != title {
-    (parts[0], 1)
+  let chat = settings::field(job, "chat")
+  let archived = settings::flag(chat, "archived")
+  let title = settings::text(chat, "title")
+  // (where it is as the core says it whole, its chat archived said at the end as a part of its own: said at the
+  // line's end here)
+  let where_said = settings::text(job, "whereText")
+  let tail = " · " + sf::t("web-main.jobs.archived")
+  let where_at = if archived && utf16::len(where_said) > utf16::len(tail) &&
+  utf16::to_lower(utf16::slice(where_said, utf16::len(where_said) - utf16::len(tail), utf16::len(where_said))) == utf16::to_lower(tail) {
+    utf16::slice(where_said, 0, utf16::len(where_said) - utf16::len(tail))
   } else {
-    ("", 0)
+    where_said
   }
-  let rest : Array[String] = []
-  let archived_word = utf16::to_lower(sf::t("web-main.jobs.archived"))
-  for i in from..<parts.length() {
-    // (the core says an archived chat's state as a part of its own: said at the line's end here)
-    if archived && utf16::to_lower(parts[i]) == archived_word {
-      continue
-    }
-    rest.push(parts[i])
+  // (its station's name as the core names it; where it names none, what is before its chat's title (a workspace of one
+  // station says none: its `whereText` its chat alone))
+  let name = settings::text(job, "stationName")
+  let host = if name != "" {
+    name
+  } else if title != "" && where_at.ends_with(" · " + title) {
+    utf16::slice(where_at, 0, utf16::len(where_at) - utf16::len(" · " + title))
+  } else {
+    ""
   }
-  (host, rest.join("  "), archived)
+  // (its chat's title as it is, whatever it holds (` · ` too); `whereText` past its station's name only where it has none)
+  let said = if title != "" {
+    title
+  } else if host != "" && where_at.starts_with(host + " · ") {
+    utf16::slice(where_at, utf16::len(host + " · "), utf16::len(where_at))
+  } else if host != "" && where_at == host {
+    ""
+  } else {
+    where_at
+  }
+  (host, said, archived)
 }
 
 ///|
@@ -162,9 +173,14 @@ pub fn job_source_node(parent : view::View, job : () -> Option[codec::Json]) -> 
     l.box(fn(left) {
       left.row(.Is(true), loc="src/sfpages/job_signals_node.pion@stillfail").gap(.Is(8.0), loc="src/sfpages/job_signals_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/job_signals_node.pion@stillfail").grow(.Is(1.0), loc="src/sfpages/job_signals_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/job_signals_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/job_signals_node.pion@stillfail") |> ignore
       left.show(fn() { job_source(job()).0 != "" }, fn(t) {
-        t.row(.Is(true), loc="src/sfpages/job_signals_node.pion@stillfail").gap(.Is(4.0), loc="src/sfpages/job_signals_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/job_signals_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/job_signals_node.pion@stillfail") |> ignore
-        sf::icon_node(t, "server", job_source_icon, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/job_signals_node.pion@stillfail") |> ignore
-        sf::words_node(t, fn() { job_source(job()).0 }, fn() { job_host_words }, loc="src/sfpages/job_signals_node.pion@stillfail") |> ignore
+        // (a long name cut as the chat's title is, never pushing what its chat is doing off the line)
+        t.row(.Is(true), loc="src/sfpages/job_signals_node.pion@stillfail").gap(.Is(4.0), loc="src/sfpages/job_signals_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/job_signals_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/job_signals_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/job_signals_node.pion@stillfail") |> ignore
+        sf::icon_node(t, "server", job_source_icon, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/job_signals_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/job_signals_node.pion@stillfail") |> ignore
+        sf::words_node(t, fn() { job_source(job()).0 }, fn() { job_host_words }, loc="src/sfpages/job_signals_node.pion@stillfail")
+        .shrink(.Is(1.0), loc="src/sfpages/job_signals_node.pion@stillfail")
+        .min_width(.Is(Some(0.0)), loc="src/sfpages/job_signals_node.pion@stillfail")
+        .allow_ellipsis(.Is(true), loc="src/sfpages/job_signals_node.pion@stillfail")
+        |> ignore
       }, loc="src/sfpages/job_signals_node.pion@stillfail")
       left.show(fn() { job_source(job()).1 != "" }, fn(c) {
         c.shrink(.Is(1.0), loc="src/sfpages/job_signals_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/job_signals_node.pion@stillfail") |> ignore
@@ -209,7 +225,7 @@ let job_source_words : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, 
 
 ///|
 /// Its station's name: the meta's, medium, muted.
-let job_host_words : ui::TextStyle = ui::text_style(size=.Meta, weight=.Medium, color=.Muted, wrap=false)
+let job_host_words : ui::TextStyle = ui::text_style(size=.Meta, weight=.Medium, color=.Muted, wrap=false, max_lines=1, w=.Cut)
 
 ///|
 /// What its chat is doing: the meta's, medium (its ink green while its agent is at work).

@@ -32,14 +32,13 @@ fn foot_trouble_of(src : sfbase::Source, workspace : () -> Option[sfbase::Worksp
 
 ///|
 /// How many the workspace in view has left up long, as the foot's band's 运行中 N says it (lists_foot_node's), those
-/// stopped here aside: while 收件箱 is on the viewer's own alone (another member's emulator left up on a shared station
-/// is theirs to watch, never a chip on every member's foot); without it and with no bell in the rail the viewer's own
-/// and the others' (never the bell's: bell_lit).
+/// stopped here aside: the viewer's own alone, with 收件箱 on or with no bell in the rail (another member's emulator left
+/// up on a shared station is theirs to watch, never a chip on every member's foot), as many as the panel it opens
+/// lists (never the bell's: bell_lit).
 fn foot_jobs_of(src : sfbase::Source, workspace : () -> Option[sfbase::Workspace]) -> Int {
   match workspace() {
-    Some(w) if sfbase::inbox_on(src) => open_jobs_count(open_jobs_groups(src, w, "groups"))
-    Some(w) if !rail_items(src, w.id).contains("attention") =>
-    open_jobs_count(open_jobs_groups(src, w, "groups")) + open_jobs_count(open_jobs_groups(src, w, "otherGroups"))
+    // (the viewer's own alone, as the panel it opens lists them: the others' are on the jobs' page)
+    Some(w) if sfbase::inbox_on(src) || !rail_items(src, w.id).contains("attention") => open_jobs_count(open_jobs_groups(src, w, "groups"))
     _ => 0
   }
 }
