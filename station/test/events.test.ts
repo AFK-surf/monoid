@@ -4404,3 +4404,50 @@ test("machine coming or going alone is told as a patch, never lost", async () =>
     await s.close();
   }
 });
+
+test("a whole stream beside a stream coming back takes the drifted rows too, so a stamp kept near the reset reaches it", async () => {
+  const time = testClock();
+  const T = 1_800_000_600_000;
+  await time.adjust(T - 600_000);
+  const { events, change } = setup(time.clock);
+  const state: any = {
+    note: 0,
+    profiles: [
+      { id: "p1", runtime: "claude", quota: { state: "ok", checkedAt: T - 600_000, windows: [{ label: "5h", usedPercent: 50, resetsAt: T }] } },
+      { id: "p2", runtime: "claude", quota: { state: "ok", checkedAt: T - 600_000, windows: [{ label: "5h", usedPercent: 5, resetsAt: T + 7_200_000 }] } },
+    ],
+  };
+  events.follow({ overview: async () => structuredClone(state) });
+  const device = { ...viewer("a@x"), device: "dev-whole" };
+  const whole = reader((await events.open(device, "zh", false, [], [], null, false, [], false, null, false)).body as AsyncIterable<Buffer>);
+  const open = async (since: string | null) =>
+    reader((await events.open(device, "zh", false, [], [], since, false, [], false, null, true, { profilePatch: true })).body as AsyncIterable<Buffer>);
+  let away = await open(null);
+  try {
+    events.overviewChanged();
+    await settle();
+    change({ type: "session", key: "s1" });
+    await settle();
+    const heard = away.got.findLast((e) => e.id)!.id!;
+    await away.close();
+    // While it is away: a frame it misses (not counts).
+    state.note = 1;
+    events.overviewChanged();
+    await settle();
+    // It comes back as the reset drifts within its minute, far from now.
+    state.profiles[0].quota.windows[0].resetsAt = T + 20_000;
+    away = await open(heard);
+    await settle();
+    assert.deepEqual(appliedOverview(whole.got), state);
+    assert.deepEqual(appliedOverview(away.got), state);
+    // Into the reset's minute with nothing changed: both still hold the station's.
+    await time.adjust(590_000);
+    events.overviewChanged();
+    await settle();
+    assert.deepEqual(appliedOverview(whole.got), state);
+    assert.deepEqual(appliedOverview(away.got), state);
+  } finally {
+    await whole.close();
+    await away.close();
+  }
+});

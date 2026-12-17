@@ -191,28 +191,31 @@ fn ClientCore::station_send_k(
         match station_http_outcome(ex) {
           effect::Exit::Succeeded(reply) => {
             let ok = reply.status >= 200 && reply.status < 300
+            // (the body as JSON, where it is: read once)
+            let parsed = if reply.body.length() == 0 {
+              None
+            } else {
+              match base_codec::json_parse(bytes_to_str(reply.body)) {
+                base_codec::JsonParseResult::Ok(j) => Some(j)
+                base_codec::JsonParseResult::Err(_) => None
+              }
+            }
             let said = if reply.body.length() == 0 {
               // (`require_json`: an empty answer said done is no JSON either, as `station_get_k` and `requests.call` read it)
               if ok && require_json { None } else { Some(base_codec::json_obj([])) }
             } else {
-              match base_codec::json_parse(bytes_to_str(reply.body)) {
-                base_codec::JsonParseResult::Ok(j) => Some(j)
+              match parsed {
+                Some(j) => Some(j)
                 // (`require_json`: an answer said done that is no JSON is none, as `requests.call` fails it)
-                base_codec::JsonParseResult::Err(_) => if ok && require_json { None } else { Some(base_codec::json_obj([("error", base_codec::json_str(bytes_to_str(reply.body)))])) }
+                None => if ok && require_json { None } else { Some(base_codec::json_obj([("error", base_codec::json_str(bytes_to_str(reply.body)))])) }
               }
             }
             // (`seed_get`: a write answered 200 with what a `GET` of its path would say, tagged as that `GET` is: kept as
             // that `GET`'s, so the read its own event brings on is answered 304, `inbox_carry`; only an answer that is
             // JSON, under the station named as it was sent)
-            match (seed_key, etag_header_of(reply.headers)) {
-              (Some(key), Some(tag)) if reply.status == 200 && reply.body.length() > 0 && etag_cache_key(self.membership.canonicalize(st, fallback_ws=self.workspace), gen.to_int64(), path) == key => {
-                let raw = bytes_to_str(reply.body)
-                match base_codec::json_parse(raw) {
-                  base_codec::JsonParseResult::Ok(j) => {
-                    let _ = self.etag_cache.put(key, EtagCacheEntry::{ etag: tag, raw, json: j, bytes: reply.body.length() })
-                  }
-                  base_codec::JsonParseResult::Err(_) => ()
-                }
+            match (seed_key, etag_header_of(reply.headers), parsed) {
+              (Some(key), Some(tag), Some(j)) if reply.status == 200 && etag_cache_key(self.membership.canonicalize(st, fallback_ws=self.workspace), gen.to_int64(), path) == key => {
+                let _ = self.etag_cache.put(key, EtagCacheEntry::{ etag: tag, raw: bytes_to_str(reply.body), json: j, bytes: reply.body.length() })
               }
               _ => ()
             }

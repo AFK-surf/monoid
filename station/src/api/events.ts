@@ -2059,8 +2059,9 @@ export class Events {
       const fullClients: Client[] = [];
       for (const c of this.overviewClients.get(item.ok) ?? []) {
         if (!isFor(to, c, this.deps)) continue;
-        // (a whole stream is told only what moved as compared: a sibling coming back moves nothing for it)
-        if (item.resumeOnly === true && !c.overviewPatch && !missedSet?.has(c)) continue;
+        // (a whole stream is told only what moved as compared: a sibling coming back moves nothing for it, unless profile
+        // rows' bytes moved, which the memo then takes up and a whole stream must hold too)
+        if (item.resumeOnly === true && !c.overviewPatch && !missedSet?.has(c) && item.prevMemo !== undefined && !profileRawsDiffer(item.prevMemo.profileRaws, item.nextMemo.profileRaws)) continue;
         // Only streams with an unconsumed *full* overview queued stay on full overview (replacing it); streams with a
         // queued `overview-patch` merge consecutive patches instead of amplifying healthy bursts to full snapshots.
         if (canPatch && c.overviewPatch && !(missedSet?.has(c)) && !c.hasPendingFullOverview()) {
