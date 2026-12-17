@@ -1509,6 +1509,23 @@ class WorkflowTableTest(unittest.TestCase):
         for job in ("pion-app-pages-motion", "pion-app-ui-motion", "pion-app-replay-flows"):
             self.assertIn("            pion-ui-cas-realsize-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-\n", self.blocks[job], job)
 
+    def test_cas_restore_takes_the_same_lockfiles_first(self) -> None:
+        # (after a lockfile moves, a slot of the old lockfiles listed first is taken over a sibling already saved for
+        # the new ones, and the job builds cold past its limit; actions/cache takes 10 keys, the key itself one)
+        lock = "${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-"
+        seen = 0
+        for name, block in self.blocks.items():
+            for step in block.split("\n      - ")[1:]:
+                if not step.startswith("name: Restore Pion CAS\n") or lock not in step:
+                    continue
+                keys = re.search(r"restore-keys: \|\n((?:            \S.*\n)+)", step + "\n").group(1).strip().split("\n")
+                self.assertLessEqual(1 + len(keys), 10, name)
+                keys = [k.strip() for k in keys]
+                same = [lock in k for k in keys]
+                self.assertEqual(same, sorted(same, reverse=True), f"{name}: {keys}")
+                seen += 1
+        self.assertGreaterEqual(seen, 4)
+
     def test_group_runs_are_the_workflows_jobs_matrices_and_gated_steps(self) -> None:
         want: dict[str, dict[str, tuple[str, ...]]] = {k: {} for k in ALL_KEYS}
         for name, block in self.blocks.items():
