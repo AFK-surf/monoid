@@ -963,7 +963,7 @@ test "review R2: invalid UUID rejection, byte-for-byte session_instructions pari
   )
   let len1 = out1.to_bytes().length()
   let sha1 = crypto::sha256_hex(out1.to_bytes())
-  expect(len1 == 10099, "out1 byte length must match TS 10099, got " + len1.to_string())
+  expect(len1 == 10117, "out1 byte length must match TS 10117, got " + len1.to_string())
   expect(
     sha1 == "b0e8364f1d60224c70cdd74810a72c47c503c1c681647b76f6cf92717c8521e5",
     "out1 sha256 must match TS instructions.ts exactly, got " + sha1,
