@@ -1,11 +1,12 @@
 // Wave 44 tests of what a look at the sessions told packs a pass (`FRESH_SESSIONS_PASS_BYTES`, real SQLite + real
 // builders_replica + libstillfail_shell):
-// - a workspace the pass walked itself packs within `fresh_sessions_pass_bytes`, the look going on from where it stopped
-//   within `transcript_pass_bytes`, the runs at rest kept as a look cut short keeps them;
+// - a look packs within `fresh_sessions_pass_bytes` a pass, the pass that walked the workspace and each going on from
+//   where the one before stopped alike, the runs at rest kept as a look cut short keeps them;
 // - a file larger than that is packed whole in a pass of its own;
 // - a `transcript_pass_bytes` smaller than `fresh_sessions_pass_bytes` bounds both;
 // - a whole sweep packs within `transcript_pass_bytes`;
-// - a workspace walked after one gone on with stops where the budget is spent, its runs at rest kept by the next look;
+// - a workspace walked after one gone on with stops where the budget is spent, each pass going on with it within the
+//   fresh budget, its runs at rest kept by the look that reaches them;
 // - a place with nothing in it, begun again each pass, keeps no look cut short elsewhere from going on.
 
 import "builders_core"
@@ -94,7 +95,7 @@ fn rw44_close(exp : builders_replica::Exporter, db : sql_db::Db) -> Unit {
   host_native::release_shell()
 }
 
-test "w44 builders-replica: a look walking its workspace packs within the fresh budget, the look going on within the whole, runs at rest kept" (w : World) {
+test "w44 builders-replica: a look walking its workspace and the look going on both pack within the fresh budget, runs at rest kept" (w : World) {
   host_shim::set_world(w)
   let key = "chat:fresh"
   // (by the scan's order every file of `a-rest` before the current run's database, `z-mod`'s and `z-rest`'s databases
@@ -119,12 +120,21 @@ test "w44 builders-replica: a look walking its workspace packs within the fresh 
   debug_assert(rw20_row_size(rep, cur_db) == "db of cur".length(), "the current run's database not reached")
   debug_assert(exp.tr_runs_sealed() == 1, "a-rest kept at once: " + exp.tr_runs_sealed().to_string())
 
-  // Pass 2, going on: both files left packed in one pass within `transcript_pass_bytes`; `z-rest` kept, `z-mod` not.
-  debug_assert(!rw43_pass(exp, rw3_nothing_told()), "the look went on to the end")
+  // Pass 2, going on within the fresh budget too: the current run's database packed, cut short at `z-mod`'s.
+  debug_assert(rw43_pass(exp, rw3_nothing_told()), "the look going on cut short by the fresh budget")
   let d2 = exp.last_diag()
-  debug_assert(d2.tr_mode == "sessions" && d2.tr_resume && !d2.tr_trunc, "the look going on, not cut short")
-  debug_assert(d2.tr_files_packed == 2, "both files left packed: " + d2.tr_files_packed.to_string())
-  debug_assert(rw20_row_size(rep, cur_db) == 2500 && rw20_row_size(rep, zmod_db) == 2500, "both databases packed")
+  debug_assert(d2.tr_mode == "sessions" && d2.tr_resume && d2.tr_trunc, "the look going on, cut short")
+  debug_assert(d2.tr_files_packed == 1, "one file packed: " + d2.tr_files_packed.to_string())
+  debug_assert(rw20_row_size(rep, cur_db) == 2500, "the current run's database packed")
+  debug_assert(rw20_row_size(rep, zmod_db) == "db of z-mod".length(), "z-mod's database not reached")
+  debug_assert(exp.tr_runs_sealed() == 1, "z-rest not judged yet: " + exp.tr_runs_sealed().to_string())
+
+  // Pass 3, going on to the end: `z-mod`'s database packed; `z-rest` kept, `z-mod` not.
+  debug_assert(!rw43_pass(exp, rw3_nothing_told()), "the look went on to the end")
+  let d3 = exp.last_diag()
+  debug_assert(d3.tr_mode == "sessions" && d3.tr_resume && !d3.tr_trunc, "the look going on, not cut short")
+  debug_assert(d3.tr_files_packed == 1, "the last file packed: " + d3.tr_files_packed.to_string())
+  debug_assert(rw20_row_size(rep, zmod_db) == 2500, "z-mod's database packed")
   debug_assert(exp.tr_runs_sealed() == 2, "z-rest kept by the look going on: " + exp.tr_runs_sealed().to_string())
 
   // The next look takes `a-rest` and `z-rest` as found, and keeps `z-mod`.
@@ -222,10 +232,18 @@ test "w44 builders-replica: a workspace walked after one gone on with stops at i
   debug_assert(rw20_row_size(rep, b_ann) == "annotation of b-cur".length(), "the other workspace's first file not reached")
   debug_assert(exp.tr_runs_sealed() == 1, "b-rest not judged yet: " + exp.tr_runs_sealed().to_string())
 
-  // Pass 3: the other workspace gone on with from its first path: both its files packed, `b-rest` kept.
-  debug_assert(!rw43_pass(exp, rw3_nothing_told()), "the look went on to the end")
+  // Pass 3: the other workspace gone on with from its first path, within the fresh budget too: its annotation packed,
+  // cut short at its database.
+  debug_assert(rw43_pass(exp, rw3_nothing_told()), "the other workspace cut short again")
   let d3 = exp.last_diag()
-  debug_assert(d3.tr_resume && !d3.tr_trunc && d3.tr_files_packed == 2, "both other files packed: " + d3.tr_files_packed.to_string())
+  debug_assert(d3.tr_resume && d3.tr_trunc && d3.tr_files_packed == 1, "the annotation alone packed: " + d3.tr_files_packed.to_string())
+  debug_assert(rw20_row_size(rep, b_ann) == 2500, "the annotation packed")
+  debug_assert(exp.tr_runs_sealed() == 1, "b-rest not judged yet: " + exp.tr_runs_sealed().to_string())
+
+  // Pass 4: gone on with to its end: its database packed, `b-rest` kept.
+  debug_assert(!rw43_pass(exp, rw3_nothing_told()), "the look went on to the end")
+  let d4 = exp.last_diag()
+  debug_assert(d4.tr_resume && !d4.tr_trunc && d4.tr_files_packed == 1, "the database packed: " + d4.tr_files_packed.to_string())
   debug_assert(rw20_row_size(rep, b_ann) == 2500 && rw20_row_size(rep, b_db) == 2500, "the other workspace packed")
   debug_assert(exp.tr_runs_sealed() == 2, "b-rest kept: " + exp.tr_runs_sealed().to_string())
 
@@ -252,9 +270,12 @@ test "w44 builders-replica: a place with nothing in it, begun again each pass, k
   debug_assert(rw43_pass(exp, rw20_only([key])), "the walking look cut short by the fresh budget")
   let d1 = exp.last_diag()
   debug_assert(d1.tr_trunc && !d1.tr_resume && d1.tr_files_packed == 1, "one file packed: " + d1.tr_files_packed.to_string())
-  debug_assert(!rw43_pass(exp, rw3_nothing_told()), "the look went on to the end")
+  debug_assert(rw43_pass(exp, rw3_nothing_told()), "the look going on cut short by the fresh budget")
   let d2 = exp.last_diag()
-  debug_assert(d2.tr_resume && !d2.tr_trunc && d2.tr_files_packed == 2, "gone on with, both left packed: " + d2.tr_files_packed.to_string())
+  debug_assert(d2.tr_resume && d2.tr_trunc && d2.tr_files_packed == 1, "gone on with, one packed: " + d2.tr_files_packed.to_string())
+  debug_assert(!rw43_pass(exp, rw3_nothing_told()), "the look went on to the end")
+  let d3 = exp.last_diag()
+  debug_assert(d3.tr_resume && !d3.tr_trunc && d3.tr_files_packed == 1, "gone on with, the last packed: " + d3.tr_files_packed.to_string())
   debug_assert(rw20_row_size(rep, note1) == 2500 && rw20_row_size(rep, cur_db) == 2500, "both packed")
   rw44_close(exp, db)
 }
