@@ -261,6 +261,27 @@ pub fn idle_branch_cache(c : Cache, default_head : String, now : Double) -> Bool
   c.ref_.starts_with("refs/heads/") && c.ref_ != default_head && c.accessed > 0.0 && now - c.accessed >= idle_branch_s
 }
 
+/// A hosted Mac's cut Rust build, saved only when main's build of a heavy part ran out of time
+/// (`native-mac-cargo-v<N>-<part>-<run_id>-<attempt>`, pipeline.yml and main-natives-linux.yml) so the next run carries
+/// on from it. Once a run finishes the part, none of that part is saved again: kept as its kind's newest, main's cut
+/// target sat there till GitHub evicted it (two of 316 MB, read last 5 hours before, 2026-12-17). 4 hours covers the
+/// runs that resume it.
+let idle_cut_mac_cargo_s : Double = 4.0 * 3600.0
+
+/// `native-mac-cargo-v<N>-<part>-<run_id>-<attempt>`: a cut build's target, never the natives' long-lived Cargo caches
+/// (`native-<part>-cargo-v<N>-…`, `native-cargo-reg-v<N>-…`)
+pub fn is_cut_mac_cargo_cache(key : String) -> Bool {
+  let parts = key.split("-")
+  parts.length() >= 6 && parts[0] == "native" && parts[1] == "mac" && parts[2] == "cargo" &&
+  is_version_tag(parts[3]) && is_run_attempt_key(key)
+}
+
+/// A cut Mac Rust build's target neither made nor read for `idle_cut_mac_cargo_s`, on any ref (a missing time keeps it)
+pub fn stale_cut_mac_cargo_cache(c : Cache, now : Double) -> Bool {
+  is_cut_mac_cargo_cache(c.key) && c.created > 0.0 && c.accessed > 0.0 && now - c.created >= idle_cut_mac_cargo_s &&
+  now - c.accessed >= idle_cut_mac_cargo_s
+}
+
 /// The most the caches kept may hold: GitHub's 10 GB less two and a half for what runs save while this one has not
 /// run again (a prune each quarter hour, and after each of main's runs).
 pub let repo_cache_cap_bytes : Int64 = 7500000000L
@@ -809,6 +830,10 @@ pub fn select_prune_targets(
       }
     }
     if idle_branch_cache(c, default_head, now) {
+      gone.push(c)
+      continue
+    }
+    if stale_cut_mac_cargo_cache(c, now) {
       gone.push(c)
       continue
     }
