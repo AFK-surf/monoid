@@ -542,3 +542,39 @@ test "projects_live_write_gen moves for membership writes and for the columns th
   closing.publish_shared_writes()
   expect(projects_live_write_gen() == gen + 1, "pending published")
 }
+
+// A Comma index's own file (comma-indexes/<ws>.db) and the store's tables no answer reads, written every second on a
+// busy station, against the tables an answer reads (or a trigger of theirs writes) that must still move it.
+test "outflowChats moves for no write of a Comma index or the store's tables its answers never read" {
+  let db = Db::mock_for_test(1L)
+  let gen = outflow_chats_write_gen()
+  for table in [
+    "stats_index", "task_index", "meta", "comma_stats_age", "comma_stats_age_progress", "comma_stats_age_station_gen",
+    "runtime_sessions", "latest_thread_rows", "latest_thread_scopes", "latest_thread_members", "latest_thread_meta",
+    "session_list_rows", "session_binding_rows", "session_count_meta", "session_turns", "workspace_activity",
+    "card_outbox_head", "card_outbox_meta", "card_posts", "card_post_scopes", "widget_source_rows",
+    "widget_source_scopes", "widget_states", "usage_chat_dirty_scope", "usage_chat_progress", "usage_detail_lookup",
+    "usage_history", "usage_minute_scope", "remote_run_progress", "session_creators", "cloud_archive_objects",
+    "cloud_catalog_upkeep", "cloud_compactions", "cloud_fence_pins", "mesh_relay_records", "mesh_relay_tokens",
+    "devices", "identities", "auth_kv", "open_proposals", "pending_proposals",
+    // (their triggers write only tables no answer reads)
+    "opened_chats", "card_outcomes", "usage_detail", "session_up_job_rows",
+  ] {
+    for sql in ["INSERT INTO " + table + " VALUES(1)", "INSERT OR REPLACE INTO " + table + " VALUES(1)", "UPDATE " + table + " SET x=1", "DELETE FROM " + table + " WHERE rowid=1"] {
+      db.note_table_write(sql, false)
+      expect(!db.pending_outflow_chats_write && outflow_chats_write_gen() == gen, sql)
+    }
+  }
+  for table in [
+    "letters", "letter_deliveries", "entries", "turns", "reads", "threads", "sessions", "thread_sessions", "thread_state",
+    "closed_cards", "pending_system_cards", "outflow_chat_order", "outflow_chat_progress", "thread_people",
+    "comma_router_connects", "comma_task_participants",
+  ] {
+    let writer = Db::mock_for_test(2L)
+    writer.note_table_write("INSERT INTO " + table + " VALUES(1)", false)
+    expect(writer.pending_outflow_chats_write, table)
+    let deleting = Db::mock_for_test(3L)
+    deleting.note_table_write("DELETE FROM " + table, false)
+    expect(deleting.pending_outflow_chats_write, "delete " + table)
+  }
+}

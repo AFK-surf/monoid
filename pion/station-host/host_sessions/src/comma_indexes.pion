@@ -209,10 +209,9 @@ struct IndexKeeper {
   // What the keeper hands the `notices` worker.
   mailbox : Mutex[NotifyMailbox]
   mut reads : Option[sql_db::Db]
-  // Other stations' `outflowUsage` answered on `reads` (comma_usage_cache.pion), let go as `reads` is made again.
-  usage_cache : UsageCache
-  // Other stations' `outflowChats` answered on `reads` (comma_chats_cache.pion), let go with `usage_cache`.
-  chats_cache : ChatsCache
+  // Other stations' `outflowUsage` and `outflowChats` answered on `reads`, and this station's own read by its builder
+  // (comma_usage_cache.pion, comma_chats_cache.pion), let go as `reads` is made again.
+  read_cache : CommaReadCache
   busy_ms : Int
   build_gate : Option[(Channel[Bool], Channel[Bool])]
   build_gated : AtomicInt
@@ -235,10 +234,13 @@ fn comma_index_path(data : String, ws : String) -> String {
 // A workspace's index database opened for writes: WAL, so the keeper's pages and a build's write do not wait on each
 // other's whole-file lock, and a 16 MiB page cache over its tens of MB of rows. Both are asked and never required: a
 // connection holding the file (another process mid hand-over, an EXCLUSIVE lock) leaves it as it was, never failed.
+// One there already is attached, never made (`Db::create` lets go of every cache the process keeps by its shared
+// write generations, as for a file made again: a keeper's or builder's open of its index would let other stations'
+// answers go).
 fn comma_open_index_db(path : String, wait_ms : Int) -> Result[sql_db::Db, String] {
-  let db = ix(sql_db::Db::create(path, wait_ms=wait_ms))?
-  let _ = db.exec("PRAGMA journal_mode = WAL;")
-  let _ = db.exec("PRAGMA cache_size = -16384;")
+  let db = match sql_db::Db::attach(path, wait_ms=wait_ms) { Ok(d) => d; Err(_) => ix(sql_db::Db::create(path, wait_ms=wait_ms))? }
+  let _ = db.set_journal_wal()
+  let _ = db.set_cache_size_kib(16384)
   Ok(db)
 }
 
@@ -365,19 +367,50 @@ fn comma_peer_read_here(
   comma_read_here_at(data, db, op, comma_peer_args(data, ws, args, words).0, words, now_ms)
 }
 
-// What another station's read of the workspace `ws` asks (`args`, its text) as this station's reader takes it, and
-// whether `ws` is this station's home workspace.
-fn comma_peer_args(data : String, ws : String, args : String, words : host_upkeep::Words) -> (base_codec::Json, Bool) {
-  let cloud = cloud_of(data)
-  let fields = match base_codec::json_parse(args) { Ok(Obj(fs)) => fs; _ => [] }
-  let lang_str = match words.lang {
+// The language another station's read is said in (`lang` of its ask).
+fn comma_lang_str(words : host_upkeep::Words) -> String {
+  match words.lang {
     station_ops::Lang::Zh => "zh"
     station_ops::Lang::ZhTw => "zh-TW"
     station_ops::Lang::En => "en"
     station_ops::Lang::Ja => "ja"
     station_ops::Lang::Ko => "ko"
   }
-  base_codec::json_obj_set(fields, "lang", base_codec::json_str(lang_str))
+}
+
+// This station's own read of `op` (`args` naming its workspace in `ws`) for a build, answered from and kept in
+// `read_cache` when given, under the very key another station's read of the same is (`Read`): an answer either made
+// serves the other while nothing it was made of changed. Neither answer reads `lang`, which keys it alone.
+fn comma_read_here_kept(w : World, data : String, db : sql_db::Db, op : String, args : base_codec::Json, read_cache : Option[CommaReadCache]) -> Result[String, String] {
+  let rc = match read_cache { Some(rc) => rc; None => return comma_read_here(w, data, db, op, args) }
+  let of = prop(args, "ws")
+  let ws = field(of, "workspace")
+  if ws.trim() == "" || (op != "outflowUsage" && op != "outflowChats") { return comma_read_here(w, data, db, op, args) }
+  let home = prop(of, "home") is Bool(true)
+  if op == "outflowUsage" {
+    return rc.usage_answer(db, data, ws, home, args, fn() -> Result[(String, Bool), String] {
+      comma_read_usage_made(db, builders_core::ShellClient::new(), data, base_codec::json_obj([("args", args)]))
+    })
+  }
+  let words = host_upkeep::config_lang(w, data)
+  let now_ms = clock_now_ms(w)
+  let pages = comma_pages_of(data, Some(ws), now_ms.to_double() / 1000.0)
+  let lang_str = comma_lang_str(words)
+  let keyed : Array[(String, base_codec::Json)] = []
+  match args { Obj(fs) => { for f in fs { keyed.push(f) } }; _ => () }
+  base_codec::json_obj_set(keyed, "lang", base_codec::json_str(lang_str))
+  let key = comma_chats_cache_key(ws, home, lang_str, pages, base_codec::json_obj(keyed), comma_chats_words(words))
+  rc.chats_answer(db, data, key, now_ms, fn() -> Result[(String, Bool), String] {
+    comma_read_chats_made(data, db, args, words, now_ms, pages)
+  })
+}
+
+// What another station's read of the workspace `ws` asks (`args`, its text) as this station's reader takes it, and
+// whether `ws` is this station's home workspace.
+fn comma_peer_args(data : String, ws : String, args : String, words : host_upkeep::Words) -> (base_codec::Json, Bool) {
+  let cloud = cloud_of(data)
+  let fields = match base_codec::json_parse(args) { Ok(Obj(fs)) => fs; _ => [] }
+  base_codec::json_obj_set(fields, "lang", base_codec::json_str(comma_lang_str(words)))
   let home = ws == field(cloud, "workspace")
   base_codec::json_obj_set(fields, "ws", base_codec::json_obj([("workspace", base_codec::json_str(ws)), ("home", base_codec::json_bool(home))]))
   (base_codec::json_obj(fields), home)
@@ -569,9 +602,9 @@ fn comma_apply_index_rows(
 // with `moved`), its Task rows taken away as `comma_moved_drop` says. `spent` (a JSON array): the stations whose usage
 // is read too (stats.ts `usageOf`), alone of them unless `moved` names them or is "": its last two days, or every day
 // with `usage_full` (a retry of stations a build of every station's usage left unread).
-fn comma_build(w : World, data : String, plane : Option[host_mesh::PlaneInbox], ws : String, usage : Bool, now : Int64, stopping : AtomicInt, busy_ms : Int = 5000, build_gate : Option[(Channel[Bool], Channel[Bool])] = None, moved : String = "", spent : String = "[]", unread_ids : Array[String] = [], usage_full~ : Bool = false, pool~ : Option[host_runtime::WorkerPool[IndexPeerRead]] = None, conns~ : Option[BuilderConns] = None) -> Result[(Int, Int, Int), String] {
+fn comma_build(w : World, data : String, plane : Option[host_mesh::PlaneInbox], ws : String, usage : Bool, now : Int64, stopping : AtomicInt, busy_ms : Int = 5000, build_gate : Option[(Channel[Bool], Channel[Bool])] = None, moved : String = "", spent : String = "[]", unread_ids : Array[String] = [], usage_full~ : Bool = false, pool~ : Option[host_runtime::WorkerPool[IndexPeerRead]] = None, conns~ : Option[BuilderConns] = None, read_cache~ : Option[CommaReadCache] = None) -> Result[(Int, Int, Int), String] {
   if moved != "" {
-    return comma_build_moved(w, data, plane, ws, now, stopping, busy_ms, moved, spent=spent, unread_ids=unread_ids, usage_full=usage_full, pool=pool, conns=conns)
+    return comma_build_moved(w, data, plane, ws, now, stopping, busy_ms, moved, spent=spent, unread_ids=unread_ids, usage_full=usage_full, pool=pool, conns=conns, read_cache=read_cache)
   }
   match build_gate { Some((entered, release)) => { let _ = entered.send(true); let _ = release.recv() }; None => () }
   let cloud = cloud_of(data)
@@ -587,7 +620,7 @@ fn comma_build(w : World, data : String, plane : Option[host_mesh::PlaneInbox], 
     comma_station_rows(fn(op : String, args : base_codec::Json) -> Result[String, String] {
       let fs = match args { Obj(f) => f; _ => [] }
       fs.push(("ws", of))
-      comma_read_here(w, data, rdb, op, base_codec::json_obj(fs))
+      comma_read_here_kept(w, data, rdb, op, base_codec::json_obj(fs), read_cache)
     }, None, from, now, usage || spent_has(spent, ""), usage_from=Some(usage_from))
   })?
   let from_day = comma_day_of(usage_from)
@@ -644,7 +677,7 @@ fn comma_build(w : World, data : String, plane : Option[host_mesh::PlaneInbox], 
 // roster it names; a station read by key gives its chats that moved and those gone, one read whole (said `whole`, or
 // from before keys) all of them. Each station `spent` names gives its usage too (every day with `usage_full`, else its
 // last two), or alone when `moved` does not name it.
-fn comma_build_moved(w : World, data : String, plane : Option[host_mesh::PlaneInbox], ws : String, now : Int64, stopping : AtomicInt, busy_ms : Int, moved : String, spent : String = "[]", unread_ids : Array[String] = [], usage_full~ : Bool = false, pool~ : Option[host_runtime::WorkerPool[IndexPeerRead]] = None, conns~ : Option[BuilderConns] = None) -> Result[(Int, Int, Int), String] {
+fn comma_build_moved(w : World, data : String, plane : Option[host_mesh::PlaneInbox], ws : String, now : Int64, stopping : AtomicInt, busy_ms : Int, moved : String, spent : String = "[]", unread_ids : Array[String] = [], usage_full~ : Bool = false, pool~ : Option[host_runtime::WorkerPool[IndexPeerRead]] = None, conns~ : Option[BuilderConns] = None, read_cache~ : Option[CommaReadCache] = None) -> Result[(Int, Int, Int), String] {
   let by = match base_codec::json_parse(moved) { Ok(Obj(fs)) => fs; _ => return Err("what moved is not known") }
   // (each station read, with what of its chats: none but its spending's when only `spent` names it)
   let named : Array[String] = []
@@ -672,7 +705,7 @@ fn comma_build_moved(w : World, data : String, plane : Option[host_mesh::PlaneIn
         comma_station_rows_keyed(fn(op : String, args : base_codec::Json) -> Result[String, String] {
           let fs = match args { Obj(f) => f; _ => [] }
           fs.push(("ws", of))
-          comma_read_here(w, data, rdb, op, base_codec::json_obj(fs))
+          comma_read_here_kept(w, data, rdb, op, base_codec::json_obj(fs), read_cache)
         }, None, from, now, spent_has(spent, ""), match m { Some(j) => keys_of(j); None => None }, chats=m is Some(_), usage_from=Some(usage_from))
       })?
       stations.push(rows.index_rows(from_day))
@@ -870,12 +903,12 @@ fn keeper_defer(x : WsIndex, usage : Bool, now : Int64) -> Unit {
 }
 
 // Only immutable build inputs cross the boundary. The keeper owns its DB.
-fn index_build(w : World, data : String, plane : Option[host_mesh::PlaneInbox], bridge : host_connects::CommaBridge, stopping : AtomicInt, busy_ms : Int, b : IndexBuild, pool : Option[host_runtime::WorkerPool[IndexPeerRead]], conns : BuilderConns) -> Unit {
+fn index_build(w : World, data : String, plane : Option[host_mesh::PlaneInbox], bridge : host_connects::CommaBridge, stopping : AtomicInt, busy_ms : Int, b : IndexBuild, pool : Option[host_runtime::WorkerPool[IndexPeerRead]], conns : BuilderConns, read_cache : CommaReadCache) -> Unit {
   if stopping.load() != 0 { return }
   let ws = b.ws
   let usage = b.usage
   let ids : Array[String] = []
-  let (unread, sc, tc) = match comma_build(w, data, plane, ws, usage, clock_now_ms(w), stopping, busy_ms=busy_ms, build_gate=b.gate, moved=b.moved, spent=b.spent, unread_ids=ids, usage_full=b.usage_full, pool=pool, conns=Some(conns)) { Ok(v) => v; Err(e) => { io_eprintln(w, "comma: the statistics were not read this time: " + e); (-1, 0, 0) } }
+  let (unread, sc, tc) = match comma_build(w, data, plane, ws, usage, clock_now_ms(w), stopping, busy_ms=busy_ms, build_gate=b.gate, moved=b.moved, spent=b.spent, unread_ids=ids, usage_full=b.usage_full, pool=pool, conns=Some(conns), read_cache=Some(read_cache)) { Ok(v) => v; Err(e) => { io_eprintln(w, "comma: the statistics were not read this time: " + e); (-1, 0, 0) } }
   let _ = bridge.index_in.send(host_connects::CommaIndexAsk::Built(ws, usage, unread, sc, tc, ids_json(ids)))
 }
 
@@ -971,6 +1004,8 @@ pub fn run_comma_indexes(w : World, s : Scope, data : String, bridge : host_conn
   let stopping = AtomicInt::new(0)
   let current = AtomicInt::new(0)
   let mailbox : Mutex[NotifyMailbox] = Mutex::new(NotifyMailbox::new())
+  // (the answers of this station's reads, shared by the keeper's thread and its builder's)
+  let read_cache = CommaReadCache::new_live()
   let readers : Array[host_runtime::WorkerPool[IndexPeerRead]] = []
   if plane.is_some() { for _ in 0..<COMMA_BUILDERS { readers.push(index_peer_pool(s)) } }
   // One builder, one running and one waiting build: a build holds every station's rows of the workspace, so two at
@@ -982,7 +1017,7 @@ pub fn run_comma_indexes(w : World, s : Scope, data : String, bridge : host_conn
         // (this worker's own connections, kept from build to build: comma_builder_conns.pion)
         let conns = BuilderConns::new()
         worker.run_worker(fn(b : IndexBuild, _stop : host_runtime::CancelToken) -> Unit {
-          index_build(w, data, plane, bridge, stopping, busy_ms, b, pool, conns)
+          index_build(w, data, plane, bridge, stopping, busy_ms, b, pool, conns, read_cache)
         }, on_idle=fn() -> Unit { conns.release_memory() })
         conns.close()
       })
@@ -1002,7 +1037,7 @@ pub fn run_comma_indexes(w : World, s : Scope, data : String, bridge : host_conn
     ))
     None => None
   }
-  let k = IndexKeeper::{ w: w, builds, notices, data: data, bridge: bridge, plane: plane, all: Map::new(), notify_at: 0L, notify_gen: current, stopping: stopping, active: Map::new(), notify_moved: ChatsMoved::new(), notify_usage_at: 0L, notify_usage: false, mailbox, reads: None, usage_cache: UsageCache::new_live(), chats_cache: ChatsCache::new_live(), busy_ms: busy_ms, build_gate: build_gate, build_gated: AtomicInt::new(0) }
+  let k = IndexKeeper::{ w: w, builds, notices, data: data, bridge: bridge, plane: plane, all: Map::new(), notify_at: 0L, notify_gen: current, stopping: stopping, active: Map::new(), notify_moved: ChatsMoved::new(), notify_usage_at: 0L, notify_usage: false, mailbox, reads: None, read_cache, busy_ms: busy_ms, build_gate: build_gate, build_gated: AtomicInt::new(0) }
   // (`index_kept` raised by the starter before this thread runs, so no connect starts without it; lowered here at its end)
   // (`released`: its connections' clean pages let go since it last worked. After work the first wait past one idle
   // trim ends at it, once, to let them go on this thread; the next waits as before: no wake while it stays idle)
@@ -1030,8 +1065,37 @@ pub fn run_comma_indexes(w : World, s : Scope, data : String, bridge : host_conn
   for ws in k.all.keys() { k.all[ws].db.close() }
   match k.reads { Some(db) => db.close(); None => () }
   // (what they told `stillfail heap` taken back)
-  k.chats_cache.clear()
-  k.usage_cache.clear()
+  k.read_cache.clear()
+}
+
+// Another station's read `op` of the workspace `ws` (`args`, its text) on the keeper's `reads`: `outflowUsage` and
+// `outflowChats` answered from and kept in `read_cache` (every other station reads them within a second or two of this
+// one spending or a chat here moving, each with its own now: one answer serves them all, and the local build's too).
+fn keeper_peer_read(read_cache : CommaReadCache, d : sql_db::Db, data : String, ws : String, op : String, args : String, words : host_upkeep::Words, now_ms : Int64) -> Result[String, String] {
+  if op == "outflowUsage" {
+    let (asked, home) = comma_peer_args(data, ws, args, words)
+    return read_cache.usage_answer(d, data, ws, home, asked, fn() -> Result[(String, Bool), String] {
+      comma_read_usage_made(d, builders_core::ShellClient::new(), data, base_codec::json_obj([("args", asked)]))
+    })
+  }
+  if op == "outflowChats" {
+    let (asked, home) = comma_peer_args(data, ws, args, words)
+    let pages = comma_pages_of(data, Some(ws), now_ms.to_double() / 1000.0)
+    let key = comma_chats_cache_key(ws, home, field(asked, "lang"), pages, asked, comma_chats_words(words))
+    return read_cache.chats_answer(d, data, key, now_ms, fn() -> Result[(String, Bool), String] {
+      comma_read_chats_made(data, d, asked, words, now_ms, pages)
+    })
+  }
+  comma_peer_read_here(data, d, ws, op, args, words, now_ms)
+}
+
+// The keeper's read connection to the store (`reads`): a long-lived read connection's page cache and temporary b-trees
+// (`sql_db::READ_CONN_PRAGMAS`), never `query_only`, as a store from before has a read make `usage_span` or the chat
+// order on it first (`comma_read_usage_made`, `comma_read_chats_made`).
+fn keeper_reads_attach(data : String) -> Result[sql_db::Db, sql_db::SqlError] {
+  let d = sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000)?
+  let _ = d.set_read_pragmas()
+  Ok(d)
 }
 
 /// Lets go of the clean pages the keeper's own connections keep (its indexes' and its reads'), on its thread.
@@ -1039,7 +1103,7 @@ fn IndexKeeper::release_memory(self : IndexKeeper) -> Unit {
   for ws in self.all.keys() { self.all[ws].db.release_memory() }
   match self.reads { Some(db) => db.release_memory(); None => () }
   // (and the answers no ask can be answered by again)
-  self.chats_cache.prune_stale(clock_now_ms(self.w), self.reads)
+  self.read_cache.prune_stale(clock_now_ms(self.w), self.reads)
 }
 
 fn IndexKeeper::take(self : IndexKeeper, m : host_connects::CommaIndexAsk) -> Unit {
@@ -1116,9 +1180,8 @@ fn IndexKeeper::take(self : IndexKeeper, m : host_connects::CommaIndexAsk) -> Un
         let said = match base_codec::json_parse(said_text) { Ok(j) => j; Err(_) => continue }
         let at_ws = field(said, "ws")
         if at_ws == "" && self.reads is None && self.all.length() > 0 {
-          self.reads = match sql_db::Db::attach(self.data + "/stillfail.db", wait_ms=5000) { Ok(d) => Some(d); Err(_) => None }
-          self.usage_cache.clear()
-          self.chats_cache.clear()
+          self.reads = match keeper_reads_attach(self.data) { Ok(d) => Some(d); Err(_) => None }
+          self.read_cache.clear()
         }
         let home = field(cloud_of(self.data), "workspace")
         for k in self.all.keys() {
@@ -1144,30 +1207,10 @@ fn IndexKeeper::take(self : IndexKeeper, m : host_connects::CommaIndexAsk) -> Un
         if wake != 0L { sth_push_sys(wake, ptr_null(), 0L) }
         return
       }
-      let db = match self.reads { Some(d) => Ok(d); None => match sql_db::Db::attach(self.data + "/stillfail.db", wait_ms=5000) { Ok(d) => { self.reads = Some(d); self.usage_cache.clear(); self.chats_cache.clear(); Ok(d) }; Err(e) => Err(e.message) } }
+      let db = match self.reads { Some(d) => Ok(d); None => match keeper_reads_attach(self.data) { Ok(d) => { self.reads = Some(d); self.read_cache.clear(); Ok(d) }; Err(e) => Err(e.message) } }
       let words = host_upkeep::config_lang(self.w, self.data)
       let _ = reply.send(match db {
-        Ok(d) if op == "outflowUsage" => {
-          // (every other station reads it within a second or two of this one spending: one answer serves them all)
-          let (asked, home) = comma_peer_args(self.data, ws, args, words)
-          let data = self.data
-          self.usage_cache.answer(d, data, ws, home, asked, fn() -> Result[(String, Bool), String] {
-            comma_read_usage_made(d, builders_core::ShellClient::new(), data, base_codec::json_obj([("args", asked)]))
-          })
-        }
-        Ok(d) if op == "outflowChats" => {
-          // (every other station reads them within a second or two of a chat here moving, each with its own now: one
-          // answer serves them all)
-          let (asked, home) = comma_peer_args(self.data, ws, args, words)
-          let data = self.data
-          let now_ms = clock_now_ms(self.w)
-          let pages = comma_pages_of(data, Some(ws), now_ms.to_double() / 1000.0)
-          let key = comma_chats_cache_key(ws, home, field(asked, "lang"), pages, asked, comma_chats_words(words))
-          self.chats_cache.answer(d, data, key, now_ms, fn() -> Result[(String, Bool), String] {
-            comma_read_chats_made(data, d, asked, words, now_ms, pages)
-          })
-        }
-        Ok(d) => comma_peer_read_here(self.data, d, ws, op, args, words, clock_now_ms(self.w))
+        Ok(d) => keeper_peer_read(self.read_cache, d, self.data, ws, op, args, words, clock_now_ms(self.w))
         Err(e) => Err(e)
       })
       if wake != 0L { sth_push_sys(wake, ptr_null(), 0L) }
