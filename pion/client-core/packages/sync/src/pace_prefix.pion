@@ -43,6 +43,16 @@ fn pace_write_prefix(sb : StringBuilder, list : Option[base_codec::Json], lo : I
   sb.write_byte(93 as Byte)
 }
 
+fn pace_list_prefix(entry : Option[(base_codec::Json, String)], node : base_codec::Json, lo : Int, hi : Int) -> Option[String] {
+  let text = match pace_matching_text(entry, node) { Some(t) => t; None => return None }
+  let xs = match node { base_codec::Json::Arr(a) => a; _ => return None }
+  if hi <= lo || xs.length() == 0 || pace_tuple_key(xs[0]) < lo { return None }
+  let mut n = xs.length()
+  while n > 0 && pace_tuple_key(xs[n - 1]) >= hi { n -= 1 }
+  if n == 0 { return None }
+  pace_list_head(text, xs.length() - n)
+}
+
 fn pace_prefix_sha(compact : base_codec::Json, from_hour : Int, since_hour : Int, since_quarter : Int) -> String {
   pace_prefix_sha_with_slices(compact, from_hour, since_hour, since_quarter, None)
 }
@@ -91,11 +101,17 @@ fn pace_prefix_sha_with_slices(compact : base_codec::Json, from_hour : Int, sinc
     sb.write_string(",\"")
     sb.write_string(key)
     sb.write_string("\":")
-    if i == 4 || i == 6 {
-      pace_write_prefix(sb, base_codec::json_get(compact, key), (from_hour + 184) * 4, since_quarter)
-    } else {
-      pace_write_prefix(sb, base_codec::json_get(compact, key), from_hour, since_hour)
+    let (lo, hi) = if i == 4 || i == 6 { ((from_hour + 184) * 4, since_quarter) } else { (from_hour, since_hour) }
+    let list = base_codec::json_get(compact, key)
+    match (slices, list) {
+      (Some(s), Some(node)) => if pace_list_prefix(s.list(key), node, lo, hi) is Some(head) {
+        sb.write_string(head)
+        sb.write_byte(93 as Byte)
+        continue
+      }
+      _ => ()
     }
+    pace_write_prefix(sb, list, lo, hi)
   }
   sb.write_byte(125 as Byte)
   crypto::sha256_hex(sb.to_string().to_bytes()).slice(0, 16)

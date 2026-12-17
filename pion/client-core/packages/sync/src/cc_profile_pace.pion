@@ -809,7 +809,7 @@ fn pace_take_said(held : PaceHeld, has_prev : Bool, said : base_codec::Json, rev
     let prev_c = if has_prev { pace_compact_of(held) } else { None }
     if present::cj_true(said, "tail") {
       match prev_c {
-        Some(c) => merge_pace_tail_compact(c, said, req_tail, prefix_kept=prefix_kept)
+        Some(c) => merge_pace_tail_compact(c, said, req_tail, prefix_kept=prefix_kept, ordered=held.ordered)
         None => PaceMerge::Refetch
       }
     } else {
@@ -869,6 +869,11 @@ fn ClientCore::read_profile_pace_k(self : ClientCore, st : String, read : PaceRe
     }
   }
   let held = self.pace_held(st)
+  // Mirror station_read_k's unsent path before hashing a request that cannot leave.
+  if !self.station_read_open(st) || self.station_transport_of(st).is_none() {
+    finish()
+    return
+  }
   let has_prev = pace_has_value(held)
   let rev = if whole || !has_prev { "" } else { held.rev }
   let mut path = "/profiles/pace?v=2&compact=1"

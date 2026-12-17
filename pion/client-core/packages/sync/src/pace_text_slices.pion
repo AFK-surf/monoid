@@ -65,6 +65,50 @@ fn pace_stringify_compact(c : base_codec::Json, slices : PaceTextSlices) -> Stri
   }
 }
 
+// Only canonical speed and cache lists have entries. Their tuples are flat.
+// Walk back over the removed rows, ignoring brackets in names. Raw seeds exclude
+// escapes, but a previous local write may have introduced them.
+fn pace_list_head(text : String, drop_rows : Int) -> Option[String] {
+  if text.length() < 4 || text.contains("\\") { return None }
+  let mut end = text.length() - 1
+  let mut quoted = false
+  let mut left = drop_rows
+  while end > 1 && left > 0 {
+    end -= 1
+    let b = text.code_unit_at(end)
+    if b == 34 { quoted = !quoted }
+    if !quoted && b == 91 {
+      if end <= 1 || text.code_unit_at(end - 1) != 44 { return None }
+      end -= 1
+      left -= 1
+    }
+  }
+  if left != 0 || end <= 1 || text.code_unit_at(end - 1) != 93 { return None }
+  Some(text.slice(0, end))
+}
+
+fn pace_join_list(entry : Option[(base_codec::Json, String)], node : base_codec::Json, cache : Bool) -> Option[String] {
+  let (old, text) = match entry { Some(e) => e; None => return None }
+  let xs = match old { base_codec::Json::Arr(a) => a; _ => return None }
+  let ys = match node { base_codec::Json::Arr(a) => a; _ => return None }
+  let mut n = 0
+  while n < xs.length() && n < ys.length() && physical_equal(xs[n], ys[n]) { n += 1 }
+  if n == 0 { return None }
+  let head = match pace_list_head(text, xs.length() - n) { Some(h) => h; None => return None }
+  match pace_inspect_list(Some(node), cache, checked_rows=n) {
+    PaceInspect::Canonical => ()
+    _ => return None
+  }
+  let sb = StringBuilder::new()
+  sb.write_string(head)
+  for i in n..<ys.length() {
+    sb.write_byte(44 as Byte)
+    base_codec::json_write_to(sb, ys[i])
+  }
+  sb.write_byte(93 as Byte)
+  Some(sb.to_string())
+}
+
 fn pace_compact_text(c : base_codec::Json, slices : PaceTextSlices) -> Option[String] {
   let fields = match c {
     base_codec::Json::Obj(a) if a.length() == 7 || a.length() == 8 => a
@@ -107,13 +151,16 @@ fn pace_compact_text(c : base_codec::Json, slices : PaceTextSlices) -> Option[St
     sb.write_string("\":")
     match pace_matching_text(slices.list(key), node) {
       Some(t) => sb.write_string(t)
-      None => match pace_inspect_list(Some(node), i >= 5) {
-        PaceInspect::Canonical => {
-          let text = base_codec::json_stringify(node)
-          slices.keep(key, node, text)
-          sb.write_string(text)
+      None => {
+        let text = match pace_join_list(slices.list(key), node, i >= 5) {
+          Some(t) => t
+          None => match pace_inspect_list(Some(node), i >= 5) {
+            PaceInspect::Canonical => base_codec::json_stringify(node)
+            _ => return None
+          }
         }
-        _ => return None
+        slices.keep(key, node, text)
+        sb.write_string(text)
       }
     }
   }
