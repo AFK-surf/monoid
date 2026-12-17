@@ -328,17 +328,38 @@ test("preview responses use x-stillfail-wire-encoding: zstd when negotiated, pre
   assert.deepEqual(zstdDecompressSync(packedHtml), htmlFull);
   assert.ok(packedHtml.length < htmlFull.length / 5);
 
-  // Binary media, fonts, already content-encoded, already wire-encoded, and tiny buffers are left untouched.
+  // Binary media, fonts, already content-encoded, and tiny buffers are left untouched.
   const skipped: Answer[] = [
     { status: 200, headers: { "content-type": "image/png" }, body: wasmPayload },
     { status: 200, headers: { "content-type": "font/woff2" }, body: wasmPayload },
     { status: 200, headers: { "content-type": "text/javascript", "content-encoding": "gzip" }, body: wasmPayload },
-    { status: 200, headers: { "content-type": "application/wasm", [WIRE_ENCODING]: ZSTD }, body: wasmPayload },
     { status: 200, headers: { "content-type": "text/plain" }, body: Buffer.from("tiny") },
   ];
   for (const skip of skipped) {
     assert.equal(await compressed(skip, wireAsk, "/preview/5173/asset", [], WIRE_ENCODING), skip);
   }
+
+  // Upstream-spoofed x-stillfail-wire-encoding header is always stripped:
+  // (a) Incompressible asset (image/png): stripped and body passed through uncompressed.
+  const spoofedPng: Answer = { status: 200, headers: { "content-type": "image/png", "X-Stillfail-Wire-Encoding": ZSTD }, body: wasmPayload };
+  const cleanedPng = await compressed(spoofedPng, wireAsk, "/preview/5173/logo.png", [], WIRE_ENCODING);
+  assert.equal(cleanedPng.headers[WIRE_ENCODING], undefined);
+  assert.equal(cleanedPng.headers["X-Stillfail-Wire-Encoding"], undefined);
+  assert.equal(cleanedPng.body, wasmPayload);
+
+  // (b) Compressible asset (application/wasm) with negotiated client: spoofed header stripped, body validly compressed.
+  const spoofedWasm: Answer = { status: 200, headers: { "content-type": "application/wasm", "X-Stillfail-Wire-Encoding": ZSTD, "content-length": String(wasmPayload.length) }, body: wasmPayload };
+  const compressedSpoofed = await compressed(spoofedWasm, wireAsk, "/preview/5173/app.wasm", [], WIRE_ENCODING);
+  assert.equal(compressedSpoofed.headers[WIRE_ENCODING], ZSTD);
+  assert.equal(compressedSpoofed.headers["X-Stillfail-Wire-Encoding"], undefined);
+  assert.equal(compressedSpoofed.headers["content-length"], String(wasmPayload.length));
+  assert.deepEqual(zstdDecompressSync(compressedSpoofed.body as Buffer), wasmPayload);
+
+  // (c) Compressible asset with legacy client (no wire negotiation): spoofed header stripped, body passed through raw.
+  const legacySpoofed = await compressed(spoofedWasm, {}, "/preview/5173/app.wasm", [], WIRE_ENCODING);
+  assert.equal(legacySpoofed.headers[WIRE_ENCODING], undefined);
+  assert.equal(legacySpoofed.headers["X-Stillfail-Wire-Encoding"], undefined);
+  assert.equal(legacySpoofed.body, wasmPayload);
 
   // HEAD requests and bodyless status codes (1xx, 204, 304) must never be wire-compressed or open a zstd stream.
   const emptyStream = async function* (): AsyncGenerator<Buffer> {};

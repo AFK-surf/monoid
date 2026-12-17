@@ -26,7 +26,7 @@ fn mzs_call_shell(id : Int64, op : String, args : base_codec::Json, bytes : Opti
   mzs_wait_shell(id)
 }
 
-fn mzs_setup_asked(p : Plane, token : Int64, conn : Int64, sid : Int64, zstd : Bool, wire_zstd : Bool = false) -> Unit {
+fn mzs_setup_asked(p : Plane, token : Int64, conn : Int64, sid : Int64, zstd : Bool, wire_zstd : Bool = false, is_preview : Bool = false) -> Unit {
   let viewer = Viewer::{ managed_by_org: false,
     sub: "u1",
     email: "a@example.com",
@@ -58,6 +58,7 @@ fn mzs_setup_asked(p : Plane, token : Int64, conn : Int64, sid : Int64, zstd : B
     stream: sid,
     key: viewer_key(viewer),
     zstd: zstd,
+    is_preview: is_preview || wire_zstd,
     wire_zstd: wire_zstd,
     deadline: 0L,
     cancel: host_runtime::CancelToken::new(),
@@ -314,10 +315,54 @@ test "parity(compress): preview wire zstd negotiates via x-stillfail-wire-encodi
   debug_assert(!st4.zstd_opening && st4.zstd_id == -1L, "204 skips wire zstd")
 
   let tok5 = 3005L
-  mzs_setup_asked(p, tok5, 34L, 305L, false, wire_zstd=false)
+  mzs_setup_asked(p, tok5, 34L, 305L, false, wire_zstd=false, is_preview=true)
   p.stream_open(tok5, 200, "{\"content-type\":\"application/wasm\",\"content-length\":\"1024\"}", "")
   let st5 = match p.members.streams.get(tok5) { Some(s) => s; None => panic("st5 missing") }
   debug_assert(!st5.zstd_opening && st5.zstd_id == -1L, "HEAD (wire_zstd=false) skips wire zstd")
+
+  // 4) Upstream-spoofed x-stillfail-wire-encoding header is stripped on uncompressed preview streams
+  //    (both incompressible image/png and legacy clients with wire_zstd=false).
+  let stripped = strip_preview_wire_header([
+    ("content-type", base_codec::json_str("image/png")),
+    ("X-Stillfail-Wire-Encoding", base_codec::json_str("zstd")),
+    ("content-length", base_codec::json_str("16")),
+  ])
+  debug_assert(stripped.length() == 2 && !headers_has_ci(stripped, WIRE_ENCODING_HEADER), "strip_preview_wire_header removes spoofed header case-insensitively")
+  debug_assert(headers_get_str_ci(stripped, "content-length") == "16", "strip_preview_wire_header preserves other headers")
+
+  let tok6 = 3006L
+  mzs_setup_asked(p, tok6, 35L, 306L, false, wire_zstd=true, is_preview=true)
+  p.stream_open(tok6, 200, "{\"content-type\":\"image/png\",\"X-Stillfail-Wire-Encoding\":\"zstd\",\"content-length\":\"16\"}", "0123456789abcdef")
+  let st6 = match p.members.streams.get(tok6) { Some(s) => s; None => panic("st6 missing") }
+  debug_assert(!st6.zstd_opening && st6.zstd_id == -1L, "spoofed png skips wire zstd")
+
+  let tok7 = 3007L
+  mzs_setup_asked(p, tok7, 36L, 307L, false, wire_zstd=false, is_preview=true)
+  p.stream_open(tok7, 200, "{\"content-type\":\"application/wasm\",\"x-stillfail-wire-encoding\":\"zstd\",\"content-length\":\"16\"}", "0123456789abcdef")
+  let st7 = match p.members.streams.get(tok7) { Some(s) => s; None => panic("st7 missing") }
+  debug_assert(!st7.zstd_opening && st7.zstd_id == -1L, "legacy preview client skips wire zstd")
+
+  // 5) Upstream-spoofed x-stillfail-wire-encoding on compressible WASM with negotiated client is stripped and validly compressed.
+  let tok8 = 3008L
+  mzs_setup_asked(p, tok8, 37L, 308L, false, wire_zstd=true, is_preview=true)
+  p.stream_open(tok8, 200, "{\"content-type\":\"application/wasm\",\"X-Stillfail-Wire-Encoding\":\"zstd\",\"content-length\":\"" + payload.length().to_string() + "\"}", payload)
+  let st8 = match p.members.streams.get(tok8) { Some(s) => s; None => panic("st8 missing") }
+  st8.writing = true
+  let (open8, _) = mzs_take_step(p, tok8)
+  p.stream_zstd_opened(tok8, mzs_wait_shell(open8))
+  let head8 = st8.queue[0].to_string()
+  debug_assert(head8.contains("\"x-stillfail-wire-encoding\":\"zstd\""), "validly compressed preview sets wire header: " + head8)
+  debug_assert(!head8.contains("\"X-Stillfail-Wire-Encoding\""), "spoofed casing stripped: " + head8)
+  st8.queue = []
+  st8.queued = 0
+  let (push8, _) = mzs_take_step(p, tok8)
+  p.stream_zstd_pushed(tok8, false, mzs_wait_shell(push8))
+  p.stream_more(tok8, "", true)
+  let (fin8, _) = mzs_take_step(p, tok8)
+  p.stream_zstd_pushed(tok8, true, mzs_wait_shell(fin8))
+  let unpacked8 = mzs_call_shell(9302L, "zstd.unpack", base_codec::json_obj([("most", base_codec::json_int(1048576))]), Some(station_common::bytes_concat_all(st8.queue)))
+  debug_assert(unpacked8.error == "", "spoofed wasm compresses cleanly: " + unpacked8.error)
+  debug_assert(match unpacked8.bytes { Some(b) => b.to_string() == payload; None => false }, "spoofed wasm roundtrips")
 
   host_native::release_shell()
   let _ = station_sys::unlink(shell_dir)

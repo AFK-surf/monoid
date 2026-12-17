@@ -34,18 +34,22 @@ export async function compressed(answer: Answer, headers: Record<string, string>
   if (path.startsWith("/preview/")) {
     const wire = wireEncoding?.toLowerCase();
     if (!wire) return answer;
-    if (method?.toUpperCase() === "HEAD" || answer.status === 204 || answer.status === 304 || (answer.status >= 100 && answer.status < 200)) return answer;
+    // Strip any upstream-supplied reserved wire encoding header so an untrusted preview service cannot spoof it.
+    const clean = header(answer.headers, wire) !== undefined
+      ? { ...answer, headers: Object.fromEntries(Object.entries(answer.headers).filter(([k]) => k.toLowerCase() !== wire)) }
+      : answer;
+    if (method?.toUpperCase() === "HEAD" || clean.status === 204 || clean.status === 304 || (clean.status >= 100 && clean.status < 200)) return clean;
     const askedWire = (header(headers, wire) ?? "").split(",").some((e) => e.trim().toLowerCase() === ZSTD);
-    if (!askedWire || header(answer.headers, "content-encoding") !== undefined || header(answer.headers, wire) !== undefined) return answer;
-    if (!PREVIEW_COMPRESSIBLE.test(header(answer.headers, "content-type") ?? "")) return answer;
-    if (Buffer.isBuffer(answer.body)) {
-      if (answer.body.length < SMALL) return answer;
-      const sent: Record<string, string> = { ...answer.headers, [wire]: ZSTD };
+    if (!askedWire || header(clean.headers, "content-encoding") !== undefined) return clean;
+    if (!PREVIEW_COMPRESSIBLE.test(header(clean.headers, "content-type") ?? "")) return clean;
+    if (Buffer.isBuffer(clean.body)) {
+      if (clean.body.length < SMALL) return clean;
+      const sent: Record<string, string> = { ...clean.headers, [wire]: ZSTD };
       // Preserve or record the uncompressed length so wire.ts `send` does not replace it with the compressed size.
-      if (header(sent, "content-length") === undefined) sent["content-length"] = String(answer.body.length);
-      return { ...answer, headers: sent, body: await compressWhole(answer.body, { params }) };
+      if (header(sent, "content-length") === undefined) sent["content-length"] = String(clean.body.length);
+      return { ...clean, headers: sent, body: await compressWhole(clean.body, { params }) };
     }
-    return { ...answer, headers: { ...answer.headers, [wire]: ZSTD }, body: compressedStream(answer.body) };
+    return { ...clean, headers: { ...clean.headers, [wire]: ZSTD }, body: compressedStream(clean.body) };
   }
   const asked = (header(headers, "accept-encoding") ?? "").split(",").some((e) => e.trim() === ZSTD);
   if (!asked || header(answer.headers, "content-encoding") !== undefined) return answer;
