@@ -135,13 +135,52 @@ fn hub_normalize_tenant_as_team(raw : base_codec::Json) -> Option[base_codec::Js
   }
 }
 
+fn hub_normalize_auto(raw : base_codec::Json) -> Option[base_codec::Json] {
+  match raw {
+    Obj(_) => ()
+    _ => return None
+  }
+  let dm = hub_trimmed_nonempty(raw, "decisionModel")
+  if dm == "" { return None }
+  let tiers_raw = prop(raw, "tiers")
+  match tiers_raw {
+    Obj(_) => ()
+    _ => return None
+  }
+  let tier_fields : Array[(String, base_codec::Json)] = []
+  for t in TIERS {
+    let tb = prop(tiers_raw, t)
+    match tb {
+      Obj(_) => ()
+      _ => return None
+    }
+    let rt = hub_trimmed_nonempty(tb, "runtime")
+    if station_drivers::runtime_kind_from_str(rt).is_none() { return None }
+    let tfs : Array[(String, base_codec::Json)] = [("runtime", base_codec::json_str(rt))]
+    let m = hub_trimmed_nonempty(tb, "model")
+    if m != "" { tfs.push(("model", base_codec::json_str(m))) }
+    let ef = hub_trimmed_nonempty(tb, "effort")
+    if ef != "" { tfs.push(("effort", base_codec::json_str(ef))) }
+    tier_fields.push((t, base_codec::json_obj(tfs)))
+  }
+  Some(base_codec::json_obj([
+    ("decisionModel", base_codec::json_str(dm)),
+    ("tiers", base_codec::json_obj(tier_fields)),
+  ]))
+}
+
 fn hub_normalize_bind(raw : base_codec::Json) -> base_codec::Json {
-  let rt = hub_trimmed_nonempty(raw, "runtime")
+  let auto_opt = hub_normalize_auto(prop(raw, "auto"))
+  let top = match auto_opt {
+    Some(a) => prop(prop(a, "tiers"), "medium")
+    None => raw
+  }
+  let rt = hub_trimmed_nonempty(top, "runtime")
   let runtime = if station_drivers::runtime_kind_from_str(rt).is_some() { rt } else { "claude" }
   let fs : Array[(String, base_codec::Json)] = [("runtime", base_codec::json_str(runtime))]
-  let model = hub_trimmed_nonempty(raw, "model")
+  let model = hub_trimmed_nonempty(top, "model")
   if model != "" { fs.push(("model", base_codec::json_str(model))) }
-  let effort = hub_trimmed_nonempty(raw, "effort")
+  let effort = hub_trimmed_nonempty(top, "effort")
   if effort != "" { fs.push(("effort", base_codec::json_str(effort))) }
   let profile = hub_trimmed_nonempty(raw, "profile")
   if profile != "" { fs.push(("profile", base_codec::json_str(profile))) }
@@ -159,6 +198,7 @@ fn hub_normalize_bind(raw : base_codec::Json) -> base_codec::Json {
     }
     _ => ()
   }
+  match auto_opt { Some(a) => fs.push(("auto", a)); None => () }
   base_codec::json_obj(fs)
 }
 
@@ -475,13 +515,16 @@ fn hub_move_import(w : World, job : MemberConnects, asker : Asker, id : String, 
     None => {
       if kind == "feishu" { match host_upkeep::feishu_threads_import(job.data,local,prop(input,"feishuThreads")) { Ok(_) => (); Err(e) => return Err(refusal(400,e)) } }
       let bind = prop(raw,"bind")
-      let runtime = field(bind,"runtime")
+      let auto_opt = hub_normalize_auto(prop(bind,"auto"))
+      let top = match auto_opt { Some(a) => prop(prop(a,"tiers"),"medium"); None => bind }
+      let runtime = field(top,"runtime")
       if station_drivers::runtime_kind_from_str(runtime).is_none() { return Err(refusal(400,"The connector export names an unknown runtime")) }
       let bind_fields : Array[(String, base_codec::Json)] = [("runtime",base_codec::json_str(runtime))]
-      let model = hub_trimmed_nonempty(bind,"model")
+      let model = hub_trimmed_nonempty(top,"model")
       if model != "" { bind_fields.push(("model",base_codec::json_str(model))) }
-      let effort = hub_trimmed_nonempty(bind,"effort")
+      let effort = hub_trimmed_nonempty(top,"effort")
       if effort != "" { bind_fields.push(("effort",base_codec::json_str(effort))) }
+      match auto_opt { Some(a) => bind_fields.push(("auto",a)); None => () }
       let mode = if field(raw,"mode") == "single-session" { "single-session" } else { "multi-session" }
       let require_mention = if mode == "multi-session" { true } else { !(prop(raw,"requireMention") is Bool(false)) }
       let auto_station = prop(raw,"autoStation") is Bool(true)

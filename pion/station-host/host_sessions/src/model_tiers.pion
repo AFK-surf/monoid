@@ -556,7 +556,17 @@ fn delete_unstarted_acp_tier_session(db : sql_db::Db, owner : TurnOwner, key : S
 }
 
 fn tier_decided_connect(w : Option[World], db : sql_db::Db, owner : TurnOwner, cfg : base_codec::Json, row : Map[String, base_codec::Json], ws : Option[String], home : Option[String], d : TierDecided, now_ms : Int64) -> Unit {
-  let auto = match connect_auto(cfg, text_column(row, "connect"), false) { Some(a) => a; None => return }
+  let cid = text_column(row, "connect")
+  let auto = match connect_auto(cfg, cid, false) {
+    Some(a) => a
+    None => match remote_connect_of(owner.data, cid) {
+      Some((_, desc)) => match auto_run_of(prop(desc, "bind")) {
+        Some(a) => a
+        None => return
+      }
+      None => return
+    }
+  }
   let bind = match auto.tiers.get(d.tier) { Some(b) => b; None => return }
   let is_acp_tier = field(bind, "runtime") == "acp"
   let picked = if is_acp_tier {

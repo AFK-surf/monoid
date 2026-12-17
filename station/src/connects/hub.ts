@@ -9,6 +9,7 @@ import { CONNECTOR_FILE_MAX } from "../mesh/hub-connector-streams.ts";
 import { HUB_PEER } from "../mesh/hub-protocol.ts";
 import { mime } from "../read/sessions.ts";
 import type { ThreadRef } from "../sessions/chat.ts";
+import { TIERS, autoBindOf } from "../sessions/config.ts";
 import type { Attachment } from "../store/rows.ts";
 import { isSlackWrite } from "../tools/mcp.ts";
 import type { NameBook } from "./names.ts";
@@ -94,11 +95,30 @@ function normalizeDescribedTeam(described?: Described | null): { id?: string; na
   return { ...(id !== undefined ? { id } : {}), ...(name !== undefined ? { name } : {}) };
 }
 
+function normalizeAutoForHub(raw: unknown): ConnectorConfig | undefined {
+  const parsed = autoBindOf(raw).auto;
+  if (parsed === undefined) return undefined;
+  const tiers: Record<string, ConnectorConfig> = {};
+  for (const tier of TIERS) {
+    const t = parsed.tiers[tier];
+    const model = nonEmptyString(t.model);
+    const effort = nonEmptyString(t.effort);
+    tiers[tier] = {
+      runtime: t.runtime,
+      ...(model !== undefined ? { model } : {}),
+      ...(effort !== undefined ? { effort } : {}),
+    };
+  }
+  return { decisionModel: parsed.decisionModel, tiers };
+}
+
 function normalizeBindForHub(raw: unknown): ConnectorConfig {
   const b = raw !== null && typeof raw === "object" && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
-  const runtime = runtimeKind(b.runtime) ?? "claude";
-  const model = nonEmptyString(b.model);
-  const effort = nonEmptyString(b.effort);
+  const auto = normalizeAutoForHub(b.auto);
+  const medium = auto !== undefined ? (auto.tiers as Record<string, ConnectorConfig>).medium! : null;
+  const runtime = medium !== null ? medium.runtime : (runtimeKind(b.runtime) ?? "claude");
+  const model = medium !== null ? nonEmptyString(medium.model) : nonEmptyString(b.model);
+  const effort = medium !== null ? nonEmptyString(medium.effort) : nonEmptyString(b.effort);
   const profile = nonEmptyString(b.profile);
   const profiles = Array.isArray(b.profiles)
     ? [...new Set(b.profiles.map(nonEmptyString).filter((x): x is string => x !== undefined))]
@@ -109,6 +129,7 @@ function normalizeBindForHub(raw: unknown): ConnectorConfig {
     ...(effort !== undefined ? { effort } : {}),
     ...(profile !== undefined ? { profile } : {}),
     ...(profiles.length > 0 ? { profiles } : {}),
+    ...(auto !== undefined ? { auto } : {}),
   };
 }
 
@@ -136,6 +157,7 @@ export function describeFromEntry(entry: ConnectorConfig, workspace: string): De
       runtime: bind.runtime,
       ...(typeof bind.model === "string" ? { model: bind.model } : {}),
       ...(typeof bind.effort === "string" ? { effort: bind.effort } : {}),
+      ...(bind.auto !== undefined ? { auto: bind.auto } : {}),
     },
     botUserId: "",
     botName,
@@ -220,15 +242,19 @@ export function stationConfigFromHub(raw: ConnectorConfig | null, id: string, wo
     };
   if (!hasRequiredCredentials(kind, own)) throw new Refused(400, "The Hub connector export is missing its credentials");
   const mode = raw.mode === "single-session" ? "single-session" : "multi-session";
-  const model = nonEmptyString(raw.bind.model);
-  const effort = nonEmptyString(raw.bind.effort);
+  const auto = normalizeAutoForHub(raw.bind.auto);
+  const medium = auto !== undefined ? (auto.tiers as Record<string, ConnectorConfig>).medium! : null;
+  const runtime = medium !== null ? medium.runtime : raw.bind.runtime;
+  const model = medium !== null ? nonEmptyString(medium.model) : nonEmptyString(raw.bind.model);
+  const effort = medium !== null ? nonEmptyString(medium.effort) : nonEmptyString(raw.bind.effort);
   const allowlist = normalizeAllowlist(raw.allowlist, undefined);
   return {
     id, workspace, kind, enabled: true, [kind]: own,
     bind: {
-      runtime: raw.bind.runtime,
+      runtime,
       ...(model !== undefined ? { model } : {}),
       ...(effort !== undefined ? { effort } : {}),
+      ...(auto !== undefined ? { auto } : {}),
     },
     mode,
     requireMention: mode === "multi-session" ? true : raw.requireMention !== false,

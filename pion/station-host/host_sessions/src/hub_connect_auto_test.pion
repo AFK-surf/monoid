@@ -1,0 +1,57 @@
+import "base_codec"
+import "host_shim"
+import "sql_db"
+import "station_jobs"
+import "station_mesh"
+import "station_store"
+import "station_sys"
+
+test "hub_connect_auto: hub_normalize_bind preserves bind.auto and mirrors medium" {
+  let raw = match base_codec::json_parse("{\"runtime\":\"codex\",\"model\":\"stale\",\"auto\":{\"decisionModel\":\"jev-latest\",\"tiers\":{\"low\":{\"runtime\":\"codex\",\"model\":\"gpt-mini\",\"profile\":\"p1\"},\"medium\":{\"runtime\":\"claude\",\"model\":\"sonnet\",\"effort\":\"medium\",\"profiles\":[\"p2\"]},\"high\":{\"runtime\":\"claude\",\"model\":\"opus\",\"effort\":\"high\"}}}}") {
+    Ok(j) => j
+    Err(_) => panic("parse")
+  }
+  let norm = hub_normalize_bind(raw)
+  mt_check(field(norm, "runtime") == "claude", "medium runtime mirrored")
+  mt_check(field(norm, "model") == "sonnet", "medium model mirrored")
+  mt_check(field(norm, "effort") == "medium", "medium effort mirrored")
+  let auto = prop(norm, "auto")
+  mt_check(field(auto, "decisionModel") == "jev-latest", "decisionModel preserved")
+  let low = prop(prop(auto, "tiers"), "low")
+  mt_check(field(low, "runtime") == "codex" && field(low, "model") == "gpt-mini", "low tier preserved")
+  mt_check(field(low, "profile") == "" && prop(low, "profiles") is Null, "local profiles stripped from tier")
+  let bad = match base_codec::json_parse("{\"runtime\":\"claude\",\"auto\":{\"decisionModel\":\"\"}}") {
+    Ok(j) => j
+    Err(_) => panic("parse bad")
+  }
+  let bad_norm = hub_normalize_bind(bad)
+  mt_check(prop(bad_norm, "auto") is Null, "malformed auto omitted")
+}
+
+test "hub_connect_auto: Hub connect.event creates medium session and tier_decided_connect falls back to remote_connect_of" (w : World) {
+  station_sys::set_world(w)
+  let data = station_sys::tmpdir() + "/host-sessions-hub-auto-" + host_shim::pid().to_string()
+  mt_check(station_sys::mkdir_p(data), "mkdir")
+  let cfg_text = "{\"profiles\":[{\"id\":\"cc\",\"runtime\":\"claude\"},{\"id\":\"cx\",\"runtime\":\"codex\"}],\"connects\":[]}"
+  mt_check(station_sys::write_file_atomic(data + "/config.json", cfg_text.to_bytes()), "config")
+  let cfg = match base_codec::json_parse(cfg_text) { Ok(j) => j; Err(_) => panic("cfg") }
+  let db = match sql_db::Db::create("") { Ok(d) => d; Err(e) => panic(e.message) }
+  mt_check(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { t.exec(station_store::core_schema_ddl()) }).is_ok(), "schema")
+  let req = match base_codec::json_parse("{\"connect\":\"bot1@hub\",\"described\":{\"kind\":\"slack\",\"workspace\":\"ws1\",\"mode\":\"multi-session\",\"requireMention\":true,\"team\":\"T1\",\"botUserId\":\"UBOT\",\"botName\":\"Bot\",\"has\":[],\"mention\":[\"<@\",\">\"],\"bind\":{\"runtime\":\"claude\",\"model\":\"sonnet\",\"auto\":{\"decisionModel\":\"jev-latest\",\"tiers\":{\"low\":{\"runtime\":\"codex\",\"model\":\"gpt-mini\"},\"medium\":{\"runtime\":\"claude\",\"model\":\"sonnet\"},\"high\":{\"runtime\":\"claude\",\"model\":\"opus\",\"effort\":\"high\"}}}}},\"event\":{\"type\":\"message\",\"message\":{\"channel\":\"C1\",\"threadTs\":\"1700.001\",\"ts\":\"1700.001\",\"user\":\"U1\",\"text\":\"architect this\",\"addressed\":true}}}") {
+    Ok(j) => j
+    Err(_) => panic("req")
+  }
+  let made : Array[String] = []
+  let res = handle_connect_event_db(db, data, "st-a", Some("ws1"), 1700001000000L, station_mesh::HUB_PEER, "ws1", req, made~)
+  mt_check(res == Ok(true), "hub event handled")
+  mt_check(made.length() == 1, "session made")
+  let key = made[0]
+  let row = match db.first("SELECT * FROM sessions WHERE key=?1", [base_codec::json_str(key)]) { Ok(Some(r)) => r; _ => panic("session") }
+  mt_check(text_column(row, "runtime") == "claude" && text_column(row, "model") == "sonnet", "started on medium")
+  let owner = wt_test_owner(data)
+  tier_decided_connect(None, db, owner, cfg, row, Some("ws1"), Some("ws1"), TierDecided::{ kind: "connect", key, tier: "high", decided: true, why: "", targets: "", hidden: false, held: true, thread: 1L, due_mono_ms: 0L }, 1700001000500L)
+  let updated = match db.first("SELECT * FROM sessions WHERE key=?1", [base_codec::json_str(key)]) { Ok(Some(r)) => r; _ => panic("updated") }
+  mt_check(text_column(updated, "runtime") == "claude" && text_column(updated, "model") == "opus" && text_column(updated, "effort") == "high", "tier_decided_connect updated Hub session to high")
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}

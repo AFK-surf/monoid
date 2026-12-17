@@ -1999,7 +1999,7 @@ pub fn fixture_page(mode : String) -> String {
     "settings-stations-overview-fleet" => "stations-overview"
     "settings-connect" | "settings-connect-borrow" => "connect:ws1/st1#k1"
     "settings-connect-hub-source" => "connect:ws1/st1#k1"
-    "settings-connect-hub-hosted" | "settings-connect-hub-codex" => "connect:hub#k1"
+    "settings-connect-hub-hosted" | "settings-connect-hub-codex" | "settings-connect-hub-auto" | "settings-connect-hub-auto-on" => "connect:hub#k1"
     "settings-connects-hub" | "settings-connects-stations" | "settings-connects-stations-hub" => "connects"
     _ if m.starts_with("settings-new-hub-connect") => "connects"
     // (the jobs page with jobs waiting for room: their own group first)
@@ -4154,6 +4154,11 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
     fixture_offline_connects(fixture_hub_connects(fixture_topic("settings-connects", name, params), "settings-connects-hub"))
     "connects" if mode.starts_with("settings-new-hub-connect") =>
     fixture_hub_connects(fixture_topic("settings-connects", name, params), "settings-connects-hub")
+    "connects" if mode == "settings-connect-hub-auto" || mode == "settings-connect-hub-auto-on" =>
+    match fixture_hub_connects(fixture_topic("settings-connects", name, params), "settings-connect-hub-hosted") {
+      Some(v) => Some(fx_with_auto(v, mode == "settings-connect-hub-auto-on"))
+      None => None
+    }
     "connects" if mode == "settings-new-connect-platform-hub" || mode == "settings-connects-hub" || mode == "settings-connect-hub-source" || mode == "settings-connect-hub-hosted" || mode == "settings-connect-hub-codex" =>
     fixture_hub_connects(fixture_topic("settings-connects", name, params), mode)
     // (Maple offering WeChat's, Comma's and the group's besides, Willow Slack's and Feishu's alone)

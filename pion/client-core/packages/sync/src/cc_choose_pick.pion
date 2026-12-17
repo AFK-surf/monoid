@@ -878,12 +878,14 @@ fn ClientCore::choose_hub_read_at(self : ClientCore, key : String, revision : In
 }
 
 /// `#hubNow`: a Hub connect's model control's now: a new one's of its route (`connect-new:<route>`), as picked so far;
-/// a connect's (`connect:<id>`), as it is bound (its accounts none of the control's). Its runtime may always change.
+/// a connect's (`connect:<id>`) or its automatic tier's (`connect-tier:<id>:<tier>`), as it is bound (its accounts none
+/// of the control's). Its runtime may always change.
 fn ClientCore::choose_hub_now(self : ClientCore, station : String, ws : String, o : present::ChooseOf) -> Result[Option[ChooseNow], protocol::CoreError] {
   let lang = self.lang
-  let (id, route) = match o {
-    present::ChooseOf::ConnectNew(form) => ("", Some(choose_hub_route_of(form)))
-    present::ChooseOf::Connect(cid, false) => (cid, None)
+  let (id, route, tier) = match o {
+    present::ChooseOf::ConnectNew(form) => ("", Some(choose_hub_route_of(form)), None)
+    present::ChooseOf::Connect(cid, false) => (cid, None, None)
+    present::ChooseOf::ConnectTier(cid, false, t) => (cid, None, Some(t))
     _ => {
       let kind = match o {
         present::ChooseOf::New => "new"
@@ -894,7 +896,7 @@ fn ClientCore::choose_hub_now(self : ClientCore, station : String, ws : String, 
       return Err(protocol::CoreError::{ code: "invalid_params", message: i18n::tr(lang, "core-logic.choose.error.no_such", args=[("of", kind)]) })
     }
   }
-  let pool = match self.hub_pick_pool(ws, id, route) {
+  let pool = match self.hub_pick_pool(ws, id, route, tier=tier) {
     None => return Ok(None)
     Some(None) => return Err(protocol::CoreError::{ code: "http_404", message: i18n::tr(lang, "core-logic.choose.error.no_connect") })
     Some(Some(p)) => p
@@ -910,7 +912,11 @@ fn ClientCore::choose_hub_now(self : ClientCore, station : String, ws : String, 
       Ok(Some(ChooseNow::{ options: pool.options, value: v, current: base_codec::Json::Null, fixed: false, quiet: false, runnable: 0 }))
     }
     _ => {
-      let key = choose_pick_key(station, "connect:" + id)
+      let of_key = match tier {
+        Some(t) => "connect-tier:" + id + ":" + t
+        None => "connect:" + id
+      }
+      let key = choose_pick_key(station, of_key)
       self.choose_hub_read_at(key, pool.revision)
       let bind = pool.bind
       let value = base_codec::json_obj([

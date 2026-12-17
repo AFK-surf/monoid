@@ -13,7 +13,7 @@ import { HubConnectSurface, slackWriteThread, hubConfigFromStation, hubConnectId
 import { WorkspaceConnects, fingerprint } from "../src/connects/workspace.ts";
 import { hubConfig } from "../src/sessions/config.ts";
 import type { ChatSurface } from "../src/sessions/chat.ts";
-import type { Described } from "../src/connects/remote.ts";
+import { connectOf, describe as describeConnect, type Described } from "../src/connects/remote.ts";
 import { HubClient, type HubSocketEvents } from "../src/mesh/hub-client.ts";
 import type { Inbox } from "../src/mesh/bus.ts";
 import { given } from "./hub-fakes.ts";
@@ -703,4 +703,62 @@ test("Feishu Hub uploads identify the bound conversation only on post", async (t
   await assert.rejects(surface.begin("oc_g", "", undefined, files), /upload refused/);
   const params = uploads.map((item) => (item as { params: { channel: string; threadTs?: string }[] }).params[0]!);
   assert.deepEqual(params.map(({ channel, threadTs }) => [channel, threadTs]), [["oc_g", "om_a"], ["oc_g", undefined]]);
+});
+
+test("bind.auto survives Hub migration and remote describe/connectOf without leaking local profiles", () => {
+  const auto = {
+    decisionModel: "jev:router",
+    tiers: {
+      low: { runtime: "codex" as const, model: "gpt-mini", effort: "low", profile: "p-local-1", profiles: ["p-local-1"] },
+      medium: { runtime: "claude" as const, model: "sonnet", effort: "medium", profile: "p-local-2" },
+      high: { runtime: "claude" as const, model: "opus", effort: "high", profiles: ["p-local-2"] },
+    },
+  };
+  const expectedAuto = {
+    decisionModel: "jev:router",
+    tiers: {
+      low: { runtime: "codex", model: "gpt-mini", effort: "low" },
+      medium: { runtime: "claude", model: "sonnet", effort: "medium" },
+      high: { runtime: "claude", model: "opus", effort: "high" },
+    },
+  };
+  const exported = hubConfigFromStation({
+    id: "auto-bot",
+    kind: "slack",
+    slack: { appToken: "xapp-1", botToken: "xoxb-1" },
+    bind: { runtime: "codex", model: "stale-top", auto },
+  }, here);
+  assert.equal(exported.bind.runtime, "claude");
+  assert.equal(exported.bind.model, "sonnet");
+  assert.equal(exported.bind.effort, "medium");
+  assert.deepEqual(exported.bind.auto, expectedAuto);
+
+  const imported = stationConfigFromHub(exported, "auto-bot", workspace);
+  assert.equal(imported.bind.runtime, "claude");
+  assert.equal(imported.bind.model, "sonnet");
+  assert.equal(imported.bind.effort, "medium");
+  assert.deepEqual(imported.bind.auto, expectedAuto);
+
+  const d = describeConnect({
+    id: "auto-bot",
+    kind: "slack",
+    enabled: true,
+    mode: "multi-session",
+    requireMention: true,
+    slack: {},
+    bind: { runtime: "claude", model: "sonnet", effort: "medium", auto },
+    workspace,
+  }, workspace, {
+    botUserId: () => "U_BOT",
+    workspace: () => "T1",
+    post: async () => "1.1",
+  } as any);
+  assert.deepEqual(d.bind.auto, expectedAuto);
+
+  const remoteConnect = connectOf("auto-bot@hub", d);
+  assert.equal(remoteConnect.remote, true);
+  assert.deepEqual(remoteConnect.bind.auto, expectedAuto);
+
+  const malformed = connectOf("bad@hub", { ...d, bind: { runtime: "claude", auto: { decisionModel: "" } as any } });
+  assert.equal(malformed.bind.auto, undefined);
 });

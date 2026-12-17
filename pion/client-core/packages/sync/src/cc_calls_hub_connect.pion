@@ -208,6 +208,9 @@ fn ClientCore::call_hub_connect(self : ClientCore, id : Int64, name : String, pa
       (io.hub)("connect.upsert", fields, fn(r : Result[base_codec::Json, HubConnectFault]) -> Unit { report(hub_result_map(r, fn(reply) {
         // (the revision it made, where the Hub says it)
         let made = j_int64(reply, "revision")
+        if made > 0L && cid != "" && then.is_none() && may() {
+          self.choose_hub_siblings_saved(ws + "/hub", cid, made)
+        }
         if made > 0L {
           base_codec::json_obj([("id", base_codec::json_str(connect_id)), ("revision", base_codec::json_int64(made))])
         } else {
