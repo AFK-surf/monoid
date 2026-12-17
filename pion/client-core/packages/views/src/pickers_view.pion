@@ -866,7 +866,7 @@ fn cmd_query_words(query : String) -> Array[String] {
   let units = words_units(s)
   let mut start = 0
   for i, c in units {
-    if c == 32 || c == 9 || c == 10 || c == 13 || c == 0x3000 {
+    if c == 32 || c == 9 || c == 10 || c == 13 || c == 0xA0 || c == 0x3000 {
       if i > start { out.push(words_str(units, start, i)) }
       start = i + 1
     }

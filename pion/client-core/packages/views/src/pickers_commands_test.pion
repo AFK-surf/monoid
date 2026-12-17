@@ -21,6 +21,7 @@ fn cmd_test_ids(query : String) -> Array[String] {
 }
 
 test "commands_find matches all words across fields" {
+  if cmd_test_ids("外观\u{00A0}深色") != ["settings.appearance"] { panic("nonbreaking space") }
   if cmd_test_ids("外观　深色") != ["settings.appearance"] || cmd_test_ids("外观 深色") != ["settings.appearance"] { panic("label and synonym") }
   if cmd_test_ids("UPDATE\tcheck") != ["update.check"] || cmd_test_ids("update check") != ["update.check"] { panic("check update") }
   if !cmd_test_ids("外观 日志").is_empty() { panic("required every word") }
