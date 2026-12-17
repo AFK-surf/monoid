@@ -1509,7 +1509,7 @@ test("natives-mac and publish-mac run the planned matrix, read crates in the que
     assert.equal(saves.length, 1, `${file}: one target save`);
     assert.match(saves[0]![1]!, /steps\.cargo-save-budget\.outputs\.save == 'true'/);
     const budget = block.split(/^(?=      - )/m).find((s) => s.includes("id: cargo-save-budget"))!;
-    assert.match(budget, /if: always\(\) && !cancelled\(\) && runner\.environment != 'self-hosted' && github\.ref == 'refs\/heads\/main' && steps\.build\.outcome != 'success' && matrix\.cache_part != ''/, file);
+    assert.match(budget, /if: always\(\) && !cancelled\(\) && runner\.environment != 'self-hosted' && github\.ref == 'refs\/heads\/main' && steps\.build\.outcome == 'failure' && matrix\.cache_part != ''/, file);
     assert.match(budget, /left=\$\(\(JOB_END - \$\(date \+%s\)\)\)\n {10}if \[ "\$left" -ge 20 \]/, file);
     assert.match(block, /key: native-mac-cargo-v1-\$\{\{ matrix\.cache_part \}\}-\$\{\{ github\.run_id \}\}-\$\{\{ github\.run_attempt \}\}/, file);
     assert.match(block, /continue-on-error: true\n        with:\n          path: \$\{\{ runner\.temp \}\}\/target\/native/, file);

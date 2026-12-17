@@ -930,6 +930,7 @@ _MAIN_IGNORED_SCRIPT_FILES = frozenset({
     "scripts/legacy-names.allow",
     "scripts/legacy-names.ts",
     "scripts/mac-feeds.sh",
+    "scripts/mac-natives-matrix.sh",
     "scripts/mesh-base.ts",
     "scripts/move-cloud.ts",
     "scripts/mq-cancel-stale.py",

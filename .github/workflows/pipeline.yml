@@ -1081,7 +1081,7 @@ jobs:
             ${limit[@]+"${limit[@]}"} node scripts/native.ts ensure --outbox "$RUNNER_TEMP/natives" $MISSING_MAC
           fi
       - id: cargo-save-budget
-        if: always() && !cancelled() && runner.environment != 'self-hosted' && github.ref == 'refs/heads/main' && steps.build.outcome != 'success' && matrix.cache_part != ''
+        if: always() && !cancelled() && runner.environment != 'self-hosted' && github.ref == 'refs/heads/main' && steps.build.outcome == 'failure' && matrix.cache_part != ''
         env:
           CACHE_DIR: ${{ runner.temp }}/target/native/${{ matrix.cache_part }}
         run: |
