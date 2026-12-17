@@ -12,6 +12,7 @@
 import "base_codec"
 import "core_bus"
 import "protocol"
+import "store"
 import "sync"
 
 /// The first id Android's Java clients use (`stillfail_host_android.c` `HOST_JAVA_IDS`): theirs go as JSON.
@@ -143,7 +144,7 @@ fn emit_typed(sess : RuntimeSession, sub : RuntimeSub, v : base_codec::Json, cha
   }
   let view = if sub.topic.name == "chat" {
     let trees = sess.core.md_store.trees()
-    let snap = core_bus::typed_chat_from_base(v, sub.chat_memo, cache=Some(sess.chat_emit_cache), md_raw=Some(fn(text : String, md : base_codec::Json) -> Option[String] { trees.raw_if_same(text, md) }))
+    let snap = core_bus::typed_chat_from_base(v, sub.chat_memo, cache=Some(sess.chat_emit_cache), md_raw=Some(fn(text : String, md : base_codec::Json) -> Option[String] { trees.raw_of(text, md) }))
     let same = changed && (match sub.last_typed_chat { Some(was) => core_bus::typed_chat_same(was, snap); None => false })
     sub.last_typed_chat = Some(snap)
     if same {
@@ -171,7 +172,14 @@ fn emit_typed(sess : RuntimeSession, sub : RuntimeSub, v : base_codec::Json, cha
 fn emit_runtime(sess : RuntimeSession, sub : RuntimeSub, ev : protocol::CoreEvent, whole : Option[base_codec::Json] = None) -> Unit {
   if typed_sub(sub) {
     match ev {
-      protocol::CoreEvent::Value(_, v, _) => if emit_typed(sess, sub, v) { return }
+      protocol::CoreEvent::Value(id, v, b) => {
+        if emit_typed(sess, sub, v) {
+          return
+        }
+        // (the bus off in between: as JSON, its trees read back of their kept JSON, `materialize_raw_md`)
+        emit_sub(sess.core, sub.topic, protocol::CoreEvent::Value(id, materialize_raw_md(v, sess.core.md_store.trees()), b))
+        return
+      }
       protocol::CoreEvent::Delta(id, _, _, _) =>
       match whole {
         Some(v) => {
@@ -179,7 +187,7 @@ fn emit_runtime(sess : RuntimeSession, sub : RuntimeSub, ev : protocol::CoreEven
             return
           }
           // (the bus off in between: the value whole as JSON, never a change of what went typed)
-          emit_sub(sess.core, sub.topic, protocol::CoreEvent::Value(id, v, None))
+          emit_sub(sess.core, sub.topic, protocol::CoreEvent::Value(id, materialize_raw_md(v, sess.core.md_store.trees()), None))
           return
         }
         None => typed_forget(sub)
@@ -189,5 +197,99 @@ fn emit_runtime(sess : RuntimeSession, sub : RuntimeSub, ev : protocol::CoreEven
       _ => typed_forget(sub)
     }
   }
-  emit_sub(sess.core, sub.topic, ev)
+  // (a chat made typed said as JSON, typed views turned off since: its trees read back, `materialize_raw_md`; a change
+  // of one whose value stands for kept JSON, or of what went typed, said as the value whole)
+  match (ev, whole) {
+    (protocol::CoreEvent::Value(id, v, b), _) if sub.topic.name == "chat" =>
+    emit_sub(sess.core, sub.topic, protocol::CoreEvent::Value(id, materialize_raw_md(v, sess.core.md_store.trees()), b))
+    (protocol::CoreEvent::Delta(id, _, _, _), Some(v)) if sub.topic.name == "chat" => {
+      let mat = materialize_raw_md(v, sess.core.md_store.trees())
+      if !physical_equal(mat, v) || sub.last_typed_chat.is_some() {
+        typed_forget(sub)
+        emit_sub(sess.core, sub.topic, protocol::CoreEvent::Value(id, mat, None))
+      } else {
+        emit_sub(sess.core, sub.topic, ev)
+      }
+    }
+    _ => emit_sub(sess.core, sub.topic, ev)
+  }
+}
+
+/// A `chat` value `v` refreshed for `sub` where it does not go typed (`topics.pion`): said whole as JSON, its trees read
+/// back, where `v` stands for kept JSON (made typed before typed views went off) or what went last went typed, so no
+/// change goes against what the app never held as JSON; true where it went so. Else nothing said (the caller's change).
+fn chat_json_whole(sess : RuntimeSession, sub : RuntimeSub, v : base_codec::Json) -> Bool {
+  if sub.topic.name != "chat" {
+    return false
+  }
+  let mat = materialize_raw_md(v, sess.core.md_store.trees())
+  if sub.last_typed_chat.is_none() && physical_equal(mat, v) {
+    return false
+  }
+  typed_forget(sub)
+  sub.last_val = Some(mat)
+  emit_sub(sess.core, sub.topic, protocol::CoreEvent::Value(sub.id, mat, None))
+  true
+}
+
+/// Chat value `v`, made for the app typed (`sync`'s `answer_chat_topic` `raw_md_bus`), as JSON says it, where the bus
+/// went off before it went: each message's `md` standing for its kept JSON (`store::MdTrees::raw_of`) read back to its
+/// tree, so no JSON ever says one as a string. Where none does, `v` itself.
+fn materialize_raw_md(v : base_codec::Json, trees : store::MdTrees) -> base_codec::Json {
+  let fields = match v {
+    base_codec::Json::Obj(fs) => fs
+    _ => return v
+  }
+  let messages = match base_codec::json_obj_get(fields, "messages") {
+    Some(base_codec::Json::Arr(ms)) => ms
+    _ => return v
+  }
+  let mut out : Option[Array[base_codec::Json]] = None
+  for i, m in messages {
+    let mf = match m {
+      base_codec::Json::Obj(mf) => mf
+      _ => continue
+    }
+    let md = match base_codec::json_obj_get(mf, "md") {
+      Some(md) if md is base_codec::Json::Str(_) => md
+      _ => continue
+    }
+    let text = match base_codec::json_obj_get(mf, "text") {
+      Some(base_codec::Json::Str(t)) => t
+      _ => ""
+    }
+    // (the tree kept of it where it stands for that text's kept JSON, read of it once; else of the JSON it stands for)
+    let kept = if trees.raw_if_same(text, md).is_some() { trees.get(text) } else { None }
+    let tree = match kept {
+      Some(t) => t
+      None =>
+      match trees.raw_of(text, md) {
+        Some(raw) =>
+        match base_codec::json_parse(raw) {
+          base_codec::JsonParseResult::Ok(j) => j
+          _ => continue
+        }
+        None => continue
+      }
+    }
+    let next = mf.copy()
+    base_codec::json_obj_set(next, "md", tree)
+    let all = match out {
+      Some(xs) => xs
+      None => {
+        let xs = messages.copy()
+        out = Some(xs)
+        xs
+      }
+    }
+    all[i] = base_codec::json_obj(next)
+  }
+  match out {
+    Some(xs) => {
+      let next = fields.copy()
+      base_codec::json_obj_set(next, "messages", base_codec::json_arr(xs))
+      base_codec::json_obj(next)
+    }
+    None => v
+  }
 }

@@ -1,0 +1,150 @@
+// A chat page going to the app typed (`project_chat`'s `raw_md_bus`): its agents' trees taken as their kept JSON, read
+// by nothing, and never handed to a page that reads them (another page, another origin), whichever drew them first.
+
+import "base_codec"
+import "sql"
+import "store"
+
+let MR_TEXTS : Array[String] = [
+  "## Heading\n\n1. **one**\n2. [two](/chats/sub-2)\n\n| a | b |\n|---|---:|\n| 1 | 2 |\n\n```ts\nconst x = 1;\n```\n",
+  "> quoted *words*\n> - with a list\n> - of two",
+  "plain words with a \"quote\" and a \\ backslash and 中文",
+]
+
+struct MrPage {
+  fake : ViewsFakeDb
+  md : store::MdStore
+  memo : ChatMessages
+  db : sql::Sql
+}
+
+fn mr_page(rows : Array[(String, String)]) -> MrPage {
+  let fake = ViewsFakeDb::new()
+  let db = match sql::Sql::open(fake.shell, "acct") { sql::SqlResult::Ok(d) => d; sql::SqlResult::Err(e) => panic(e.message) }
+  for r in rows { fake.md.set("ws/a:" + store::md_key(r.0), (1000L, r.1)) }
+  MrPage::{ fake, md: store::MdStore::new(db, "ws/a"), memo: ChatMessages::new(), db }
+}
+
+fn mr_kept(texts : Array[String]) -> Array[(String, String)] {
+  let out : Array[(String, String)] = []
+  for t in texts { out.push((t, base_codec::json_stringify(parse_md_ast(t)))) }
+  out
+}
+
+fn mr_entries(texts : Array[String]) -> Array[(Int, base_codec::Json)] {
+  let out : Array[(Int, base_codec::Json)] = []
+  for i, t in texts { out.push(mk_message(i + 1, t)) }
+  out
+}
+
+fn mr_show(p : MrPage, texts : Array[String], raw : Bool, origin : String = "") -> base_codec::Json {
+  let notices = NoticeContext::new(base_codec::json_null(), false, "still.fail", origin=origin)
+  match project_chat(p.db, p.md, "ws/a", 7, "lin@example.com", 2000L, page_entries=Some(mr_entries(texts)), message_memo=Some(p.memo), notices=Some(notices), raw_md_bus=raw) {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+}
+
+fn mr_md(v : base_codec::Json, i : Int) -> base_codec::Json {
+  base_codec::json_get(j_arr(v, "messages")[i], "md").unwrap_or(base_codec::Json::Null)
+}
+
+fn mr_parsed(md : store::MdStore) -> Int64 {
+  for w in md.work() { if w.0 == "md.trees" { return w.1 } }
+  0L
+}
+
+fn mr_must(cond : Bool, msg : String) -> Unit {
+  if !cond { panic("chat-md-raw: " + msg) }
+}
+
+/// Each message's `md` is its tree (`Json::Arr`), the same JSON as `want`'s.
+fn mr_trees_as(v : base_codec::Json, want : base_codec::Json, what : String) -> Unit {
+  for i in 0..<MR_TEXTS.length() {
+    let md = mr_md(v, i)
+    mr_must(md is base_codec::Json::Arr(_), what + ": a tree " + i.to_string())
+    mr_must(base_codec::json_stringify(md) == base_codec::json_stringify(mr_md(want, i)), what + ": as read untyped " + i.to_string())
+  }
+}
+
+test "chat-md-raw: a typed opening takes the kept JSON unread, standing for it by identity; the next page of each kind as it may read it" {
+  let kept = mr_kept(MR_TEXTS)
+  let p = mr_page(kept)
+  let plain = mr_show(mr_page(kept), MR_TEXTS, false)
+  let trees = p.md.trees()
+  let typed = mr_show(p, MR_TEXTS, true)
+  for i, t in MR_TEXTS {
+    let md = mr_md(typed, i)
+    mr_must(md is base_codec::Json::Str(_), "typed: kept JSON " + i.to_string())
+    mr_must(trees.raw_if_same(t, md) == Some(kept[i].1), "known by identity " + i.to_string())
+    mr_must(trees.raw_if_same(t, base_codec::Json::Str(kept[i].1)) is None, "an equal string is not it " + i.to_string())
+    match trees.get_raw(t) { Some(m) => mr_must(physical_equal(m, md), "the one marker " + i.to_string()); None => mr_must(false, "kept") }
+  }
+  // (the rest of the page as untyped: only `md` differs)
+  let strip = fn(v : base_codec::Json) -> String {
+    let ms : Array[base_codec::Json] = []
+    for m in j_arr(v, "messages") {
+      match m { base_codec::Json::Obj(fs) => { let c = fs.copy(); base_codec::json_obj_set(c, "md", base_codec::Json::Null); ms.push(base_codec::json_obj(c)) }; _ => ms.push(m) }
+    }
+    base_codec::json_stringify(base_codec::json_arr(ms))
+  }
+  mr_must(strip(typed) == strip(plain), "the page as untyped but its trees")
+  // typed → untyped, same memo: never the string; its tree read of the kept JSON once asked
+  let mark = p.fake.ran.length()
+  let untyped = mr_show(p, MR_TEXTS, false)
+  mr_trees_as(untyped, plain, "typed then untyped")
+  mr_must(mk_md_reads(p.fake, mark) == 0, "no row read again: the JSON kept in memory")
+  // untyped → typed: the tree drawn stands, known to the bus as the kept JSON's tree
+  let again = mr_show(p, MR_TEXTS, true)
+  for i, t in MR_TEXTS {
+    let md = mr_md(again, i)
+    mr_must(trees.raw_if_same(t, md) == Some(kept[i].1), "untyped then typed: its JSON known " + i.to_string())
+  }
+}
+
+test "chat-md-raw: typed again after the trees were let go of: the JSON kept again, nothing read or parsed" {
+  let kept = mr_kept(MR_TEXTS)
+  let p = mr_page(kept)
+  let first = mr_show(p, MR_TEXTS, true)
+  let trees = p.md.trees()
+  let parsed0 = mr_parsed(p.md)
+  trees.clear()
+  mr_must(trees.length() == 0, "let go of")
+  let mark = p.fake.ran.length()
+  let second = mr_show(p, MR_TEXTS, true)
+  mr_must(mk_md_reads(p.fake, mark) == 0, "no md_kept read")
+  mr_must(mr_parsed(p.md) == parsed0, "nothing read of kept JSON again")
+  for i, t in MR_TEXTS {
+    let md = mr_md(second, i)
+    mr_must(physical_equal(md, mr_md(first, i)), "the same marker drawn " + i.to_string())
+    mr_must(trees.raw_if_same(t, md) == Some(kept[i].1), "kept again " + i.to_string())
+  }
+  // (another typed page drew the text meanwhile: the one standing for it taken, the message made with it)
+  trees.clear()
+  let other = trees.put_raw_with_units(MR_TEXTS[0], kept[0].1, 1, 1)
+  let third = mr_show(p, MR_TEXTS, true)
+  mr_must(physical_equal(mr_md(third, 0), other), "the marker kept now")
+  mr_must(base_codec::json_stringify(mr_md(third, 0)) == base_codec::json_stringify(other), "as said")
+}
+
+test "chat-md-raw: another origin, a page read untyped first, and kept rows that are no tree's JSON draw as untyped" {
+  let kept = mr_kept(MR_TEXTS)
+  // (another origin: its links made again for it, so a tree)
+  let origin = "https://my.example.org"
+  let a = mr_page(kept)
+  let typed = mr_show(a, MR_TEXTS, true, origin=origin)
+  mr_trees_as(typed, mr_show(mr_page(kept), MR_TEXTS, false, origin=origin), "another origin")
+  // (untyped first, then typed: trees as drawn)
+  let b = mr_page(kept)
+  let plain = mr_show(b, MR_TEXTS, false)
+  let after = mr_show(b, MR_TEXTS, true)
+  mr_trees_as(after, plain, "untyped then typed")
+  // (rows read as no tree, or not read: as untyped, never their text handed on)
+  for bad in ["not json", "[[\"p\",", "{\"a\":1}", "\"words\"", "[1e5]", "[[\"p\"]] x", "  "] {
+    let rows = [(MR_TEXTS[0], bad), kept[1], kept[2]]
+    let x = mr_show(mr_page(rows), MR_TEXTS, true)
+    let y = mr_show(mr_page(rows), MR_TEXTS, false)
+    mr_must(base_codec::json_stringify(mr_md(x, 0)) == base_codec::json_stringify(mr_md(y, 0)), "row " + bad + ": as untyped")
+    mr_must(!(mr_md(x, 0) is base_codec::Json::Str(s) && s == bad), "row " + bad + ": never its text as JSON")
+  }
+}

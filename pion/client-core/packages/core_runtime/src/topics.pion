@@ -372,8 +372,14 @@ fn emit_topic_refresh_sliced(
               if tried && emit_typed(sess, sub, shared.value, changed=true) {
                 ()
               } else if tried {
-                // (the bus turned off in between: the list whole as JSON, never a change of what went typed)
-                emit_sub(sess.core, sub.topic, protocol::CoreEvent::Value(sub.id, shared.value, None))
+                // (the bus turned off in between: the list whole as JSON, never a change of what went typed, its trees
+                // read back of their kept JSON)
+                let whole = materialize_raw_md(shared.value, sess.core.md_store.trees())
+                sub.last_val = Some(whole)
+                emit_sub(sess.core, sub.topic, protocol::CoreEvent::Value(sub.id, whole, None))
+              } else if chat_json_whole(sess, sub, shared.value) {
+                // (typed views off since it was made, or since what went last went typed: whole, `chat_json_whole`)
+                ()
               } else if sub.keyed {
                 let ops = sub.walks.changes(prev_val, shared.value, spec)
                 if ops.length() > 0 {
@@ -458,7 +464,11 @@ fn evaluate_runtime_topic(
   sess.core.minute_clock_made(topic.name)
   match topic.name {
     "chats" => sess.core.answer_chats_topic(id, topic, runtime_topic_host(sess), changed_keys=changed_keys, header_only=header_only, work=chat_work, for_sub=true)
-    "chat" => sess.core.answer_chat_topic(id, topic, runtime_topic_host(sess), read_parent=match opening { Some(t) => t.read_parent; None => None })
+    // (to go typed on the bus on now, `typed_sub`: its agents' trees as their kept JSON, never read on the way)
+    "chat" => {
+      let raw_md_bus = bus_id(id) && core_bus::typed_enabled() && core_bus::active_gen() > 0
+      sess.core.answer_chat_topic(id, topic, runtime_topic_host(sess), read_parent=match opening { Some(t) => t.read_parent; None => None }, raw_md_bus~)
+    }
     "stations" => sess.core.answer_stations_topic(id, topic, runtime_topic_host(sess))
     "loginSessions" => Some(login_sessions_topic(sess, id, topic, shown=shown))
     _ => handle_runtime_subscribe(sess, id, topic)

@@ -243,6 +243,353 @@ fn md_count_pieces(nodes : Array[base_codec::Json], blocks : Bool) -> Int {
   total
 }
 
+// ---------------------------------------------------------------------------------------------------------------------
+// `md_count_pieces` of a tree's JSON text as it stands (a whole array, `store::json_array_valid`), read once with
+// nothing made: none where a tag is written with an escape or a node is not as a tree's (for the caller to read it
+// whole and count that).
+
+struct MdRawScan {
+  s : String
+  n : Int
+  mut pos : Int
+  mut ok : Bool
+  // (whether the object read last names a station, `to_names_station`)
+  mut names : Bool
+  // (whether what a count passes over is read for station links too, and whether one was found)
+  track : Bool
+  mut found : Bool
+}
+
+/// `md_count_pieces(nodes, false)` of `s`, the JSON of `nodes`; none where it cannot say without reading it whole.
+pub fn md_count_pieces_raw(s : String) -> Option[Int] {
+  match md_raw_facts(s, false) {
+    Some((n, _)) => Some(n)
+    None => None
+  }
+}
+
+/// `md_count_pieces_raw` of `s` and, where `links`, `md_station_link_raw` of it in the same pass.
+pub fn md_raw_facts(s : String, links : Bool) -> Option[(Int, Bool)] {
+  let r = MdRawScan::{ s, n: s.length(), pos: 0, ok: true, names: false, track: links, found: false }
+  r.ws()
+  if r.at() != 91 { return None }
+  let total = r.nodes(false)
+  if r.ok { Some((total, r.found)) } else { None }
+}
+
+// Past the value here, read for station links where they are tracked.
+fn MdRawScan::pass(self : MdRawScan) -> Unit {
+  if self.track {
+    if self.links() { self.found = true }
+  } else {
+    self.skip()
+  }
+}
+
+/// `md_has_station_link` of `s`, a tree's JSON, read as it stands; none where a key is written with an escape or an
+/// object says a key twice (whose first value a tree read of it lets go of).
+pub fn md_station_link_raw(s : String) -> Option[Bool] {
+  let r = MdRawScan::{ s, n: s.length(), pos: 0, ok: true, names: false, track: true, found: false }
+  let found = r.links()
+  if r.ok { Some(found) } else { None }
+}
+
+// Whether the value here holds a link's `to` naming a station.
+fn MdRawScan::links(self : MdRawScan) -> Bool {
+  self.ws()
+  let c = self.at()
+  if c == 123 { return self.object_links() }
+  if c != 91 {
+    self.skip()
+    return false
+  }
+  self.pos += 1
+  self.ws()
+  if self.at() == 93 {
+    self.pos += 1
+    return false
+  }
+  let mut any = false
+  while self.ok {
+    if self.links() { any = true }
+    if !self.more() { break }
+  }
+  any
+}
+
+// The object here: whether it holds such a link (a `to` naming a station, or one within), and whether it names a
+// station itself (`names`, its `station` a non-empty string or any value but null).
+fn MdRawScan::object_links(self : MdRawScan) -> Bool {
+  let start = self.pos
+  self.pos += 1
+  self.ws()
+  let mut any = false
+  let mut names = false
+  if self.at() == 125 {
+    self.pos += 1
+    self.names = false
+    return false
+  }
+  // (an object of more keys than a tree's: read whole by the caller, each key looked for among those before it no more)
+  let mut fields = 0
+  while self.ok {
+    fields += 1
+    if fields > 16 {
+      self.ok = false
+      return false
+    }
+    self.ws()
+    let (from, len) = self.key()
+    if !self.ok || self.key_said_before(start, from, len) {
+      self.ok = false
+      return false
+    }
+    self.ws()
+    let c = self.at()
+    if self.word(from, len, "station") {
+      names = if c == 34 { self.pos + 1 < self.n && self.s.code_unit_at(self.pos + 1) != 34 } else { c != 110 }
+    }
+    let to = c == 123 && self.word(from, len, "to")
+    if self.links() { any = true }
+    if to && self.names { any = true }
+    self.ws()
+    let sep = self.at()
+    self.pos += 1
+    if sep == 125 { break }
+    if sep != 44 { self.ok = false }
+  }
+  self.names = names
+  any
+}
+
+// An object's key here and past its `:`: where its words start and how long they are (an escape: not read).
+fn MdRawScan::key(self : MdRawScan) -> (Int, Int) {
+  if self.at() != 34 {
+    self.ok = false
+    return (0, 0)
+  }
+  let from = self.pos + 1
+  let mut i = from
+  while i < self.n {
+    let c = self.s.code_unit_at(i)
+    if c == 92 {
+      self.ok = false
+      return (0, 0)
+    }
+    if c == 34 { break }
+    i += 1
+  }
+  self.pos = i + 1
+  self.ws()
+  if self.at() != 58 {
+    self.ok = false
+    return (0, 0)
+  }
+  self.pos += 1
+  (from, i - from)
+}
+
+// Whether the object starting at `start` said the key at `from` before it.
+fn MdRawScan::key_said_before(self : MdRawScan, start : Int, from : Int, len : Int) -> Bool {
+  let back = self.pos
+  self.pos = start + 1
+  let mut said = false
+  while self.ok {
+    self.ws()
+    let (f, l) = self.key()
+    if f >= from { break }
+    if l == len {
+      let mut same = true
+      for i in 0..<len {
+        if self.s.code_unit_at(f + i) != self.s.code_unit_at(from + i) { same = false; break }
+      }
+      if same { said = true; break }
+    }
+    self.skip()
+    self.ws()
+    self.pos += 1
+  }
+  self.pos = back
+  said
+}
+
+fn MdRawScan::at(self : MdRawScan) -> Int {
+  if self.pos < self.n { self.s.code_unit_at(self.pos) } else { -1 }
+}
+
+fn MdRawScan::ws(self : MdRawScan) -> Unit {
+  while self.pos < self.n {
+    let c = self.s.code_unit_at(self.pos)
+    if c == 32 || c == 9 || c == 10 || c == 13 { self.pos += 1 } else { break }
+  }
+}
+
+// Past one value (a string with its escapes, an array or object to its matching end, a word or number to its end).
+fn MdRawScan::skip(self : MdRawScan) -> Unit {
+  self.ws()
+  let c = self.at()
+  if c == 34 {
+    self.skip_string()
+    return
+  }
+  if c == 91 || c == 123 {
+    let mut depth = 0
+    while self.pos < self.n {
+      let d = self.s.code_unit_at(self.pos)
+      if d == 34 {
+        self.skip_string()
+        continue
+      }
+      self.pos += 1
+      if d == 91 || d == 123 {
+        depth += 1
+      } else if d == 93 || d == 125 {
+        depth -= 1
+        if depth == 0 { return }
+      }
+    }
+    self.ok = false
+    return
+  }
+  while self.pos < self.n {
+    let d = self.s.code_unit_at(self.pos)
+    if d == 44 || d == 93 || d == 125 || d == 32 || d == 9 || d == 10 || d == 13 { return }
+    self.pos += 1
+  }
+}
+
+fn MdRawScan::skip_string(self : MdRawScan) -> Unit {
+  self.pos += 1
+  while self.pos < self.n {
+    let c = self.s.code_unit_at(self.pos)
+    self.pos += 1
+    if c == 34 { return }
+    if c == 92 { self.pos += 1 }
+  }
+  self.ok = false
+}
+
+// After a value inside an array: past its `,` (true) or its `]` (false).
+fn MdRawScan::more(self : MdRawScan) -> Bool {
+  self.ws()
+  let c = self.at()
+  self.pos += 1
+  if c == 44 { return true }
+  if c != 93 { self.ok = false }
+  false
+}
+
+// The array here, its values counted (each skipped).
+fn MdRawScan::count(self : MdRawScan) -> Int {
+  self.pos += 1
+  self.ws()
+  if self.at() == 93 {
+    self.pos += 1
+    return 0
+  }
+  let mut k = 0
+  while self.ok {
+    self.pass()
+    k += 1
+    if !self.more() { break }
+  }
+  k
+}
+
+// `md_count_pieces(nodes, blocks)` of the array here.
+fn MdRawScan::nodes(self : MdRawScan, blocks : Bool) -> Int {
+  self.pos += 1
+  self.ws()
+  if self.at() == 93 {
+    self.pos += 1
+    return 0
+  }
+  let mut total = 0
+  while self.ok {
+    self.ws()
+    if self.at() == 91 { total += self.node(blocks) } else { self.pass() }
+    if !self.more() { break }
+  }
+  total
+}
+
+// The tag a node's first value says: 1 "p" "h" "pre" "hr", 2 "list", 3 "table", 4 "quote", 0 any other (a string
+// that is none of them, or no string), -1 one written with an escape.
+fn MdRawScan::tag(self : MdRawScan) -> Int {
+  self.ws()
+  if self.at() != 34 {
+    self.pass()
+    return 0
+  }
+  let from = self.pos + 1
+  let mut i = from
+  while i < self.n {
+    let c = self.s.code_unit_at(i)
+    if c == 92 { return -1 }
+    if c == 34 { break }
+    i += 1
+  }
+  self.pos = i + 1
+  let len = i - from
+  if len == 1 {
+    let c = self.s.code_unit_at(from)
+    return if c == 112 || c == 104 { 1 } else { 0 }
+  }
+  if self.word(from, len, "pre") || self.word(from, len, "hr") { return 1 }
+  if self.word(from, len, "list") { return 2 }
+  if self.word(from, len, "table") { return 3 }
+  if self.word(from, len, "quote") { return 4 }
+  0
+}
+
+fn MdRawScan::word(self : MdRawScan, from : Int, len : Int, w : String) -> Bool {
+  if len != w.length() { return false }
+  for i in 0..<len {
+    if self.s.code_unit_at(from + i) != w.code_unit_at(i) { return false }
+  }
+  true
+}
+
+// One node (an array here): what `md_count_pieces` adds for it.
+fn MdRawScan::node(self : MdRawScan, blocks : Bool) -> Int {
+  self.pos += 1
+  self.ws()
+  if self.at() == 93 {
+    self.pos += 1
+    return 0
+  }
+  let tag = self.tag()
+  if tag < 0 {
+    self.ok = false
+    return 0
+  }
+  let container = tag >= 2
+  if !self.more() {
+    // (its tag alone)
+    return if tag == 1 || container { 1 } else { 0 }
+  }
+  let mut add = 0
+  if tag == 1 || (container && blocks) {
+    add = 1
+    self.pass()
+  } else {
+    self.ws()
+    if self.at() == 91 {
+      add = match tag {
+        2 => pieces_of(self.count(), MD_LIST_PIECE_ITEMS)
+        3 => pieces_of(self.count(), MD_TABLE_PIECE_ROWS)
+        4 => pieces_of(self.nodes(true), MD_QUOTE_PIECE_BLOCKS)
+        _ => self.nodes(blocks)
+      }
+    } else {
+      self.pass()
+      if container { add = 1 }
+    }
+  }
+  while self.ok && self.more() { self.pass() }
+  add
+}
+
 // Convert a subtree outside the block count. Keep the running size here so
 // inline nodes need no result tuple each.
 fn MdScan::value(self : MdScan, j : base_codec::Json) -> BusJson {
@@ -499,8 +846,11 @@ fn read_msg(m : base_codec::Json, known : Option[MsgKey], cache : Option[ChatEmi
         // Reuse the short message key. Only unidentified messages need the full text.
         // The mode and tree identity decide reuse even when two chats share a key.
         let lookup = if md_key == "" { text } else { md_key }
+        // (a tree standing as its kept JSON, `Json::Str`, kept as one: the same `md` found again is that tree's)
         let mode = match md {
           base_codec::Json::Arr(nodes) if cache.is_some() && text != "" && nodes.length() > 0 =>
+          (if slices { 2 } else { 0 }) + (if link { 1 } else { 0 })
+          base_codec::Json::Str(s) if cache.is_some() && md_raw.is_some() && text != "" && s != "[]" =>
           (if slices { 2 } else { 0 }) + (if link { 1 } else { 0 })
           _ => -1
         }
@@ -514,8 +864,10 @@ fn read_msg(m : base_codec::Json, known : Option[MsgKey], cache : Option[ChatEmi
           }
           _ => {
             let before = size
+            // (a `Json::Str` only as `md_raw` knows it, never another string)
             let raw = match (md, md_raw) {
               (base_codec::Json::Arr(_), Some(find)) => find(text, md)
+              (base_codec::Json::Str(_), Some(find)) if text != "" => find(text, md)
               _ => None
             }
             match (md, raw) {
@@ -528,6 +880,30 @@ fn read_msg(m : base_codec::Json, known : Option[MsgKey], cache : Option[ChatEmi
                   if pieces > 1 { md_slices = pieces }
                 }
                 md_link = link && (s.contains("\"to\"") || s.contains("\\u")) && md_has_station_link(md)
+              }
+              (base_codec::Json::Str(_), Some(s)) => {
+                let bytes = raw_json_bus_len(s)
+                out[md_at] = ("md", BusJson::RawJson(s, bytes))
+                size += bytes
+                // (read of its JSON as it stands; a tree is made of it only where that cannot say: `md_count_pieces_raw`)
+                // (counted and its links read in one pass where both are asked; a tree made only where it cannot say)
+                let links = link && (s.contains("\"to\"") || s.contains("\\u"))
+                let facts = if slices { md_raw_facts(s, links) } else if links {
+                  match md_station_link_raw(s) { Some(b) => Some((0, b)); None => None }
+                } else {
+                  Some((0, false))
+                }
+                let (pieces, linked) = match facts {
+                  Some(f) => f
+                  None =>
+                  match base_codec::json_parse(s) {
+                    base_codec::JsonParseResult::Ok(base_codec::Json::Arr(nodes)) => (md_count_pieces(nodes, false), links && md_has_station_link(base_codec::Json::Arr(nodes)))
+                    base_codec::JsonParseResult::Ok(j) => (0, links && md_has_station_link(j))
+                    _ => (0, false)
+                  }
+                }
+                if slices && pieces > 1 { md_slices = pieces }
+                md_link = links && linked
               }
               (base_codec::Json::Arr(nodes), _) if slices || link => {
                 let scan = MdScan::{ looking: link, bytes: 0, pieces: 0 }
@@ -545,7 +921,7 @@ fn read_msg(m : base_codec::Json, known : Option[MsgKey], cache : Option[ChatEmi
               }
             }
             match cache {
-              Some(c) if mode >= 0 => c.md_put(mode, lookup, prior, CachedMd::{ source: md, bus: out[md_at].1, bytes: size - before, md_slices, md_link })
+              Some(c) if mode >= 0 && (md is base_codec::Json::Arr(_) || raw.is_some()) => c.md_put(mode, lookup, prior, CachedMd::{ source: md, bus: out[md_at].1, bytes: size - before, md_slices, md_link })
               _ => ()
             }
           }
