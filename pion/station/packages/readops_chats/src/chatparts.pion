@@ -482,13 +482,7 @@ pub fn watching(
     None => ()
   }
   let list : Array[base_codec::Json] = match sessions {
-    Some(s) => {
-      let arr : Array[base_codec::Json] = []
-      for i in 0..<s.length() {
-        arr.push(base_codec::json_str(s[i]))
-      }
-      [readops_core::ids_json(arr)]
-    }
+    Some(s) => [readops_core::key_set_json(s)]
     None => []
   }
   let has_sessions = match sessions {
@@ -1889,13 +1883,7 @@ pub fn openers_of_ordered(
     None => ()
   }
   let list : Array[base_codec::Json] = match ids {
-    Some(arr) => {
-      let js : Array[base_codec::Json] = []
-      for i in 0..<arr.length() {
-        js.push(base_codec::json_str(arr[i]))
-      }
-      [readops_core::ids_json(js)]
-    }
+    Some(arr) => [readops_core::key_set_json(arr)]
     None => []
   }
   let has_ids = match ids {
@@ -2076,11 +2064,7 @@ pub fn chat_shares_ordered(
       if arr.length() == 0 {
         return Ok(out)
       }
-      let js : Array[base_codec::Json] = []
-      for i in 0..<arr.length() {
-        js.push(base_codec::json_str(arr[i]))
-      }
-      match db.all(readops_core::SHARES_OF_SQL, [readops_core::ids_json(js)]) {
+      match db.all(readops_core::SHARES_OF_SQL, [readops_core::key_set_json(arr)]) {
         Ok(rs) => rs
         Err(_) => return Ok(out)
       }

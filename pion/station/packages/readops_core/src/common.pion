@@ -352,6 +352,23 @@ pub fn ids_json(ids : Array[base_codec::Json]) -> base_codec::Json {
   base_codec::json_str(sql_db::stringify_json(base_codec::json_arr(ids)))
 }
 
+/// `ids_json` of `keys` as the set an `IN (SELECT value FROM json_each(?))` list made: each key once, in SQLite
+/// BINARY order (String order is UTF-8 byte order), for statements that drive their join from json_each.
+pub fn key_set_json(keys : Array[String]) -> base_codec::Json {
+  let sorted : Array[String] = []
+  for k in keys {
+    sorted.push(k)
+  }
+  sorted.sort()
+  let js : Array[base_codec::Json] = []
+  for i in 0..<sorted.length() {
+    if i == 0 || sorted[i] != sorted[i - 1] {
+      js.push(base_codec::json_str(sorted[i]))
+    }
+  }
+  ids_json(js)
+}
+
 pub fn col(r : Map[String, base_codec::Json], name : String) -> Option[base_codec::Json] {
   r.get(name)
 }

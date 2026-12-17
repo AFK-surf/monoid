@@ -187,7 +187,7 @@ fn rv_run_all_checks(
   "CREATE INDEX session_list_connect ON session_list_rows(archived, connect);" +
   "CREATE TABLE archive_suggestions(thread INTEGER PRIMARY KEY, version INTEGER);" +
   "CREATE TABLE archive_verdicts(thread INTEGER PRIMARY KEY, version INTEGER, at INTEGER, verdict TEXT);" +
-  "CREATE TABLE opened_chats(parent_station TEXT, parent TEXT, child_station TEXT, child TEXT, opener_title TEXT, title TEXT, led INTEGER, state TEXT, created_at INTEGER);" +
+  "CREATE TABLE opened_chats(parent_station TEXT, parent TEXT, child_station TEXT, child TEXT, opener_title TEXT, title TEXT, led INTEGER, state TEXT, created_at INTEGER, PRIMARY KEY (child_station, child));" +
   "CREATE TABLE chat_shares(session TEXT PRIMARY KEY, shared TEXT, at INTEGER, write INTEGER, by TEXT, thread INTEGER);" +
   "CREATE TABLE runtime_sessions(session_key TEXT, runtime TEXT, at INTEGER);" +
   "CREATE TABLE transcript_lengths(session TEXT PRIMARY KEY, n INTEGER);" +
@@ -615,8 +615,36 @@ fn rv_run_all_checks(
   }
   let openers_raw = sql_db::stringify_json(readops_core::json_val_or_null(marks_full, "openers"))
   match rv_assert_true(
-    openers_raw.starts_with("{\"s_pin2\":") && openers_raw.contains(",\"s2\":{"),
-    "chat_marks openers preserves SQL first-seen order [s_pin2, s2] opposite to activity order [s1, s2, s_pin2]",
+    openers_raw.starts_with("{\"s2\":") && openers_raw.contains(",\"s_pin2\":{"),
+    "chat_marks openers preserves SQL key order [s2, s_pin2] opposite to activity order [s1, s2, s_pin2]",
+  ) {
+    Ok(_) => passed = passed + 1
+    Err(e) => return Err(e)
+  }
+  let ask_openers_rev = base_codec::json_obj([
+    (
+      "args",
+      base_codec::json_obj([
+        ("viewer", viewer),
+        ("now", base_codec::json_num(now_ms)),
+        (
+          "scope",
+          base_codec::json_obj([
+            ("sessions", base_codec::json_arr([base_codec::json_str("s_pin2"), base_codec::json_str("s2")])),
+            ("threads", base_codec::json_arr([])),
+          ]),
+        ),
+      ]),
+    ),
+  ])
+  let marks_openers_rev = match readops_views::chat_marks(db, client, data_dir, "/", ask_openers_rev) {
+    Ok(v) => v
+    Err(e) => return Err("chat_marks(openers rev) failed: " + readops_core::read_error_message(e))
+  }
+  let openers_rev_raw = sql_db::stringify_json(readops_core::json_val_or_null(marks_openers_rev, "openers"))
+  match rv_assert_true(
+    openers_rev_raw.starts_with("{\"s2\":") && openers_rev_raw.contains(",\"s_pin2\":{"),
+    "chat_marks openers preserves SQL key order [s2, s_pin2] opposite to scope keys [s_pin2, s2]: " + openers_rev_raw,
   ) {
     Ok(_) => passed = passed + 1
     Err(e) => return Err(e)
