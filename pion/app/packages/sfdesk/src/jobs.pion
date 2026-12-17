@@ -1,3 +1,4 @@
+import "sfpages"
 import "codec"
 import "collections"
 import "paint"
@@ -83,44 +84,15 @@ pub fn open_job_pop(id : String) -> Unit {
 /// Stopping a job from the page (useStopJob, JobStop): its agent is told who did; turning, not pressed again, while
 /// it is being stopped wherever that was asked (the core's `doing`), a red mark a few seconds when that failed.
 fn job_stopping(src : sfbase::Source, station : String, job : Option[codec::Json]) -> (Bool, Option[String]) {
+  let station = sfpages::job_exec_station(job, station)
   let on = [("station", station), ("id", settings::text(job, "id"))]
   (sfbase::core_doing(src, ["job.stop"], on), sfbase::core_failed(src, ["job.stop"], on))
 }
 
 ///|
-/// A schedule's call from the page (`job.trigger`, `job.pause`, `job.resume`): under way while asked wherever it was (the
-/// core's `doing`), a red mark a few seconds where it failed; as `job_stop`, refused while its chat moves.
-fn job_scheduling(src : sfbase::Source, station : String, job : Option[codec::Json], call : String) -> (Bool, Option[String]) {
-  let on = [("station", station), ("id", settings::text(job, "id"))]
-  (sfbase::core_doing(src, [call], on), sfbase::core_failed(src, [call], on))
-}
-
-fn job_schedule_call(src : sfbase::Source, station : String, job : Option[codec::Json], chat : Option[sfbase::ChatRef], call : String) -> Unit {
-  if signals::untracked(fn() { job_chat_moving(src, chat) }) {
-    sfbase::moving_refused_said()
-    return
-  }
-  let name = [("name", settings::text(job, "name"))]
-  let what = match call {
-    "job.trigger" => sf::t("web-main.jobs.runNowWhat", args=name)
-    "job.pause" => sf::t("web-main.jobs.pauseWhat", args=name)
-    _ => sf::t("web-main.jobs.resumeWhat", args=name)
-  }
-  sfbase::act(src, what, "", call, codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(station)), ("id", codec::Json::String(settings::text(job, "id")))])))
-}
-
-///|
-fn job_chat_moving(src : sfbase::Source, chat : Option[sfbase::ChatRef]) -> Bool {
-  guard chat is Some(r) else { return false }
-  if sfbase::chat_moving(src, r) { return true }
-  // A station's jobs can be open without the chat. Read just the owning row, never its history.
-  let row = src.topic("chatRow", sfbase::whole_params(r.station, r.session)).get()
-  settings::field(row.value, "moving") is Some(codec::Json::Object(_))
-}
-
-///|
 fn job_stop(src : sfbase::Source, station : String, job : Option[codec::Json], chat : Option[sfbase::ChatRef]) -> Unit {
-  if signals::untracked(fn() { job_chat_moving(src, chat) }) {
+  let station = sfpages::job_exec_station(job, station)
+  if signals::untracked(fn() { sfpages::job_chat_moving(src, chat) }) {
     sfbase::moving_refused_said()
     return
   }

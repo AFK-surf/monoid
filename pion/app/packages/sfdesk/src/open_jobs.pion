@@ -882,7 +882,7 @@ fn open_job_alone_node(parent : view::View, src : sfbase::Source, w : sfbase::Wo
   }
   let leads = fn() { !(open_job_goes(job()) is .Nowhere) }
   let word = fn() { open_job_stop_word(job()) }
-  let age = fn() { settings::text(job(), "age") }
+  let age = fn() { if sfpages::job_kind_of(job()) == "schedule" { "" } else { settings::text(job(), "age") } }
   parent.box(fn(o) {
     sf::style_node(o, fn() { open_job_box() }, loc="src/sfdesk/open_jobs.pion@stillfail")
     o.box(fn(b) {
@@ -906,6 +906,8 @@ fn open_job_alone_node(parent : view::View, src : sfbase::Source, w : sfbase::Wo
       let end = fn() -> OpenJobEnd {
         if stopping() || failed() is Some(_) {
           .Doing
+        } else if sfpages::job_kind_of(job()) == "schedule" {
+          .Stop
         } else if ui::pointing() is .Finger {
           .Both
         } else if sf::lit_in_node(o) || o.focus_within() {
@@ -937,6 +939,7 @@ fn open_job_alone_node(parent : view::View, src : sfbase::Source, w : sfbase::Wo
             sfpages::job_marks_node(nm, job)
           }, loc="src/sfdesk/open_jobs.pion@stillfail")
           |> ignore
+          sfpages::job_schedule_actions_node(line, src, job)
           line.box(fn(e) {
             sf::style_node(e, fn() { open_job_end_alone() }, in_row=true, loc="src/sfdesk/open_jobs.pion@stillfail")
             e.height(.By(fn() { Some(name_line()) }), loc="src/sfdesk/open_jobs.pion@stillfail").shrink(.Is(0.0), loc="src/sfdesk/open_jobs.pion@stillfail") |> ignore
@@ -978,6 +981,7 @@ fn open_job_alone_node(parent : view::View, src : sfbase::Source, w : sfbase::Wo
         // (a job of a chat: what it last said, and where it runs where that is not its chat's; one of no chat: where
         // it runs, what it is)
         // (a row stays under its chat: made once for the one it is under)
+        sfpages::job_schedule_info_node(words, job)
         if signals::untracked(alone) {
           sfpages::job_source_node(words, job)
         } else {

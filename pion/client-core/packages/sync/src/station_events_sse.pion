@@ -404,7 +404,7 @@ fn StationEvents::apply_sse_job(
     sql::SqlResult::Ok(false) => ()
   }
   let st = j_str(payload, "state")
-  let open = st == "running" || (st == "exited" && !j_is_null_or_absent(payload, "port"))
+  let open = st == "running" || (st == "paused" && j_str(payload, "kind") == "schedule") || (st == "exited" && !j_is_null_or_absent(payload, "port"))
   let existing = match store::row_typed(b.db, "SELECT ord, json, chat, open FROM job WHERE station = ? AND id = ?", [sql::SqlParam::Text(self.station), sql::SqlParam::Text(jid)], fn(r : sql::SqlRow) -> (Double, String, Option[String], Int) {
     (r.col_double(0), r.col_text(1), r.col_opt_text(2), r.col_int(3))
   }) {

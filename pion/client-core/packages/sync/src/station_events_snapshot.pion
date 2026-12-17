@@ -357,7 +357,7 @@ pub fn StationEvents::apply_jobs_at_cut(
         for i in 0..<deleted_order.length() {
           let did = deleted_order[i]
           if deleted_ids.get(did).is_some() {
-            self.jobs.remove(did)
+            self.forget_job(did)
           }
         }
         let kept_ord : Array[String] = []

@@ -115,7 +115,8 @@ pub fn open_fixture(mode : String) -> Unit {
     }
     "home-attention" | "home-attention-login" | "home-shared-bell" => sfdesk::open_attention()
     // (the sidebar foot's 运行中 list open over its chip)
-    "home-foot-dense" => sfdesk::wide.jobs_open.set(true)
+    "chat-jobs-unified-side" => sfdesk::pick_job("j-pack")
+    "home-foot-unified" | "home-foot-dense" => sfdesk::wide.jobs_open.set(true)
     // (what is beside it: the made-up core keeps it so, fixture.mbt fixture_chat_tabs)
     // (what is beside it: the made-up core keeps it so, fixture.mbt fixture_chat_tabs)
     "chat-letters-side" => {
@@ -203,7 +204,8 @@ fn open_decide_panels(mode : String, src : sfbase::Source) -> Unit {
       sfdesk::letters_open_at(r, sfbase::made().letters_link)
     }
     "chat-agent" | "chat-agent-working" | "chat-agent-unsaid" | "chat-agent-context" | "chat-agent-compacted" | "chat-agent-compacted-amber" | "chat-agent-compacted-red" | "chat-agent-screens" => open_agent(src, r, "s-c1")
-    "chat-jobs" => open_chat_jobs(src, r)
+    "chat-job-remote" => open_job(src, r, "j-pack")
+    "chat-jobs-unified" | "chat-jobs" => open_chat_jobs(src, r)
     // (侧边问 over a passage of its agent's: the workspace's new chat beside it, its draft led by a mark to the chat and
     // the passage quoted; on a phone in a sheet over it)
     "chat-side-new" | "chat-side-sheet" => {

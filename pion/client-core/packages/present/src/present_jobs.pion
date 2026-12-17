@@ -66,7 +66,7 @@ pub fn is_long_job_candidate(j : base_codec::Json, now : Double, every : Bool) -
   if every {
     return true
   }
-  !(jb_is_queued(j) || job_is_watch(j) || now - jb_ms(j, "startedAt").unwrap_or(now) < JOB_LONG_MS)
+  !(jb_is_queued(j) || job_is_watch(j) || job_kind(j) == "schedule" || now - jb_ms(j, "startedAt").unwrap_or(now) < JOB_LONG_MS)
 }
 
 /// Whether `long_terminals` at `now` shows terminal `item` (`jobs.ts` `longTerminals`): one open an hour or more. One
@@ -889,7 +889,7 @@ pub fn long_next(
         continue
       }
       match jb_ms(j, "startedAt") {
-        Some(t) => if every { ages.push(t) } else if !job_is_watch(j) { starts.push(t) }
+        Some(t) => if every { ages.push(t) } else if !job_is_watch(j) && job_kind(j) != "schedule" { starts.push(t) }
         None => ()
       }
     }
@@ -998,6 +998,7 @@ pub fn long_jobs(
         Some(co) => if cj_true(co, "archived") { Some(i18n::tr(lang, "core-logic.jobs.where.archived")) } else { None }
         None => None
       }
+      let name = match cj_string(j, "stationName") { Some(n) if n != "" => Some(n); _ => name }
       let origin = match elsewhere {
         Some(ew) => Some(i18n::tr(lang, "core-logic.jobs.where.from", [("station", ew.name)]))
         None => None
@@ -1037,14 +1038,14 @@ pub fn long_jobs(
   let watches = bucket()
   let tasks = bucket()
   for x in long_list {
-    add(if job_is_service(x.1) { services } else if job_is_watch(x.1) { watches } else { tasks }, x)
+    add(if job_is_service(x.1) { services } else if job_is_watch(x.1) || job_kind(x.1) == "schedule" { watches } else { tasks }, x)
   }
   let publish = fn(key : String, word : String, pair : (Array[base_codec::Json], Array[base_codec::Json])) -> Unit {
     let push = fn(out : Array[base_codec::Json], list : Array[base_codec::Json]) -> Unit {
       if list.length() > 0 {
         out.push(base_codec::json_obj([
           ("key", base_codec::json_str(key)),
-          ("head", base_codec::json_str(word + " · " + list.length().to_string())),
+          ("head", base_codec::json_str(word + "  " + list.length().to_string())),
           ("jobs", base_codec::json_arr(list)),
         ]))
       }

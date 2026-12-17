@@ -907,8 +907,16 @@ fn ClientCore::evaluate_agent_rates_topic(self : ClientCore, id : Int64, topic :
 
 /// A session's held jobs can change before the station has sent a jobs list.
 fn ClientCore::session_jobs_told(self : ClientCore, station : String, key : String) -> Unit {
-  let depends : Map[Int, Bool] = Map::new()
-  self.push_subs_where(fn(topic : protocol::Topic) -> Bool {
+  let owners = JobOwners::new()
+  owners.add(station, key)
+  self.push_subs_where(self.chat_jobs_changed(owners))
+}
+
+fn ClientCore::chat_jobs_changed(self : ClientCore, owners : JobOwners) -> (protocol::Topic) -> Bool {
+  // Resolve the changed agents once per station. Only a missing binding
+  // needs the subscribed chat's own agents, once per thread during backfill.
+  let affected : Map[String, (Map[Int, Bool], Map[String, Bool])] = Map::new()
+  fn(topic : protocol::Topic) -> Bool {
     if topic.name != "chatJobs" { return false }
     let asked = topic_text(topic, "station")
     let named = self.membership.canonicalize(if asked.length() == 0 { self.station } else { asked }, fallback_ws=self.workspace)
@@ -927,39 +935,49 @@ fn ClientCore::session_jobs_told(self : ClientCore, station : String, key : Stri
       Ok(t) => t
       Err(_) => return false
     }
-    if st != station || !self.can_read_station(named) || !self.can_read_station(st) { return false }
-    if sk == Some(key) { return true }
-    let id = match th {
-      Some(t) => t
-      None => match sk {
-        Some(s) => match self.lookup_thread_for_session(st, s) { Some(t) => t; None => return false }
-        None => return false
-      }
-    }
-    match depends.get(id) {
-      Some(hit) => hit
+    let keys = match owners.keys.get(st) { Some(xs) => xs; None => return false }
+    if !self.can_read_station(named) || !self.can_read_station(st) { return false }
+    if keys.contains(sk.unwrap_or("")) { return true }
+    let (threads, unresolved) = match affected.get(st) {
+      Some(ts) => ts
       None => {
-        let hit = match store::get_chat_by_thread(self.db, st, id) {
-          sql::SqlResult::Ok(Some(row)) => match base_codec::json_parse(row.json) {
-            base_codec::JsonParseResult::Ok(doc) => {
-              let mut found = false
-              for agent in present::cj_arr(doc, "agents") {
-                if present::cj_string(agent, "key") == Some(key) {
-                  found = true
-                  break
-                }
-              }
-              found
-            }
-            _ => false
+        let ts : Map[Int, Bool] = Map::new()
+        let missing : Map[String, Bool] = Map::new()
+        let aliases : Array[String] = []
+        for agent in keys.keys() {
+          let id = match self.lookup_thread_for_session(st, agent) {
+            Some(t) => t
+            None => { missing.set(agent, true); continue }
           }
-          _ => false
+          if !ts.contains(id) {
+            ts.set(id, true)
+            if store::chat_jobs_target_by_thread(self.db, st, id) is sql::SqlResult::Ok(Some((cid, session, agents))) {
+              aliases.push(cid)
+              if session is Some(k) { aliases.push(k) }
+              for k in agents { aliases.push(k) }
+            }
+          }
         }
-        depends.set(id, hit)
-        hit
+        for k in aliases { keys.set(k, true) }
+        affected.set(st, (ts, missing))
+        (ts, missing)
       }
     }
-  })
+    if keys.contains(sk.unwrap_or("")) { return true }
+    let t = match th { Some(id) => id; None => return false }
+    if threads.get(t) is Some(hit) { return hit }
+    if unresolved.is_empty() { return false }
+    let mut hit = false
+    if store::get_chat_by_thread(self.db, st, t) is sql::SqlResult::Ok(Some(row)) {
+      if base_codec::json_parse(row.json) is base_codec::JsonParseResult::Ok(doc) {
+        for agent in present::cj_arr(doc, "agents") {
+          if present::cj_string(agent, "key") is Some(key) && unresolved.contains(key) { hit = true; break }
+        }
+      }
+    }
+    threads.set(t, hit)
+    hit
+  }
 }
 
 /// The `chatJobs` topic.
@@ -1091,9 +1109,15 @@ fn ClientCore::answer_collected_chat_jobs(
   summary : Bool,
   preloaded_target : Option[(String, Option[String], Array[String])] = None,
 ) -> protocol::CoreEvent {
-  match views::collect_chat_jobs(self.db, station, thread, open_jobs, session=session, authoritative_jobs=authoritative, summary=summary, preloaded_target~) {
+  let agents : Array[String] = []
+  match views::collect_chat_jobs(self.db, station, thread, open_jobs, session=session, authoritative_jobs=authoritative, summary=summary, preloaded_target~, agents_out=agents) {
     sql::SqlResult::Ok(jobs) => {
       let clock = self.station_clock()
+      if !authoritative && !agents.is_empty() {
+        let ws = choose_scope_of(station)
+        let briefs = self.confirmed_station_briefs(ws, key_prefix="jobs:", is_online=self.choose.online)
+        self.append_remote_jobs(station, agents, jobs, briefs)
+      }
       let (value, next) = present::chat_jobs_of(jobs, clock, summary=summary)
       // (made again as what it says of its jobs changes by the clock: `views.ts` `chatJobs`' `#againIn(next)`)
       match next {

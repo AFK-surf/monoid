@@ -59,7 +59,7 @@ test "中屏, 大屏: 任务 beside the chat, nodes: its services and jobs, the 
   for win in side_tab_windows {
     let t = side_tab_at("chat-jobs-side", win)
     if !(side_tab_faults(t) == []) { panic("assert_eq failed at side_tabs_nodes_wbtest.mbt:49: " + win.0) }
-    for w in ["服务", "web", "后台任务", "在盯着 · 第 3 步通过", "第 3 步通过：单元测试全部通过", "… waiting for deploy"] {
+    for w in ["网页服务", "web", "定时与监控", "在盯着  第 3 步通过", "第 3 步通过：单元测试全部通过", "… waiting for deploy"] {
       if !(t.find(w) is Some(_)) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:51: \{win.0}: \{w}") }
     }
     // (a watch's command in its second view, not over what it said)
@@ -166,7 +166,7 @@ test "大屏: 任务 beside the chat, a watch among a service and jobs: the list
   let win = side_tab_windows[0]
   let t = side_tab_at("chat-jobs-many-side", win)
   if !(side_tab_faults(t) == []) { panic("faults: " + t.audit().join("; ")) }
-  for w in ["服务", "web", "后台任务", "盯 CI", "构建安装包", "今天", "12:05", "最后输出"] {
+  for w in ["网页服务", "web", "定时与监控", "后台任务", "盯 CI", "构建安装包", "今天", "12:05", "最后输出"] {
     match t.find(w) {
       Some(at) => if !(at.1 > 0.0 && at.1 < win.2) { panic("\{w} out of the window: \{at.1}") }
       Option::None => panic("\{w} not shown")

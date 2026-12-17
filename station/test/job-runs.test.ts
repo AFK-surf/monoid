@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { reportEndpoint, type Jobs } from "../src/jobs/jobs.ts";
+import { openRigDoor } from "../src/rig/door.ts";
 import { bindJobRuns, jobRunSummaryOf } from "../src/store/job-runs.ts";
 import { Store } from "../src/store/store.ts";
 
@@ -328,6 +329,26 @@ test("a run its job reported is left as it said, whatever is handed back or ends
     store.endTurn("tB", "completed", null, "waiting", 60);
     assert.equal(of().outcome, "failed");
     assert.equal(of().summary, "CI failed");
+  } finally {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("the rig door records a report only for its job token", async () => {
+  const { store, dir, runs } = setUp();
+  try {
+    const door = await openRigDoor({ port: 0 }, { store } as unknown as Jobs);
+    try {
+      const report = (token: string) => fetch(new URL("/jobs/report", door.url), {
+        method: "POST", headers: { authorization: "Bearer " + token }, body: "build passed",
+      });
+      assert.equal((await report("tok-1")).status, 200);
+      assert.equal((await report("nobody")).status, 400);
+      assert.deepEqual(runs("j1").map((r) => r.summary), ["build passed"]);
+    } finally {
+      await door.close(0);
+    }
   } finally {
     store.close();
     rmSync(dir, { recursive: true, force: true });

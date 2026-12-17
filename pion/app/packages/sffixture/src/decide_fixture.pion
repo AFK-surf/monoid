@@ -40,6 +40,7 @@ pub fn decide_mode(mode : String) -> Bool {
     "chat-info", "chat-detail", "chat-actions", "chat-publish", "chat-agent", "chat-agent-working", "chat-agent-unsaid", "chat-agent-context", "chat-agent-compacted", "chat-agent-compacted-amber", "chat-agent-compacted-red", "chat-peek", "chat-jobs", "chat-job", "home-jobs", "home-jobs-screens", "history-link",
     "chat-letters-info", "chat-letters", "chat-letters-many", "chat-letters-open", "chat-letters-pop", "chat-letters-side", "chat-jobs-pop",
     "chat-jobs-bar", "chat-things", "chat-things-side", "chat-info-pulls", "chat-info-bare",
+    "chat-jobs-unified-side", "chat-jobs-unified", "chat-job-remote", "settings-jobs-unified", "home-foot-unified",
     "chat-jobs-side", "chat-jobs-reflect-side", "chat-jobs-many-side", "chat-jobs-task-side", "chat-job-reflect", "chat-jobs-schedule-side", "chat-jobs-schedule-paused-side", "chat-jobs-schedule-config-side", "chat-job-schedule", "chat-job-schedule-paused", "chat-job-schedule-config", "chat-history-side", "chat-history-side-working", "chat-service-side", "chat-tabs-side", "chat-model-pop", "chat-model-pop-acp", "chat-model-accounts", "chat-find", "chat-agent-card",
     "chat-station-tag", "home-attention", "home-syncing", "home-foot", "home-foot-many", "home-foot-dense", "home-shared", "home-shared-bell",
     "triage-home", "triage-place", "triage-phase2", "triage-linear", "triage-review",
@@ -282,6 +283,8 @@ pub fn decide_fixture_topic(f : Fixture, name : String, params : collections::Or
     "agentCard" =>
     Some(Some(codec::Json::Object(collections::ordered_map_from_array([("work", codec::Json::String("共工作 1 小时 12 分")), ("cost", codec::Json::String("$4.20")), ("cache", codec::Json::Object(collections::ordered_map_from_array([("percent", codec::Json::Number(Double::from_bits(0x4056C00000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("91%")), ("level", codec::Json::String("ok"))]))), ("context", codec::Json::Object(collections::ordered_map_from_array([("percent", codec::Json::Number(Double::from_bits(0x4050000000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("64%")), ("level", codec::Json::String("ok"))]))), ("jobs", codec::Json::String("服务在线：web · 在盯着：CI")), ("latest", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("k1")), ("text", codec::Json::String("读了 src/ui/list.mbt"))])), codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("k2")), ("text", codec::Json::String("跑了列表的测试"))])), codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("k3")), ("text", codec::Json::String("改了 src/ui/list.mbt"))]))])), ("attention", codec::Json::Array([]))]))),)
     "host" => Some(Some(codec::Json::Object(collections::ordered_map_from_array([("identity", codec::Json::String("MacBook Pro · macOS 26 · M1 Pro"))]))))
+    "chatJobs" if f.mode.contains("-unified") || f.mode == "chat-job-remote" => Some(Some(unified_jobs(false)))
+    "longJobs" if f.mode.contains("-unified") => Some(Some(unified_jobs(true)))
     "chatJobs" =>
     if f.mode == "chat-jobs-reflect-side" || f.mode == "chat-job-reflect" {
       Some(Some(fix_chat_jobs_reflect()))
@@ -656,9 +659,9 @@ pub fn fix_preview_viz() -> codec::Json {
 
 ///|
 /// This slice's calls in the fixture: taken as a station would.
-pub fn decide_fixture_call(name : String) -> Option[Result[codec::Json, codec::Json]] {
+pub fn decide_fixture_call(name : String, id : String) -> Option[Result[codec::Json, codec::Json]] {
   // (a schedule's keys and its own read: jobs_schedule_fixture.pion)
-  match fix_schedule_call(name) {
+  match fix_schedule_call(name, id) {
     Some(r) => return Some(r)
     Option::None => ()
   }

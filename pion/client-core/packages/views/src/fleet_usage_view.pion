@@ -826,6 +826,7 @@ pub fn collect_chat_jobs(
   authoritative_jobs : Bool = false,
   summary : Bool = false,
   preloaded_target : Option[(String, Option[String], Array[String])] = None,
+  agents_out : Array[String] = [],
 ) -> sql::SqlResult[Array[base_codec::Json]] {
   let collected : Array[base_codec::Json] = []
   let seen_ids : Map[String, String] = Map::new()
@@ -858,6 +859,7 @@ pub fn collect_chat_jobs(
     }
     sql::SqlResult::Ok(None) => if target_session == "" { [] } else { [target_session] }
   }
+  for key in keys { agents_out.push(key) }
   if !authoritative_jobs && !keys.is_empty() {
     let jobs_by_key = store::session_jobs_many(db, station, keys)
     let append = fn(agents : Array[String], check_order : Bool) -> Bool {

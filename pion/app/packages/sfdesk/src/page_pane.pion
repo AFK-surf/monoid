@@ -244,7 +244,7 @@ fn pane_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
     })
     .Setting(.Jobs) =>
     made("jobs", fn(a, core, here, _stint, frame, width) {
-      sfpages::jobs_page_node(a, core, here, on_back=core.pop, frame=frame, width=width)
+      sfpages::jobs_page_node(a, core, here, src=src, on_back=core.pop, frame=frame, width=width)
     })
     .Setting(.Changelog) =>
     made("changelog", fn(a, core, _here, _stint, frame, width) {

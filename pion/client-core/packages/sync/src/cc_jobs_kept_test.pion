@@ -335,7 +335,12 @@ test "resumed stream after restart hydrates authoritative open jobs from SQLite 
   core2.note_station_link(station, ConnectionState::Connected)
   let (_, before_auth) = core2.jobs_for_station(station)
   jk_must(!before_auth, "fresh core starts without in-memory authoritative jobs")
+  let _ = core2.outbox.take()
   core2.jobs_stream_opened(station, true)
+  jk_must(!core2.frame_touched.jobs, "restored jobs were already pushed synchronously")
+  for ev in core2.outbox.take() {
+    if ev is CoreEvent::JobChanged(_, _, _) { panic("queued a second refresh for restored jobs") }
+  }
   let _ = rt.run_ready()
 
   jk_must(st2.count("GET", "/jobs?chats=0") == 0, "resumed stream does not re-fetch GET /jobs?chats=0")
