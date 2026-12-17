@@ -67,8 +67,8 @@
   exchanges nothing: the browser's own core finishes the code as the account that began (`/l4es/finish`, RFC 9700
   §4.7), and the token is kept sealed (`src/sealed.ts`). A serverless
   station is one record (station, provider, the provider's sandbox id) that creating, deleting and waking all read;
-  its system image is Monoid's (`station/l4es`, published to the releases bucket), added to the L4ES workspace as a
-  custom image as a station is made, never an image L4ES builds for Monoid;
+  a Linux one runs Monoid's image (`station/l4es`), added to the L4ES workspace as a custom image, never one L4ES
+  builds for Monoid; a macOS one L4ES's macOS image and a boot command;
   a wake goes by that record, never by what a station advertises. Every way a binding goes (replaced, disconnected,
   its workspace deleted by anyone) retires its token by a trigger into `l4es_retired`, which the API Worker revokes at
   L4ES as the binding goes and by the cron's minute: L4ES never revokes a client's earlier tokens itself. Only the API
