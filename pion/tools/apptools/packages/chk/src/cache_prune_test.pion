@@ -698,6 +698,10 @@ test "pion-ui-cas composite keys fold to v<N>-<pion_sha> and prune across lockfi
   // Existing 1-hash and 2-part run_id forms still fold to the same kind.
   k("pion-ui-cas-client-core-linux-x64-v2-" + sha1 + "-49065559304-1", "Some(pion-ui-cas-client-core-linux-x64-v2-" + sha1 + ")")
   k("pion-ui-cas-linux-x64-v10-" + sha1 + "-" + lock1, "Some(pion-ui-cas-linux-x64-v10-" + sha1 + ")")
+  let contract = "pion-ui-cas-client-core-contract-linux-x64-v2-" + sha1
+  k(contract + "-" + lock1, "Some(" + contract + ")")
+  k(contract + "-" + lock2, "Some(" + contract + ")")
+  f(contract + "-" + lock1, "Some(pion-ui-cas-client-core-contract-linux-x64, true)")
   // The web's wasm32 slot (its ssa/ kept) supersedes v1 as a variant of one family.
   k("pion-ui-cas-web-linux-x64-v2-" + sha1 + "-" + lock1, "Some(pion-ui-cas-web-linux-x64-v2-" + sha1 + ")")
   f("pion-ui-cas-web-linux-x64-v2-" + sha1 + "-" + lock1, "Some(pion-ui-cas-web-linux-x64, true)")
