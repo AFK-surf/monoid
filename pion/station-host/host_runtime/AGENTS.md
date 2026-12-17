@@ -18,3 +18,10 @@ directory (host_vault `run_socket.c`). Private files, directories, pipes and soc
 `host_owner_only_security`'s DACL in place of 0600 and 0700. A child's tree ended from a thread other than its owner's
 is a `ChildTree`: std/proc's handle of it, whose Job Object the child was put in before it ran (its process group on
 Unix), since a kill by the exited child's id reaches nothing of what it left running.
+
+## Linux
+
+A directory watch a thread polls in its own reactor is on the process's one inotify instance (`native/dir_watch.c`:
+an eventfd a watch, told by its watch descriptor); one the sessions actor reads is on station_sys' fs.watch hub. Never
+an `inotify_init1` a watch: a user has only `fs.inotify.max_user_instances` (128 by default), shared with every agent
+the station runs, and one a directory or turn left new turns none.
