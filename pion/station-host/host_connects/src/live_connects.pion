@@ -120,8 +120,12 @@ fn run_slack_worker(w : World, s : Scope, data : String, cfg : LiveConnectConfig
       backoff = if backoff < 8000L { backoff * 2L } else { 8000L }
       continue
     }
-    let ws = hc_ws_connect(ws_url.as_cstr(), 15000)
+    if host_runtime::cancelled(stop) { break }
+    let cancel_fd = host_runtime::subscribe(stop)
+    let ws = ws_connect_cancel(ws_url, 15000, cancel_fd)
     if ws == 0L {
+      if cancel_fd >= 0 { host_runtime::unsubscribe(w, stop, cancel_fd) }
+      if host_runtime::cancelled(stop) { break }
       let _ = handle.apply_socket_event(cfg.id, SocketEvent::TransientError("ws connect failed"))
       sleep_cancellable(w, stop, backoff)
       backoff = if backoff < 8000L { backoff * 2L } else { 8000L }
@@ -129,7 +133,6 @@ fn run_slack_worker(w : World, s : Scope, data : String, cfg : LiveConnectConfig
     }
     backoff = 500L
     let bot_id = slack_bot_id_of(cfg.id)
-    let cancel_fd = host_runtime::subscribe(stop)
     let writer = SlackWsWriter::new(ws)
     let live = SlackSocketLiveness::new(clock_monotonic_us() / 1000L)
     scope(w, fn(ws_scope : Scope) -> Unit {

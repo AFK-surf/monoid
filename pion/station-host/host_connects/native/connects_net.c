@@ -371,7 +371,7 @@ static int is_loopback_ws(const char *url) {
 }
 
 int64_t hc_ws_connect_ex(const char *url, const char *headers_nl, int32_t timeout_ms, int32_t *out_status,
-                         char *out_err, int32_t out_err_cap) {
+                         char *out_err, int32_t out_err_cap, int32_t cancel_fd) {
   if (out_status) *out_status = 0;
   if (out_err && out_err_cap > 0) out_err[0] = '\0';
   if (!url) return 0;
@@ -408,7 +408,7 @@ int64_t hc_ws_connect_ex(const char *url, const char *headers_nl, int32_t timeou
   hn_puts(&j, "]}");
   if (j.oom) { hn_buf_free(&j); return 0; }
   int status;
-  hn_call *c = hn_run("ws.open", j.p, j.len, NULL, 0, 0, -1, (timeout_ms > 0 ? timeout_ms : 15000) + 1000, &status);
+  hn_call *c = hn_run("ws.open", j.p, j.len, NULL, 0, 0, cancel_fd, (timeout_ms > 0 ? timeout_ms : 15000) + 1000, &status);
   hn_buf_free(&j);
   if (!c) return 0;
   const char *err = hn_error(c);
@@ -441,7 +441,7 @@ int64_t hc_ws_connect_ex(const char *url, const char *headers_nl, int32_t timeou
 }
 
 int64_t hc_ws_connect(const char *url, int32_t timeout_ms) {
-  return hc_ws_connect_ex(url, NULL, timeout_ms, NULL, NULL, 0);
+  return hc_ws_connect_ex(url, NULL, timeout_ms, NULL, NULL, 0, -1);
 }
 
 // opcode 1 sends text, 2 binary, 9 a ping; 0 when the frame is on its way.
