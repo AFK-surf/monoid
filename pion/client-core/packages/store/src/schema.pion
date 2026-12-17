@@ -117,10 +117,17 @@ pub fn sql_entry_person_index() -> String {
 
 /// Whether an existing `entry_person` index DDL already covers `at`, `author`, and `fromBot`.
 pub fn sql_entry_person_current(ddl : String) -> Bool {
-  ddl.contains("json_extract(json, '$.at')") &&
-  ddl.contains("json_extract(json, '$.author')") &&
-  ddl.contains("json_extract(json, '$.fromBot')") &&
-  ddl.contains("json_extract(json, '$.authorKind')) WHERE")
+  ddl_has_all(ddl, ENTRY_PERSON_CURRENT)
+}
+
+/// What a current `entry_person` DDL holds, every one (an open asks SQLite the same, `schema_objects_sql`).
+let ENTRY_PERSON_CURRENT : Array[String] = ["json_extract(json, '$.at')", "json_extract(json, '$.author')", "json_extract(json, '$.fromBot')", "json_extract(json, '$.authorKind')) WHERE"]
+
+fn ddl_has_all(ddl : String, parts : Array[String]) -> Bool {
+  for p in parts {
+    if !ddl.contains(p) { return false }
+  }
+  true
 }
 
 /// `meta` key for resumable `said.fill` backfill (`'1'` or JSON `[station, thread, n]`); absent when done.
@@ -135,9 +142,10 @@ pub fn sql_entry_edit_index() -> String {
 
 /// Whether an existing `entry_edit` index DDL already includes `$.kind` as a covering column.
 pub fn sql_entry_edit_current(ddl : String) -> Bool {
-  ddl.contains("json_extract(json, '$.target')") &&
-  ddl.contains("json_extract(json, '$.kind')) WHERE")
+  ddl_has_all(ddl, ENTRY_EDIT_CURRENT)
 }
+
+let ENTRY_EDIT_CURRENT : Array[String] = ["json_extract(json, '$.target')", "json_extract(json, '$.kind')) WHERE"]
 
 /// DDL creating the `said_drop` trigger with a covering `entry_edit` subquery so deleting an entry
 /// on the `WITHOUT ROWID` `entry` table avoids scanning the entire thread.
@@ -166,8 +174,10 @@ pub fn sql_said_drop_trigger() -> String {
 
 /// Whether an existing `said_drop` trigger DDL already uses the covering `e.n IN (...)` subquery.
 pub fn sql_said_drop_current(ddl : String) -> Bool {
-  ddl.contains("e.n IN (")
+  ddl_has_all(ddl, SAID_DROP_CURRENT)
 }
+
+let SAID_DROP_CURRENT : Array[String] = ["e.n IN ("]
 
 /// DDL creating `said` table and its `said_put` / `said_drop` triggers without indexes (O(1) on cold open).
 pub fn sql_ensure_said_tables_triggers() -> String {

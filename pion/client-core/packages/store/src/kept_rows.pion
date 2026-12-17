@@ -53,6 +53,21 @@ pub fn kept_key_indexes() -> Array[(String, String, String)] {
   out
 }
 
+/// Every kept table, trigger and key index by name, as `ensure_kept_rows` makes them (what an open asks SQLite whether
+/// each is kept as made, `schema_objects_sql`).
+fn kept_open_defs() -> Array[(String, String)] {
+  let out : Array[(String, String)] = []
+  for d in kept_declarations() {
+    out.push((d.table, "CREATE TABLE " + d.table + " " + d.columns))
+    for t in d.triggers() { out.push(t) }
+    match kept_key_index(d.table) {
+      Some(k) => out.push(k)
+      None => ()
+    }
+  }
+  out
+}
+
 fn KeptDecl::triggers(self : KeptDecl) -> Array[(String, String)] {
   let drop = fn(row : String) -> String {
     let id = if self.source == "chat" { " AND id = " + row + ".id" } else { "" }
