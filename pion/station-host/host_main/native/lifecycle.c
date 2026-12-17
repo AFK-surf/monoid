@@ -167,6 +167,27 @@ int host_signal_fd(void) {
 #endif
 }
 
+// Under a launcher (`--launcher-fds`, `--control-fd`): the signals a launcher takes reach it, and this process hears
+// of them on its channel (Node's launcher.ts). Each is caught by a handler doing nothing, never SIG_IGN (which a child
+// would inherit through execve; a handler is reset to SIG_DFL there), and unblocked, so none ends or stops the process.
+static void host_sig_noop(int sig) { (void)sig; }
+
+int host_ignore_managed_signals(void) {
+  static const int sigs[] = { SIGTERM, SIGINT, SIGHUP, SIGUSR1, SIGUSR2 };
+  struct sigaction sa;
+  memset(&sa, 0, sizeof(sa));
+  sa.sa_handler = host_sig_noop;
+  sigemptyset(&sa.sa_mask);
+  sa.sa_flags = SA_RESTART;
+  sigset_t set;
+  sigemptyset(&set);
+  for (size_t i = 0; i < sizeof sigs / sizeof sigs[0]; i++) {
+    if (sigaction(sigs[i], &sa, NULL) < 0) return -1;
+    sigaddset(&set, sigs[i]);
+  }
+  return sigprocmask(SIG_UNBLOCK, &set, NULL) < 0 ? -1 : 0;
+}
+
 int host_run_lock(const char *path) {
   int fd = open(path, O_DIRECTORY | O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
   if (fd >= 0 && flock(fd, LOCK_EX | LOCK_NB) < 0) { int busy = errno == EWOULDBLOCK; close(fd); return busy ? -2 : -1; }
@@ -620,6 +641,15 @@ int host_signal_fd(void) {
   }
   return a;
 }
+
+// Under Windows' launcher (`--launcher-pipe`): console events are the launcher's, which asks this process to stop on
+// its pipe, so they are taken here and do nothing.
+static BOOL WINAPI on_ctrl_noop(DWORD kind) {
+  (void)kind;
+  return TRUE;
+}
+
+int host_ignore_managed_signals(void) { return SetConsoleCtrlHandler(on_ctrl_noop, TRUE) ? 0 : -1; }
 
 // The run directory's lock: Windows locks no directory, so a file of its own in it (`host.lock`, apart from the
 // launcher's station.lock), held with LockFileEx for as long as the returned socket is open. -2 when another process

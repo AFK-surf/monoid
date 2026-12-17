@@ -4,7 +4,7 @@ import { execFile, spawn } from "node:child_process";
 import { createHash, createPrivateKey, createPublicKey } from "node:crypto";
 import { once } from "node:events";
 import { existsSync, watch } from "node:fs";
-import { access, mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import http from "node:http";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -244,6 +244,17 @@ async function start(env = {}, extraArgs = ["--launcher-carries"], dir = data) {
   }
 }
 
+// An HTTP request over a Unix socket (mcp.sock).
+const unixReq = (sockPath, path, method, body = "") => new Promise((resolve, reject) => {
+  const req = http.request({ socketPath: sockPath, path, method, headers: { Host: "localhost", "Content-Type": "application/json" } }, (res) => {
+    const chunks = [];
+    res.on("data", (c) => chunks.push(c));
+    res.on("end", () => resolve({ status: res.statusCode ?? 0, body: Buffer.concat(chunks).toString("utf8") }));
+  });
+  req.on("error", reject);
+  req.end(body);
+});
+
 try {
   // a, b taking over from it, then the test standing in for the next one: one chain, in this data directory.
   const handedOver = async () => {
@@ -294,15 +305,6 @@ try {
     assert.deepEqual((await describe.json()).load.gpus.find(gpu => gpu.name === expectedGpu.name), expectedGpu);
     assert.ok((await cli("status")).includes(await releaseVersion()), "status says the release's version");
     const mcpSock = join(data, "run", "mcp.sock");
-    const unixReq = (sockPath, path, method, body = "") => new Promise((resolve, reject) => {
-      const req = http.request({ socketPath: sockPath, path, method, headers: { Host: "localhost", "Content-Type": "application/json" } }, (res) => {
-        const chunks = [];
-        res.on("data", (c) => chunks.push(c));
-        res.on("end", () => resolve({ status: res.statusCode ?? 0, body: Buffer.concat(chunks).toString("utf8") }));
-      });
-      req.on("error", reject);
-      req.end(body);
-    });
     assert.equal((await stat(mcpSock)).mode & 0o777, 0o600, "mcp.sock must be 0o600");
     assert.equal((await unixReq(mcpSock, "/mcp", "POST", "{}")).status, 401, "mcp.sock accepts Host: localhost and reaches /mcp auth");
     assert.equal((await unixReq(mcpSock, "/health", "GET")).status, 404, "mcp.sock exposes only /mcp");
@@ -394,6 +396,52 @@ try {
     assert.equal(await closedLauncher.next("serving"), "admin");
     closedLauncher.child.stdio[5].destroy();
     assert.deepEqual(await closedLauncher.ended, [0, null]);
+  };
+  const launcherSignals = async () => {
+    // Parity(launcher.ts): under a launcher, SIGTERM, SIGINT, SIGHUP, SIGUSR1 and SIGUSR2 are the launcher's, told on
+    // the channel: each is caught by a handler doing nothing (never SIG_IGN, which its children would inherit) and
+    // blocked by no thread, and only the channel's stop ends the station, with 0.
+    const dir = await tempDir("host-launcher-signals-");
+    await writeFile(join(dir, "BUILD"), "");
+    const station = await start({}, [], dir);
+    assert.equal(await station.next("ready"), true);
+    assert.equal(await station.next("serving"), "admin");
+    const signals = { SIGHUP: 1, SIGINT: 2, SIGUSR1: 10, SIGUSR2: 12, SIGTERM: 15 };
+    if (process.platform === "linux") {
+      const mask = (status, field) => BigInt("0x" + new RegExp(`^${field}:\\s*([0-9a-f]+)$`, "m").exec(status)[1]);
+      const bits = Object.values(signals).reduce((m, n) => m | (1n << BigInt(n - 1)), 0n);
+      const pid = station.child.pid;
+      const status = await readFile(`/proc/${pid}/status`, "utf8");
+      assert.equal(mask(status, "SigCgt") & bits, bits, "every launcher signal caught");
+      assert.equal(mask(status, "SigIgn") & bits, 0n, "no launcher signal ignored");
+      const tasks = await readdir(`/proc/${pid}/task`);
+      assert.ok(tasks.includes(String(pid)), "the main thread is looked at");
+      for (const task of tasks) {
+        // (only a short-lived thread ended since is let go)
+        const each = await readFile(`/proc/${pid}/task/${task}/status`, "utf8").catch((err) => {
+          if (err?.code === "ENOENT" && task !== String(pid)) return null;
+          throw err;
+        });
+        if (each !== null) assert.equal(mask(each, "SigBlk") & bits, 0n, `thread ${task} blocks no launcher signal`);
+      }
+    }
+    const alive = (when) => {
+      assert.equal(station.child.exitCode, null, `not exited ${when}`);
+      assert.equal(station.child.signalCode, null, `not ended by a signal ${when}`);
+      process.kill(station.child.pid, 0);
+    };
+    const mcpSock = join(dir, "run", "mcp.sock");
+    assert.equal((await unixReq(mcpSock, "/mcp", "POST", "{}")).status, 401, "mcp.sock serves before the signals");
+    for (const name of Object.keys(signals)) assert.equal(station.child.kill(name), true, `${name} sent`);
+    // (a line on the channel answered after the signals: a station stopping on one has left its loop and answers none)
+    station.send({ op: "drain" });
+    assert.equal(await station.next("drained"), "idle", "the channel is still read after the signals");
+    alive("after the signals");
+    // (the process itself still answers on its own socket: a status line or exit code would say so of a stopped one too)
+    assert.equal((await unixReq(mcpSock, "/mcp", "POST", "{}")).status, 401, "mcp.sock still serves after the signals");
+    alive("before the channel's stop");
+    station.send({ op: "stop" });
+    assert.deepEqual(await station.ended, [0, null]);
   };
   const onItsOwn = async () => {
     // On its own, it leaves nothing of its own in run/ as it stops.
@@ -668,7 +716,7 @@ exit 7
       throw error;
     }
   };
-  await Promise.allSettled([lane([handedOver, closedLauncher]), lane([oldLauncher, onItsOwn, agyProxy, jsonStartup])]);
+  await Promise.allSettled([lane([handedOver, closedLauncher, launcherSignals]), lane([oldLauncher, onItsOwn, agyProxy, jsonStartup])]);
 } catch (error) {
   // (a failure outside the lanes)
   if (!halted) firstFailure = error;

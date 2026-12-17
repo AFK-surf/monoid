@@ -225,7 +225,7 @@ fn supervise_loop_with(
 }
 
 fn supervise_with(w : World, data : String, dir : String, ver : String, mcp : Int, api : Int, control : Launcher, signals : Int, watch : AtomicInt, r : host_runtime::Reactor[Control], token : host_runtime::CancelToken, events : host_runtime::Mailbox[host_http::Publication], plane : Option[host_mesh::PlaneInbox] = None, carried_wait_ms : Int64 = 5000L, monitor : Option[HealthMonitor] = None, probe_box : Option[host_runtime::Mailbox[Bool]] = None, writes : Option[HealthWrites] = None, cpu_profile : CpuProfileCoordinator = g_cpu_profile) -> Result[Unit, String] {
-  if !r.add(w, signals, Signal, net::EV_READ) || (control.fd >= 0 && !r.add(w, control.fd, ChannelReady, net::EV_READ)) { return Err("cannot watch launcher") }
+  if (signals >= 0 && !r.add(w, signals, Signal, net::EV_READ)) || (control.fd >= 0 && !r.add(w, control.fd, ChannelReady, net::EV_READ)) { return Err("cannot watch launcher") }
   let pid = getpid().to_string()
   let (admin_port, mcp_port) = (tcp_local_port(w, api), tcp_local_port(w, mcp))
   let a = shown_port(admin_port, control.shown_admin).to_string()
@@ -750,7 +750,7 @@ fn wait_for_owner_with(watch : AtomicInt, ops : WaitOwnerOps) -> Result[Int, Str
 }
 
 fn wait_for_owner(w : World, dir : String, control : Launcher, signals : Int, watch : AtomicInt, r : host_runtime::Reactor[Control]) -> Result[Int,String] {
-  if !r.add(w,signals,Signal,net::EV_READ) || !r.add(w,control.fd,ChannelReady,net::EV_READ) { return Err("cannot watch previous station") }
+  if (signals >= 0 && !r.add(w,signals,Signal,net::EV_READ)) || !r.add(w,control.fd,ChannelReady,net::EV_READ) { return Err("cannot watch previous station") }
   control.took_over.store(1)
   wait_for_owner_with(watch, WaitOwnerOps::{
     add_watch: fn(fd : Int) -> Bool { r.add(w, fd, Directory, net::EV_READ) },
