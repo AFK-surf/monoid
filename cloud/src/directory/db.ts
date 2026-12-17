@@ -27,8 +27,9 @@ export function stationViewsQuery(workspace: string | readonly string[] | null):
 }
 
 /** Rows SQLite returned to this isolate's Directory so far, into JavaScript (test/admin-scale.test.ts holds the
- * console's reads to a page's worth by it: no table brought back whole; what SQLite reads within a query is not counted). */
-export const rowsRead = { n: 0 };
+ * console's reads to a page's worth by it: no table brought back whole; what SQLite reads within a query is not counted),
+ * and the reads that returned them (`queries`: test/org-views.test.ts holds a list's reads to a number however long). */
+export const rowsRead = { n: 0, queries: 0 };
 
 /** Shared SQLite access and read-only queries used across directory domain modules. */
 export class DirectoryDb {
@@ -42,6 +43,7 @@ export class DirectoryDb {
   rows(query: string, ...args: SqlStorageValue[]): Row[] {
     const rows = this.ctx.storage.sql.exec(query, ...args).toArray() as Row[];
     rowsRead.n += rows.length;
+    rowsRead.queries++;
     return rows;
   }
 
@@ -349,8 +351,8 @@ export interface DirectoryHost {
   managedEnrolled(enrollment: string, station: string): void;
   managedWakeTarget(workspace: string, station: string): ReturnType<DirectoryCompute["wakeTarget"]>;
   stationHubFor(rows: ReadonlyArray<{ workspace: unknown; rig: unknown; access?: unknown; hub_enabled: unknown }>): { url: string; workspaces: string[] } | null;
-  /** Hub on or off for a workspace (hub.ts `setWorkspaceHub`). */
-  setWorkspaceHub(workspace: string, enabled: boolean): void;
+  /** A workspace's Hub turned on or off in the caller's transaction, told to its stations and members (hub.ts `hubChanged`). */
+  hubChanged(workspace: string): void;
   /** An org's enrollment token redeemed where no workspace's has its hash (directory/orgs.ts `redeemOrgEnrollment`). */
   redeemOrgEnrollment(hash: string, station: string, version: string | null): { into: "workspace"; by: string; org: string; workspace: string; name: string } | { into: "inventory"; org: string; name: string } | null;
   /** A station enrolled into a workspace by an org's token: the org's (directory/orgs.ts `orgEnrolled`). */

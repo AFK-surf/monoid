@@ -199,3 +199,50 @@ test("PATCH suspension revokes existing credentials in each org workspace and te
     await h.close();
   }
 });
+
+test("PATCH suspension takes the member's rigs out of the org's workspaces and is answered once stations are told", async () => {
+  const h = await harness();
+  try {
+    const { org, sub, olga, mia } = await orgSetUp(h);
+    assert.equal((await olga("PATCH", `/v1/orgs/${org}`, { allow_byod_station: true })).status, 200);
+    const a = await orgWorkspace(olga, org, "A");
+    assert.equal((await olga("POST", `/v1/workspaces/${a}/members`, { emails: ["mia@example.test"] })).status, 200);
+    const miaRig = await stationKey();
+    const rigToken = (await json(mia("POST", `/v1/workspaces/${a}/rigs/enrollments`, { name: "mia-laptop" }))).token as string;
+    assert.equal((await enroll(h, miaRig, rigToken, { rig: true })).status, 200);
+    // Her own workspace of no org, with her rig in it too: none of the org's.
+    const personal = (await json(mia("POST", "/v1/workspaces", { name: "Mia's" }))).id as string;
+    const personalToken = (await json(mia("POST", `/v1/workspaces/${personal}/rigs/enrollments`, { name: "mia-laptop" }))).token as string;
+    assert.equal((await enroll(h, miaRig, personalToken, { rig: true, join: true })).status, 200);
+    const key = await stationKey();
+    const { token } = await json(olga("POST", `/v1/orgs/${org}/stations/enrollments`, { name: "desk", workspace: a }));
+    assert.equal((await enroll(h, key, token)).status, 200);
+    const ts = h.now();
+    const response = await h.fetch("/v1/stations/connect", { headers: {
+      upgrade: "websocket", "x-stillfail-station": key.id, "x-stillfail-ts": String(ts),
+      "x-stillfail-signature": await key.sign(`stillfail-station-connect-v1:${h.origin}:${key.id}:${ts}`),
+    } });
+    assert.equal(response.status, 101);
+    const ws = response.webSocket!;
+    const frames: any[] = [];
+    ws.addEventListener("message", (event) => {
+      if (event.data !== "pong") frames.push(JSON.parse(event.data as string));
+    });
+    ws.accept();
+    await h.settled();
+    await h.heard(ws);
+    assert.deepEqual(await rows(h, "SELECT workspace FROM station_members WHERE station = ? ORDER BY workspace", miaRig.id), [a, personal].sort().map((workspace) => ({ workspace })));
+
+    assert.equal((await olga("PATCH", `/v1/orgs/${org}/members/${sub.mia}`, { status: "suspended" })).status, 200);
+    // (answered only once the station holds the revocation: no h.settled() before reading it)
+    await h.heard(ws);
+    assert.deepEqual(frames.filter((f) => f.type === "revoke").map((f) => [f.workspace, f.kind, f.id]), [[a, "sub", sub.mia]]);
+    assert.deepEqual(await rows(h, "SELECT workspace FROM station_members WHERE station = ?", miaRig.id), [{ workspace: personal }]);
+    assert.deepEqual(await rows(h, "SELECT workspace FROM revocations WHERE kind = 'sub' AND id = ?", sub.mia), [{ workspace: a }]);
+    assert.deepEqual(await rows(h, "SELECT status FROM org_members WHERE org = ? AND sub = ?", org, sub.mia), [{ status: "suspended" }]);
+    // Still on the workspace's member list (suspension is not offboarding), her credentials there refused.
+    assert.deepEqual(await rows(h, "SELECT COUNT(*) AS n FROM members WHERE workspace = ? AND sub = ?", a, sub.mia), [{ n: 1 }]);
+  } finally {
+    await h.close();
+  }
+});
