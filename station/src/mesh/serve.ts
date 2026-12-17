@@ -1223,13 +1223,19 @@ async function answerRequest(m: Members, stream: Stream, reader: Reader, head: a
   if (Buffer.isBuffer(sent.body) && sent.body.length >= SLOW_REPLY_BYTES) slowly(stream, conn, () => `${method} ${route(rest.split("?")[0] ?? rest)}`, sent.body.length, ready - asked, ready);
 }
 
+/// Transport-only header negotiating streaming zstd on `/preview/` responses without colliding with upstream headers.
+export const WIRE_ENCODING = "x-stillfail-wire-encoding";
+
 /// A request's answer as it goes on its stream once its body is in: compressed for a client that asks so (compress.ts),
 /// the locks' and the ways' too (a workspace's devices seen, its people's logs: the largest answers a device reads as it
 /// connects, read at every reconnect); `plain`, the station's own word that it is not started, as it is.
 export async function sentOf(m: Members, method: string, path: string, head: any, body: Buffer, viewer: Admitted["viewer"], signal?: AbortSignal): Promise<{ sent: Answer; rest: string; plain?: true }> {
   const { handled, headers, rest, plain } = await handledOf(m, method, path, head, body, viewer, signal);
   if (plain) return { sent: handled, rest, plain };
-  return { sent: await compressed(handled, headers, rest, ["application/vnd.stillfail.batch-lines+json"]), rest };
+  // `handledOf` strips `x-stillfail-*` so upstream preview services never see them; read the wire header from `head`.
+  const wireAsked = Object.entries(head?.headers ?? {}).find(([k, v]) => k.toLowerCase() === WIRE_ENCODING && typeof v === "string")?.[1] as string | undefined;
+  const compressHeaders = wireAsked !== undefined ? { ...headers, [WIRE_ENCODING]: wireAsked } : headers;
+  return { sent: await compressed(handled, compressHeaders, rest, ["application/vnd.stillfail.batch-lines+json"], WIRE_ENCODING), rest };
 }
 
 /// A read whose answer is often what the device was answered last (GET /lock/person: a person's chains change seldom,

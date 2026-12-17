@@ -1,12 +1,15 @@
-// Answers compressed for a client that asks so (`accept-encoding: zstd`, client/core-ts/src/station/requests.ts): on a
-// slow link the bytes are the wait, and JSON goes to a fifth or less. zstd: a whole answer as small as deflate makes it,
-// an event stream far smaller, as each event is compressed against the last megabyte of the stream (what a stream
-// tells again, a session's summary, a sidebar row, the overview, is a few bytes the next time; deflate looks back 32 KB
-// only, and on a station that is busy the last time is further back than that): of a real station's stream, 7% of it
-// rather than 24%. The stream is flushed after each event, so every one comes out whole as it arrives; so is a batch's
-// answers given a line at a time (admin.ts `batchLines`), each page against the pages before it. Every answer at the
-// fast level (a batch at level 9 was 8% smaller for some 7 ms more a batch). JSON and text only (pictures and
-// archives are as small as they get), and nothing of a preview: its page reads it as the service sent it. A client from before asks nothing, and gets every answer as it was.
+// Answers compressed for a client that asks so (`accept-encoding: zstd`, or a caller-provided wire encoding header on
+// `/preview/` paths, client/core-ts/src/station/requests.ts): on a slow link the bytes are the wait, and JSON goes to a
+// fifth or less. zstd: a whole answer as small as deflate makes it, an event stream far smaller, as each event is
+// compressed against the last megabyte of the stream (what a stream tells again, a session's summary, a sidebar row, the
+// overview, is a few bytes the next time; deflate looks back 32 KB only, and on a station that is busy the last time is
+// further back than that): of a real station's stream, 7% of it rather than 24%. The stream is flushed after each event,
+// so every one comes out whole as it arrives; so is a batch's answers given a line at a time (admin.ts `batchLines`),
+// each page against the pages before it. Every answer at the fast level (a batch at level 9 was 8% smaller for some 7 ms
+// more a batch). JSON and text only on regular routes; on `/preview/` paths, when the client sends the wire encoding
+// header, compressible web assets (JS, WASM, CSS, HTML, JSON, XML, SVG) are compressed transparently without touching
+// `content-encoding` or `content-length` so the page reads what the service sent. A client from before asks nothing, and
+// gets every answer as it was.
 import { constants, createZstdCompress, zstdCompress } from "node:zlib";
 import { promisify } from "node:util";
 import type { Answer } from "./wire.ts";
@@ -22,11 +25,29 @@ const params = { [constants.ZSTD_c_compressionLevel]: LEVEL, [constants.ZSTD_c_w
 const compressWhole = promisify(zstdCompress);
 
 const header = (headers: Record<string, string>, name: string) => Object.entries(headers).find(([k]) => k.toLowerCase() === name)?.[1];
+const PREVIEW_COMPRESSIBLE = /^(?:application\/(?:json|javascript|x-javascript|wasm|xml|xhtml\+xml)|text\/[^;\s]+|image\/svg\+xml)(?:\s*;|$)/i;
 
 /// `answer` as it goes to a client that asked with `headers` for `path` (after /admin/api): compressed where it can be.
-export async function compressed(answer: Answer, headers: Record<string, string>, path: string, extraTypes: readonly string[] = []): Promise<Answer> {
+/// On `/preview/` paths, `wireEncoding` (when given) names the transport-only header used to negotiate zstd without
+/// colliding with the upstream service's `content-encoding` or `content-length`.
+export async function compressed(answer: Answer, headers: Record<string, string>, path: string, extraTypes: readonly string[] = [], wireEncoding?: string): Promise<Answer> {
+  if (path.startsWith("/preview/")) {
+    const wire = wireEncoding?.toLowerCase();
+    if (!wire) return answer;
+    const askedWire = (header(headers, wire) ?? "").split(",").some((e) => e.trim().toLowerCase() === ZSTD);
+    if (!askedWire || header(answer.headers, "content-encoding") !== undefined || header(answer.headers, wire) !== undefined) return answer;
+    if (!PREVIEW_COMPRESSIBLE.test(header(answer.headers, "content-type") ?? "")) return answer;
+    if (Buffer.isBuffer(answer.body)) {
+      if (answer.body.length < SMALL) return answer;
+      const sent: Record<string, string> = { ...answer.headers, [wire]: ZSTD };
+      // Preserve or record the uncompressed length so wire.ts `send` does not replace it with the compressed size.
+      if (header(sent, "content-length") === undefined) sent["content-length"] = String(answer.body.length);
+      return { ...answer, headers: sent, body: await compressWhole(answer.body, { params }) };
+    }
+    return { ...answer, headers: { ...answer.headers, [wire]: ZSTD }, body: compressedStream(answer.body) };
+  }
   const asked = (header(headers, "accept-encoding") ?? "").split(",").some((e) => e.trim() === ZSTD);
-  if (!asked || path.startsWith("/preview/") || header(answer.headers, "content-encoding") !== undefined) return answer;
+  if (!asked || header(answer.headers, "content-encoding") !== undefined) return answer;
   const type = (header(answer.headers, "content-type") ?? "").split(";", 1)[0]!.trim().toLowerCase();
   if (type !== "application/json" && type !== "application/x-ndjson" && !type.startsWith("text/") && !extraTypes.includes(type)) return answer;
   // A length said was of what it says, not of what is sent (a file's progress would go by it): none is said.
