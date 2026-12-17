@@ -208,6 +208,21 @@ static Mapped map(const char *path) {
 
 #define SBIT(i) ((t[(uint32_t)(i) >> 5] >> ((uint32_t)(i) & 31)) & 1u)
 #define ISLMS(i) ((i) > 0 && SBIT(i) && !SBIT((i) - 1))
+// Each pass visits suffixes in array order but reads their symbols and type bits at scattered offsets.
+// Look ahead 32 slots. A slot can still be empty (-1), and suffix zero has no preceding symbol.
+#if defined(__GNUC__) || defined(__clang__)
+#define PREFETCH_SUFFIX(slot)                                                                   \
+  do {                                                                                          \
+    int32_t ahead_ = sa[slot];                                                                  \
+    if (ahead_ > 0) {                                                                           \
+      __builtin_prefetch(s + (ahead_ - 1));                                                     \
+      __builtin_prefetch(t + ((uint32_t)(ahead_ - 1) >> 5));                                    \
+    }                                                                                           \
+  } while (0)
+#else
+#define PREFETCH_SUFFIX(slot) ((void)0)
+#endif
+
 #define INDUCE(list, count)                                                                     \
   do {                                                                                          \
     for (int32_t i_ = 0; i_ < n; i_++) sa[i_] = -1;                                             \
@@ -216,11 +231,13 @@ static Mapped map(const char *path) {
     memcpy(buf, sumL, ((size_t)upper + 2) * 4);                                                 \
     sa[buf[s[n - 1]]++] = n - 1;                                                                \
     for (int32_t i_ = 0; i_ < n; i_++) {                                                        \
+      if (n - i_ > 32) PREFETCH_SUFFIX(i_ + 32);                                                \
       int32_t v_ = sa[i_];                                                                      \
       if (v_ >= 1 && !SBIT(v_ - 1)) sa[buf[s[v_ - 1]]++] = v_ - 1;                              \
     }                                                                                           \
     memcpy(buf, sumL, ((size_t)upper + 2) * 4);                                                 \
     for (int32_t i_ = n - 1; i_ >= 0; i_--) {                                                   \
+      if (i_ >= 32) PREFETCH_SUFFIX(i_ - 32);                                                   \
       int32_t v_ = sa[i_];                                                                      \
       if (v_ >= 1 && SBIT(v_ - 1)) sa[--buf[(int64_t)s[v_ - 1] + 1]] = v_ - 1;                  \
     }                                                                                           \
@@ -228,6 +245,7 @@ static Mapped map(const char *path) {
 
 static void sais_i32(const int32_t *s, int32_t n, int32_t upper, int32_t *sa) { SAIS_BODY(int32_t) }
 static void sais_u8(const uint8_t *s, int32_t n, int32_t upper, int32_t *sa) { SAIS_BODY(uint8_t) }
+#undef PREFETCH_SUFFIX
 
 // --- the 3-byte buckets (delta.ts's prefixStarts) ---
 
@@ -541,9 +559,15 @@ static int64_t matchlen(const Search *S, int64_t o, int64_t s) {
 }
 
 static uint64_t be64(const uint8_t *p) {
+#if defined(__GNUC__) && defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+  uint64_t v;
+  memcpy(&v, p, sizeof v);
+  return __builtin_bswap64(v);
+#else
   uint64_t v = 0;
   for (int i = 0; i < 8; i++) v = v << 8 | p[i];
   return v;
+#endif
 }
 
 // (the first 8 bytes compared here: most searches end in them, and a call to memcmp for each step was half of the
