@@ -349,6 +349,11 @@ pub struct Exporter {
   // Where each chunk the rows of `transcript_files` name is in its transcript, by path, offset and length
   // (`chunk_cache.pion`); None until a chunk gone from `chunks/` is asked for.
   mut chunk_origins : Option[Map[String, Array[(String, Int64, Int)]]]
+  // Chunks named in more places than `chunk_origins` keeps, or with kept places let go of: only for these may a row
+  // name them where `chunk_origins` does not say (`chunk_remade`).
+  mut chunk_origins_capped : Map[String, Bool]
+  // How many times every row of `transcript_files` was looked through for one chunk (`chunk_rows_naming`).
+  mut chunk_rows_naming_scans : Int
   // Chunks of rows packed again, by where they were and when (`chunk_retired`): a head made before may name them.
   retired : Array[(String, String, Int64, Int, Double)]
   // `export.db`'s `PRAGMA data_version` as this connection last saw it: another changes when another exporter of this
@@ -528,6 +533,8 @@ pub fn Exporter::new(
     gc_whole: true,
     chunk_cache: None,
     chunk_origins: None,
+    chunk_origins_capped: Map::new(),
+    chunk_rows_naming_scans: 0,
     retired: [],
     data_version: None,
     transcript_cursor: Map::new(),
@@ -656,6 +663,16 @@ pub fn Exporter::tr_runs_sealed(self : Exporter) -> Int {
   self.sealed_tr_runs.length()
 }
 
+/// How many times every row of `transcript_files` was looked through for one chunk to make again (`chunk_rows_naming`).
+pub fn Exporter::chunk_rows_naming_scans(self : Exporter) -> Int {
+  self.chunk_rows_naming_scans
+}
+
+/// How many chunks may be named where `chunk_origins` does not say (`chunk_origins_capped`).
+pub fn Exporter::chunk_origins_capped_count(self : Exporter) -> Int {
+  self.chunk_origins_capped.length()
+}
+
 /// How many times `manifests/` was synced before a head named what it holds (`manifests_durable`).
 pub fn Exporter::manifest_dir_syncs(self : Exporter) -> Int {
   self.manifest_dir_syncs
@@ -758,6 +775,7 @@ fn Exporter::note_data_version(self : Exporter) -> Result[Unit, String] {
 fn Exporter::forget_refs(self : Exporter) -> Unit {
   self.refs = None
   self.chunk_origins = None
+  self.chunk_origins_capped = Map::new()
   // Made of the refs at their versions, which start again.
   self.tf_cache = Map::new()
   self.gc_gone = []
@@ -7065,14 +7083,13 @@ fn hex_digit_of(c : Int) -> Int {
 /// printable ASCII (no escape when written) and no array index (none sorts first in a JSON object), so the hex buckets
 /// in their order hold the chunks in UTF-16 order; else `TF_ODD`.
 fn tf_bucket_of(ch : String) -> Int {
-  let b = ch.to_bytes()
-  let n = b.length()
+  let n = ch.length()
   if n < 2 {
     return TF_ODD
   }
   let mut digits = true
   for i in 0..<n {
-    let c = b[i].to_int() & 0xFF
+    let c = ch.code_unit_at(i)
     if c < 0x20 || c > 0x7E || c == 0x22 || c == 0x5C {
       return TF_ODD
     }
@@ -7083,8 +7100,8 @@ fn tf_bucket_of(ch : String) -> Int {
   if digits && n <= 10 {
     return TF_ODD
   }
-  let hi = hex_digit_of(b[0].to_int() & 0xFF)
-  let lo = hex_digit_of(b[1].to_int() & 0xFF)
+  let hi = hex_digit_of(ch.code_unit_at(0))
+  let lo = hex_digit_of(ch.code_unit_at(1))
   if hi < 0 || lo < 0 {
     return TF_ODD
   }
@@ -7287,7 +7304,39 @@ fn cursor_text(c : sql_db::RowCursor, i : Int) -> Option[String] {
   }
 }
 
+/// The strings of a row's `chunks_json` (none where it is no array). A plain array of printable ASCII strings with no
+/// escape and no space (as `pack_transcript` writes it) is cut where its quotes are; anything else is parsed whole.
 fn chunks_of_json(raw : String) -> Array[String] {
+  let n = raw.length()
+  if n >= 2 && raw.code_unit_at(0) == 0x5B && raw.code_unit_at(n - 1) == 0x5D {
+    let out : Array[String] = []
+    if n == 2 {
+      return out
+    }
+    let mut i = 1
+    while raw.code_unit_at(i) == 0x22 {
+      let mut j = i + 1
+      while j < n - 1 {
+        let c = raw.code_unit_at(j)
+        if c < 0x20 || c > 0x7E || c == 0x22 || c == 0x5C {
+          break
+        }
+        j = j + 1
+      }
+      if j >= n - 1 || raw.code_unit_at(j) != 0x22 {
+        break
+      }
+      out.push(raw.slice(i + 1, j))
+      let k = j + 1
+      if k == n - 1 {
+        return out
+      }
+      if raw.code_unit_at(k) != 0x2C || k + 1 >= n - 1 {
+        break
+      }
+      i = k + 1
+    }
+  }
   match js_json::parse(raw) {
     Ok(v) => strings_of(Some(v))
     Err(_) => []
@@ -7360,23 +7409,29 @@ fn Exporter::chunk_refs(self : Exporter) -> Result[ChunkRefs, String] {
   for oi in 0..<order.length() {
     match (refs.ws.get(order[oi]), firsts.get(order[oi])) {
       (Some(wc), Some(keys)) => {
-        sort_strings_utf16(keys)
-        // (each bucket's keys a run of the sorted ones: in order too)
         let bkeys : Array[Array[String]] = []
-        let bsizes : Array[Array[Double]] = []
         for _ in 0..<(TF_ODD + 1) {
           bkeys.push([])
-          bsizes.push([])
         }
         for i in 0..<keys.length() {
-          let bi = tf_bucket_of(keys[i])
-          bkeys[bi].push(keys[i])
-          bsizes[bi].push(self.chunk_size(refs, keys[i]))
+          bkeys[tf_bucket_of(keys[i])].push(keys[i])
         }
+        // (each bucket sorted alone: a hex bucket's keys are printable ASCII, whose bytes sort as their UTF-16 units)
         for bi in 0..<(TF_ODD + 1) {
-          if bkeys[bi].length() > 0 {
-            wc.buckets[bi] = TfBucket::make(bkeys[bi], bsizes[bi])
+          let bk = bkeys[bi]
+          if bk.length() == 0 {
+            continue
           }
+          if bi == TF_ODD {
+            sort_strings_utf16(bk)
+          } else {
+            bk.sort()
+          }
+          let bs : Array[Double] = []
+          for j in 0..<bk.length() {
+            bs.push(self.chunk_size(refs, bk[j]))
+          }
+          wc.buckets[bi] = TfBucket::make(bk, bs)
         }
         wc.count = keys.length()
       }
