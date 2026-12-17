@@ -206,11 +206,9 @@ fn icon_button_by(parent : view::View, icon : String, label : () -> String, pres
     }
   }
   if comma {
-    comma_ui::icon_button_control_node(parent, label, press, width=size, height=size,
-      padding=(pad, pad, pad, pad), radius_for=radius_for, disabled=disabled,
-      cursor=false, focus_ring=false, hold=hold_cfg, shell_row=false,
-      lines_up_middle=in_back_bar, center=in_back_bar, shrink_zero=false, padded=!in_back_bar,
-      loc=loc, content)
+    // (its corner read where it stands: what its box lends it is its parent's)
+    comma_ui::icon_button_control_node(parent, label, press, width=size, height=size, padding=(pad, pad, pad, pad),
+      radius_live=radius_for(parent), disabled=disabled, cursor=false, focus_ring=false, hold=hold_cfg, loc=loc, content)
   } else {
     headless::button(made_for=loc, parent, label, press, disabled=disabled, hold=hold_cfg, content, loc="src/controls/icon_button_node.pion@ui")
   }

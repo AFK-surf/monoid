@@ -1681,15 +1681,16 @@ pub fn code_block_node(p : view::View, code : () -> String, lang : () -> String,
     copied.set(false)
   })
   // (a column as wide as its room, its bar over the code)
-  p
-  .row(.Is(false), loc="src/controls/markdown_node.pion@ui")
-  .lines_up(.Is(Option::None), loc="src/controls/markdown_node.pion@ui")
-  .radius(.Is(look_corner(row_corner)), loc="src/controls/markdown_node.pion@ui")
-  .clips(.Is(true), loc="src/controls/markdown_node.pion@ui")
-  .ground(.By(fn() { theme().p.code_ground }), loc="src/controls/markdown_node.pion@ui")
-  |> ignore
+  p.row(.Is(false), loc="src/controls/markdown_node.pion@ui").lines_up(.Is(Option::None), loc="src/controls/markdown_node.pion@ui") |> ignore
   if comma_look_set.untracked() {
-    p.edge(.By(fn() { surface_outline() }), loc="src/controls/markdown_node.pion@ui") |> ignore
+    // (Comma's fenced code: its tool ground in the table's hairline, radius-xl)
+    comma_ui::markdown_code_surface_decorate(p).clips(.Is(true), loc="src/controls/markdown_node.pion@ui") |> ignore
+  } else {
+    p
+    .radius(.Is(look_corner(row_corner)), loc="src/controls/markdown_node.pion@ui")
+    .clips(.Is(true), loc="src/controls/markdown_node.pion@ui")
+    .ground(.By(fn() { theme().p.code_ground }), loc="src/controls/markdown_node.pion@ui")
+    |> ignore
   }
   // (its code in a box of its own: wrapped at its width, or on its lines as written in one that scrolls across, what
   // is over it staying)

@@ -48,15 +48,19 @@ pub fn band_row_node(parent : view::View, on : () -> Bool, label : () -> String,
     .grow(.Is(1.0), loc="src/controls/side_rows_node.pion@ui")
     .gap(.Is(ui::Space::px(.S2)), loc="src/controls/side_rows_node.pion@ui")
     .lines_up(.Is(Some(.Middle)), loc="src/controls/side_rows_node.pion@ui")
-    // (in Comma's look a sidebar item's, rounded-xl, as nav_item_node's)
-    .radius(.By(fn() { if comma_look_set.untracked() { comma_float_corner } else { ui::tree_theme().corner(side_row_radius) } }), loc="src/controls/side_rows_node.pion@ui")
     .min_height(.By(fn() { Some(theme().chat_list.band_h) }), loc="src/controls/side_rows_node.pion@ui")
     .padding(.By(fn() {
       let x = band_pad_in(at)
       (x, 0.0, x, 0.0)
     }), loc="src/controls/side_rows_node.pion@ui")
     |> ignore
-    nav_ground_node(r, on)
+    if comma_look_set.untracked() {
+      // (in Comma's look a sidebar item's, rounded-xl, as nav_item_node's)
+      comma_ui::sidebar_row_decorate(r, active=on, radius=comma_float_corner).focus_ring_theme(loc="src/controls/side_rows_node.pion@ui") |> ignore
+    } else {
+      r.radius(.By(fn() { ui::tree_theme().corner(side_row_radius) }), loc="src/controls/side_rows_node.pion@ui") |> ignore
+      nav_ground_node(r, on)
+    }
     body(r)
   }, loc="src/controls/side_rows_node.pion@ui")
   |> ignore

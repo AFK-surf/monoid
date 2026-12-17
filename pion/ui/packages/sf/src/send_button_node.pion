@@ -41,14 +41,13 @@ pub fn send_button_node(parent : view::View, label : () -> String, ready : () ->
     }
   }
   if comma_look_set.untracked() {
+    // (made in Comma's look: Comma's send, its eased availability and hover; its grounds and inks the look's now,
+    // as the default-made send's are: send_colors)
     let side = signals::untracked(fn() { theme().round.side })
-    return comma_ui::send_button_node(parent, label, fn(_) { press() }, disabled=fn() { !ready() },
-      width=side, height=side, radius=side / 2.0, hold=hold_cfg,
-      primary=fn() { theme().p.primary }, primary_hover=fn() { theme().p.primary_hover },
-      disabled_bg=fn() { theme().p.chip }, active_ink=fn() { theme().p.on_primary },
-      disabled_ink=fn() { theme().p.subtle }, duration_ms=dur_ms, way_ease=.Out,
-      lit_by=fn(_v, b) { ready() && (b.focus_shown() || b.hovered() || b.pressed()) },
-      focus_ring=false, cursor=false, row=true, min_width_fit=true, shrink_zero=false, loc=loc, fn(v, _b, ink) {
+    return comma_ui::send_button_node(parent, label, fn(_) { press() }, disabled=fn() { !ready() }, width=side,
+      height=side, radius=side / 2.0, hold=hold_cfg, primary=fn() { send_colors().1 }, primary_hover=fn() { send_colors().2 },
+      disabled_bg=fn() { send_colors().3 }, active_ink=fn() { send_colors().4 }, disabled_ink=fn() { send_colors().5 },
+      focus_ring=false, cursor=false, loc=loc, fn(v, _b, ink) {
         v.focus_ring_theme(loc="src/controls/send_button_node.pion@ui") |> ignore
         content(v, ink)
     })
@@ -74,8 +73,8 @@ pub fn send_button_node(parent : view::View, label : () -> String, ready : () ->
     .ground(.By(fn() { send_ground(able.shown(v), lit.shown(v)) }), loc="src/controls/send_button_node.pion@ui")
     |> ignore
     content(v, fn() {
-      let p = theme().p
-      mix(p.canvas, able.shown(v), p.raised)
+      let (comma, _, _, _, on, off) = send_colors()
+      if comma { comma_ui::send_button_ink(able.shown(v), active_ink=on, disabled_ink=off) } else { mix(on, able.shown(v), off) }
     })
   }, loc="src/controls/send_button_node.pion@ui")
 }
@@ -84,9 +83,25 @@ pub fn send_button_node(parent : view::View, label : () -> String, ready : () ->
 /// Send's ground, `able` of the way from cannot go to can, `lit` of the way the hand has come on it: the words' ink
 /// (send_hot of it over the canvas under the hand) where it can go, send_off of it over the raised ground where not.
 fn send_ground(able : Double, lit : Double) -> Int64 {
+  let (comma, rest, hot, off, _, _) = send_colors()
+  if comma {
+    comma_ui::send_button_ground(able, lit, primary=rest, primary_hover=hot, disabled_bg=off)
+  } else {
+    mix(mix(hot, lit, rest), able, off)
+  }
+}
+
+///|
+/// Send's colours in the look now (Comma's or not first): its ground where it can go, that under the hand, its ground where it cannot, and its
+/// arrow's ink in each: Comma's primary over its chip, else the words' ink (send_hot of it over the canvas under the
+/// hand) over send_off of it on the raised ground, the canvas's arrow over the raised one.
+fn send_colors() -> (Bool, Int64, Int64, Int64, Int64, Int64) {
   let p = theme().p
-  let on = mix(mix(p.text, send_hot, p.canvas), lit, p.text)
-  mix(on, able, over(p.raised, alpha(p.text, send_off)))
+  if comma_look() {
+    (true, p.primary, p.primary_hover, p.chip, p.on_primary, p.subtle)
+  } else {
+    (false, p.text, mix(p.text, send_hot, p.canvas), over(p.raised, alpha(p.text, send_off)), p.canvas, p.raised)
+  }
 }
 
 ///|

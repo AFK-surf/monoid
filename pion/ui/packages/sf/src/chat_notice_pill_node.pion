@@ -174,15 +174,15 @@ pub fn notice_pill_node(parent : view::View, label : () -> String, open : () -> 
   let detailed = match detailed { Some(v) => v, None => fn() { false } }
   let detail = match detail { Some(v) => v, None => fn(_) { } }
 
+  // (made in Comma's look: comma_ui's notice pill, its ground, corner, pad, outline while open, cursor and ring its own)
+  let comma = comma_look_set.untracked()
   let ink = fn() -> ui::Color { if failed() { ui::Color::Danger } else if comma_look() { .Muted } else { .Fg } }
-  // (saying whether it is open: pressed, it stays where it was pressed as it opens or closes, the framework's
-  // press_stays)
-  action_box_node(loc=loc, parent, label, expanded=open, fn(_) { press() }, fn(p) {
+  let column = fn() { open() || below() }
+  let body = fn(p : view::View) {
     // (at a chat's list's foot, what it opens to seen as it opens, the list following its foot, never left under the
     // composer: View::opens_in_sight)
     p.opens_in_sight() |> ignore
-    let column = fn() { open() || below() }
-    style_node(p, fn() { notice_pill_of(failed(), column()) }, in_row=true, loc="src/controls/chat_notice_pill_node.pion@ui")
+    style_node(p, fn() { if comma { notice_pill_comma() } else { notice_pill_of(failed(), column()) } }, in_row=true, loc="src/controls/chat_notice_pill_node.pion@ui")
     p.row(.By(fn() { !column() }), loc="src/controls/chat_notice_pill_node.pion@ui").fits(.By(fn() { !column() }), loc="src/controls/chat_notice_pill_node.pion@ui") |> ignore
     // (closed, giving way to the width it is given, so its stepped short words are cut short and what it ends in stays
     // in sight where even they and it are wider than that; open, as wide as what it holds)
@@ -190,12 +190,6 @@ pub fn notice_pill_node(parent : view::View, label : () -> String, open : () -> 
     |> ignore
     // (what it holds cut to its ground as that is drawn on its way: its words and what more there is never past it)
     p.clips(.Is(true), loc="src/controls/chat_notice_pill_node.pion@ui") |> ignore
-    if comma_look_set.untracked() {
-      p.edge(.By(fn() {
-        comma_ui::outlined_notice_edge(fn() { comma_look() && open() }, failed, edge_color=fn() { theme().p.line }, failed_edge=fn() { alpha(theme().p.red, 0.28) })
-      }), loc="src/controls/chat_notice_pill_node.pion@ui")
-      |> ignore
-    }
     // (what follows its words held to the foot of their first line)
     let strut = fn() {
       if md_led() {
@@ -246,7 +240,14 @@ pub fn notice_pill_node(parent : view::View, label : () -> String, open : () -> 
       style_node(d, fn() { notice_pill_detail_room() }, loc="src/controls/chat_notice_pill_node.pion@ui")
       detail(d)
     }, loc="src/controls/chat_notice_pill_node.pion@ui")
-  })
+  }
+  if comma {
+    return comma_ui::notice_pill_node(parent, label, open, fn(_) { press() }, failed=failed, radius=comma_tokens::radius_xl,
+      edge_color=fn() { theme().p.line }, failed_edge=fn() { alpha(theme().p.red, 0.28) }, loc=loc, fn(p, _) { body(p) })
+  }
+  // (saying whether it is open: pressed, it stays where it was pressed as it opens or closes, the framework's
+  // press_stays)
+  action_box_node(loc=loc, parent, label, expanded=open, fn(_) { press() }, body)
 }
 
 ///|
@@ -299,6 +300,12 @@ pub fn notice_end_action_node(parent : view::View, action : () -> String, failed
 ///|
 // kept across runs: a value (never changed)
 // moved to 00_init_order.pion: notice_pill_leading
+
+///|
+/// Its pill in Comma's look, whose ground, corner and pad are comma_ui's: never wider than where it is.
+fn notice_pill_comma() -> ui::Style {
+  css_kept(457, "max_w=Full")
+}
 
 ///|
 /// Its pill: as wide as its words, 6 by 14 in, round at its ends (16 once opened); the hover

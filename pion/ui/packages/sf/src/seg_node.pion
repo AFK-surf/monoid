@@ -47,7 +47,6 @@ fn comma_segmented_node(parent : view::View, labels : () -> Array[String], chose
       let t = theme()
       if t.dark { t.p.canvas } else { t.p.card2 }
     },
-    wrap=false, shrink_zero=false, align_middle=false,
     on_view=fn(g) { made.v = Some(g) }, loc=loc, fn(g, rg, indicator) {
       g
       // (as wide as its options and their pad, never stretched by what holds it: a wider track leaves its last thumb's
