@@ -271,6 +271,7 @@ pub fn TranscriptState::drop_stations(self : TranscriptState, stations : Array[S
   for k in kept_order { self.slack_said_order.push(k) }
   // (`logs.ts` `forgetStation`: what was let go of for room on them, the database's rows gone with them)
   for k in self.room.evicted.keys() { if of(k) { self.room.evicted.remove(k) } }
+  for st in stations { self.room.evicted_forgot.set(st, true) }
   // (what the chats shown read of them: read again as each is said again)
   for k in self.chat_reads.keys() {
     let kept : Array[(String, String)] = []
@@ -341,6 +342,7 @@ pub fn ClientCore::transcript_session_removed(self : ClientCore, st : String, ke
   self.transcripts.detail_turns.remove(k)
   self.transcripts.detail_reading.remove(k)
   self.transcripts.room.evicted.remove(k)
+  self.transcripts.room.evicted_checked.set(k, true)
   self.transcripts.detail_refused.set(k, terr("http_404", i18n::tr(self.lang, "station.core.sessionDeleted")))
   self.transcripts.stations_touched = true
   self.session_touch(st, key)

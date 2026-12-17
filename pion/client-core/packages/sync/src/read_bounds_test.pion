@@ -93,8 +93,10 @@ test "read bounds: a step event reads as many of SQLite's steps of a transcript 
   let core = ts_core(rt, s, "acct-span")
   ts_fill(core, "short", 1000)
   ts_fill(core, "long", 10000)
-  // (once first: what a core reads once a run, whatever it reads after, is not of either)
+  // (each once first: what a core reads once a transcript (whether it was let go of for room), whatever it reads
+  // after, is not of either)
   let _ = ts_step_event(core, s, "short")
+  let _ = ts_step_event(core, s, "long")
   core.transcripts.ends.clear()
   let (short_steps, short_calls) = ts_step_event(core, s, "short")
   let (long_steps, long_calls) = ts_step_event(core, s, "long")
