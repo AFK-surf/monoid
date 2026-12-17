@@ -346,6 +346,43 @@ pub fn pc_members_sums_of_keys(db : sql::Sql, ws : String, keys : Array[String])
   sql::SqlResult::Ok(out)
 }
 
+/// Members of accounts `keys` of workspace `ws` by key, in the order `pc_members_sums_of_keys` reads them, without their
+/// profiles' sums: the sums a caller holds of what it wrote are taken as they are, and only the rest read
+/// (`pc_profile_sums_of_pairs`), so counting again reads no `pc_profile` page a member's sum is held of.
+pub fn pc_members_of_keys(db : sql::Sql, ws : String, keys : Array[String]) -> sql::SqlResult[Map[String, Array[PcMember]]] {
+  let out : Map[String, Array[PcMember]] = Map::new()
+  let q = "SELECT m.key, m.address, m.pid, m.ord, m.owns, m.twin FROM pc_account_member m WHERE m.ws = ? AND m.key IN (SELECT value FROM json_each(?)) " +
+  "ORDER BY m.key, m.ord, m.address, m.pid"
+  for batch in pc_key_batches(keys, 64) {
+    match db.query_each(q, [sql::SqlParam::Text(ws), batch], fn(r : sql::SqlRow) -> Bool {
+      let key = r.col_text(0)
+      match out.get(key) {
+        Some(g) => g.push(pc_member_at(r, 1))
+        None => out.set(key, [pc_member_at(r, 1)])
+      }
+      true
+    }) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
+    }
+  }
+  sql::SqlResult::Ok(out)
+}
+
+/// Kept profiles' sums of `pairs` (station, profile) by `address\npid`, 256 a statement; one not kept absent.
+pub fn pc_profile_sums_of_pairs(db : sql::Sql, pairs : Array[(String, String)]) -> sql::SqlResult[Map[String, String]] {
+  let out : Map[String, String] = Map::new()
+  match pc_profiles_by_pairs(db, pairs, false) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) => {
+      for r in rows {
+        out.set(r.0 + "\n" + r.1, r.2)
+      }
+    }
+  }
+  sql::SqlResult::Ok(out)
+}
+
 pub fn pc_members_by_pairs(db : sql::Sql, pairs : Array[(String, String)]) -> sql::SqlResult[Array[(String, PcMember)]] {
   let out : Array[(String, PcMember)] = []
   let q = "SELECT m.address, m.pid, m.key, m.ord, m.owns, m.twin FROM json_each(?) AS j CROSS JOIN pc_account_member AS m " +
@@ -401,6 +438,22 @@ pub fn pc_profile_raw(db : sql::Sql, address : String, pid : String) -> sql::Sql
 /// A station's head as kept (JSON text), none where its overview is not.
 pub fn pc_head_of(db : sql::Sql, address : String) -> sql::SqlResult[Option[String]] {
   pc_text_row(db, "SELECT head FROM pc_station_head WHERE address = ?", [sql::SqlParam::Text(address)])
+}
+
+/// The heads of stations `addresses` as kept (`pc_head_of` of each), by address: one not kept absent. One statement a
+/// 256 stations.
+pub fn pc_heads_of(db : sql::Sql, addresses : Array[String]) -> sql::SqlResult[Map[String, String]] {
+  let out : Map[String, String] = Map::new()
+  for batch in pc_key_batches(addresses, 256) {
+    match db.query_each("SELECT address, head FROM pc_station_head WHERE address IN (SELECT value FROM json_each(?))", [batch], fn(r : sql::SqlRow) -> Bool {
+      out.set(r.col_text(0), r.col_text(1))
+      true
+    }) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
+    }
+  }
+  sql::SqlResult::Ok(out)
 }
 
 /// One of a station's connects as kept (JSON text).
@@ -678,6 +731,30 @@ pub fn pc_ranks_of(db : sql::Sql, ws : String, key : String) -> sql::SqlResult[M
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
   }
 }
+
+/// `pc_ranks_of` of every account `keys` of workspace `ws` at once, by key (one with none an empty map), of the same
+/// covering index: one statement a 256 keys, never one a key.
+pub fn pc_ranks_of_keys(db : sql::Sql, ws : String, keys : Array[String]) -> sql::SqlResult[Map[String, Map[String, (Int, Int)]]] {
+  let out : Map[String, Map[String, (Int, Int)]] = Map::new()
+  for k in keys {
+    if !out.contains(k) { out.set(k, Map::new()) }
+  }
+  for batch in pc_key_batches(keys, 256) {
+    match db.query_each(PC_RANKS_OF_KEYS, [sql::SqlParam::Text(ws), batch], fn(r : sql::SqlRow) -> Bool {
+      match out.get(r.col_text(0)) {
+        Some(m) => m.set(r.col_text(1) + "\n" + r.col_text(2), (r.col_int(3), r.col_int(4)))
+        None => ()
+      }
+      true
+    }) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
+    }
+  }
+  sql::SqlResult::Ok(out)
+}
+
+pub let PC_RANKS_OF_KEYS : String = "SELECT key, address, pid, rank, ord FROM pc_account_rank WHERE ws = ? AND key IN (SELECT value FROM json_each(?))"
 
 pub fn pc_put_rank(b : sql::Burst, ws : String, key : String, address : String, pid : String, rank : Int, ord : Int, batch : Option[PcBatch] = None) -> sql::SqlResult[Int] {
   let insert_head = "INSERT OR REPLACE INTO pc_account_rank (address, pid, ws, key, rank, ord) VALUES "

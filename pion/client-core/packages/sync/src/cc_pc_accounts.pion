@@ -493,6 +493,10 @@ struct PcTouched {
   /// Every account this making touched (`pc_regroup`): was or is of a profile it read again, or a member gone from.
   keys : Array[String]
   keys_seen : Map[String, Bool]
+  /// Each station read in this turn (`pc_materialize`): its profiles' `sum`s as kept now, by profile, every profile it
+  /// keeps (none where it keeps none). Of this turn's savepoint alone, never held past it: a later turn takes those its
+  /// commit published (`PcState.profile_sums`).
+  sums : Map[String, Map[String, (base_codec::Json, String)]]
 }
 
 fn PcTouched::new(changed : Bool) -> PcTouched {
@@ -510,6 +514,7 @@ fn PcTouched::new(changed : Bool) -> PcTouched {
     changed,
     keys: [],
     keys_seen: Map::new(),
+    sums: Map::new(),
   }
 }
 
@@ -600,6 +605,7 @@ fn ClientCore::pc_materialize(
   }
   let next_sums : Map[String, (base_codec::Json, String)] = Map::new()
   settled.push(PcSettled::{ address, slice, generation, sums: next_sums })
+  t.sums.set(address, next_sums)
   // (where it keeps nothing, none is read; otherwise what it keeps is set against what it says now, so a roster made
   // again writes none of what it says as before)
   let before = if nothing_kept {
@@ -914,13 +920,44 @@ fn ClientCore::pc_station_head(self : ClientCore, rs : PcRosterStation, heads : 
     sql::SqlResult::Ok(h) => h
     sql::SqlResult::Err(e) => return Err(e)
   }
+  let head = self.pc_head_made(rs, raw)
+  heads.set(rs.address, head)
+  Ok(head)
+}
+
+/// Station `rs`'s head of what is kept of it (`raw`, none where its overview is not).
+fn ClientCore::pc_head_made(self : ClientCore, rs : PcRosterStation, raw : Option[String]) -> PcStationHead {
   let flags = match raw {
     Some(h) => pc_parse(h)
     None => base_codec::Json::Null
   }
-  let head = PcStationHead::{ station: self.pc_profiles_station(rs, flags), kept: raw.is_some() }
-  heads.set(rs.address, head)
-  Ok(head)
+  PcStationHead::{ station: self.pc_profiles_station(rs, flags), kept: raw.is_some() }
+}
+
+/// The heads of the stations of the roster `addresses` name not read yet this making, read together into `heads`
+/// (`pc_station_head` of each, a statement a 256), so counting accounts again reads none one at a time.
+fn ClientCore::pc_heads_ahead(self : ClientCore, roster : PcRoster, addresses : Array[String], heads : Map[String, PcStationHead]) -> sql::SqlResult[Unit] {
+  let want : Array[String] = []
+  let seen : Map[String, Bool] = Map::new()
+  for a in addresses {
+    if heads.contains(a) || seen.contains(a) || !roster.by_address.contains(a) { continue }
+    seen.set(a, true)
+    want.push(a)
+  }
+  if want.length() == 0 {
+    return sql::SqlResult::Ok(())
+  }
+  let got = match store::pc_heads_of(self.db, want) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(x) => x
+  }
+  for a in want {
+    match roster.by_address.get(a) {
+      Some(i) => heads.set(a, self.pc_head_made(roster.list[i], got.get(a)))
+      None => ()
+    }
+  }
+  sql::SqlResult::Ok(())
 }
 
 /// Whether station `id` (of the roster) is up and its overview read: a copy of a share it hosts but whose host it no
@@ -973,6 +1010,9 @@ fn ClientCore::pc_account_again(
   written : Map[String, Array[String]],
   batch : Option[store::PcBatch] = None,
   misses : Option[Array[PcAccountMade]] = None,
+  ranks : Option[Map[String, (Int, Int)]] = None,
+  member_batch : Option[store::PcBatch] = None,
+  rank_batch : Option[store::PcBatch] = None,
 ) -> sql::SqlResult[Unit] {
   self.pc.counted = self.pc.counted + 1
   let members = group.members
@@ -995,7 +1035,7 @@ fn ClientCore::pc_account_again(
     }
     let twin = per_station.get(m.address).unwrap_or(1)
     if twin != m.twin {
-      match store::pc_put_member(b, ws, key, store::PcMember::{ ..m, twin }) {
+      match store::pc_put_member(b, ws, key, store::PcMember::{ ..m, twin }, batch=member_batch) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         _ => ()
       }
@@ -1018,17 +1058,22 @@ fn ClientCore::pc_account_again(
       host = Some((x.0.station, present::account_pid(x.1)))
     }
   }
-  let item = present::account_item(stations, key, list, self.lang, self.cloud_origin)
+  let (item, member_ranks) = present::account_item_ranks(stations, key, list, self.lang, self.cloud_origin)
   let ord_by : Map[String, Int] = Map::new()
   for m in members {
     ord_by.set(pc_row_key(m.address, m.pid), m.ord)
   }
-  let member_ranks = present::account_member_ranks(stations, list, self.lang, self.cloud_origin)
-  let existing_ranks = match store::pc_ranks_of(self.db, ws, key) {
-    sql::SqlResult::Ok(m) => m
-    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+  // (its ranks as kept: read with the other accounts counted where the caller read them, `pc_ranks_of_keys`; its
+  // writes in the caller's batch where given, flushed by it)
+  let existing_ranks = match ranks {
+    Some(m) => m
+    None => match store::pc_ranks_of(self.db, ws, key) {
+      sql::SqlResult::Ok(m) => m
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    }
   }
-  let rank_batch = store::PcBatch::new()
+  let own_ranks = rank_batch.is_none()
+  let rank_batch = rank_batch.unwrap_or(store::PcBatch::new())
   for i in 0..<list.length() {
     let addr = list[i].0.station
     let pid = present::account_pid(list[i].1)
@@ -1041,9 +1086,11 @@ fn ClientCore::pc_account_again(
       }
     }
   }
-  match rank_batch.flush(b) {
-    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    _ => ()
+  if own_ranks {
+    match rank_batch.flush(b) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      _ => ()
+    }
   }
   let (rank, mid, title16) = present::account_order(item)
   let rep_address = present::cj_string(item, "station").unwrap_or(members[0].address)
