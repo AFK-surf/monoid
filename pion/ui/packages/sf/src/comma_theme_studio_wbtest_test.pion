@@ -3,16 +3,11 @@ import "view"
 import "comma_ui"
 import "ui"
 
-test "Comma Studio channels keep the third axis and clamp keys at their limits" {
-  let st = CommaStudio::{ hue: 90.0, lightness: 0.5, chroma: 0.04, scheme: .System }
-  for ch in [channel_hue, channel_lightness, channel_chroma] {
-    let (x, y) = channel_center(ch, st, 300.0, 256.0)
-    if nearest_channel(x, y, st, 300.0, 256.0) != ch { panic("wrong channel") }
-    let at = sample_from_plane(ch, x / 300.0, y / 256.0, st)
-    if (at.hue - st.hue).abs() + (at.chroma - st.chroma).abs() + (at.lightness - st.lightness).abs() > 0.000001 { panic("plane round trip") }
-    let lo = channel_key(ch, ui::key_code_home, st).unwrap_or(st)
-    let hi = channel_key(ch, ui::key_code_end, st).unwrap_or(st)
-    if lo == hi || channel_key(ch, ui::key_code_left, lo) != Some(lo) || channel_key(ch, ui::key_code_up, hi) != Some(hi) { panic("slider limits") }
+test "Comma Studio's sample goes to invar-comma's studio and back as it was" {
+  for scheme in [CommaScheme::System, CommaScheme::Light, CommaScheme::Dark] {
+    let st = CommaStudio::{ hue: 90.0, lightness: 0.5, chroma: 0.04, scheme }
+    if studio_of_ui(studio_to_ui(st)) != st { panic("round trip") }
+    if studio_to_ui(st).scheme.id() != scheme.pref_id() { panic("scheme id") }
   }
 }
 
@@ -30,7 +25,7 @@ test "Comma Studio samples and native controls share a palette and keep brand bl
   for dark in [true, false] {
     set_dark(Some(dark))
     for h in [0.0, 48.0, 145.0, 263.0, 359.0] {
-      for c in [0.0, preset_chroma, 0.16] {
+      for c in [0.0, comma_ui::theme_studio_preset_chroma, 0.16] {
         for l in [0.36, 0.5, 0.64] {
           set_comma_theme(Some(CommaStudio::{ ..st, hue: h, chroma: c, lightness: l }.theme()))
           let p = theme().p
@@ -64,6 +59,7 @@ fn studio_test_words(key : String, args : Array[(String, String)]) -> String {
     "web-pages.appearance.commaTheme.chroma" => "Chroma"
     "web-pages.appearance.commaTheme.hue" => "Hue"
     "web-pages.appearance.commaTheme.system" => "Auto"
+    "web-pages.appearance.commaTheme.reset" => "Reset"
     "web-pages.appearance.commaTheme.light" => "Light"
     "web-pages.appearance.commaTheme.dark" => "Dark"
     "web-pages.appearance.commaTheme.softLight" => "Soft Light"
@@ -120,10 +116,10 @@ test "Comma Studio picker: choose, adjust and go back across desktop and phone w
       t.click(.MenuItemRadio, label="Custom")
       settle()
       if choice.get() != .Custom || t.all(.Slider).length() != 3 { panic("missing Studio sliders") }
-      for hue in theme_presets {
+      for hue in comma_ui::theme_studio_presets() {
         t.click(.Button, label=hue.to_int().to_string())
         settle()
-        if st.get().hue != hue || st.get().chroma != preset_chroma { panic("wrong preset") }
+        if st.get().hue != hue || st.get().chroma != comma_ui::theme_studio_preset_chroma { panic("wrong preset") }
       }
       for opt in [("Dark", CommaScheme::Dark), ("Light", CommaScheme::Light), ("Auto", CommaScheme::System)] {
         t.click(.Button, label=opt.0)

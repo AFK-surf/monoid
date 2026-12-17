@@ -572,6 +572,7 @@ fn clear_ended_jobs_async(
     for r in rows {
       let id = text_column(r,"id")
       let _ = t.run("DELETE FROM job_notices WHERE job_id = ?1",[base_codec::json_str(id)])?
+      let _ = t.run("DELETE FROM job_runs WHERE job_id = ?1",[base_codec::json_str(id)])?
       let _ = t.run("DELETE FROM jobs WHERE id = ?1",[base_codec::json_str(id)])?
       out.push((id,text_column(r,"log")))
     }
@@ -615,6 +616,7 @@ fn clear_ended_jobs(db : sql_db::Db, jobs : station_jobs::JobManager, events : M
     for r in rows {
       let id = text_column(r,"id")
       let _ = t.run("DELETE FROM job_notices WHERE job_id = ?1",[base_codec::json_str(id)])?
+      let _ = t.run("DELETE FROM job_runs WHERE job_id = ?1",[base_codec::json_str(id)])?
       let _ = t.run("DELETE FROM jobs WHERE id = ?1",[base_codec::json_str(id)])?
       out.push((id,text_column(r,"log")))
     }

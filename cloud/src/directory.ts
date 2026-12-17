@@ -24,7 +24,7 @@ import type { Shows } from "./noticeText";
 import { activityPushes, dropActivity, saveActivity, type LiveChange, type LivePush, type LiveRegistration } from "./liveActivity";
 import type { QuarantineChange, RelayListed, RelayQuarantineRow, RelayTokenInput } from "./relay-registry";
 import type { Listed, Relays, relays } from "./relays";
-import type { AccountEvent, AdminAuditEntry, AdminFeedback, AdminHubConfig, AdminKeyScope, AdminKeyView, AdminLocksInventory, AdminPending, AdminUser, AdminWorkspace, DeviceView, FeedbackStatus, HubPublicKeyEntry, InviteCodeView, LockHead, LockRequestView, MeView, PendingInvitation, ProvisionKeyView, Role, StationEvent, WorkspaceFeedback, WorkspaceSummary, WorkspaceView } from "./types";
+import type { AccountEvent, AdminAuditEntry, AdminFeedback, AdminHubConfig, AdminKeyScope, AdminKeyView, AdminLocksInventory, AdminPending, AdminUser, AdminWorkspace, DeviceView, FeedbackStatus, HubPublicKeyEntry, InviteCodeView, LockHead, LockRequestView, MeView, PendingInvitation, ProvisionKeyView, Role, StationEvent, WorkspaceFeedback, WorkspaceSummary, WorkspaceUiConfig, WorkspaceView } from "./types";
 import { DirectoryAdmin } from "./directory/admin";
 import { DirectoryAdminPages, type AdminOverview, type PageAsk, type PageOf } from "./directory/admin-pages";
 import { DirectoryDb, type DirectoryHost } from "./directory/db";
@@ -151,9 +151,11 @@ export class Directory extends DurableObject<Env> {
       managedWakeTarget: (workspace, station) => this.#compute.wakeTarget(workspace, station),
       stationHubFor: (rows) => this.#hub.stationHubFor(rows),
       hubChanged: (workspace) => this.#hub.hubChanged(workspace),
-      redeemOrgEnrollment: (hash, station, version) => this.#orgs.redeemOrgEnrollment(hash, station, version),
-      orgEnrolled: (org, station, name, by) => this.#orgs.orgEnrolled(org, station, name, by),
-      joinOrgAdded: (sub, email) => this.#orgs.joinOrgAdded(sub, email),
+      redeemOrgEnrollment: (hash, station, version, join) => this.#orgs.redeemOrgEnrollment(hash, station, version, join),
+      orgEnrolled: (org, station, name, by, workspace) => this.#orgs.orgEnrolled(org, station, name, by, workspace),
+      joinOrgInvited: (sub, email) => this.#orgs.joinOrgInvited(sub, email),
+      orgExpiry: (at) => this.#sockets.activityExpiry(at * 1000),
+      orgCredentialLimit: (sub, workspace) => this.#orgs.credentialLimit(sub, workspace),
       orgAccountGoing: (sub) => this.#orgs.orgAccountGoing(sub),
       orgAccountGoneTx: (sub, email) => this.#orgs.orgAccountGoneTx(sub, email),
       orgsTold: (orgs) => this.#orgs.orgsTold(orgs),
@@ -177,6 +179,9 @@ export class Directory extends DurableObject<Env> {
 
     initSchema(this.#db, { freePlan: () => this.migrateFreePlan(), stationMembers: () => this.migrateStationMembers(), stationCapFloor: () => this.migrateStationCapFloor() });
     if (sockets.where(env) === "objects") this.handOff();
+    // (an org access rule's end is the alarm's to keep: set again as the object starts, as storage may have lost it)
+    const ends = this.#db.one("SELECT MIN(expires_at) AS at FROM org_workspace_access WHERE expires_at IS NOT NULL")?.at;
+    if (typeof ends === "number") void ctx.blockConcurrencyWhile(() => this.#sockets.activityExpiry(ends * 1000));
     // What deliveries a restart cut short still owe.
     if (this.#db.one("SELECT 1 AS x FROM outbox LIMIT 1")) void ctx.blockConcurrencyWhile(() => this.#sockets.arm());
     if (this.#db.one(`SELECT 1 AS x FROM workspace_l4es WHERE token NOT LIKE '${SEALED}%' LIMIT 1`)) void ctx.blockConcurrencyWhile(() => this.#compute.sealLegacy());
@@ -221,8 +226,14 @@ export class Directory extends DurableObject<Env> {
     this.#locks.flushDevices(force);
   }
 
-  /** Drops station sockets silent at `now`; says whether any station is still connected. */
+  /**
+   * Drops station sockets silent at `now`; says whether any station is still connected. The org access rules ended by
+   * the Directory's own clock are taken out first, the alarm set for the next to end (directory/orgs.ts
+   * `sweepExpiredAccess`).
+   */
   protected sweep(now: number): boolean {
+    const next = this.#orgs.sweepExpiredAccess(nowSeconds());
+    if (next !== null) void this.#sockets.activityExpiry(next * 1000);
     return this.#sockets.sweep(now);
   }
 
@@ -439,13 +450,15 @@ export class Directory extends DurableObject<Env> {
   /** A device's ask for a credential, in one call (the one object every ask waits its turn on: two calls of it were each
    * ask's, its queue 5 s long when a device's endpoints asked together, 2026-11-23): the asker's role, refusing one who
    * is not a member before anything is kept, then the device kept as recordDevice keeps it and the relays it is told. */
-  credentialDevice(sub: string, workspace: string, device: string, said: { base?: string; kind?: string; label?: string }): { role: Role } & ReturnType<typeof relays> {
+  credentialDevice(sub: string, workspace: string, device: string, said: { base?: string; kind?: string; label?: string }): { role: Role; credential_expires_at?: number } & ReturnType<typeof relays> {
     const role = this.#stations.memberRole(sub, workspace);
-    // (a suspended org's workspaces give no credentials: directory/orgs.ts)
+    // (a suspended org's workspaces give no credentials, nor do they to a suspended member: directory/orgs.ts)
     const org = orgOfWorkspace(this.#db, workspace);
     orgWritable(org);
     if (org && this.#db.one("SELECT 1 FROM org_members WHERE org = ? AND sub = ? AND status = 'suspended'", org.id, sub)) fail(403, "forbidden");
-    return { role, ...this.#locks.recordDevice(sub, workspace, device, said) };
+    // (one let in by rules: the role they give now, until the last of those giving it ends, grants.ts signCredential)
+    const limit = org ? this.#orgs.credentialLimit(sub, workspace) : undefined;
+    return { role: limit?.role ?? role, ...(limit?.expiresAt !== undefined ? { credential_expires_at: limit.expiresAt } : {}), ...this.#locks.recordDevice(sub, workspace, device, said) };
   }
 
   devices(sub: string, workspace: string): { devices: DeviceView[] } {
@@ -729,6 +742,10 @@ export class Directory extends DurableObject<Env> {
     return this.#admin.adminAddOwners(by, workspace, emails);
   }
 
+  adminSetWorkspaceUiConfig(workspace: string, input: unknown): { id: string; ui_config: WorkspaceUiConfig | null } {
+    return this.#admin.adminSetWorkspaceUiConfig(workspace, input);
+  }
+
   adminRemoveAdded(workspace: string, email: unknown): { ok: true } {
     return this.#admin.adminRemoveAdded(workspace, email);
   }
@@ -941,6 +958,38 @@ export class Directory extends DurableObject<Env> {
     return this.#orgs.updateOrg(sub, id, input);
   }
 
+  orgTeams(sub: string, id: string) {
+    return this.#orgs.orgTeams(sub, id);
+  }
+
+  createTeam(sub: string, id: string, input: Record<string, unknown>) {
+    return this.#orgs.createTeam(sub, id, input);
+  }
+
+  updateTeam(sub: string, id: string, team: string, input: Record<string, unknown>) {
+    return this.#orgs.updateTeam(sub, id, team, input);
+  }
+
+  deleteTeam(sub: string, id: string, team: string) {
+    return this.#orgs.deleteTeam(sub, id, team);
+  }
+
+  setTeamMember(sub: string, id: string, team: string, target: string, on: boolean) {
+    return this.#orgs.setTeamMember(sub, id, team, target, on);
+  }
+
+  orgGrants(sub: string, id: string) {
+    return this.#orgs.orgGrants(sub, id);
+  }
+
+  addGrant(sub: string, id: string, input: Record<string, unknown>) {
+    return this.#orgs.addGrant(sub, id, input);
+  }
+
+  removeGrant(sub: string, id: string, grant: string) {
+    this.#orgs.removeGrant(sub, id, grant);
+  }
+
   orgWorkspaces(sub: string, id: string) {
     return this.#orgs.orgWorkspaces(sub, id);
   }
@@ -961,20 +1010,24 @@ export class Directory extends DurableObject<Env> {
     return this.#orgs.adoptWorkspace(sub, id, input);
   }
 
-  joinWorkspaceSelf(sub: string, id: string, ws: string, reason: unknown) {
-    return this.#orgs.joinWorkspaceSelf(sub, id, ws, reason);
+  accessRules(sub: string, id: string, ws: string) {
+    return this.#orgs.accessRules(sub, id, ws);
   }
 
-  putWorkspaceMembers(sub: string, id: string, ws: string, input: Record<string, unknown>) {
-    return this.#orgs.putWorkspaceMembers(sub, id, ws, input);
+  addAccess(sub: string, id: string, ws: string, input: Record<string, unknown>) {
+    return this.#orgs.addAccess(sub, id, ws, input);
   }
 
-  removeWorkspaceMember(sub: string, id: string, ws: string, target: string) {
-    return this.#orgs.removeWorkspaceMember(sub, id, ws, target);
+  removeAccess(sub: string, id: string, ws: string, rule: string) {
+    return this.#orgs.removeAccess(sub, id, ws, rule);
   }
 
-  removeOrgAdded(sub: string, id: string, email: string) {
-    return this.#orgs.removeOrgAdded(sub, id, email);
+  accessReview(sub: string, id: string, query: { workspace?: string | null; pool?: string | null }) {
+    return this.#orgs.accessReview(sub, id, query);
+  }
+
+  removeOrgInvited(sub: string, id: string, email: string) {
+    this.#orgs.removeOrgInvited(sub, id, email);
   }
 
   orgMembers(sub: string, id: string) {
@@ -993,24 +1046,32 @@ export class Directory extends DurableObject<Env> {
     return this.#orgs.offboardMember(sub, id, target, mode);
   }
 
+  orgPools(sub: string, id: string) {
+    return this.#orgs.orgPools(sub, id);
+  }
+
+  createPool(sub: string, id: string, input: Record<string, unknown>) {
+    return this.#orgs.createPool(sub, id, input);
+  }
+
+  updatePool(sub: string, id: string, pool: string, input: Record<string, unknown>) {
+    return this.#orgs.updatePool(sub, id, pool, input);
+  }
+
+  deletePool(sub: string, id: string, pool: string) {
+    return this.#orgs.deletePool(sub, id, pool);
+  }
+
+  bindPool(sub: string, id: string, pool: string, ws: string, input: Record<string, unknown> | null) {
+    return this.#orgs.bindPool(sub, id, pool, ws, input);
+  }
+
   orgStations(sub: string, id: string) {
     return this.#orgs.orgStations(sub, id);
   }
 
-  claimStation(sub: string, id: string, station: string) {
-    return this.#orgs.claimStation(sub, id, station);
-  }
-
   updateOrgStation(sub: string, id: string, station: string, input: Record<string, unknown>) {
     return this.#orgs.updateOrgStation(sub, id, station, input);
-  }
-
-  setStationBindings(sub: string, id: string, station: string, input: Record<string, unknown>) {
-    return this.#orgs.setStationBindings(sub, id, station, input);
-  }
-
-  removeStationBinding(sub: string, id: string, station: string, ws: string) {
-    return this.#orgs.removeStationBinding(sub, id, station, ws);
   }
 
   removeOrgStation(sub: string, id: string, station: string) {
@@ -1025,8 +1086,8 @@ export class Directory extends DurableObject<Env> {
     return this.#orgs.orgProvisionKeys(sub, id);
   }
 
-  createOrgProvisionKey(sub: string, id: string, name: unknown, days?: unknown) {
-    return this.#orgs.createOrgProvisionKey(sub, id, name, days);
+  createOrgProvisionKey(sub: string, id: string, input: Record<string, unknown>) {
+    return this.#orgs.createOrgProvisionKey(sub, id, input);
   }
 
   revokeOrgProvisionKey(sub: string, id: string, keyId: string) {

@@ -1,0 +1,199 @@
+// Lock entries compared as `form::canonical` and `form::entry_text` would compare them, without writing either: two
+// stations' copies of one chain are told the same by walking them side by side, never by canonical text kept or made.
+// What the walk cannot tell for certain falls back to the text itself, so no answer differs from the text's.
+
+import "form"
+
+/// Whether `form::canonical` writes `n` (an integer it can hold), as `write_canonical` checks it.
+fn form_num_canonical(n : Double) -> Bool {
+  n >= -9007199254740991.0 && n <= 9007199254740991.0 && n.to_int64().to_double() == n
+}
+
+/// Whether `s` is ASCII alone: `write_quoted` writes such text one way for each string and never a raw control byte.
+fn form_str_ascii(s : String) -> Bool {
+  for i in 0..<s.length() {
+    if s.code_unit_at(i) >= 0x80 {
+      return false
+    }
+  }
+  true
+}
+
+/// Whether `form::canonical(v)` is `Ok` (every number an integer it holds).
+fn form_json_canonical_ok(v : form::Json) -> Bool {
+  match v {
+    form::Json::Num(n) => form_num_canonical(n)
+    form::Json::Arr(xs) => {
+      for i in 0..<xs.length() {
+        if !form_json_canonical_ok(xs[i]) {
+          return false
+        }
+      }
+      true
+    }
+    form::Json::Obj(xs) => {
+      for i in 0..<xs.length() {
+        if !form_json_canonical_ok(xs[i].1) {
+          return false
+        }
+      }
+      true
+    }
+    _ => true
+  }
+}
+
+/// Whether `form::canonical(v)` is `Ok` and plain JSON whose parse is the only one: every number an integer it holds,
+/// every string and key ASCII alone.
+fn form_json_plain(v : form::Json) -> Bool {
+  match v {
+    form::Json::Num(n) => form_num_canonical(n)
+    form::Json::Str(s) => form_str_ascii(s)
+    form::Json::Arr(xs) => {
+      for i in 0..<xs.length() {
+        if !form_json_plain(xs[i]) {
+          return false
+        }
+      }
+      true
+    }
+    form::Json::Obj(xs) => {
+      for i in 0..<xs.length() {
+        if !form_str_ascii(xs[i].0) || !form_json_plain(xs[i].1) {
+          return false
+        }
+      }
+      true
+    }
+    _ => true
+  }
+}
+
+/// `a` and `b` walked side by side: 1 where `form::canonical` writes both, the same text; -1 where they differ along a
+/// path whose objects keep the same keys in the same order (so the sort puts both alike), which is a difference of
+/// their canonical texts once both are plain (`form_json_plain`); 0 where the walk cannot tell (keys in another order,
+/// a number canonical refuses).
+fn form_json_walk_cmp(a : form::Json, b : form::Json) -> Int {
+  if physical_equal(a, b) {
+    return if form_json_canonical_ok(a) { 1 } else { 0 }
+  }
+  match (a, b) {
+    (form::Json::Null, form::Json::Null) => 1
+    (form::Json::Bool(x), form::Json::Bool(y)) => if x == y { 1 } else { -1 }
+    (form::Json::Num(x), form::Json::Num(y)) => if x != y { -1 } else if form_num_canonical(x) { 1 } else { 0 }
+    (form::Json::Str(x), form::Json::Str(y)) => if x == y { 1 } else { -1 }
+    (form::Json::Arr(xs), form::Json::Arr(ys)) => {
+      if xs.length() != ys.length() {
+        return -1
+      }
+      let mut told = true
+      for i in 0..<xs.length() {
+        let r = form_json_walk_cmp(xs[i], ys[i])
+        if r < 0 {
+          return -1
+        }
+        if r == 0 {
+          told = false
+        }
+      }
+      if told { 1 } else { 0 }
+    }
+    (form::Json::Obj(xs), form::Json::Obj(ys)) => {
+      if xs.length() != ys.length() {
+        return -1
+      }
+      for i in 0..<xs.length() {
+        if xs[i].0 != ys[i].0 {
+          return 0
+        }
+      }
+      let mut told = true
+      for i in 0..<xs.length() {
+        let r = form_json_walk_cmp(xs[i].1, ys[i].1)
+        if r < 0 {
+          return -1
+        }
+        if r == 0 {
+          told = false
+        }
+      }
+      if told { 1 } else { 0 }
+    }
+    _ => -1
+  }
+}
+
+/// Whether `form::canonical(a)` and `form::canonical(b)` are told apart without writing them: 1 both `Ok` and the same
+/// text, -1 both `Ok` and different texts, 0 not told here.
+fn form_json_fast_cmp(a : form::Json, b : form::Json) -> Int {
+  let r = form_json_walk_cmp(a, b)
+  if r >= 0 {
+    return r
+  }
+  if form_json_plain(a) && form_json_plain(b) { -1 } else { 0 }
+}
+
+/// Whether two entries are one with their signatures: `person_signed_entry_key(a) == person_signed_entry_key(b)`.
+fn form_signed_entry_eq(a : form::Json, b : form::Json) -> Bool {
+  if physical_equal(a, b) {
+    return true
+  }
+  match form_json_fast_cmp(a, b) {
+    1 => true
+    -1 => false
+    _ => person_signed_entry_key(a) == person_signed_entry_key(b)
+  }
+}
+
+/// Whether two entries are told the same hash for certain, their signatures left out (`form::entry_text` of both `Ok`
+/// and the same text, so `lock::entry_hash` the same): false only says it is not told here.
+fn form_entry_hash_fields_eq(a : form::Json, b : form::Json) -> Bool {
+  if physical_equal(a, b) {
+    return true
+  }
+  let (xs, ys) = match (a, b) {
+    (form::Json::Obj(x), form::Json::Obj(y)) => (x, y)
+    _ => return false
+  }
+  let fields = ["at", "body", "kind", "prev", "seq", "v", "ws"]
+  for i in 0..<fields.length() {
+    match (form::json_obj_get(xs, fields[i]), form::json_obj_get(ys, fields[i])) {
+      (None, None) => ()
+      (Some(x), Some(y)) => if form_json_walk_cmp(x, y) != 1 {
+        return false
+      }
+      _ => return false
+    }
+  }
+  true
+}
+
+/// Whether `personal_chain_key(a) == personal_chain_key(b)`, entry by entry: entries told the same go on; the first
+/// told apart ends it where neither key can hold a line break (the keys join on one), else the keys decide.
+fn personal_chain_key_eq(a : Array[form::Json], b : Array[form::Json]) -> Bool {
+  if physical_equal(a, b) {
+    return true
+  }
+  let n = if a.length() < b.length() { a.length() } else { b.length() }
+  for i in 0..<n {
+    if physical_equal(a[i], b[i]) {
+      continue
+    }
+    match form_json_fast_cmp(a[i], b[i]) {
+      1 => continue
+      -1 => return false
+      _ => {
+        let ka = person_signed_entry_key(a[i])
+        let kb = person_signed_entry_key(b[i])
+        if ka == kb {
+          continue
+        }
+        if !ka.contains("\n") && !kb.contains("\n") {
+          return false
+        }
+        return personal_chain_key(a) == personal_chain_key(b)
+      }
+    }
+  }
+  a.length() == b.length()
+}

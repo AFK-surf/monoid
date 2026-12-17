@@ -16,6 +16,7 @@ import { Readers } from "../src/read/pool.ts";
 import { MARK_EVERY } from "./reference/tail.ts";
 import { Store } from "../src/store/store.ts";
 import { readersOf } from "./reference.ts";
+import { readerSkip } from "./prereq.ts";
 
 const binary = pionBinary();
 const at = "2026-10-24T00:00:00Z";
@@ -94,7 +95,7 @@ function packInSegments(path: string, lines: string[], segments: number) {
 
 const put = (path: string, text: string) => { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, text); };
 
-test("the reader reads a session's history as the worker does", { skip: binary === null ? "the reader is not built here" : false }, async () => {
+test("the reader reads a session's history as the worker does", { skip: readerSkip(binary, "the reader is not built here") }, async () => {
   const data = mkdtempSync(join(tmpdir(), "mb-reader-timeline-"));
   const store = Store.open(join(data, "stillfail.db"), join(data, "archive"));
   writeFileSync(join(data, "config.json"), JSON.stringify({ profiles: [{ id: "own", home: "homes/own" }] }));
@@ -236,7 +237,7 @@ test("the reader reads a session's history as the worker does", { skip: binary =
   }
 });
 
-test("timeline enriches external chat_post and slack_api calls with entries.agent_identity across model switches", { skip: binary === null ? "the reader is not built here" : false }, async () => {
+test("timeline enriches external chat_post and slack_api calls with entries.agent_identity across model switches", { skip: readerSkip(binary, "the reader is not built here") }, async () => {
   const data = mkdtempSync(join(tmpdir(), "mb-reader-timeline-id-"));
   const store = Store.open(join(data, "stillfail.db"), join(data, "archive"));
   writeFileSync(join(data, "config.json"), JSON.stringify({ profiles: [{ id: "own", home: "homes/own" }] }));
@@ -319,7 +320,7 @@ test("timeline enriches external chat_post and slack_api calls with entries.agen
   }
 });
 
-test("timeline unwraps agy 1.5.26+ MCP Tool chat_post in brief=1 and enriches agent_identity", { skip: binary === null ? "the reader is not built here" : false }, async () => {
+test("timeline unwraps agy 1.5.26+ MCP Tool chat_post in brief=1 and enriches agent_identity", { skip: readerSkip(binary, "the reader is not built here") }, async () => {
   const data = mkdtempSync(join(tmpdir(), "mb-reader-timeline-agy1526-"));
   const store = Store.open(join(data, "stillfail.db"), join(data, "archive"));
   writeFileSync(join(data, "config.json"), JSON.stringify({ profiles: [{ id: "own", home: "homes/own" }] }));

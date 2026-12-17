@@ -2851,6 +2851,7 @@ let words_keys : String =
 "web-pages.appearance.commaTheme.hue\u{1e}" +
 "web-pages.appearance.commaTheme.light\u{1e}" +
 "web-pages.appearance.commaTheme.lightness\u{1e}" +
+"web-pages.appearance.commaTheme.reset\u{1e}" +
 "web-pages.appearance.commaTheme.select\u{1e}" +
 "web-pages.appearance.commaTheme.signalDark\u{1e}" +
 "web-pages.appearance.commaTheme.signalLight\u{1e}" +
@@ -3445,9 +3446,6 @@ let words_keys : String =
 "web-pages.rigs.ask.time.fixed\u{1e}" +
 "web-pages.rigs.ask.time.idle\u{1e}" +
 "web-pages.rigs.ask.title\u{1e}" +
-"web-pages.rigs.capDevices\u{1e}" +
-"web-pages.rigs.capForward\u{1e}" +
-"web-pages.rigs.capTasks\u{1e}" +
 "web-pages.rigs.deny\u{1e}" +
 "web-pages.rigs.grant.line\u{1e}" +
 "web-pages.rigs.grant.untitled\u{1e}" +
@@ -5391,6 +5389,7 @@ let en_packed : String =
 "Hue\u{1e}" +
 "Light\u{1e}" +
 "Lightness\u{1e}" +
+"Reset\u{1e}" +
 "Select theme\u{1e}" +
 "Signal Dark\u{1e}" +
 "Signal Light\u{1e}" +
@@ -5985,9 +5984,6 @@ let en_packed : String =
 "Fixed {time}\u{1e}" +
 "Idle {time}\u{1e}" +
 "Let this chat's agent use the station “{name}”?\u{1e}" +
-"Tunnel to local org devices\u{1e}" +
-"TCP port forwarding\u{1e}" +
-"Remote tasks and files\u{1e}" +
 "Deny\u{1e}" +
 "Started by {by} · {station} · {time}\u{1e}" +
 "Untitled chat\u{1e}" +
@@ -7919,6 +7915,7 @@ let ja_packed : String =
 "色相\u{1e}" +
 "ライト\u{1e}" +
 "明度\u{1e}" +
+"リセット\u{1e}" +
 "テーマを選択\u{1e}" +
 "シグナルダーク\u{1e}" +
 "シグナルライト\u{1e}" +
@@ -8513,9 +8510,6 @@ let ja_packed : String =
 "固定 {time}\u{1e}" +
 "アイドル {time}\u{1e}" +
 "このチャットの agent に station「{name}」の使用を許可しますか？\u{1e}" +
-"ローカルの組織デバイスへのトンネル\u{1e}" +
-"TCP ポート転送\u{1e}" +
-"リモートタスクとファイル\u{1e}" +
 "拒否\u{1e}" +
 "{by} が開始 ・ {station} ・ {time}\u{1e}" +
 "無題のチャット\u{1e}" +
@@ -10447,6 +10441,7 @@ let ko_packed : String =
 "색상\u{1e}" +
 "라이트\u{1e}" +
 "명도\u{1e}" +
+"초기화\u{1e}" +
 "테마 선택\u{1e}" +
 "시그널 다크\u{1e}" +
 "시그널 라이트\u{1e}" +
@@ -11041,9 +11036,6 @@ let ko_packed : String =
 "고정 {time}\u{1e}" +
 "유휴 {time}\u{1e}" +
 "이 대화의 agent가 station “{name}”을(를) 사용하도록 허용할까요?\u{1e}" +
-"로컬 조직 기기 터널\u{1e}" +
-"TCP 포트 전달\u{1e}" +
-"원격 작업 및 파일\u{1e}" +
 "거부\u{1e}" +
 "{by} 시작 · {station} · {time}\u{1e}" +
 "제목 없는 대화\u{1e}" +
@@ -12975,6 +12967,7 @@ let zh_packed : String =
 "色相\u{1e}" +
 "浅色\u{1e}" +
 "明度\u{1e}" +
+"恢复默认\u{1e}" +
 "选择主题\u{1e}" +
 "信号深\u{1e}" +
 "信号浅\u{1e}" +
@@ -13569,9 +13562,6 @@ let zh_packed : String =
 "固定 {time}\u{1e}" +
 "闲置 {time}\u{1e}" +
 "允许这个对话的 agent 使用 station「{name}」？\u{1e}" +
-"本机组织设备隧道\u{1e}" +
-"TCP 端口转发\u{1e}" +
-"远程任务与文件\u{1e}" +
 "拒绝\u{1e}" +
 "{by} 发起 · {station} · {time}\u{1e}" +
 "未命名对话\u{1e}" +
@@ -15503,6 +15493,7 @@ let zh_tw_packed : String =
 "色相\u{1e}" +
 "淺色\u{1e}" +
 "明度\u{1e}" +
+"恢復預設\u{1e}" +
 "選擇主題\u{1e}" +
 "訊號深\u{1e}" +
 "訊號淺\u{1e}" +
@@ -16097,9 +16088,6 @@ let zh_tw_packed : String =
 "固定 {time}\u{1e}" +
 "閒置 {time}\u{1e}" +
 "允許這個對話的 agent 使用 station「{name}」？\u{1e}" +
-"本機組織裝置通道\u{1e}" +
-"TCP 連接埠轉送\u{1e}" +
-"遠端任務與檔案\u{1e}" +
 "拒絕\u{1e}" +
 "{by} 發起 · {station} · {time}\u{1e}" +
 "未命名對話\u{1e}" +

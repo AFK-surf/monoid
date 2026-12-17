@@ -37,7 +37,7 @@ For any remaining groups, fall back to the main push baseline and up to 16 conse
 planned skips (checking each segment diff separately, fail-open on any failure or unmapped input).
 
 On `schedule` (`--schedule`), perform a per-group 5-day cache freshness check for cache-writing
-groups only (excluding non-caching motion and contract jobs): skip a group when a recent completed
+groups only (excluding motion and contract jobs): skip a group when a recent completed
 attempt-1 `push`/`schedule` run on `main` actually executed and passed its cache-writing jobs within
 5 days with no changed inputs since; otherwise warm that group.
 
@@ -903,6 +903,8 @@ _MAIN_IGNORED_SCRIPT_FILES = frozenset({
     "scripts/ci_mq_native_artifact.py",
     "scripts/crash-symbols.ts",
     "scripts/delta-fast.c",
+    "scripts/deployed-marker.py",
+    "scripts/test_deployed_marker.py",
     "scripts/download-artifact-test.sh",
     "scripts/download-artifact.sh",
     "scripts/e2e-local-sparse.test.mjs",
@@ -1006,6 +1008,7 @@ _MAIN_IGNORED_ACTION_PREFIXES: tuple[str, ...] = (
     ".github/actions/natives/",
     ".github/actions/pion-cas/",
     ".github/actions/pion-ui/",
+    ".github/actions/setup-android-release/",
     ".github/actions/setup-mac/",
     ".github/actions/setup-native-linux/",
     ".github/actions/setup/",
@@ -1164,6 +1167,16 @@ _UI_CACHE_PINS = frozenset({
     "pion/app/TOOLCHAIN",
     "pion/app/TOOLCHAIN_SEED",
 })
+_CLIENT_CORE_CACHE_PINS = frozenset({
+    "pion/app/TOOLCHAIN",
+    "pion/app/TOOLCHAIN_SEED",
+    "pion/client-core/pion.lock",
+    "pion/base/pion.lock",
+    "pion/rules/pion.lock",
+    "pion/plugin_sdk/pion.lock",
+    "pion/plugin_registry/pion.lock",
+    "pion/station/pion.lock",
+})
 MAIN_CACHE_SEED_INPUTS: dict[str, frozenset[str]] = {
     "ui_check": _UI_CACHE_PINS,
     "ui_smoke": _UI_CACHE_PINS,
@@ -1174,16 +1187,8 @@ MAIN_CACHE_SEED_INPUTS: dict[str, frozenset[str]] = {
     "fullstack": _UI_CACHE_PINS | {"pion/fullstack/pion.lock"},
     # rules_sched restores the git checkouts for these locks. Its Zig and QEMU keys are fixed.
     "rules_sched": frozenset({"pion/rules/pion.lock", "pion/sched/pion.lock"}),
-    "client_core_test": frozenset({
-        "pion/app/TOOLCHAIN",
-        "pion/app/TOOLCHAIN_SEED",
-        "pion/client-core/pion.lock",
-        "pion/base/pion.lock",
-        "pion/rules/pion.lock",
-        "pion/plugin_sdk/pion.lock",
-        "pion/plugin_registry/pion.lock",
-        "pion/station/pion.lock",
-    }),
+    "client_core_test": _CLIENT_CORE_CACHE_PINS,
+    "client_core_contract": _CLIENT_CORE_CACHE_PINS,
 }
 
 # High-fanout foundational non-test source directories whose edits invalidate most client-core
@@ -1217,6 +1222,14 @@ _UI_CACHE_TREES = frozenset({
     "pion/plugin_sdk/packages/plugin_proto/",
     "pion/plugin_registry/packages/plugin_registry/",
 })
+_CLIENT_CORE_CACHE_TREES = frozenset({
+    "pion/client-core/",
+    "pion/base/",
+    "pion/rules/",
+    "pion/plugin_sdk/packages/plugin_proto/",
+    "pion/plugin_registry/packages/plugin_registry/",
+    "pion/station/packages/sqlite_ffi/",
+})
 MAIN_SOFT_CACHE_SEED_INPUTS: dict[str, frozenset[str]] = {
     "ui_check": _UI_CACHE_TREES | {"pion/org-console/"},
     "ui_smoke": _UI_CACHE_TREES,
@@ -1231,14 +1244,8 @@ MAIN_SOFT_CACHE_SEED_INPUTS: dict[str, frozenset[str]] = {
         "pion/station-main/packages/station_common/",
         "pion/station-main/packages/station_sys/",
     },
-    "client_core_test": frozenset({
-        "pion/client-core/",
-        "pion/base/",
-        "pion/rules/",
-        "pion/plugin_sdk/packages/plugin_proto/",
-        "pion/plugin_registry/packages/plugin_registry/",
-        "pion/station/packages/sqlite_ffi/",
-    }),
+    "client_core_test": _CLIENT_CORE_CACHE_TREES,
+    "client_core_contract": _CLIENT_CORE_CACHE_TREES,
 }
 
 # (as `git diff -- <path>` takes them: a directory names every file under it)
@@ -1271,8 +1278,9 @@ SCHEDULE_WARM_GROUPS = (
     "web_build",
 )
 
-# Cache-writing jobs per group for `schedule` freshness checks (excludes the 2 non-caching motion jobs
-# in ui_suites and non-caching client_core_contract).
+# Cache-writing jobs per group for `schedule` freshness checks (excludes the main-only cache writer
+# client_core_contract and ui_suites' two motion jobs: no warm run runs them, and they save their slots, ui-motion's
+# from its 2/2 shard, on the pushes to main that run the group, restoring by prefix in between).
 SCHEDULE_CACHE_RUNS: dict[str, dict[str, tuple[str, ...]]] = {
     "ui_check": GROUP_RUNS["ui_check"],
     "ui_smoke": GROUP_RUNS["ui_smoke"],
@@ -1558,7 +1566,7 @@ def _recently_warmed_on_main(group: str, raw_runs: list[dict], repo: str, run_id
             r_jobs = base_jobs if r["id"] == base_id else jobs_of(r["id"])
         except Exception:
             return None
-        if _schedule_group_warmed(group, r_jobs):
+        if _cache_group_warmed(group, r_jobs):
             return r["id"], age
     return None
 
@@ -1595,7 +1603,7 @@ def _prior_main_cache_state(
             jobs = jobs_of(rid)
         except Exception:
             return None
-        if not _schedule_group_warmed(group, jobs):
+        if not _cache_group_warmed(group, jobs):
             continue
         r_sha = str(r.get("head_sha") or "")
         if not re.fullmatch(r"[0-9a-f]{40}", r_sha):
@@ -1724,7 +1732,7 @@ def main_push(workflow_path: str, log, now_epoch: float | None = None) -> dict[s
             for g in MAIN_CACHE_SEED_INPUTS:
                 if g in cache_seed_dirty or (plan_clean and _planned_skip(g, api_jobs)):
                     continue
-                if base.get("run_attempt") == 1 and _schedule_group_warmed(g, api_jobs):
+                if base.get("run_attempt") == 1 and _cache_group_warmed(g, api_jobs):
                     continue
                 if base.get("run_attempt") == 1 and _planned_skip(g, api_jobs):
                     if prior_cands is None:
@@ -1873,12 +1881,12 @@ def main_push(workflow_path: str, log, now_epoch: float | None = None) -> dict[s
     return out
 
 
-def _schedule_group_warmed(group: str, api_jobs: list[dict]) -> bool:
+def _cache_group_warmed(group: str, api_jobs: list[dict]) -> bool:
     """True iff every cache-writing job (and gated step) for `group` actually executed and passed (never skipped)."""
     by_name: dict[str, list[dict]] = {}
     for a in api_jobs:
         by_name.setdefault(str(a.get("name")), []).append(a)
-    for run, gated in SCHEDULE_CACHE_RUNS[group].items():
+    for run, gated in SCHEDULE_CACHE_RUNS.get(group, GROUP_RUNS[group]).items():
         if _job_problem(by_name.get(run, []), run, gated) is not None:
             return False
     return True
@@ -1899,7 +1907,7 @@ def _run_age_seconds(run: dict, now_epoch: float) -> float | None:
 
 def schedule_plan(workflow_path: str, log, now_epoch: float | None = None) -> dict[str, bool]:
     """Per-group cache freshness check on `schedule`:
-    - `client_core_contract` never writes caches and is always `False` on `schedule`.
+    - `client_core_contract` writes only on main and is always `False` on `schedule`.
     - For each cache-writing group `g`, find the newest completed attempt-1 `push`/`schedule` run on `main`
       within 5 days that actually executed and passed `g`'s cache-writing jobs (never counting `skipped`).
       If found and `g` has no changed inputs between that run's `head_sha` and `HEAD`, skip `g`; else warm `g`."""
@@ -1970,7 +1978,7 @@ def schedule_plan(workflow_path: str, log, now_epoch: float | None = None) -> di
             except Exception as e:
                 reason = f"run {r['id']} jobs unavailable ({e})"
                 break
-            if not _schedule_group_warmed(g, r_jobs):
+            if not _cache_group_warmed(g, r_jobs):
                 continue
             changed = get_changed(r["head_sha"])
             if changed is None:
@@ -1984,7 +1992,7 @@ def schedule_plan(workflow_path: str, log, now_epoch: float | None = None) -> di
             break
         out[g] = warm_needed
         log(f"schedule {g}: {'warm' if warm_needed else 'skip'} ({reason})")
-    log("schedule client_core_contract: skip (non-caching verification job)")
+    log("schedule client_core_contract: skip (main-only cache writer)")
     return out
 
 
@@ -2000,7 +2008,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--all", action="store_true", help="Enable all jobs (fail-open / main / dispatch / call)")
     ap.add_argument("--nul", action="store_true", help="Read NUL-delimited paths from stdin (git diff --no-renames --name-only -z)")
     ap.add_argument("--main", action="store_true", help="Plan a push to main against merge_group tree evidence and main baseline")
-    ap.add_argument("--schedule", action="store_true", help="Per-group 5-day cache freshness check (excludes non-caching motion/contract jobs)")
+    ap.add_argument("--schedule", action="store_true", help="Per-group 5-day cache freshness check (excludes motion and contract jobs)")
     ap.add_argument("--shadow", action="store_true", help="With --main: log the plan, run everything")
     ap.add_argument("--event", choices=("pull_request", "merge_group", "push"), default=None,
                     help="GitHub event for tiering (pull_request defers heavy host/host_win/web_build/ui_suites/client_core_contract/fullstack unless directly touched)")

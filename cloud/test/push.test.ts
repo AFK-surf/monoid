@@ -7,6 +7,8 @@ import { signer } from "./lock-signer.ts";
 import { line, noticeBody, noticeBodyFor, shown, showsOf } from "../src/noticeText.ts";
 import { encrypt, fromB64url, senderKeys, toB64url, vapidAuthorization } from "../src/webpush.ts";
 
+let fcmKeys: ReturnType<typeof generateKeyPair> | undefined;
+
 type Harness = Awaited<ReturnType<typeof harness>>;
 const hex = (bytes: ArrayBuffer) => Buffer.from(bytes).toString("hex");
 const encoder = new TextEncoder();
@@ -525,7 +527,7 @@ test("one cloud pushes to both products' Android apps: a token goes by its own p
 });
 
 test("Android devices get a high-priority FCM data message; an unregistered token is dropped", async () => {
-  const { privateKey } = await generateKeyPair("RS256", { extractable: true });
+  const { privateKey } = await (fcmKeys ??= generateKeyPair("RS256", { extractable: true }));
   const account = { type: "service_account", project_id: "stillfail-test", client_email: "push@stillfail-test.iam.gserviceaccount.com", private_key: await exportPKCS8(privateKey), token_uri: "https://oauth.example/token" };
   const got: OutboundRequest[] = [];
   const h = await harness({
@@ -748,7 +750,7 @@ async function notifyWhole(h: Harness, station: Station, value: Record<string, u
 }
 
 async function fcmHarness() {
-  const { privateKey } = await generateKeyPair("RS256", { extractable: true });
+  const { privateKey } = await (fcmKeys ??= generateKeyPair("RS256", { extractable: true }));
   const account = { type: "service_account", project_id: "stillfail-test", client_email: "push@stillfail-test.iam.gserviceaccount.com", private_key: await exportPKCS8(privateKey), token_uri: "https://oauth.example/token" };
   const got: OutboundRequest[] = [];
   const h = await harness({

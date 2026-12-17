@@ -4,34 +4,43 @@ import "comma_ui"
 import "codec"
 import "view"
 
+// Which list a page's table shows (table.pion's columns and rows follow it).
 fn section(a : App) -> String {
-  if a.tab!="" {a.tab} else if a.page=="overview" || a.page=="audit" {"events"} else {a.page}
+  match a.page {
+    "overview" | "audit" => "events"
+    "teams" => "members"
+    "infra" => if infra_tab(a) == "pools" { "pools" } else { "agents" }
+    "settings" => "keys"
+    "policies" => "grants"
+    p => p
+  }
 }
+
+fn infra_tab(a : App) -> String { if a.tab == "pools" { "pools" } else { "agents" } }
 
 fn records(a : App) -> Array[codec::Json] {
   if a.page=="overview" {return a.recent}
   match section(a) {
     "workspaces"=>a.spaces
     "members"=>a.members
-    "stations"=>a.stations
-    "pendingStations"=>a.unclaimed
+    "pools"=>a.pools
+    "agents"=>agents(a)
     "keys"=>a.keys
+    "grants"=>a.grants
     _=>a.events
   }
 }
 
-fn select_tab(a : App,key : String) -> Unit {
-  if a.busy {return}
-  reset_view(a)
-  a.warnings=false
-  a.tab=key
-  draw(a)
+fn agents(a : App) -> Array[codec::Json] {
+  let out : Array[codec::Json] = []
+  for s in a.stations { if str(s, "mode") == "agent" { out.push(s) } }
+  out
 }
 
 fn workspace(n : view::View,a : App,layer : comma_ui::Layer) -> Unit {
   n.pick(fn(){
     let _=a.redraw.get()
-    ((a.subview,a.sub_id,a.sub_tab,a.tab),(a.spaces.length(),a.members.length(),str(current_space(a),"name"),current_station(a).stringify()),(a.tight,a.events.length()))
+    ((a.subview,a.sub_id,a.sub_tab,a.tab),(a.spaces.length(),a.members.length(),str(current_space(a),"name"),str(current_pool(a),"name")),(a.tight,a.events.length()))
   },fn(top,_){top.rigid();topbar(top,a,layer)})
   n.pick(fn(){
     let _=a.redraw.get()
@@ -56,7 +65,7 @@ fn workspace(n : view::View,a : App,layer : comma_ui::Layer) -> Unit {
       // Editing a dialog or an inline field must not recreate the page beneath it.
       main.pick(fn(){
         let _=a.redraw.get()
-        (((a.page,a.subview,a.sub_id,a.sub_tab),(a.tab,a.warnings,a.role_filter,a.status_filter)),((a.range,a.search.text(),a.filters_open),(a.detail,a.record.stringify())),(a.seq,a.busy && records(a).length()==0,a.error,records(a).length()))
+        (((a.page,a.subview,a.sub_id,a.sub_tab),(a.tab,a.team_filter,a.status_filter,(a.teams.length(),a.review.stringify(),a.rules.length()))),((a.range,a.search.text(),a.filters_open),(a.detail,a.record.stringify())),(a.seq,a.busy && records(a).length()==0,a.error,records(a).length()))
       },fn(p,_){
         p.rigid()
         // (Back or Escape on a detail page, with no drawer or dialog above it, returns to the list)
@@ -71,7 +80,7 @@ fn workspace(n : view::View,a : App,layer : comma_ui::Layer) -> Unit {
             e.box(fn(l){l.margin((-8.0,0.0,0.0,0.0));command(l,a,tr(a,"retry"),fn(){choose(a,a.org,a.page)},quiet=true)})
           })
         }
-        if str(a.info,"role")!="" { page_body(p,a,layer) }
+        if rows(a.info,"roles").length()>0 { page_body(p,a,layer) }
       })
     },scroll=a.scroll).min_width(0.0)
     if !a.tight {
@@ -86,12 +95,13 @@ fn workspace(n : view::View,a : App,layer : comma_ui::Layer) -> Unit {
 fn page_body(p : view::View,a : App,layer : comma_ui::Layer) -> Unit {
   match (a.page,a.subview) {
     ("overview",_) => overview_page(p,a,layer)
+    ("teams",_) => teams_page(p,a,layer)
     ("workspaces","ws") => space_page(p,a,layer)
     ("workspaces",_) => spaces_page(p,a,layer)
-    ("members",_) => members_page(p,a,layer)
-    ("stations","station") => station_page(p,a,layer)
-    ("stations",_) => stations_page(p,a,layer)
-    ("settings",_) => settings_page(p,a)
+    ("infra","pool") => pool_page(p,a,layer)
+    ("infra",_) => infra_page(p,a,layer)
+    ("policies",_) => policies_page(p,a,layer)
+    ("settings",_) => settings_page(p,a,layer)
     _ => audit_page(p,a,layer)
   }
 }
@@ -103,9 +113,4 @@ fn loading_line(n : view::View,a : App) -> Unit {
 
 fn amount(v : codec::Json,key : String) -> Double {
   match get(v,key){codec::Json::Number(x,_)=>x,_=>0.0}
-}
-
-fn external_label(a : App,s : codec::Json) -> String {
-  let count=external_count(s)
-  if count>0 {tr(a,"external")+" "+count.to_string()}else{""}
 }

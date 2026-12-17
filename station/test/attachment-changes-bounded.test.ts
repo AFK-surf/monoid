@@ -7,6 +7,7 @@ import { digest } from "../../shared/digest.ts";
 import { pionBinary } from "../src/read/mb-reader.ts";
 import { Store } from "../src/store/store.ts";
 import { readersOf } from "./reference.ts";
+import { readerSkip } from "./prereq.ts";
 
 const binary = pionBinary();
 
@@ -60,7 +61,7 @@ test("only committed attachment changes take a revision, until the thread is del
   } finally { close(); }
 });
 
-test("original rows, by revision, bounded even across sparse history and repeated corrections", { skip: binary === null ? "reader unavailable" : false }, async () => {
+test("original rows, by revision, bounded even across sparse history and repeated corrections", { skip: readerSkip(binary, "reader unavailable") }, async () => {
   const { db, readers, correct, close } = fixture(binary);
   assert.ok(readers);
   const viewer = { email: "lin@example.com", workspace: "w", home: true };
@@ -126,7 +127,7 @@ test("original rows, by revision, bounded even across sparse history and repeate
 });
 
 for (const log of ["entries", "letters"] as const) {
-  test(`revised ${log} bound missing handover rows and advance past the missing tail`, { skip: binary === null ? "reader unavailable" : false }, async () => {
+  test(`revised ${log} bound missing handover rows and advance past the missing tail`, { skip: readerSkip(binary, "reader unavailable") }, async () => {
     const { db, readers, close } = fixture(binary);
     assert.ok(readers);
     const viewer = { email: "lin@example.com", workspace: "w", home: true };

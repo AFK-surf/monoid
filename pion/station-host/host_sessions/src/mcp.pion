@@ -109,7 +109,7 @@ fn mcp_visible_decls(upkeep : Option[host_upkeep::UpkeepHandle], vault : Option[
     }
     let is_vault = decl.name == "secret_run" || decl.name == "secret_list" || decl.name == "secret_use" || decl.name == "secret_save" || decl.name == "secret_describe" || decl.name == "secret_delete" || decl.name == "secret_cancel" || decl.name == "secret_reask"
     let is_plane = decl.name == "station_list" || decl.name == "station_task" || decl.name == "station_file" || decl.name == "peer_forward" || decl.name == "relays" || decl.name == "station_rescue" || decl.name == "station_version" || decl.name == "station_move"
-    let is_core = decl.name == "skill_read" || decl.name == "login" || decl.name == "chat_read" || decl.name == "chat_history" || decl.name == "chat_list" || decl.name == "chat_archive" || decl.name == "chat_create" || decl.name == "chat_leave" || decl.name == "session_history" || decl.name == "job_start" || decl.name == "job_log" || decl.name == "job_list" || decl.name == "job_stop" || decl.name == "session_send" || decl.name == "chat_post" || decl.name == "chat_state" || decl.name == "chat_configure" || decl.name == "project_manage" || decl.name == "screen" || decl.name == "computer" || decl.name == "permissions" || decl.name == "session_usage" || decl.name == "git_identity"
+    let is_core = decl.name == "skill_read" || decl.name == "login" || decl.name == "chat_read" || decl.name == "chat_history" || decl.name == "chat_list" || decl.name == "chat_archive" || decl.name == "chat_create" || decl.name == "chat_leave" || decl.name == "session_history" || decl.name == "job_start" || decl.name == "job_log" || decl.name == "job_list" || decl.name == "job_stop" || decl.name == "job_manage" || decl.name == "session_send" || decl.name == "chat_post" || decl.name == "chat_state" || decl.name == "chat_configure" || decl.name == "project_manage" || decl.name == "screen" || decl.name == "computer" || decl.name == "permissions" || decl.name == "session_usage" || decl.name == "git_identity"
     if (is_vault && vault.is_some()) || (is_password_tool(decl.name) && passwords.is_some()) || (decl.name == "workspace_limit" && upkeep.is_some()) || (is_plane && plane.is_some()) || (is_devices_tool(decl.name) && devices.is_some()) || (is_connects_tool(decl.name) && connects.is_some()) || (decl.name == "mcp_servers" && managed) || is_core {
       decls.push(decl)
     }
@@ -309,6 +309,7 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
     if (!owner.cmft.mounted(session) && !owner.cmft.hydrated_empty.contains(session)) || (owner.cmft.has_failed(session) && !owner.cmft.holds(session, now_mono)) {
       let _ = cmft_hydrate_from_db(db, owner, session, now_mono)
     }
+    owner.cmft.touch(session, now_mono)
     // (`/mcp/x/<server>` waits for that session server alone, and for none where it names no server of the session's)
     let target : Option[String] = if mcp_scope.starts_with("x:") { cmft_session_server_of(owner.cmft.shadowed_servers(session), mcp_scope.slice(2, mcp_scope.length())) } else { Some("") }
     match target { Some(t) if owner.cmft.is_settling_for(session, t) => {
@@ -384,7 +385,7 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
               let (_, _, _, decl) = it__
               visible.push(station_tools::make_tool_decl(field(decl, "name"), field(decl, "description"), prop(decl, "inputSchema")))
             }
-            if m.list_later(waits, workspace.unwrap_or(home_workspace(w,owner.data).unwrap_or("")), runtime, visible, id, done, plugins_too=!no_plugins, shadowed=owner.cmft.shadowed_servers(session)) { return None }
+            if m.list_later(waits, workspace.unwrap_or(home_workspace(w,owner.data).unwrap_or("")), runtime, visible, id, done, plugins_too=!no_plugins, shadowed=owner.cmft.shadowed_servers(session), hide_managed=owner.cmft.hides_global_managed(session)) { return None }
           }
           _ => ()
         }
@@ -534,15 +535,22 @@ fn mcp_merged_decls(owner : TurnOwner, session : String, isolated : Bool, extern
     visible.push(station_tools::make_tool_decl(field(decl, "name"), field(decl, "description"), prop(decl, "inputSchema")))
   }
   match owner.mcp {
-    Some(m) if !external => {
-      let shadowed = owner.cmft.shadowed_servers(session)
-      for d in m.managed.exposed() {
-        if !cmft_tool_shadowed(d.name, shadowed) { visible.push(d) }
-      }
-    }
+    Some(m) if !external => { for d in cmft_managed_listed(owner.cmft, session, fn() { m.managed.exposed() }) { visible.push(d) } }
     _ => ()
   }
   visible
+}
+
+// The managed servers' tools listed beside session `session`'s own: none of a global server it mounts one of the same
+// name of, and none at all while its own cannot be read (which they shadow is unknown). `exposed` is asked only then.
+fn cmft_managed_listed(cmft : CmftState, session : String, exposed : () -> Array[station_tools::ToolDecl]) -> Array[station_tools::ToolDecl] {
+  let out : Array[station_tools::ToolDecl] = []
+  if cmft.hides_global_managed(session) { return out }
+  let shadowed = cmft.shadowed_servers(session)
+  for d in exposed() {
+    if !cmft_tool_shadowed(d.name, shadowed) { out.push(d) }
+  }
+  out
 }
 
 // What `station_tool` does with `target` where it is one of a session's own servers' tools (`own`,
@@ -696,7 +704,7 @@ fn mcp_dispatch_tool_call(w : World, workers : Scope, stop : host_runtime::Cance
         match result { Ok(s) => text_result(s,false); Err(e) => text_result(e.message,true) }
       }
       "job_start" if owner.rooms.held(session) => text_result("workspace maintenance in progress",true)
-      "job_start" | "job_list" | "job_log" | "job_stop" => match mcp_dispatch_job_tool(clock_now_ms(w), fn(p : Int) -> Bool { probe_port_ready(w, p) }, db, jobs, schedule, owner.rooms, session, call_name, coerced, id, done, waits=Some(waits)) { Some(v) => v; None => return None }
+      "job_start" | "job_list" | "job_log" | "job_stop" | "job_manage" => match mcp_dispatch_job_tool(clock_now_ms(w), fn(p : Int) -> Bool { probe_port_ready(w, p) }, db, jobs, schedule, owner.rooms, session, call_name, coerced, id, done, waits=Some(waits)) { Some(v) => v; None => return None }
       "search" => {
         match parse_search_mcp_params(coerced) {
           Err(e) => text_result(e,true)
@@ -926,7 +934,7 @@ fn mcp_dispatch_tool_call(w : World, workers : Scope, stop : host_runtime::Cance
 
 fn mcp_dispatch_job_tool(now : Int64, probe_ready : (Int) -> Bool, db : sql_db::Db, jobs : station_jobs::JobManager, schedule : JobSchedule, rooms : RoomUses, session : String, call_name : String, coerced : base_codec::Json, id : base_codec::Json, done : host_http::Pending, waits~ : Option[WaitPool] = None) -> Option[base_codec::Json] {
   match call_name {
-    "job_start" | "job_list" | "job_log" | "job_stop" => job_tool_with(now, probe_ready, db, jobs, schedule, rooms, session, call_name, coerced, id, done, waits=waits)
+    "job_start" | "job_list" | "job_log" | "job_stop" | "job_manage" => job_tool_with(now, probe_ready, db, jobs, schedule, rooms, session, call_name, coerced, id, done, waits=waits)
     _ => Some(text_result("unknown job tool: " + call_name, true))
   }
 }

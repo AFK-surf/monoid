@@ -1950,6 +1950,7 @@ pub fn fixture_page(mode : String) -> String {
     "settings-station-devices" => "station:ws1/st1"
     "settings-station-tasks-trusted" | "settings-station-tasks" | "settings-station-tasks-locked" => "station:ws1/aa11"
     "settings-station-tasks-other" => "station:ws1/bb22"
+    "settings-station-tasks-org" => "station:ws1/cc33"
     "settings-notify-off" | "settings-lock-prompt" | "settings-lock-prompt-personal" | "settings-lock-prompt-role" | "settings-pair-prompt" | "settings-pair-prompt-own" | "settings-pending-approval" | "settings-pending-approval-other" | "settings-vault-prompt" | "settings-vault-prompt-theirs" =>
     "home"
     // (the notifications' page; the system having refused them: its banner's way to allow them)
@@ -3874,7 +3875,7 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
             }
             _ => Some(view)
           }
-        } else if mode == "settings-workspace-l4es-bound" || mode == "settings-l4es-bound" || mode == "settings-serverless-new" || mode == "settings-stations-serverless" || mode == "settings-serverless-remove-only" {
+        } else if mode == "settings-workspace-l4es-bound" || mode == "settings-l4es-bound" || mode == "settings-serverless-new" || mode == "settings-stations-serverless" || mode == "settings-serverless-remove-only" || mode.starts_with("newchat-noneup-serverless") {
           match view {
             codec::Json::Object(fields) => {
               let next = fields.copy()

@@ -9,6 +9,7 @@
 // `changes` is emitted ONLY after commit succeeds.
 
 import "base_codec"
+import "job_runs"
 import "sessions_core"
 import "sql_db"
 
@@ -168,6 +169,84 @@ fn session_changed(key : String) -> base_codec::Json {
     ("type", sessions_core::jstr("session")),
     ("key", sessions_core::jstr(key)),
   ])
+}
+
+/// The job runs notices handed to a turn carried, bound to it as of when they were handed (`bindJobRuns`); never read,
+/// handed back (`unbindJobRuns`); or taken by a stop before any turn began (`stopJobRuns`): one transaction each, and
+/// what a person reads of their jobs told changed once it is kept.
+fn ActorsGen::job_runs_op(
+  self : ActorsGen,
+  sdb : StoreDb,
+  f : String,
+  args : Array[base_codec::Json],
+) -> Result[Option[base_codec::Json], sql_db::SqlError] {
+  let runs : Array[String] = []
+  match arg_at(args, 0) {
+    base_codec::Json::Arr(xs) => { for x in xs { match x { base_codec::Json::Str(r) if r != "" => runs.push(r); _ => () } } }
+    _ => ()
+  }
+  let turn = str_val(arg_at(args, 1))
+  let now_ms = self.gen.counters.now.to_int64()
+  // (bound as of when they were handed, where the actor says it)
+  let at = match arg_at(args, 2) { base_codec::Json::Num(n, _) => n.to_int64(); _ => now_ms }
+  let changed : Array[String] = []
+  match (sdb.tx_err)(fn(tx : StoreDb) -> Result[base_codec::Json, sql_db::SqlError] {
+    let on = job_runs::RunsDb::new(tx.all, tx.run)
+    if f == "bindJobRuns" {
+      job_runs::job_runs_bind_turn(on, runs, turn, at)?
+    } else if f == "unbindJobRuns" {
+      for j in job_runs::job_runs_unbind(on, runs, turn)? { changed.push(j) }
+    } else {
+      for j in job_runs::job_runs_stopped(on, runs, "stopped", now_ms)? { changed.push(j) }
+    }
+    Ok(base_codec::json_null())
+  }) {
+    Ok(_) => ()
+    Err(e) => return Err(e)
+  }
+  // (what a person reads of those jobs changed: told once it is kept)
+  if changed.length() > 0 {
+    self.changed_store(with_jobs_changed([], changed))
+  }
+  return Ok(Some(base_codec::json_null()))
+}
+
+/// `changes` with each of `jobs` told changed (store.ts `#jobChanged`: its runs said).
+fn with_jobs_changed(changes : Array[base_codec::Json], jobs : Array[String]) -> Array[base_codec::Json] {
+  for j in jobs {
+    changes.push(base_codec::json_obj([("type", sessions_core::jstr("job")), ("id", sessions_core::jstr(j))]))
+  }
+  changes
+}
+
+/// The job runs whose binding `said` says was owed (`endTurn`'s runs: `bind`, each `{id, at}` with when it was
+/// handed, or its id alone, as of `now_ms`).
+fn owed_of(said : base_codec::Json, now_ms : Int64) -> Array[(String, Int64)] {
+  let out : Array[(String, Int64)] = []
+  match sessions_core::jget(said, "bind") {
+    Some(base_codec::Json::Arr(xs)) => {
+      for x in xs {
+        match x {
+          base_codec::Json::Str(r) if r != "" => out.push((r, now_ms))
+          base_codec::Json::Obj(_) => {
+            let id = str_val(sessions_core::field_of(x, "id"))
+            let at = match sessions_core::field_of(x, "at") { base_codec::Json::Num(n, _) => n.to_int64(); _ => now_ms }
+            if id != "" { out.push((id, at)) }
+          }
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  out
+}
+
+fn opt_str(v : base_codec::Json) -> Option[String] {
+  match v {
+    base_codec::Json::Str(s) => Some(s)
+    _ => None
+  }
 }
 
 fn arg_at(args : Array[base_codec::Json], i : Int) -> base_codec::Json {
@@ -466,23 +545,42 @@ pub fn ActorsGen::local_store_with_db(
     } else {
       person
     }
-    match (sdb.run)(
-      sql,
-      [
-        arg_at(args, 0),
-        arg_at(args, 1),
-        arg_at(args, 2),
-        now,
-        sessions_core::field_of(by, "profile"),
-        person_given,
-        thread,
-      ],
-    ) {
+    // (the turn and the job runs a turn before it took and left unsettled, saying no state, which this one goes on
+    // with: one transaction, so a busy store tried again never makes the turn twice)
+    match (sdb.tx_err)(fn(tx : StoreDb) -> Result[base_codec::Json, sql_db::SqlError] {
+      let _ = (tx.run)(
+        sql,
+        [
+          arg_at(args, 0),
+          arg_at(args, 1),
+          arg_at(args, 2),
+          now,
+          sessions_core::field_of(by, "profile"),
+          person_given,
+          thread,
+        ],
+      )?
+      let _ = job_runs::job_runs_inherit(job_runs::RunsDb::new(tx.all, tx.run), str_val(arg_at(args, 1)), str_val(arg_at(args, 0)), str_val(arg_at(args, 2)))?
+      Ok(base_codec::json_null())
+    }) {
       Ok(_) => ()
       Err(e) => return Err(e)
     }
     self.changed_store([session_changed(str_val(arg_at(args, 1)))])
     return Ok(Some(base_codec::json_null()))
+  }
+
+  // (the job runs notices carried: job_runs_op)
+  if f == "bindJobRuns" {
+    return self.job_runs_op(sdb, f, args)
+  }
+
+  if f == "unbindJobRuns" {
+    return self.job_runs_op(sdb, f, args)
+  }
+
+  if f == "stopJobRuns" {
+    return self.job_runs_op(sdb, f, args)
   }
 
   if f == "setWaitFor" {
@@ -561,7 +659,20 @@ pub fn ActorsGen::local_store_with_db(
     let a2 = arg_at(args, 2)
     let a3 = arg_at(args, 3)
     let a4 = arg_at(args, 4)
+    let settled : Array[String] = []
     let session_json = match (sdb.tx_err)(fn(tx : StoreDb) -> Result[base_codec::Json, sql_db::SqlError] {
+      // (its runs the actor says of it first: a binding owed bound, those of notices it never read bound to none;
+      // `turn_runs_said`)
+      let said = arg_at(args, 5)
+      let on = job_runs::RunsDb::new(tx.all, tx.run)
+      for owed in owed_of(said, self.gen.counters.now.to_int64()) {
+        job_runs::job_runs_bind_turn(on, [owed.0], str_val(a0), owed.1)?
+      }
+      // (what came of the job runs it took, said as it ends: job_runs `job_runs_turn_ended`)
+      match job_runs::job_runs_turn_ended(job_runs::RunsDb::new(tx.all, tx.run), str_val(a0), str_val(a1), opt_str(a2), opt_str(a3), self.gen.counters.now.to_int64()) {
+        Ok(jobs) => { for j in jobs { settled.push(j) } }
+        Err(e) => return Err(e)
+      }
       match (tx.run)(
         "UPDATE turns SET ended_at = ?, outcome = ?, detail = ?, declared = ?, wait_seconds = ? WHERE id = ?",
         [now, a1, a2, a3, a4, a0],
@@ -591,7 +702,7 @@ pub fn ActorsGen::local_store_with_db(
       Err(e) => return Err(e)
     }
     match session_json {
-      base_codec::Json::Str(s) => self.changed_store([session_changed(s)])
+      base_codec::Json::Str(s) => self.changed_store(with_jobs_changed([session_changed(s)], settled))
       _ => ()
     }
     return Ok(Some(base_codec::json_null()))
@@ -599,6 +710,7 @@ pub fn ActorsGen::local_store_with_db(
 
   if f == "endCutOff" {
     let a0 = arg_at(args, 0)
+    let cut : Array[String] = []
     let n_json = match (sdb.tx_err)(fn(tx : StoreDb) -> Result[base_codec::Json, sql_db::SqlError] {
       let n = match (tx.run)(
         "UPDATE turns SET ended_at = ?2, outcome = 'aborted', detail = 'other: cut off by restart', declared = CASE WHEN declared = 'waiting' THEN NULL ELSE declared END, wait_seconds = CASE WHEN declared = 'waiting' THEN NULL ELSE wait_seconds END WHERE session_key = ?1 AND ended_at IS NULL",
@@ -615,6 +727,11 @@ pub fn ActorsGen::local_store_with_db(
           Ok(_) => ()
           Err(e) => return Err(e)
         }
+        // (the job runs they took, failed with them)
+        match job_runs::job_runs_cut_off(job_runs::RunsDb::new(tx.all, tx.run), str_val(a0), now, self.gen.counters.now.to_int64()) {
+          Ok(jobs) => { for j in jobs { cut.push(j) } }
+          Err(e) => return Err(e)
+        }
       }
       Ok(sessions_core::jint(n))
     }) {
@@ -623,7 +740,7 @@ pub fn ActorsGen::local_store_with_db(
     }
     let n = sessions_core::int_of(Some(n_json))
     if n > 0 {
-      self.changed_store([session_changed(key)])
+      self.changed_store(with_jobs_changed([session_changed(key)], cut))
     }
     return Ok(Some(sessions_core::jint(n)))
   }

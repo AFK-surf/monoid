@@ -9,7 +9,12 @@ export interface MeView extends UserView { beta?: true; own_picture?: true; cons
 /** `relays`: the workspace's own relays, used besides still.fail's (absent from a cloud from before them). `ways_off`: the
  * ways its devices do not go to its stations (relay URLs, `lan`, `tailnet`, `direct`), only when some are turned off.
  * `hub_url`: Monoid Hub WebSocket URL when this workspace is enabled for Hub in the admin console. */
-export interface WorkspaceSummary { id: string; name: string; emoji?: string; icon?: string; role: Role; created_at: number; stations: number; members: number; relays?: string[]; ways_off?: string[]; hub_url?: string; /** The enterprise org it belongs to (directory/orgs.ts); absent for a workspace of no org. */ org?: { id: string; name: string } }
+export interface WorkspaceSummary { id: string; name: string; emoji?: string; icon?: string; role: Role; created_at: number; stations: number; members: number; relays?: string[]; ways_off?: string[]; hub_url?: string; /** The enterprise org it belongs to (directory/orgs.ts); absent for a workspace of no org. */ org?: { id: string; name: string }; /** What the operator turned off of its members' app (`WorkspaceUiConfig`); absent with nothing turned off. */ ui_config?: WorkspaceUiConfig }
+
+/** What the operator's console turned off of a workspace's app for its members (`POST /v1/admin/workspaces/:id/ui-config`).
+ * Only keys turned on are said, and none at all for a workspace with none: clients from before it know no such field.
+ * `chats_mine_only`: its chat lists show only the chats the member takes part in. */
+export interface WorkspaceUiConfig { chats_mine_only?: true }
 /** One way a workspace's devices reach its stations, on or turned off: a relay (still.fail's, `name` as still.fail calls
  * it; or the workspace's own, `own`), or a kind of way that is no relay (`id` the kind). */
 export interface WayView { id: string; kind: "relay" | "lan" | "tailnet" | "direct"; name?: string; own?: true; on: boolean }
@@ -20,7 +25,7 @@ export interface WayView { id: string; kind: "relay" | "lan" | "tailnet" | "dire
  */
 export interface StationView { id: string; name: string; emoji: string | null; icon?: string | null; enrolled_at: number; enrolled_by: string; last_seen: number | null; version: string | null; joined?: true }
 /** A rig (a station that only runs tasks): a machine that only runs what the workspace's stations send it, its person's (`owner`, who added it). */
-export interface RigView { managed?: "org"; caps?: OrgStationCap[]; id: string; name: string; enrolled_at: number; owner: string; owner_email: string; owner_name: string; last_seen: number | null; version: string | null }
+export interface RigView { managed?: "org"; pool_id?: string; pool_name?: string; isolation_mode?: OrgIsolation; vault_allow?: boolean; id: string; name: string; enrolled_at: number; owner: string; owner_email: string; owner_name: string; last_seen: number | null; version: string | null }
 export interface MemberView extends UserView { role: Role; added_at: number }
 export interface InvitationView { id: string; role: Role; email: string | null; created_by: string; expires_at: number }
 /** An invitation waiting for the signed-in account's email. */
@@ -46,7 +51,7 @@ export interface WorkspaceL4es { url: string; org_id: number; org_name: string; 
 /** A station still.fail runs for the workspace at its connected provider (directory/l4es.ts): `station` once it enrolled. */
 export interface ManagedStationView { id: string; provider: "l4es"; name: string; size: "standard" | "large"; /** Absent for Linux (and from a cloud before macOS ones). */ system?: "macos"; station?: string; /** A create went wrong and what it may have made at L4ES is not deleted yet: delete it again. */ failed?: true; created_at: number }
 
-export interface WorkspaceView { org?: { id: string; name: string }; l4es?: WorkspaceL4es; /** Absent with none. */ managed?: ManagedStationView[]; /** Manager-only active workspace provisioning keys; absent with none. */ provision_keys?: ProvisionKeyView[]; rev?: number; id: string; name: string; emoji?: string; icon?: string; role: Role; created_at: number; members: MemberView[]; stations: StationView[]; /** Absent with none (and from a cloud before them). */ rigs?: RigView[]; /** Manager-only, computed live on GET alone (never in mutation responses or pushed events): workspaces each shared station/rig in this workspace belongs to, with each workspace's owners. */ station_memberships?: StationMembershipsEntry[]; /** Only on a fresh GET by a manager of an org workspace. */ multi_workspace_warnings?: (MultiWorkspaceWarning & { station: string })[]; invitations: InvitationView[]; added: AddedView[]; relays?: string[]; ways_off?: string[]; /** Every way, on or off (setWay). */ ways?: WayView[]; lock?: LockHead | null; /** In security mode now: a lock not turned off. */ locked?: true; lock_requests?: number }
+export interface WorkspaceView { org?: { id: string; name: string }; /** As `WorkspaceSummary`'s: absent with nothing turned off. */ ui_config?: WorkspaceUiConfig; l4es?: WorkspaceL4es; /** Absent with none. */ managed?: ManagedStationView[]; /** Manager-only active workspace provisioning keys; absent with none. */ provision_keys?: ProvisionKeyView[]; rev?: number; id: string; name: string; emoji?: string; icon?: string; role: Role; created_at: number; members: MemberView[]; stations: StationView[]; /** Absent with none (and from a cloud before them). */ rigs?: RigView[]; /** Manager-only, computed live on GET alone (never in mutation responses or pushed events): workspaces each shared station/rig in this workspace belongs to, with each workspace's owners. */ station_memberships?: StationMembershipsEntry[]; invitations: InvitationView[]; added: AddedView[]; relays?: string[]; ways_off?: string[]; /** Every way, on or off (setWay). */ ways?: WayView[]; lock?: LockHead | null; /** In security mode now: a lock not turned off. */ locked?: true; lock_requests?: number }
 
 /** How far the workspace's lock goes as the cloud keeps it: null, none. */
 export interface LockHead { seq: number; hash: string; genesis: string }
@@ -81,11 +86,11 @@ export type AccountEvent =
   | { type: "feedback"; workspace: string }
   /** An enterprise org's control plane changed (directory/orgs.ts): its owners, admins and auditors read `lists` again. */
   | { type: "org"; id: string; lists: OrgList[] }
-  /** An org owner or admin entered one of the account's workspaces by break-glass (directory/orgs.ts `joinWorkspaceSelf`). */
-  | { type: "break_glass"; org: string; workspace: string; by: string; reason: string };
+  /** An org owner or admin let themselves into one of the account's workspaces (for a while, saying why, or by a team of theirs: directory/orgs.ts `addAccess`). */
+  | { type: "org_intervention"; org: string; workspace: string; by: string; reason: string; expires_at: number | null };
 
 /** What an org's console lists (AccountEvent `org`). */
-export type OrgList = "overview" | "workspaces" | "members" | "stations" | "audit";
+export type OrgList = "overview" | "teams" | "members" | "grants" | "workspaces" | "access" | "pools" | "stations" | "audit";
 
 /** The operator's console's lists (AccountEvent `admin`). */
 export type AdminList = "users" | "workspaces" | "invite-codes" | "feedback" | "audit" | "keys" | "hub" | "hub/load" | "client-metrics" | "orgs";
@@ -241,6 +246,8 @@ export interface AdminWorkspace {
   rigs?: RigView[];
   /** Whether this workspace is on the Monoid Hub allowlist (admin console). */
   hub_enabled?: boolean;
+  /** What the operator turned off of its members' app; absent with nothing. */
+  ui_config?: WorkspaceUiConfig;
   l4es?: WorkspaceL4es;
 }
 /** A workspace whose kept lock chain ended in `moved` (`GET /v1/admin/locks`): no member, email or lock body said. */
@@ -348,29 +355,25 @@ export interface InviteCodeView {
   workspace: { id: string; name: string } | null;
 }
 
-// ── enterprise orgs (directory/orgs.ts) ────────────────────────────────────
+// ── enterprise orgs (directory/orgs.ts, directory/org-iam.ts) ───────────────
 
-export type OrgRole = "owner" | "admin" | "auditor" | "member";
+/** A role of an org's control plane: none of them lets anyone into a workspace of it (RFD v3.1 §3.1). */
+export type OrgControlRole = "owner" | "admin" | "auditor";
 export type OrgStatus = "active" | "suspended";
-/** What a one-way binding lets a workspace ask of a station (station_members `caps`). */
-export type OrgStationCap = "tasks" | "devices" | "forward";
-
-/** A machine bound to two or more workspaces without process or filesystem isolation between them (org_stations.isolated != 1). */
-export interface MultiWorkspaceWarning {
-  shared_count: number;
-  /** Home first. `id` absent for a workspace the reader may not know of (WorkspaceView `multi_workspace_warnings`). */
-  workspaces: { id?: string; name: string; access: "full" | "oneway" | "rig" }[];
-  isolated: false;
-}
+/** An org's say on guests or external sharing: none, each workspace's own (its override), or all. */
+export type OrgPolicyMode = "deny" | "by_workspace" | "allow";
+/** How a compute pool's machines keep the workspaces they serve apart: only a sandboxed pool takes a vault's secrets. */
+export type OrgIsolation = "sandboxed" | "shared_os";
+/** An org's station: one running agents for one workspace, or a compute node of one pool. */
+export type OrgStationMode = "agent" | "compute";
 
 export interface OrgQuota { seats: number; workspaces: number; stations: number; rigs: number }
 
 export interface OrgPolicy {
   allow_member_create_ws: boolean;
-  allow_guests: boolean;
-  allow_external_xshare: boolean;
   allow_byod_station: boolean;
-  hub_default: boolean;
+  guests_policy: OrgPolicyMode;
+  xshare_policy: OrgPolicyMode;
 }
 
 export interface OrgView extends OrgPolicy {
@@ -381,51 +384,98 @@ export interface OrgView extends OrgPolicy {
   used: OrgQuota;
   created_by: string;
   created_at: number;
-  /** The caller's own role (absent for the operator's console). */
-  role?: OrgRole;
-  /** Stations bound to two or more workspaces on a shared host (the console's badge). */
-  multi_workspace_warnings?: number;
+  /** The caller's own control roles (absent for the operator's console). */
+  roles?: OrgControlRole[];
 }
 
-export interface OrgSummary { id: string; name: string; status: OrgStatus; role: OrgRole }
+/** An org as one of its members lists it: their control roles in it (none for a member alone). */
+export interface OrgSummary { id: string; name: string; status: OrgStatus; roles: OrgControlRole[] }
+
+export interface OrgTeamView { id: string; parent_id: string | null; path: string; depth: number; name: string; manager_sub: string | null; created_at: number; members: number }
+
+export interface OrgGrantView {
+  id: string;
+  principal_type: "user" | "team";
+  principal_id: string;
+  role: OrgControlRole;
+  scope_type: "org" | "team";
+  scope_id: string;
+  granted_by: string;
+  created_at: number;
+}
+
+export interface OrgAccessRuleView {
+  id: string;
+  workspace: string;
+  principal_type: "user" | "team";
+  principal_id: string;
+  role: "admin" | "member";
+  granted_by: string;
+  reason: string;
+  created_at: number;
+  expires_at: number | null;
+}
 
 export interface OrgWorkspaceView {
   id: string;
   name: string;
   created_at: number;
+  team_id: string | null;
+  /** Those its access rules let in. */
   members: number;
+  /** Those let in as guests (not of the org). */
+  guests: number;
   stations: number;
   rigs: number;
   max_members: number | null;
   max_stations: number | null;
   hub_enabled: boolean;
-  owners: { sub: string; email: string; name: string }[];
+  allow_guests_override: boolean | null;
+  allow_external_xshare_override: boolean | null;
+  /** Its one agent station, if any. */
+  agent_station: string | null;
+  /** The compute pools serving it. */
+  pools: { id: string; allow_vault_inject: boolean }[];
 }
 
 export interface OrgMemberView {
   sub: string | null;
   email: string;
   name: string;
-  role: OrgRole;
   status: OrgStatus | "pending";
   added_by: string;
   added_at: number;
-  workspaces: { id: string; name: string; role: Role }[];
+  /** The teams they are of (an email waiting, the teams it joins as it first signs in). */
+  teams: string[];
+  /** The control role an email waiting takes up as it first signs in. */
+  control_role?: OrgControlRole;
+  /** The org's workspaces they are in, and how. */
+  workspaces: { id: string; role: Role }[];
 }
 
-export interface OrgBindingView { workspace: string; workspace_name: string; access: "full" | "oneway"; caps?: OrgStationCap[] }
-
-export interface OrgStationView {
-  org_capable: boolean;
+export interface OrgPoolView {
   id: string;
   name: string;
-  org_enrolled_at: number | null;
-  org_enrolled_by: string | null;
+  description: string;
+  team_id: string | null;
+  isolation_mode: OrgIsolation;
+  created_at: number;
+  stations: string[];
+  workspaces: { workspace: string; allow_vault_inject: boolean; granted_by: string; created_at: number }[];
+}
+
+export interface OrgStationView {
+  id: string;
+  name: string;
+  mode: OrgStationMode;
+  workspace_id: string | null;
+  pool_id: string | null;
+  /** Whether the machine says it runs one way (`x-stillfail-caps: org-oneway`): a compute node serves only then. */
+  org_capable: boolean;
+  enrolled_at: number;
+  enrolled_by: string;
   last_seen: number | null;
   version: string | null;
-  isolated: boolean;
-  bindings: OrgBindingView[];
-  multi_workspace_warning?: MultiWorkspaceWarning;
 }
 
 export interface OrgProvisionKeyView {
@@ -433,11 +483,29 @@ export interface OrgProvisionKeyView {
   org: string;
   name: string;
   prefix: string;
+  mode: OrgStationMode;
+  workspace_id: string | null;
+  pool_id: string | null;
   created_by: string;
   created_at: number;
   expires_at: number | null;
   last_used_at: number | null;
   revoked_at: number | null;
+}
+
+/** Who a workspace's rules let in now, each with the rules that do and the teams between (GET /v1/orgs/:org/access). */
+export interface OrgAccessReview {
+  workspace: string;
+  members: {
+    sub: string;
+    email: string;
+    name: string;
+    role: "admin" | "member";
+    /** When the last rule letting them in ends; null where one never does. */
+    expires_at: number | null;
+    sources: { rule: string; principal_type: "user" | "team"; role: "admin" | "member"; expires_at: number | null; teams: { id: string; name: string }[] }[];
+  }[];
+  guests: { sub: string; email: string; name: string }[];
 }
 
 /** One row of an org's audit log (org-audit.ts). `detail` is a JSON object as text. */

@@ -156,6 +156,10 @@ fn MemberEvents::tell_sessions(self : MemberEvents, keys : Array[String]) -> Uni
   self.flush_sessions()
 }
 
+fn MemberEvents::transcript_lengths(self : MemberEvents, sep~ : String = transcript_path_sep()) -> TranscriptLengthsGatherer {
+  TranscriptLengthsGatherer::new(sep=sep, on_written=fn(keys : Array[String]) -> Unit { self.tell_sessions(keys) })
+}
+
 /// A session removed: never read for again, and what a read out now brings back of it dropped.
 fn MemberEvents::session_removed(self : MemberEvents, key : String) -> Unit {
   let st = self.shared.sessions

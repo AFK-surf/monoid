@@ -23,6 +23,7 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 permissions:
   contents: read
+  deployments: read
   actions: read # scripts/download-artifact.sh in .github/actions/natives lists and downloads branch receipt artifacts
 env:
   # Bound stalled Git HTTPS pack transfers so actions/checkout@v5 retries instead of hanging until 5m cancel (46936425596).
@@ -129,12 +130,18 @@ jobs:
             /pion/base/packages/base_codec/
             /pion/station/TOOLCHAIN
           sparse-checkout-cone-mode: false
-      # (commits, trees, origin/main without unretried promisor checkout; main alone reads a tag, deployed/beta)
+      # (commits, trees, origin/main without unretried promisor checkout; keep the old tag for the transition)
       - run: if [ "$GITHUB_REF" = refs/heads/main ]; then bash scripts/git-history.sh --tags main; else bash scripts/git-history.sh main; fi
       - uses: ./.github/actions/node
       - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          if [ "$GITHUB_REF" = refs/heads/main ]; then base=$(git rev-parse -q --verify "refs/tags/deployed/beta^{commit}" || true)
+          if [ "$GITHUB_REF" = refs/heads/main ]; then
+            base=$(python3 scripts/deployed-marker.py get deployed/beta --fallback-tag deployed/beta)
+            if [ -n "$base" ] && ! git cat-file -e "$base^{commit}" 2>/dev/null; then
+              git fetch --no-tags --depth=1 origin "$base"
+            fi
           elif [ "$GITHUB_EVENT_NAME" = merge_group ]; then
             base="${{ github.event.merge_group.base_sha }}"
             git cat-file -e "$base^{commit}" 2>/dev/null || git fetch -q --no-tags --depth=1 origin "$base" || true
@@ -1264,7 +1271,7 @@ jobs:
   natives-mac-main:
     needs: [plan, natives-mac, natives-mac-reader, natives-mac-shell-station, natives-mac-station-pion]
     if: ${{ !cancelled() && vars.MINI1 == 'on' && needs.plan.outputs.natives_mac_main == 'needed' && github.ref != 'refs/heads/main' && contains(fromJSON('["success","skipped"]'), needs.natives-mac.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-reader.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-shell-station.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-station-pion.result) }}
-    runs-on: [self-hosted, macos-ci]
+    runs-on: ${{ vars.MINI1 == 'on' && fromJSON('["self-hosted","macos-ci"]') || 'macos-26' }}
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v7
@@ -1365,7 +1372,18 @@ jobs:
           k="$({ rustc -vV; cat station/native/launcher/Cargo.lock station/native/screen/Cargo.lock; } | sha256sum | cut -c1-32)"
           test "${#k}" -eq 32
           echo "key=launcher-windows-$k" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@v6
+      - if: github.event_name != 'merge_group'
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            station/native/launcher/target
+            station/native/screen/target
+          key: ${{ steps.cargo-key.outputs.key }}
+          restore-keys: launcher-windows-
+      - if: github.event_name == 'merge_group'
+        uses: actions/cache/restore@v6
         with:
           path: |
             ~/.cargo/registry
@@ -1706,7 +1724,7 @@ jobs:
         run: node scripts/native.ts store-sync
 
   # quick runner (label quick, on macos-ci too) takes only the short jobs everything else waits on: natives (what a run's
-  # builds and checks need), and main's done and station-update. Behind the builds in macos-ci's four, natives waited
+  # builds and checks need), and the Apple cache warmup. Behind the builds in macos-ci's four, natives waited
   # 4-5 minutes, and with it every job of the run, GitHub's too (2026-10-16).
   # No job may take over 5 minutes (2026-10-31, as asked: the aim is 3; 10 since 2026-10-16): one that does is stuck,
   # and on macos-ci it holds one of four runners every run waits on.
@@ -1897,8 +1915,16 @@ jobs:
           echo "CARGO_TARGET_DIR=$RUNNER_TEMP/target" >> "$GITHUB_ENV"
           echo "CARGO_INCREMENTAL=0" >> "$GITHUB_ENV"
           echo "RUST_TEST_THREADS=4" >> "$GITHUB_ENV"
-      - if: runner.environment != 'self-hosted'
+      - if: runner.environment != 'self-hosted' && github.event_name != 'merge_group'
         uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: check-mac-cargo-${{ hashFiles('station/native/launcher/Cargo.lock') }}
+          restore-keys: check-mac-cargo-
+      - if: runner.environment != 'self-hosted' && github.event_name == 'merge_group'
+        uses: actions/cache/restore@v6
         with:
           path: |
             ~/.cargo/registry
@@ -2240,8 +2266,13 @@ jobs:
         if: needs.plan.outputs.web_beta == 'true' || (needs.plan.outputs.api != 'true' && needs.plan.outputs.static != 'true')
         id: native-keys
         run: echo "key=natives-bundle-$(node scripts/native.ts key iroh-wasm wasm32)" >> "$GITHUB_OUTPUT"
-      - if: needs.plan.outputs.web_beta == 'true' || (needs.plan.outputs.api != 'true' && needs.plan.outputs.static != 'true')
+      - if: (needs.plan.outputs.web_beta == 'true' || (needs.plan.outputs.api != 'true' && needs.plan.outputs.static != 'true')) && github.event_name != 'merge_group'
         uses: actions/cache@v6
+        with:
+          path: ~/.cache/stillfail-native
+          key: ${{ steps.native-keys.outputs.key }}
+      - if: (needs.plan.outputs.web_beta == 'true' || (needs.plan.outputs.api != 'true' && needs.plan.outputs.static != 'true')) && github.event_name == 'merge_group'
+        uses: actions/cache/restore@v6
         with:
           path: ~/.cache/stillfail-native
           key: ${{ steps.native-keys.outputs.key }}
@@ -3683,7 +3714,7 @@ jobs:
   android:
     needs: [plan, natives-build]
     if: ${{ !cancelled() && !failure() && contains(fromJSON('["success","skipped"]'), needs.natives-build.result) && github.ref == 'refs/heads/main' && needs.plan.outputs.android_beta == 'true' }}
-    runs-on: [self-hosted, macos-ci]
+    runs-on: ubuntu-24.04
     outputs:
       hand: ${{ steps.hand.outputs.key }}
       monoid: ${{ steps.hand.outputs.packed == '1' && steps.monoid-hand.outcome == 'success' && steps.monoid-hand.outputs.key || '' }}
@@ -3695,36 +3726,20 @@ jobs:
       # (when the job began, for monoid's deadline below)
       - run: echo "JOB_BEGAN=$(date +%s)" >> "$GITHUB_ENV"
       - uses: actions/checkout@v7
-        with: { fetch-depth: 0 } # versionCode is the commits in the history
-      - uses: ./.github/actions/setup-mac
+      - run: bash scripts/git-history.sh # versionCode counts commits
+      - uses: ./.github/actions/node
       - uses: ./.github/actions/natives
-      # pionc at the pure-Pion UI's pin (pion/app/TOOLCHAIN), bootstrapped once
-      # a pin on this machine's disk as the Pion station's is (pion/station/scripts/ensure-pionc.sh: locked, its files
-      # checked); its packages' checkouts and compiled units stay there too (~/.cache/pion).
-      - name: The pure-Pion UI's pionc
-        env:
-          PION_TOKEN: ${{ secrets.PION_TOKEN }}
-        run: |
-          sh pion/app/scripts/check-toolchain.sh --read pion/app/TOOLCHAIN > /dev/null
-          pionc=$(PION_TOOLCHAIN_FILE=pion/app/TOOLCHAIN sh pion/station/scripts/ensure-pionc.sh --print-path)
-          "$pionc" --version
-          echo "PIONC=$pionc" >> "$GITHUB_ENV"
+      - id: sdk
+        uses: ./.github/actions/setup-android-release
+      - id: pion-ui
+        uses: ./.github/actions/pion-ui
+        with: { slot: android, seed: pion-ui-cas-host-linux-x64-v2-, token: "${{ secrets.PION_TOKEN }}" }
       - name: Build and sign the beta Android app
         env:
           ANDROID_DEBUG_KEYSTORE_B64: ${{ secrets.ANDROID_DEBUG_KEYSTORE_B64 }}
           RELEASE_DIR: ${{ runner.temp }}/release
         run: sh .github/release.sh android
-      # Its files put (named by its version, nothing points at them until put writes the feed; the retired size workflow read the
-      # published APK from app.still.fail/releases instead of an actions/upload-artifact from Mini1, whose proxy stalled
-      # 60 s on every run and cancelled android at 304 s in 45517890562), then what is left handed to put through the
-      # bucket (scripts/release-put.sh --hand), beside monoid's beta Android app (build.monoid.android.beta, the same
-      # key) built from the same build: the put is the network's ~15-30 s and monoid's the CPU's, one after the other
-      # until 2026-11-20. Neither writes where the other reads: the put reads and empties $RUNNER_TEMP/release alone;
-      # monoid's is made in $RUNNER_TEMP/monoid and its own mktemp, in the app's warm cache under scripts/release.sh's
-      # lockf. Monoid's, in the same warm cache (its native code is this one's; only the package is made again: its id,
-      # name and links are in its manifest and resources), is handed to monoid-android through monoid's bucket below;
-      # left for the next release where this job has not the time for it, as desktop-win's (main 43e63e625's was cut at
-      # 351 s building monoid's, the job cancelled). Either failing fails the step, as before.
+      # Overlap still.fail's R2 upload with monoid's build. Only the second build writes the shared APK cache.
       - name: Put its files, and build and sign monoid's beta Android app from the same build
         id: hand
         env:
@@ -3773,11 +3788,7 @@ jobs:
             fi
           fi
           [ -z "$failed" ]
-      # Put monoid's APK and hand its feed to monoid-android through monoid's R2 bucket (direct Cloudflare API via
-      # STILLFAIL_DIRECT_DNS, ~15 s) instead of actions/upload-artifact@v4 over Mini1's proxy (which timed out at 60 s
-      # on 20 consecutive runs after build 11345 and triggered 85 s orphan-process teardown in 45478439684). Separate
-      # step so MONOID_CLOUDFLARE_API_TOKEN never enters still.fail's steps; bounded by min(JOB_BEGAN+255, now+50) so
-      # with-timeout always reaps its process group before timeout-minutes: 1 and leaves >=45 s for teardown.
+      # Keep the two buckets' tokens separate and finish the second handoff by second 255.
       - if: vars.MONOID_CI == 'on' && steps.hand.outputs.packed == '1'
         id: monoid-hand
         name: Put monoid's beta Android files and hand its feed to monoid-android
@@ -3797,6 +3808,26 @@ jobs:
           key=$(tail -1 "$RUNNER_TEMP/monoid-hand.out")
           [ -n "$key" ]
           echo "key=$key" >> "$GITHUB_OUTPUT"
+      # Leave room for the runner to finish even on a slow upload.
+      - id: budget
+        if: github.ref == 'refs/heads/main'
+        run: |
+          echo "JOB_END=$(( JOB_BEGAN + 295 ))" >> "$GITHUB_ENV"
+          left=$(( JOB_BEGAN + 295 - $(date +%s) ))
+          if (( left >= 130 )); then echo "apk=true" >> "$GITHUB_OUTPUT"; fi
+          if (( left >= 70 )); then echo "save=true" >> "$GITHUB_OUTPUT"; fi
+      - if: steps.budget.outputs.apk == 'true' && steps.sdk.outputs.apk-hit != 'true'
+        uses: actions/cache/save@v6
+        continue-on-error: true
+        timeout-minutes: 1
+        with:
+          path: ~/.cache/stillfail-apk
+          key: ${{ steps.sdk.outputs.apk-key }}
+      - if: steps.budget.outputs.save == 'true'
+        uses: ./.github/actions/pion-ui
+        continue-on-error: true
+        timeout-minutes: 1
+        with: { mode: save, slot: android, key: "${{ steps.pion-ui.outputs.cas-key }}", hit: "${{ steps.pion-ui.outputs.cas-hit }}", git-hit: "${{ steps.pion-ui.outputs.git-hit }}" }
 
   # monoid's beta Android app (build.monoid.android.beta), built by android from its own build, put whole in monoid's
   # bucket.
@@ -4443,8 +4474,15 @@ jobs:
           echo "dir=$d" >> "$GITHUB_OUTPUT"
           echo "key=node-win32-x64-$v" >> "$GITHUB_OUTPUT"
           [ ! -x "$(cygpath -u "$d")/node.exe" ] || echo "kept=true" >> "$GITHUB_OUTPUT"
-      - if: steps.node-keep.outputs.kept != 'true'
+      - if: steps.node-keep.outputs.kept != 'true' && github.event_name != 'merge_group'
         uses: actions/cache@v6
+        with:
+          path: |
+            ${{ steps.node-keep.outputs.dir }}
+            ${{ steps.node-keep.outputs.dir }}.complete
+          key: ${{ steps.node-keep.outputs.key }}
+      - if: steps.node-keep.outputs.kept != 'true' && github.event_name == 'merge_group'
+        uses: actions/cache/restore@v6
         with:
           path: |
             ${{ steps.node-keep.outputs.dir }}
@@ -4475,7 +4513,13 @@ jobs:
           if [ -d "$K" ]; then while [ ! -f "$K/status" ]; do sleep 0.2; done; fi
           if [ "$(cat "$K/status" 2>/dev/null)" = 0 ]; then echo "key=$(cat "$K/key")" >> "$GITHUB_OUTPUT"
           else echo "key=natives-win32-x64-$(node scripts/native.ts key shell win32-x64)-$(node scripts/native.ts key ghostty-vt win32-x64)" >> "$GITHUB_OUTPUT"; fi
-      - uses: actions/cache@v6
+      - if: github.event_name != 'merge_group'
+        uses: actions/cache@v6
+        with:
+          path: ~/AppData/Local/stillfail-native
+          key: ${{ steps.native-keys.outputs.key }}
+      - if: github.event_name == 'merge_group'
+        uses: actions/cache/restore@v6
         with:
           path: ~/AppData/Local/stillfail-native
           key: ${{ steps.native-keys.outputs.key }}
@@ -4719,7 +4763,13 @@ jobs:
       - name: The Windows natives' keys
         id: native-keys
         run: echo "key=natives-win32-arm64-$(node scripts/native.ts key shell win32-arm64)-$(node scripts/native.ts key ghostty-vt win32-arm64)" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@v6
+      - if: github.event_name != 'merge_group'
+        uses: actions/cache@v6
+        with:
+          path: ~/AppData/Local/stillfail-native
+          key: ${{ steps.native-keys.outputs.key }}
+      - if: github.event_name == 'merge_group'
+        uses: actions/cache/restore@v6
         with:
           path: ~/AppData/Local/stillfail-native
           key: ${{ steps.native-keys.outputs.key }}
@@ -5217,61 +5267,22 @@ jobs:
   done:
     needs: [plan, natives-build-linux, natives-readers-linux, natives-build, natives-linux-readers, natives-win-reader, natives-win-reader-main, natives-mac, natives-mac-reader, natives-mac-shell-station, natives-mac-station-pion, check-base, check-rust, check-mac, check-linux, check-station, api, org-web, static, monoid-api, monoid-static, android, desktop-updater-mac, desktop-build, desktop, desktop-win, desktop-win-arm64, put-android, put-mac, put-win, put-win-arm64, tui-put]
     if: always() && !cancelled() && github.ref == 'refs/heads/main' && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.natives-build-linux.result) && contains(fromJSON('["success","skipped"]'), needs.natives-readers-linux.result) && contains(fromJSON('["success","skipped"]'), needs.natives-build.result) && contains(fromJSON('["success","skipped"]'), needs.natives-linux-readers.result) && contains(fromJSON('["success","skipped"]'), needs.natives-win-reader.result) && contains(fromJSON('["success","skipped"]'), needs.natives-win-reader-main.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-reader.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-shell-station.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-station-pion.result) && contains(fromJSON('["success","skipped"]'), needs.check-base.result) && contains(fromJSON('["success","skipped"]'), needs.check-rust.result) && contains(fromJSON('["success","skipped"]'), needs.check-mac.result) && contains(fromJSON('["success","skipped"]'), needs.check-linux.result) && contains(fromJSON('["success","skipped"]'), needs.check-station.result) && contains(fromJSON('["success","skipped"]'), needs.api.result) && contains(fromJSON('["success","skipped"]'), needs.static.result) && contains(fromJSON('["success","skipped"]'), needs.monoid-api.result) && (!contains(needs.plan.outputs.parts, 'org') || needs.org-web.result == 'success') && contains(fromJSON('["success","skipped"]'), needs.monoid-static.result) && contains(fromJSON('["success","skipped"]'), needs.android.result) && (needs.plan.outputs.android_beta != 'true' || needs.put-android.result == 'success') && (needs.plan.outputs.mac_beta != 'true' || needs.put-mac.result == 'success') && (needs.plan.outputs.win_beta != 'true' || (needs.put-win.result == 'success' && needs.put-win-arm64.result == 'success')) && contains(fromJSON('["success","skipped"]'), needs.desktop-updater-mac.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-build.result) && contains(fromJSON('["success","skipped"]'), needs.desktop.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-win.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-win-arm64.result) && (needs.plan.outputs.tui != 'true' || needs.tui-put.result == 'success')
-    runs-on: [self-hosted, quick]
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
-      contents: write # only this job updates the tag deployed/beta
+      contents: read
+      deployments: write
     steps:
       - uses: actions/checkout@v7
-        with: { persist-credentials: false }
-      - uses: ./.github/actions/disk-mark
-      - run: |
-          # Update the tag through GitHub's Git Refs API using macos-ci's own GitHub login (not the run's token,
-          # which lacks `workflows` scope and cannot point a ref at a commit touching `.github/workflows/`,
-          # 2026-10-02 e3ae7c10). Pushing from a shallow (`--depth=1`) checkout over HTTPS once newer commits have
-          # merged to main has no common ancestor with GitHub's advertised refs, so `git send-pack` repacks and
-          # uploads the entire tree and stalls under `GIT_HTTP_LOW_SPEED_TIME=20` (main 81157af77 47037456388,
-          # 2026-12-03). Fall back to `git push` (after shallow-fetching the current remote tag so pack-objects
-          # only sends changed objects) if the API call fails or the tag does not yet exist.
-          update_tag_api() {
-            local tag="$1" sha="$2" tok i
-            case "$sha" in ''|*[!0-9a-fA-F]*) return 1 ;; esac
-            tok=$(printf 'protocol=https\nhost=github.com\npath=%s\n\n' "$GITHUB_REPOSITORY" \
-              | env -u GITHUB_TOKEN -u GH_TOKEN GIT_TERMINAL_PROMPT=0 git credential fill 2>/dev/null \
-              | sed -n 's/^password=//p' | head -n 1 | tr -d '\r' || true)
-            if [ -z "$tok" ] && command -v gh >/dev/null 2>&1; then
-              tok=$(env -u GITHUB_TOKEN -u GH_TOKEN gh auth token 2>/dev/null | head -n 1 | tr -d '\r' || true)
-            fi
-            case "$tok" in ''|*[\"\\]*|*$'\n'*) return 1 ;; esac
-            for i in 1 2 3; do
-              if printf 'header = "Authorization: Bearer %s"\n' "$tok" \
-                | curl -fsS --connect-timeout 10 --max-time 15 -K - \
-                    -X PATCH \
-                    -H "Accept: application/vnd.github+json" \
-                    -H "X-GitHub-Api-Version: 2022-11-28" \
-                    -H "Content-Type: application/json" \
-                    -d "{\"sha\":\"$sha\",\"force\":true}" \
-                    "https://api.github.com/repos/$GITHUB_REPOSITORY/git/refs/tags/$tag" >/dev/null; then
-                echo "Updated tag '$tag' to $sha via GitHub API"
-                return 0
-              fi
-              [ "$i" = 3 ] && return 1
-              sleep 5
-            done
-          }
-          if ! update_tag_api deployed/beta "$GITHUB_SHA"; then
-            echo "::warning::GitHub API tag update failed; falling back to git push"
-            git fetch --depth=1 --no-tags "https://github.com/$GITHUB_REPOSITORY" +refs/tags/deployed/beta:refs/tags/deployed/beta-prev || true
-            git tag -f deployed/beta "$GITHUB_SHA"
-            # Not the repository's pre-push check (the runner's checkout has the hooks on): this run checked it all.
-            # (again on a dropped connection: one from macos-ci to github.com failed the tag's push alone, the beta out, main
-            # 30f68adc 41249459343, 2026-11-01)
-            for i in 1 2 3; do
-              git -c http.lowSpeedTime=45 push --no-verify -f "https://github.com/$GITHUB_REPOSITORY" refs/tags/deployed/beta && break
-              [ "$i" = 3 ] && exit 1; sleep 10
-            done
-            git tag -d deployed/beta-prev >/dev/null 2>&1 || true
-          fi
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: scripts/deployed-marker.py
+          sparse-checkout-cone-mode: false
+      - name: Record the published revision
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/deployed-marker.py set deployed/beta "$GITHUB_SHA"
       - if: needs.plan.outputs.relay == 'true'
         run: echo "::warning::the relay changed and is not deployed here, as that drops every connection. Deploy it separately using the configured deployment environment."
 
@@ -5279,11 +5290,11 @@ jobs:
   # unnoticed for a day: the API, 2026-10-04 to 05). Skipped is right only for a part the plan left alone, or when an
   # upstream build/native prerequisite failed (the run has failed then anyway). It ran as a step of timing, which now
   # runs after the run in pipeline-after.yml; on its own it waits only for what it reads (all ended before put in the
-  # runs measured), on Mini1's quick runner as done, with nothing to check out. Independent of done and the tag.
+  # runs measured), with nothing to check out. Independent of done and the tag.
   planned-out:
     needs: [plan, natives-build-linux, natives-readers-linux, natives-build, natives-linux-readers, natives-mac, natives-mac-reader, natives-mac-shell-station, natives-mac-station-pion, natives-win-reader, natives-win-reader-main, app-web, api, desktop-updater-mac, desktop-build, desktop-updater-win, static, android, desktop, desktop-win, desktop-win-arm64]
     if: always() && github.ref == 'refs/heads/main' && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.natives-build-linux.result) && contains(fromJSON('["success","skipped"]'), needs.natives-readers-linux.result) && contains(fromJSON('["success","skipped"]'), needs.natives-build.result) && contains(fromJSON('["success","skipped"]'), needs.natives-linux-readers.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-reader.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-shell-station.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-station-pion.result) && contains(fromJSON('["success","skipped"]'), needs.natives-win-reader.result) && contains(fromJSON('["success","skipped"]'), needs.natives-win-reader-main.result) && contains(fromJSON('["success","skipped"]'), needs.app-web.result) && contains(fromJSON('["success","skipped"]'), needs.api.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-updater-mac.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-build.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-updater-win.result)
-    runs-on: [self-hosted, quick]
+    runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:
       - run: |

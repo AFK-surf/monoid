@@ -54,6 +54,35 @@ fn ClientCore::pick_session_changed(self : ClientCore, st : String, key : Option
   })
 }
 
+/// The account a session names as a model control shows it where none of the profiles that could run it is that one.
+fn choose_agent_fallback_account(overview : base_codec::Json, session : base_codec::Json, lang : String) -> base_codec::Json {
+  let profile = match cj_string(session, "profile") {
+    Some(pid) => present::overview_profile(overview, pid)
+    None => base_codec::Json::Null
+  }
+  if !present::cj_is_obj(profile) {
+    return base_codec::Json::Null
+  }
+  let p = choose_profile_shown(profile, lang)
+  let fields : Array[(String, base_codec::Json)] = [
+    ("id", base_codec::json_str(match cj_string(p, "id") { Some(x) => x; None => "" })),
+    ("name", base_codec::json_str(present::profile_name_of(p))),
+    ("current", base_codec::json_bool(true)),
+    ("kind", present::cj_opt_str(cj_string(present::cj_at(p, "access"), "kind"))),
+    ("runtime", present::cj_opt_str(present::cj_text(p, "runtime"))),
+    ("quota", present::quota_for(present::cj_at(p, "quota"), match cj_string(session, "model") { Some(m) => Some(m); None => cj_string(p, "model") })),
+  ]
+  match cj_string(p, "providerMark") {
+    Some(m) => fields.push(("mark", base_codec::json_str(m)))
+    None => ()
+  }
+  match present::cj_text(p, "planText") {
+    Some(t) => fields.push(("planText", base_codec::json_str(t)))
+    None => ()
+  }
+  base_codec::json_obj(fields)
+}
+
 /// The session, account, choices and profiles that a model control reads from the agent.
 fn ClientCore::choose_agent(self : ClientCore, station : String, key : String) -> Option[base_codec::Json] {
   if !self.station_read_open(station) {
@@ -74,30 +103,7 @@ fn ClientCore::choose_agent(self : ClientCore, station : String, key : String) -
     }
   }
   if present::cj_none(account) {
-    let profile = match cj_string(session, "profile") {
-      Some(pid) => present::overview_profile(overview, pid)
-      None => base_codec::Json::Null
-    }
-    if present::cj_is_obj(profile) {
-      let p = choose_profile_shown(profile, self.lang)
-      let fields : Array[(String, base_codec::Json)] = [
-        ("id", base_codec::json_str(match cj_string(p, "id") { Some(x) => x; None => "" })),
-        ("name", base_codec::json_str(present::profile_name_of(p))),
-        ("current", base_codec::json_bool(true)),
-        ("kind", present::cj_opt_str(cj_string(present::cj_at(p, "access"), "kind"))),
-        ("runtime", present::cj_opt_str(present::cj_text(p, "runtime"))),
-        ("quota", present::quota_for(present::cj_at(p, "quota"), match cj_string(session, "model") { Some(m) => Some(m); None => cj_string(p, "model") })),
-      ]
-      match cj_string(p, "providerMark") {
-        Some(m) => fields.push(("mark", base_codec::json_str(m)))
-        None => ()
-      }
-      match present::cj_text(p, "planText") {
-        Some(t) => fields.push(("planText", base_codec::json_str(t)))
-        None => ()
-      }
-      account = base_codec::json_obj(fields)
-    }
+    account = choose_agent_fallback_account(overview, session, self.lang)
   }
   Some(base_codec::json_obj([
     ("session", session),
@@ -105,6 +111,24 @@ fn ClientCore::choose_agent(self : ClientCore, station : String, key : String) -
     ("profiles", base_codec::json_arr(runnable)),
     ("choices", base_codec::json_arr(present::session_choices(overview, session, now, self.lang))),
   ]))
+}
+
+/// What `pick.repick` reads of the session's accounts (`choose_agent`'s `account` id and its `profiles`' names), with no
+/// line made of any of them.
+fn ClientCore::choose_repick_names(self : ClientCore, station : String, key : String) -> (Option[String], Array[(String, String)]) {
+  if !self.station_read_open(station) {
+    return (None, [])
+  }
+  let session = match self.agent_source(station, key) {
+    Some((s, _, _)) => s
+    None => return (None, [])
+  }
+  let overview = self.choose_model_overview_or_null(station)
+  let (was, names) = present::runnable_names(overview, session)
+  if was.is_some() {
+    return (was, names)
+  }
+  (cj_string(choose_agent_fallback_account(overview, session, self.lang), "id"), names)
 }
 
 /// `#now`: what control `o` on `station` runs on now; `Ok(None)` while it is not known.
@@ -215,11 +239,18 @@ fn ClientCore::choose_now_of(self : ClientCore, station : String, o : present::C
       Ok(Some(ChooseNow::{ options, value: v, current: base_codec::Json::Null, fixed: !switchable, quiet: false, runnable: 0 }))
     }
     present::ChooseOf::Session(key) => {
-      let agent = match self.choose_agent(station, key) {
-        Some(a) => a
+      if !self.station_read_open(station) {
+        return Ok(None)
+      }
+      let s = match self.agent_source(station, key) {
+        Some((x, _, _)) => x
         None => return Ok(None)
       }
-      let s = present::cj_at(agent, "session")
+      let agent_now = self.choose_now()
+      let ov = self.choose_model_overview_or_null(station)
+      // Only the account it is on is made a line; a station whose runtime can change offers its own options.
+      let (account0, runnable) = present::runnable_summary(ov, s, agent_now, lang)
+      let account = if present::cj_none(account0) { choose_agent_fallback_account(ov, s, lang) } else { account0 }
       let value : Array[(String, base_codec::Json)] = [
         ("model", present::cj_opt_str(present::cj_text(s, "model"))),
         ("runtime", match present::cj_get(s, "runtime") { Some(x) => x; None => base_codec::Json::Null }),
@@ -235,12 +266,11 @@ fn ClientCore::choose_now_of(self : ClientCore, station : String, o : present::C
       if ch_any_field(s, ["profile", "profiles", "profilePinned"]) {
         present::session_pick_accounts(value, s)
       }
-      let current = if present::cj_is_obj(present::cj_at(agent, "account")) { present::cj_at(agent, "account") } else { base_codec::Json::Null }
-      let ov = self.choose_model_overview_or_null(station)
+      let current = if present::cj_is_obj(account) { account } else { base_codec::Json::Null }
       let switchable = present::cj_true(ov, "sessionRuntimeChange")
-      let list = if switchable { self.choose_station_options(station, ov) } else { present::cj_arr(agent, "choices") }
+      let list = if switchable { self.choose_station_options(station, ov) } else { present::session_choices(ov, s, agent_now, lang) }
       let v = present::normalize_tiered_value(list, base_codec::json_obj(value), lang)
-      Ok(Some(ChooseNow::{ options: list, value: v, current, fixed: !switchable, quiet: false, runnable: present::cj_arr(agent, "profiles").length() }))
+      Ok(Some(ChooseNow::{ options: list, value: v, current, fixed: !switchable, quiet: false, runnable }))
     }
   }
 }

@@ -12,8 +12,9 @@ import { sessionsBinaryAvailable } from "../src/agents/mb-program.ts";
 import { endRunner } from "../src/agents/process.ts";
 import { existingRunners } from "./runners-kept.ts";
 import { liveRunners } from "../src/agents/runner.ts";
+import { readerSkip } from "./prereq.ts";
 
-const skip = (process.platform === "win32" && "runner-windows.test.ts starts Windows' runners") || (!sessionsBinaryAvailable() && "no stillfail-pion built");
+const skip = (process.platform === "win32" && "runner-windows.test.ts starts Windows' runners") || readerSkip(sessionsBinaryAvailable(), "no stillfail-pion built");
 const options: HostedOptions = { label: "test", kind: "dsh", heard: () => {}, exit: () => {} };
 /// A process that runs until it is ended.
 const forever = [process.execPath, ["-e", "setInterval(() => {}, 1 << 30)"]] as const;

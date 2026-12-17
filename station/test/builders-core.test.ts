@@ -35,6 +35,7 @@ import { stopUsageIndexes } from "./reference/backfill/usage-retire.ts";
 import { installWidgetSources } from "./reference/backfill/widget-sources.ts";
 import { golden } from "./pion-golden.ts";
 import { pinnedPion } from "./pion-pinned.ts";
+import { missing } from "./prereq.ts";
 
 const GOLDEN = golden("builders-core");
 
@@ -504,7 +505,7 @@ function realReader(t: { skip: (msg: string) => void }): string | null {
     assert.ok(realPion !== null, `STILLFAIL_PION_READER is set (${explicitPion}) but resolved to null`);
   } else if (realPion === null) {
     if (process.env.CI) assert.fail("stillfail-pion is required in CI");
-    t.skip("STILLFAIL_PION_READER / built stillfail-pion binary not present in this environment");
+    missing(t, "STILLFAIL_PION_READER / built stillfail-pion binary not present in this environment");
     return null;
   }
   return realPion;

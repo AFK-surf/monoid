@@ -24,9 +24,10 @@ import { paceView } from "../src/accounts/pace.ts";
 import { HOUR_MS } from "../src/store/profile-hours.ts";
 import { keepUsage } from "../src/usage/module.ts";
 import { testClock } from "./hub-fakes.ts";
+import { readerSkip } from "./prereq.ts";
 
 const binary = pionBinary();
-const skip = binary === null && "stillfail-pion is not built here (pion/station/scripts/build.sh)";
+const skip = readerSkip(binary, "stillfail-pion is not built here (pion/station/scripts/build.sh)");
 
 const dirs: string[] = [];
 const cleanup: (() => Promise<void> | void)[] = [];

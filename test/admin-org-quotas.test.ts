@@ -1,0 +1,56 @@
+// The operator's organization dialog (web/src/admin/org-quotas.ts): a new one starts at the team size, the sizes are
+// found again from the four numbers, − and + step by more the larger a quota is and stay within what the cloud takes,
+// and a save sends all four for a new organization and only what changed for an edited one.
+import assert from "node:assert/strict";
+import test from "node:test";
+import { DEFAULT_PRESET, PRESETS, QUOTA_MAX, presetOf, saveInput, stepAt, stepped, valid, written } from "../web/src/admin/org-quotas.ts";
+
+test("a new organization starts at the team size, and each size is found from its four numbers", () => {
+  assert.deepEqual(PRESETS[DEFAULT_PRESET], { seats: 50, workspaces: 20, stations: 20, rigs: 20 });
+  assert.deepEqual(PRESETS.medium, { seats: 200, workspaces: 80, stations: 80, rigs: 50 });
+  assert.deepEqual(PRESETS.large, { seats: 1000, workspaces: 300, stations: 300, rigs: 200 });
+  for (const name of ["team", "medium", "large"] as const) assert.equal(presetOf(written(PRESETS[name])), name);
+  assert.equal(presetOf({ ...written(PRESETS.team), seats: "60" }), "custom");
+  assert.equal(presetOf({ ...written(PRESETS.team), seats: "" }), "custom");
+});
+
+test("a quota is a whole number from 1 to what the cloud takes", () => {
+  assert.equal(valid("seats", "100000"), 100000);
+  assert.equal(valid("seats", "100001"), null);
+  assert.equal(valid("rigs", "10000"), 10000);
+  assert.equal(valid("rigs", "10001"), null);
+  for (const bad of ["", "0", "-3", "1.5", "07", "abc"]) assert.equal(valid("seats", bad), null, bad);
+  assert.equal(valid("seats", " 12 "), 12);
+});
+
+test("− and + step by more the larger it is, onto the step's multiples, within 1 and the most", () => {
+  assert.deepEqual([1, 19, 20, 199, 200, 999, 1000].map(stepAt), [5, 5, 10, 10, 50, 50, 100]);
+  assert.equal(stepped("seats", "12", true), 15);
+  assert.equal(stepped("seats", "15", true), 20);
+  assert.equal(stepped("seats", "20", true), 30);
+  assert.equal(stepped("seats", "20", false), 15);
+  assert.equal(stepped("seats", "200", false), 190);
+  assert.equal(stepped("seats", "200", true), 250);
+  assert.equal(stepped("seats", "1000", false), 950);
+  assert.equal(stepped("seats", "1000", true), 1100);
+  assert.equal(stepped("seats", "3", false), 1);
+  assert.equal(stepped("seats", "1", false), 1);
+  assert.equal(stepped("seats", "99990", true), QUOTA_MAX.seats);
+  assert.equal(stepped("rigs", "10000", true), QUOTA_MAX.rigs);
+  // (a field not a number yet steps from where a new organization starts)
+  assert.equal(stepped("seats", "", true), 60);
+});
+
+test("a save sends all four for a new organization, only what changed for an edited one, nothing while wrong", () => {
+  const values = written(PRESETS.team);
+  assert.equal(saveInput(null, { name: "Acme", owner: "", active: true, values }), null);
+  assert.equal(saveInput(null, { name: " ", owner: "o@example.test", active: true, values }), null);
+  assert.deepEqual(saveInput(null, { name: " Acme ", owner: " o@example.test ", active: true, values }),
+    { name: "Acme", owner_email: "o@example.test", max_seats: 50, max_workspaces: 20, max_stations: 20, max_rigs: 20 });
+  assert.equal(saveInput(null, { name: "Acme", owner: "o@example.test", active: true, values: { ...values, rigs: "0" } }), null);
+  const org = { name: "Acme", status: "active" as const, max: { seats: 80, workspaces: 20, stations: 20, rigs: 20 } };
+  assert.equal(saveInput(org, { name: "Acme", owner: "", active: true, values: written(org.max) }), null);
+  assert.deepEqual(saveInput(org, { name: "Acme", owner: "", active: true, values: written(PRESETS.medium) }),
+    { max_seats: 200, max_workspaces: 80, max_stations: 80, max_rigs: 50 });
+  assert.deepEqual(saveInput(org, { name: "Acme", owner: "", active: false, values: written(org.max) }), { status: "suspended" });
+});

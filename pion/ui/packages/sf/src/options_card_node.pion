@@ -1,4 +1,5 @@
 import "collections"
+import "comma_tokens"
 import "headless"
 import "motion"
 import "signals"
@@ -48,6 +49,10 @@ pub fn options_card_node(
       .width_share(.Is(1.0), loc="src/controls/options_card_node.pion@ui")
       .padding(.Is((corner_inset, corner_inset, corner_inset, corner_inset)), loc="src/controls/options_card_node.pion@ui")
       |> ignore
+      // (Comma's QuestionCard: its rows `gap-xs` apart, so two chosen ones read as two)
+      if comma {
+        card.gap(.Is(comma_tokens::space_xs), loc="src/controls/options_card_node.pion@ui") |> ignore
+      }
       card.each(fn() { collections::arr_mapi(options(), fn(i, o) { (i, o) }) }, fn(p) { p.0 }, fn(r, item) {
         option_row_node(loc=loc, r, fn() { item.get().0 }, fn() { item.get().1 }, enabled, busy, chosen, free, history, true, true, picked, on_pick, on_toggle, comma)
       }, loc="src/controls/options_card_node.pion@ui")
@@ -70,6 +75,7 @@ pub fn options_card_node(
         // (Comma's look: its QuestionCard's 16pt, its rows' 8pt corners 8pt in from it)
         comma_ui::choice_card_decorate(card, radius=comma_card_corner) |> ignore
         corner_card_node(card, fn() { comma_card_corner }, inset=fn() { pad })
+        card.gap(.Is(comma_tokens::space_xs), loc="src/controls/options_card_node.pion@ui") |> ignore
       } else {
         let corner = look_corner(options_card_radius)
         ask_glass_surface_decorate(card, radius=corner) |> ignore

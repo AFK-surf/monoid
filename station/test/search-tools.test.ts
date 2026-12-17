@@ -11,6 +11,7 @@ import { pionBinary } from "../src/read/mb-reader.ts";
 import { memory } from "./reference/memory.ts";
 import { readersOf } from "./reference.ts";
 import { Store } from "../src/store/store.ts";
+import { readerSkip } from "./prereq.ts";
 
 function fixture(t: { after(fn: () => void): void }) {
   const data = mkdtempSync(join(tmpdir(), "skill-read-"));
@@ -132,7 +133,7 @@ test("remote failures, old stations and ambiguous station names are explicit", a
   await assert.rejects(read.run("s", { name: "uikit", station: "same" }), /ambiguous/);
 });
 
-test("skill_read and skill.read read the catalog through the readers, as the reference reads it", { skip: pionBinary() === null ? "the reader is not built here" : false }, async (t) => {
+test("skill_read and skill.read read the catalog through the readers, as the reference reads it", { skip: readerSkip(pionBinary(), "the reader is not built here") }, async (t) => {
   const data = fixture(t);
   // (the readers open the station's database, as on a station)
   const store = Store.open(join(data, "stillfail.db"), join(data, "archive"));

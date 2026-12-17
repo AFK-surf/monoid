@@ -664,7 +664,7 @@ export const unix: Platform = {
     });
     return new Promise((resolve, reject) => {
       server.once("error", reject);
-      server.listen(path, () => {
+      server.listen(path, () => { // local-listen: a Unix socket at the path the caller gives
         server.off("error", reject);
         resolve({
           close() {

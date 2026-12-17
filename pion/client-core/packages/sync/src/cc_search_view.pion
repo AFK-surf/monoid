@@ -62,11 +62,14 @@ fn ClientCore::search_scope(self : ClientCore, topic : protocol::Topic) -> Strin
 
 fn search_station_topic(station : String, topic : protocol::Topic) -> protocol::Topic {
   let kind = search_kind(topic)
+  let parsed = words::parse_search_query(views::search_fold(topic_text(topic,"query")))
+  let page = search_window(topic)
   let params = [
     ("station", base_codec::json_str(station)),
-    ("q", base_codec::json_str(present::js_trim(topic_text(topic, "query")))),
-    ("limit", base_codec::json_int(if kind.is_some() || search_project(topic).is_some() || topic.param("archived") is Some(base_codec::Json::Bool(false)) { 50 } else { 6 })),
+    ("q", base_codec::json_str(if parsed.has_operators { parsed.clean_query } else { present::js_trim(topic_text(topic,"query")) })),
+    ("limit", base_codec::json_int(if parsed.has_operators && page.offset == 0 { 200 } else if kind.is_some() { page.fetch } else if parsed.has_operators || search_project(topic).is_some() || topic.param("archived") is Some(base_codec::Json::Bool(false)) { 50 } else { 6 })),
   ]
+  if page.offset > 0 { params.push(("offset",base_codec::json_int(page.offset))) }
   match kind {
     Some(k) => params.push(("kind", base_codec::json_str(k)))
     None => ()
@@ -229,6 +232,41 @@ fn search_title_excerpt(row : base_codec::Json, source : String, words : Array[S
   search_fields(row, [("foundText", base_codec::json_str(found)), ("foundMarks", present::excerpt_marks_json(marks))])
 }
 
+struct SearchOrder {
+  rank : Int
+  archived : Bool
+  local : Bool
+  boost : Int
+  active_at : Int64
+}
+
+fn search_compare(a : SearchOrder, b : SearchOrder) -> Int {
+  if a.rank != b.rank { return b.rank - a.rank }
+  if a.archived != b.archived { return if a.archived { 1 } else { -1 } }
+  if a.rank == 0 && a.local != b.local { return if a.local { -1 } else { 1 } }
+  if a.boost != b.boost { return b.boost - a.boost }
+  if a.active_at > b.active_at { -1 } else if a.active_at < b.active_at { 1 } else { 0 }
+}
+
+fn search_chat_frecency(
+  frec : Map[String, (Int, Int64)], station : String, id : String, row : base_codec::Json, now_ms : Int64,
+) -> Int {
+  let mut best = 0
+  let check_key = fn(key : String) -> Unit {
+    if key == "" { return }
+    match frec.get(station + "\u{1}" + key) {
+      Some((count, last)) => {
+        let score = words::frecency_score(count, last, now_ms)
+        if score > best { best = score }
+      }
+      None => ()
+    }
+  }
+  check_key(id)
+  check_key(search_text(row, "session"))
+  best
+}
+
 fn search_ranked_rows(rows : Array[base_codec::Json], words : Array[String], tie : (base_codec::Json, base_codec::Json, Int) -> Int) -> Array[base_codec::Json] {
   let scores : Array[(Int, base_codec::Json)] = []
   for row in rows { scores.push((search_title_rank(row, words), row)) }
@@ -266,12 +304,13 @@ fn ClientCore::merge_search(
   briefs : Array[views::StationBrief],
   topic : protocol::Topic,
   words : Array[String],
-  limit : Int,
+  page : SearchWindow, filters : SearchFilters,
   active : Map[String, Int64],
   ctx : SearchWholeCtx,
 ) -> base_codec::Json {
   let kind = search_kind(topic)
-  let chat_limit = if kind == Some("chat") { limit } else if kind.is_none() { 8 } else { 0 }
+  let limit = page.limit
+  let chat_limit = if kind.is_none() && filters.query.terms.is_empty() { 30 } else if kind == Some("chat") { limit } else if kind.is_none() { 8 } else { 0 }
   let items = present::cj_arr(local, "items").copy()
   let seen_chats : Map[String, Int] = Map::new()
   let local_chats : Map[String, Int64] = Map::new()
@@ -296,10 +335,13 @@ fn ClientCore::merge_search(
   let failing : Array[base_codec::Json] = []
   let lang = self.lang
   let clock = self.station_clock()
+  let mut online = false
   for brief in briefs {
     if !views::station_on(brief) || !self.station_read_open(brief.address) || self.station_transport_of(brief.address).is_none() {
       continue
     }
+    online = true
+    if filters.query.terms.is_empty() { break }
     let source = search_station_topic(brief.address, topic)
     let key = protocol::topic_key(source)
     let h = match self.station_searches.held.get(key) {
@@ -347,11 +389,11 @@ fn ClientCore::merge_search(
         Some(project) if name == "chat" || name == "message" => self.search_project_hits(brief.address, raw, project)
         _ => raw
       }
-      if hits.is_empty() { continue }
-      if present::cj_true(group, "more") || hits.length() > (if kind.is_some() { 50 } else if name == "chat" { 8 } else { 5 }) {
+      if present::cj_true(group, "more") {
         more.set(name, true)
       }
       for hit in hits {
+        if filters.query.has_operators && !filters.accepts(hit, name, remote=true, defer_author=(name == "message")) { continue }
         let thread = search_n(hit, "thread")
         if thread > 0.0 {
           match store::get_moved_session_by_thread(self.db, brief.address, thread.to_int()) {
@@ -422,7 +464,7 @@ fn ClientCore::merge_search(
   }
   for group in present::cj_arr(local, "groups") {
     let rows : Array[base_codec::Json] = []
-    for row in present::cj_arr(group, "items") { rows.push(search_opened(row)) }
+    for row in present::cj_arr(group, "items") { if filters.accepts(row,search_text(group,"kind")) { rows.push(search_opened(row)) } }
     groups.set(search_text(group, "kind"), rows)
   }
   let group_views : Array[base_codec::Json] = []
@@ -433,47 +475,88 @@ fn ClientCore::merge_search(
         group_views.push(base_codec::json_obj([
           ("kind", base_codec::json_str(name)),
           ("title", base_codec::json_str(search_group_title(lang, name))),
-          ("items", base_codec::json_arr(search_take(ranked, limit))),
-          ("more", base_codec::json_bool(rows.length() > limit || more.get(name).is_some())),
+          ("items", base_codec::json_arr(search_page(ranked, page.skip, limit))),
+          ("more", base_codec::json_bool(rows.length() > page.fetch || more.get(name).is_some() || present::cj_true(local, name + "More"))),
         ]))
       }
       _ => ()
     }
   }
-  let ranked = search_ranked_rows(items, words, fn(a, b, ta) {
-    let aa = present::cj_true(a, "archived")
-    let ab = present::cj_true(b, "archived")
-    if aa != ab {
-      return if aa { 1 } else { -1 }
+  let frec = if items.length() > 1 { self.refs_frecency_in(self.search_scope(topic)) } else { Map::new() }
+  let has_frec = frec.length() > 0
+  let now_ms = if has_frec { self.choose_now() } else { 0L }
+  let scores : Array[(SearchOrder, base_codec::Json)] = []
+  for row in items {
+    let local_time = local_chats.get(search_chat_key(row))
+    let at = local_time.unwrap_or(search_n(row, "lastActiveAt").to_int64())
+    let boost = if has_frec {
+      search_chat_frecency(frec, search_text(row, "station"), search_text(row, "id"), row, now_ms) + words::search_activity_bonus(at, now_ms)
+    } else { 0 }
+    scores.push((SearchOrder::{ rank: search_title_rank(row, words), archived: present::cj_true(row, "archived"), local: local_time.is_some(), boost, active_at: at }, row))
+  }
+  let ranked : Array[base_codec::Json] = []
+  for pair in views::js_sort(scores, fn(a, b) { search_compare(a.0, b.0) }) { ranked.push(pair.1) }
+  // Resolve the displayed name before taking a page or collapsing a thread.
+  // Local hits already passed the same sender check on their full entries.
+  let resolve_senders = !filters.query.from.is_empty() && remote.length() > 0
+  let messages = if resolve_senders {
+    self.search_station_messages(messages, remote, briefs, words, ctx, active)
+    let found : Array[base_codec::Json] = []
+    for m in messages {
+      let key = search_message_key(search_text(m,"station"),search_n(m,"thread"),search_n(m,"seq"))
+      if remote.get(key) is Some((_,hits)) &&
+      !filters.accepts_sender(m,"message",search_text(m,"by"),search_text(hits[0],"author")) { continue }
+      found.push(m)
     }
-    if ta == 0 {
-      let la = local_chats.get(search_chat_key(a)).is_some()
-      let lb = local_chats.get(search_chat_key(b)).is_some()
-      if la != lb {
-        return if la { -1 } else { 1 }
+    found
+  } else { messages }
+  let sorted = views::js_sort(messages, fn(a : base_codec::Json, b : base_codec::Json) -> Int { search_latest(a, b, "createdAt") })
+  let recent : Array[base_codec::Json] = if kind.is_some() { search_page(sorted, page.skip, limit) } else { [] }
+  let extra_counts : Array[Int] = []
+  let mut collapsed_more = false
+  if kind.is_none() {
+    let positions : Map[String, Int] = Map::new()
+    for m in sorted {
+      let th = search_n(m, "thread").to_int()
+      let st = search_text(m, "station")
+      let key = if th > 0 { chat_thread_key(st, th) } else { st + "\u{1}c:" + search_text(present::cj_at(m, "chat"), "id") }
+      match positions.get(key) {
+        Some(i) => { extra_counts[i] = extra_counts[i] + 1; collapsed_more = true }
+        None => if recent.length() < limit {
+          positions.set(key, recent.length())
+          recent.push(m)
+          extra_counts.push(0)
+        } else { collapsed_more = true }
       }
     }
-    let x = local_chats.get(search_chat_key(a)).unwrap_or(search_n(a, "lastActiveAt").to_int64())
-    let y = local_chats.get(search_chat_key(b)).unwrap_or(search_n(b, "lastActiveAt").to_int64())
-    if x > y { -1 } else if x < y { 1 } else { 0 }
-  })
-  let recent = search_take(views::js_sort(messages, fn(a : base_codec::Json, b : base_codec::Json) -> Int { search_latest(a, b, "createdAt") }), limit)
-  if remote.length() > 0 { self.search_station_messages(recent, remote, briefs, words, ctx, active) }
+  }
+  if !resolve_senders && remote.length() > 0 { self.search_station_messages(recent, remote, briefs, words, ctx, active) }
+  // Hydration replaces the entire message, so add the local count last.
+  let source_more = present::cj_true(local, "messagesMore") || more.get("message").is_some()
+  for i in 0..<extra_counts.length() {
+    if extra_counts[i] > 0 {
+      recent[i] = present::cj_with(recent[i], "moreInChat", base_codec::json_num(extra_counts[i].to_double()))
+      if source_more { recent[i] = present::cj_with(recent[i], "moreInChatAtLeast", base_codec::json_bool(true)) }
+    }
+  }
+  let messages_more = if kind.is_none() { recent.length() > 0 && (collapsed_more || source_more) } else { messages.length() > 0 && (messages.length() > page.fetch || source_more) }
   // (with `elsewhere`, the viewer's other workspaces' chats among this one's, as the `@` menu has them: `search.ts`
   // `outside`)
-  let ranked = if topic_text(topic, "station") == "" && search_wants(kind, "chat") && search_found_elsewhere(topic, words) {
-    let outside = self.outside_found(self.search_scope(topic), topic_text(topic, "query"), words, active, project=search_project(topic))
+  let mut outside_count = 0
+  let ranked = if page.offset == 0 && topic_text(topic, "station") == "" && search_wants(kind, "chat") && search_found_elsewhere(topic, words) {
+    let outside = self.outside_found(self.search_scope(topic), filters.query.clean_query, words, active, project=search_project(topic), filters=Some(filters))
+    outside_count = outside.length()
     if outside.length() > 0 { with_outside(ranked, outside, words, self.search_scope(topic), None) } else { ranked }
   } else {
     ranked
   }
-  let shown = search_take(ranked, chat_limit)
+  let shown = search_page(ranked, page.skip, chat_limit)
   for i in 0..<shown.length() {
     shown[i] = search_title_excerpt(shown[i], said.get(search_chat_key(shown[i])).unwrap_or(""), words)
   }
   // (chats not ready to be found yet, or this device's messages still being looked through: never said empty meanwhile)
   let local_reading = (words.length() > 0 && search_wants(kind, "chat") && self.chat_find_reading()) ||
-  (words.length() > 0 && search_wants(kind, "message") && self.search_said_reading(topic))
+  ((!filters.query.terms.is_empty() || filters.query.has_operators) && page.offset == 0 && search_wants(kind, "message") && self.search_said_reading(topic))
   let reading = waiting.length() > 0 || local_reading
   let text = if waiting.length() == 0 {
     base_codec::json_null()
@@ -490,16 +573,28 @@ fn ClientCore::merge_search(
   ])
   let fields = [
     ("items", base_codec::json_arr(shown)),
-    ("chatsMore", base_codec::json_bool(ranked.length() > 0 && (ranked.length() > chat_limit || present::cj_true(local, "chatsMore") || more.get("chat").is_some()))),
-    ("words", present::cj_at(local, "words")),
+    ("chatsMore", base_codec::json_bool(ranked.length() > 0 && (ranked.length() > page.skip + chat_limit || present::cj_true(local, "chatsMore") || more.get("chat").is_some()))),
+    ("words", if filters.query.has_operators { search_queries_json(filters.query.terms) } else { present::cj_at(local,"words") }),
     ("messages", base_codec::json_arr(recent)),
-    ("messagesMore", base_codec::json_bool(messages.length() > 0 && (messages.length() > limit || present::cj_true(local, "messagesMore") || more.get("message").is_some()))),
+    ("messagesMore", base_codec::json_bool(messages_more)),
     ("groups", base_codec::json_arr(group_views)),
     ("wait", wait),
   ]
   let notes : Array[String] = []
   if older.length() > 0 {
     notes.push(i18n::tr(lang, "core-views.search.older", [("names", older.join("、"))])) // non-ui: separator used by search.ts
+  }
+  if filters.query.has_operators {
+    if more.get("chat").is_some() || more.get("message").is_some() || more.get("file").is_some() || more.get("job").is_some() {
+      notes.push(i18n::tr(lang, "core-views.search.operatorTruncated"))
+    }
+    if online && filters.query.terms.is_empty() && search_wants(kind, "message") {
+      notes.push(i18n::tr(lang, "core-views.search.operatorLocalOnly"))
+    }
+  }
+  if (outside_count > 0 || kind == Some("message")) && !(topic.param("elsewhere") is Some(base_codec::Json::Bool(false))) &&
+  topic_text(topic, "station") == "" && self.has_other_workspaces(self.search_scope(topic)) {
+    notes.push(i18n::tr(lang, "core-views.search.outsideTitlesOnly"))
   }
   match present::cj_text(local, "note") { Some(note) => notes.push(note); None => () }
   if notes.length() > 0 {
@@ -609,7 +704,8 @@ fn search_latest(a : base_codec::Json, b : base_codec::Json, key : String) -> In
 /// `chatSearch`) reads none of them, as the TypeScript core's reads none (`views.ts` `chatSearch`), and is said again
 /// only as a chat it finds changes.
 fn search_reads_said(topic : protocol::Topic) -> Bool {
-  let words = present::search_terms(topic_text(topic, "query"))
+  let raw = topic_text(topic, "query")
+  let words = if topic.name == "search" { words::parse_search_query(raw).terms } else { present::search_terms(raw) }
   if words.length() == 0 {
     return false
   }
@@ -665,12 +761,12 @@ pub fn ClientCore::search_entries_changed(self : ClientCore, stations : Array[St
 fn ClientCore::evaluate_search_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
   let ws = self.search_scope(topic)
   let q = topic_text(topic, "query")
-  let words = present::search_terms(q)
+  let parsed = words::parse_search_query(views::search_fold(q), now_ms=self.choose_now(), utc_offset_min=self.utc_offset_min)
+  let filters = SearchFilters::{ query: parsed, exclude_archived: topic.param("archived") is Some(base_codec::Json::Bool(false)), me: self.viewer_marks.me, sub: self.viewer_sub }
+  let words = if !parsed.has_operators { present::search_terms(q) } else if parsed.terms.is_empty() { present::search_terms(parsed.in_chat.join(" ")) } else { parsed.terms }
   let kind = search_kind(topic)
-  let limit = match topic.param("limit") {
-    Some(base_codec::Json::Num(n, _)) if n > 0.0 => n.to_int()
-    _ => if kind.is_some() { 50 } else { 5 }
-  }
+  let page = search_window(topic)
+  let limit = page.fetch
   let scope_ok = !self.membership.is_unauthenticated() && !self.membership.is_session_invalidated() &&
   (ws.length() == 0 || self.can_read_confirmed_key(ws, "workspace:" + ws))
   let all = self.confirmed_station_briefs(ws, is_online=Some(fn(st : String) -> Bool { self.link_up(st) }))
@@ -681,10 +777,11 @@ fn ClientCore::evaluate_search_topic(self : ClientCore, id : Int64, topic : prot
     selected
   }
   let project = search_project(topic)
-  let local_limit = if words.length() == 0 { 30 } else if kind.is_none() && limit < 8 { 8 } else { limit }
-  let cached_chats = if words.length() > 0 && search_wants(kind, "chat") {
+  let local_limit = if words.length() == 0 { if parsed.has_operators && page.fetch > 30 { page.fetch } else { 30 } } else if kind.is_none() && limit < 8 { 8 } else { limit }
+  let chat_fetch = if parsed.has_operators && local_limit < 100 { 100 } else { local_limit }
+  let cached_chats = if page.offset > 0 { Some([]) } else if words.length() > 0 && search_wants(kind, "chat") {
     let _ = self.search_chat_state(topic, ws)
-    match self.search_chat_matches(ws, briefs, words, local_limit + 1, project=project) {
+    match self.search_chat_matches(ws, briefs, words, chat_fetch + 1, project=project) {
       sql::SqlResult::Ok(rows) => {
         if self.station_searches.find_partial && self.station_searches.find_defer {
           match self.router.active_sub_value(id) {
@@ -699,7 +796,7 @@ fn ClientCore::evaluate_search_topic(self : ClientCore, id : Int64, topic : prot
   } else if words.length() == 0 && search_wants(kind, "chat") {
     // (the latest, read of `chat_find` and kept: `views.ts` `search`'s `chatFindRecent`; none while rows are left to
     // make, then `chat_recent`'s order)
-    match self.chat_find_recent(briefs, store::CHAT_FIND_PENDING, local_limit + 1, fallback_if_incomplete=true, project=project) {
+    match self.chat_find_recent(briefs, store::CHAT_FIND_PENDING, chat_fetch + 1, fallback_if_incomplete=true, project=project) {
       Some(sql::SqlResult::Ok(rows)) => Some(rows)
       Some(sql::SqlResult::Err(e)) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
       None => match project {
@@ -707,7 +804,7 @@ fn ClientCore::evaluate_search_topic(self : ClientCore, id : Int64, topic : prot
         Some(_) => {
           let stations : Array[String] = []
           for b in briefs { stations.push(b.address) }
-          match store::search_listed_recent(self.db, stations, "", local_limit + 1, project=project) {
+          match store::search_listed_recent(self.db, stations, "", chat_fetch + 1, project=project) {
             sql::SqlResult::Ok(rows) => Some(rows)
             sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
           }
@@ -722,25 +819,28 @@ fn ClientCore::evaluate_search_topic(self : ClientCore, id : Int64, topic : prot
   // chats and the station's hits alike)
   let ctx = self.search_whole_ctx()
   match views::project_search(
-    self.db, ws, briefs, q, kind=kind, limit=local_limit, include_workspace_doc=(scope_ok && station == ""), include_messages=false,
+    self.db, ws, briefs, if parsed.has_operators { words.join(" ") } else { q }, kind=kind, limit=chat_fetch, include_workspace_doc=(page.offset == 0 && scope_ok && station == ""), include_messages=false,
     lang=self.lang, terms=Some(words), cached_chats=cached_chats, show_chat=Some(self.search_chat_output(active, ctx)),
-    prepare_chats=Some(self.search_chat_prepare(ctx)),
+    accept_chat=search_chat_predicate(Some(filters),self.lang), prepare_chats=Some(self.search_chat_prepare(ctx)),
   ) {
     sql::SqlResult::Ok(j) => {
-      let out = if words.length() == 0 {
-        base_codec::json_obj([
-          ("items", present::cj_at(j, "items")), ("words", base_codec::json_arr([])), ("messages", base_codec::json_arr([])),
+      let out = if words.length() == 0 && !parsed.has_operators {
+        let fields = [
+          ("items", present::cj_at(j,"items")), ("words", base_codec::json_arr([])), ("messages", base_codec::json_arr([])),
           ("groups", base_codec::json_arr([])), ("wait", base_codec::json_obj([
             ("reading", base_codec::json_bool(false)), ("text", base_codec::json_null()), ("failing", base_codec::json_arr([])), ("empty", base_codec::json_bool(false)),
           ])),
-        ])
+        ]
+        let recent = self.refs_search_history_in(ws)
+        if !recent.is_empty() { fields.push(("recentQueries", search_queries_json(recent))) }
+        base_codec::json_obj(fields)
       } else {
-        let local = if search_wants(kind, "message") {
-          self.with_local_search_messages(j, topic, ws, briefs, words, local_limit, ctx, active)
+        let local = if page.offset == 0 && (!parsed.terms.is_empty() || parsed.has_operators) && search_wants(kind, "message") {
+          self.with_local_search_messages(j, topic, ws, briefs, if parsed.has_operators { parsed.terms } else { words }, local_limit, ctx, active,filters=Some(filters))
         } else {
           j
         }
-        self.merge_search(local, briefs, topic, words, limit, active, ctx)
+        self.merge_search(local, briefs, topic, words, page, filters, active, ctx)
       }
       Some(protocol::CoreEvent::Value(id, self.search_out(id, out, active), None))
     }

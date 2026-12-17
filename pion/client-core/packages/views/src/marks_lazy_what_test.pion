@@ -21,8 +21,8 @@ fn lw_made(memo : MarksMemo, st : String) -> (Int, Int) {
   for id in rows.keys() {
     match rows.get(id) {
       Some(r) => match r.what {
-        Some(_) => { if r.said_raw.length() > 0 { panic("record kept after its what: " + id) }; made += 1 }
-        None => if r.said_raw.length() == 0 { panic("no record to make what of: " + id) }
+        Some(_) => { if r.said_raw.length() > 0 || r.said_parsed.is_some() { panic("record kept after its what: " + id) }; made += 1 }
+        None => if r.said_raw.length() == 0 && r.said_parsed.is_none() { panic("no record to make what of: " + id) }
       }
       None => ()
     }
@@ -98,7 +98,7 @@ test "workspaceMarks a row no list can name keeps no record and no line to make"
   let _ = lw_marks(db, memo, true)
   match memo.stations.get("ws-main/st-1") {
     Some(s) => match s.rows.get("c-2") {
-      Some(r) => if r.what != Some("") || r.said_raw.length() != 0 { panic("an unlisted row kept its record") }
+      Some(r) => if r.what != Some("") || r.said_raw.length() != 0 || r.said_parsed.is_some() { panic("an unlisted row kept its record") }
       None => ()
     }
     None => panic("no station")
@@ -121,11 +121,11 @@ test "workspaceMarks a silenced row with no card waiting keeps no record, one wi
   let _ = lw_marks(db, memo, true)
   let rows = match memo.stations.get("ws-main/st-1") { Some(s) => s.rows; None => panic("no station") }
   match rows.get("c-0") {
-    Some(r) => if r.what != Some("") || r.said_raw.length() != 0 { panic("a silenced failure kept its record") }
+    Some(r) => if r.what != Some("") || r.said_raw.length() != 0 || r.said_parsed.is_some() { panic("a silenced failure kept its record") }
     None => panic("no c-0")
   }
   match rows.get("c-1") {
-    Some(r) => if r.what.is_some() || r.said_raw.length() == 0 { panic("a silenced card's line made or its record let go of") }
+    Some(r) => if r.what.is_some() || (r.said_raw.length() == 0 && r.said_parsed.is_none()) { panic("a silenced card's line made or its record let go of") }
     None => panic("no c-1")
   }
   if lw_marks(db, memo, false) != lw_marks(db, MarksMemo::new(), false) { panic("lists differ") }

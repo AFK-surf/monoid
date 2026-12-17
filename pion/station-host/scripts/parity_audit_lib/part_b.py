@@ -37,7 +37,8 @@ BLACKBOX_RUNNER_E2E_DIR = "pion/station-host/tests/e2e"
 BLACKBOX_PRESERVED_STATUSES = frozenset({"ported_new", "covered_existing", "node_only"})
 BLACKBOX_UPGRADEABLE_STATUSES = frozenset({"partial", "deferred_gap", "deferred_parity4"})
 
-_NOT_LAUNCH = re.compile(r"^(?:assert\w*|ok|equal|notEqual|strictEqual|deepEqual|notStrictEqual|existsSync|statSync|String|skip|log|warn|error|basename|dirname|join|resolve|t\.skip|JSON\.stringify)$")
+# (a test's own skip helpers, station/test/prereq.ts, read a binary but start none)
+_NOT_LAUNCH = re.compile(r"^(?:assert\w*|ok|equal|notEqual|strictEqual|deepEqual|notStrictEqual|existsSync|statSync|String|skip|log|warn|error|basename|dirname|join|resolve|t\.skip|readerSkip|missing|JSON\.stringify)$")
 
 
 def binary_resolvers(repo: Path) -> dict[str, str]:

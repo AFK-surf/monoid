@@ -1,6 +1,6 @@
 # The side run (scripts/side.sh, docs/development.md "Tests"): the tests that are not the same every run (real time,
 # real processes and sockets, networks made up at random), on main every four hours and on demand, blocking nothing.
-# Cross-platform parts use GitHub's Linux runners. The simulator tests use macos-ci, away from the
+# Cross-platform parts use GitHub's Linux runners. The simulator tests use xcode-27, away from the
 # machine people and agents share (on the Mac test station, another agent load-testing it made the real relays' round
 # trips slow enough to fail, 2026-10-08). A failure is for an agent to reproduce as a test CI runs and fix; one it
 # cannot reproduce is let be.
@@ -56,31 +56,36 @@ jobs:
         uses: actions/upload-artifact@v7
         with: { name: "side-${{ matrix.part }}-${{ github.run_id }}-${{ github.run_attempt }}", path: "${{ runner.temp }}/side-${{ matrix.part }}/kept", retention-days: 3, if-no-files-found: ignore }
 
-  # The station's side tests, which boot iOS Simulators on macos-ci.
+  # The station's side tests, which boot iOS Simulators on xcode-27.
   side-mac:
-    runs-on: [self-hosted, macos-ci]
+    runs-on: xcode-27
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
-        with: { fetch-depth: 0 }
-      - uses: ./.github/actions/setup-mac
+      - uses: ./.github/actions/setup
       # The simulator tests' devices, made and set booting while the rest installs and runs (the natives and the
       # packages too, not before it: side-mac took 357 s): each test's own cold boot, five in a row, took this job past
       # its 10 minutes (134713681856). The iPhone is shared by four of them in turn (SIM_SHARED_UDID), the Duo used by
       # its own (SIM_DUO_UDID); "simulators left" below deletes both.
       - name: simulators made
         run: |
-          S=/Library/Developer/PrivateFrameworks/CoreSimulator.framework/Versions/A/Resources/bin/simctl
-          $S list -j runtimes > "$RUNNER_TEMP/runtimes.json"
+          # The station uses CoreSimulator directly. Do not let its tests silently skip on a new image.
+          test -x /Library/Developer/PrivateFrameworks/CoreSimulator.framework/Versions/A/Resources/bin/simctl
+          xcrun simctl list -j runtimes > "$RUNNER_TEMP/runtimes.json"
           picked() { node -e '
             const rs = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).runtimes.filter((r) => r.isAvailable && r.platform === "iOS");
             const r = process.argv[2] === "duo" ? rs.filter((r) => r.supportedDeviceTypes?.some((t) => t.identifier.endsWith(".iPhone-Duo"))).at(-1) : rs.at(-1);
             const t = r && (process.argv[2] === "duo" ? { identifier: "com.apple.CoreSimulator.SimDeviceType.iPhone-Duo" } : r.supportedDeviceTypes.find((t) => t.productFamily === "iPhone"));
             if (t) console.log(t.identifier + " " + r.identifier);' "$RUNNER_TEMP/runtimes.json" "$1"; }
           set -- $(picked iphone)
-          if [ $# -eq 2 ]; then u=$($S create "still.fail side shared" "$1" "$2"); echo "SIM_SHARED_UDID=$u" >> "$GITHUB_ENV"; ($S boot "$u" >/dev/null 2>&1 &); fi
+          [ $# -eq 2 ] || { echo "::error::No available iOS simulator runtime with an iPhone"; exit 1; }
+          u=$(xcrun simctl create "still.fail side shared" "$1" "$2")
+          echo "SIM_SHARED_UDID=$u" >> "$GITHUB_ENV"
+          (xcrun simctl boot "$u" >/dev/null 2>&1 &)
           set -- $(picked duo)
-          if [ $# -eq 2 ]; then u=$($S create "still.fail side duo" "$1" "$2"); echo "SIM_DUO_UDID=$u" >> "$GITHUB_ENV"; ($S boot "$u" >/dev/null 2>&1 &); fi
+          if [ $# -eq 2 ]; then u=$(xcrun simctl create "still.fail side duo" "$1" "$2"); echo "SIM_DUO_UDID=$u" >> "$GITHUB_ENV"; (xcrun simctl boot "$u" >/dev/null 2>&1 &); fi
       - uses: ./.github/actions/natives
       - run: pnpm install --frozen-lockfile && cd station && pnpm install --frozen-lockfile
       # (the simulators' pictures as the tests took them, kept when one fails: a tap on the Duo's inner panel that opened
@@ -89,30 +94,24 @@ jobs:
         env:
           SIM_OUT: ${{ runner.temp }}/sim
         run: sh scripts/side.sh station
-      # A job stopped at its timeout leaves its simulators booted, each slowing the next run and holding this Mac's little disk.
       - if: always()
         name: simulators left
         run: |
-          S=/Library/Developer/PrivateFrameworks/CoreSimulator.framework/Versions/A/Resources/bin/simctl
-          for u in $($S list devices | grep "still.fail side" | grep -oE "[0-9A-F-]{36}"); do $S shutdown "$u" 2>/dev/null; $S delete "$u"; done
+          for u in $(xcrun simctl list devices | grep "still.fail side" | grep -oE "[0-9A-F-]{36}"); do xcrun simctl shutdown "$u" 2>/dev/null; xcrun simctl delete "$u"; done
       - if: failure()
         continue-on-error: true
         uses: actions/upload-artifact@v7
         with: { name: "side-sim-${{ github.run_id }}-${{ github.run_attempt }}", path: "${{ runner.temp }}/sim", retention-days: 3, if-no-files-found: ignore }
 
   # The full Pion station's real-machine E2E suite on macOS (split from side-mac so the iOS Simulator run stays well
-  # under its 10-minute budget; uses the prebuilt `station-pion` binary via scripts/native.ts). Runs after side-mac so
-  # both macos-ci jobs do not thrash the same self-hosted Mac's CPU and disk I/O concurrently (parallel runs pushed
-  # side-mac-pion past its 5-minute cap on 5 of 6 recent main runs, e.g. #47478081080).
+  # under its 10-minute budget; uses the prebuilt `station-pion` binary via scripts/native.ts).
   side-mac-pion:
-    needs: [side-mac]
-    if: ${{ always() && !cancelled() }}
-    runs-on: [self-hosted, macos-ci]
+    runs-on: macos-26
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v7
-        with: { fetch-depth: 0 }
-      - uses: ./.github/actions/setup-mac
+      - uses: ./.github/actions/setup
+        with: { pnpm-cache-scope: station }
       - uses: ./.github/actions/natives
       - run: pnpm install --frozen-lockfile && cd station && pnpm install --frozen-lockfile
       - name: side (station-pion)

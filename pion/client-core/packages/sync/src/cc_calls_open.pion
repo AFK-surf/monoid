@@ -189,6 +189,7 @@ fn ClientCore::call_cancel(self : ClientCore, id : Int64) -> Unit {
 /// Every open call whose account, station or workspace authorization no longer stands ended `auth_stale` (an
 /// authorization boundary, a workspace let go of).
 fn ClientCore::open_calls_boundary(self : ClientCore) -> Unit {
+  self.cancel_stale_older_prefetches()
   let ids = self.open_calls.calls.keys()
   for i in 0..<ids.length() {
     match self.open_calls.calls.get(ids[i]) {
@@ -202,6 +203,7 @@ fn ClientCore::open_calls_boundary(self : ClientCore) -> Unit {
 
 /// The account let go of: every open call ended `auth_stale`, nothing of it left open.
 fn ClientCore::open_calls_let_go(self : ClientCore) -> Unit {
+  self.cancel_all_older_prefetches()
   let ids = self.open_calls.calls.keys()
   for i in 0..<ids.length() {
     match self.open_calls.calls.get(ids[i]) {

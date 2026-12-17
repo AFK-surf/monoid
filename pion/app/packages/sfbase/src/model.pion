@@ -694,6 +694,23 @@ pub fn workspace_org_name(ws : String) -> String {
   collections::ordered_map_get_mapkey(workspace_org_known, ws).unwrap_or("")
 }
 
+///|
+// kept across runs: cleared in reset
+// monoid-process-global: What each workspace's operator turned off of the app (`ui_config`), by workspace ID, across
+// all windows of the account: only workspaces with a switch on are held.
+let workspace_ui_config_known : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
+
+// monoid-process-global: Invalidates readers across windows when only a workspace's `ui_config` changed.
+let workspace_ui_config_version : signals::Signal[Int] = signals::signal(0)
+
+///|
+/// Whether workspace `ws`'s operator made its chat lists the person's own chats alone (`ui_config.chats_mine_only`):
+/// its pages then offer no list of every chat, `mine` being where its lists stand.
+pub fn workspace_chats_mine_only(ws : String) -> Bool {
+  let _ = workspace_ui_config_version.get()
+  ws != "" && collections::ordered_map_get_mapkey(workspace_ui_config_known, ws).unwrap_or(false)
+}
+
 /// Station counts last seen per workspace ID in `workspaces` payloads, kept in a side table so `Workspace` fields stay
 /// unchanged while Home's top bar knows before `chats` arrives whether the filter button will show.
 // moved to 00_init_order.pion: workspace_stations_known
@@ -725,6 +742,7 @@ fn workspaces_read(v : Option[codec::Json]) -> (Array[Workspace], Bool, Bool) {
   let all : Array[Workspace] = []
   let seen : Map[String, Bool] = Map::new()
   let mut org_changed = false
+  let mut ui_changed = false
   let mut answered = true
   let mut invited = false
   match v {
@@ -747,6 +765,11 @@ fn workspaces_read(v : Option[codec::Json]) -> (Array[Workspace], Bool, Bool) {
             if org == "" { workspace_org_known.remove(id) } else { workspace_org_known.set(id, org) }
             org_changed = true
           }
+          let mine_only = settings::flag(settings::field(Some(w), "ui_config"), "chats_mine_only")
+          if collections::ordered_map_get_mapkey(workspace_ui_config_known, id).unwrap_or(false) != mine_only {
+            if mine_only { workspace_ui_config_known.set(id, true) } else { workspace_ui_config_known.remove(id) }
+            ui_changed = true
+          }
           workspace_stations_known.set(id, count(Some(w), "stations"))
           all.push(Workspace::{
             id: id,
@@ -767,7 +790,15 @@ fn workspaces_read(v : Option[codec::Json]) -> (Array[Workspace], Bool, Bool) {
       org_changed = true
     }
   }
+  if answered {
+    let gone = collections::ordered_map_keys_iter(workspace_ui_config_known).filter(fn(id) { seen.get(id).is_none() }).collect()
+    for id in gone {
+      workspace_ui_config_known.remove(id)
+      ui_changed = true
+    }
+  }
   if org_changed { workspace_org_version.set(workspace_org_version.untracked() + 1) }
+  if ui_changed { workspace_ui_config_version.set(workspace_ui_config_version.untracked() + 1) }
   (all, answered, invited)
 }
 

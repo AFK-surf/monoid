@@ -948,7 +948,7 @@ fn vault_asked_node(v : view::View, ask : () -> Asked, full_command : Bool, requ
       // Top credential identity zone inside `vault_pass_card_node`: horizontal `card_pad` (24pt)
       // matches `card_words=true` inside the concentric foot so every text line aligns to 24.0pt.
       // In Comma's look, matches Comma's QuestionCard head padding (16pt top/sides, 12pt before foot).
-      let pad = if comma_pad { (16.0, 16.0, 16.0, 12.0) } else { (sf::card_pad, 18.0, sf::card_pad, 12.0) }
+      let pad = if comma_pad { (16.0, 16.0, 16.0, 12.0) } else { (sf::card_pad_now(), 18.0, sf::card_pad_now(), 12.0) }
       w.padding(.Is(pad), loc="src/sfapp/settings/vault_ask_node.pion@stillfail") |> ignore
     }
     w.box(fn(head) {
@@ -1180,7 +1180,7 @@ fn ask_tray_note_node(v : view::View, words : () -> String, standalone? : () -> 
       if words_in {
         (8.0, if standalone() { 2.0 } else { 0.0 }, 8.0, if standalone() { 8.0 } else { 0.0 })
       } else {
-        let more = sf::card_pad - p
+        let more = sf::card_pad_now() - p
         if standalone() {
           (more, 2.0, more, if 14.0 > p { 14.0 - p } else { 0.0 })
         } else {

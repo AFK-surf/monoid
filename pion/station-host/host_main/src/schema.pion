@@ -229,6 +229,7 @@ fn open_schema_db(path : String, now_ms : Int64) -> Result[Option[String], Strin
       let _ = db.exec("PRAGMA busy_timeout = " + SCHEMA_NONFATAL_BUSY_TIMEOUT_MS.to_string())
     }
     let _ = station_store::ensure_job_ran_at_column(db)
+    let _ = station_store::ensure_job_runs(db)
     let _ = station_store::ensure_turn_seq_columns(db)
     let _ = station_store::ensure_thread_project_rev_column(db)
     let _ = station_store::ensure_thread_auto_project_column(db)

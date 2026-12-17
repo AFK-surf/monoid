@@ -303,3 +303,79 @@ test "actor-shutdown: drain_pausing_stopping wakes all parked ConnectsPause wait
   drain_pausing_stopping(pausing)
   debug_assert(pausing.length() == 0, "empty pausing map stays empty")
 }
+
+fn sd_inbound(ack : Channel[Bool], kind : String = "feishu") -> host_connects::ConnectInboundEvent {
+  host_connects::ConnectInboundEvent::{
+    kind, connect_id: "connect", workspace: "w1", surface: kind, channel: "chat", thread_ts: "1", message_ts: "1",
+    author: "sender", text: "hello", attachments: None, is_mention: true, bind_runtime: "", bind_profile: "",
+    explicit_runtime: "", explicit_model: "", ack: Some(ack), files_json: "", quoted: "", from_bot: false,
+  }
+}
+
+fn sd_closed(ack : Channel[Bool]) -> Unit {
+  debug_assert(ack.try_recv() == Ok(None), "shutdown must close the channel without a decision")
+}
+
+test "inbound shutdown: the forwarder refuses each event after the mailbox stops" {
+  let box = sd_open_box(2)
+  box.stop()
+  let inbound : Channel[host_connects::ConnectInboundEvent] = Channel::new(2)
+  let first : Channel[Bool] = Channel::new(2)
+  let second : Channel[Bool] = Channel::new(2)
+  let _ = inbound.send(sd_inbound(first, "weixin"))
+  let _ = inbound.send(sd_inbound(second, "telegram-pair"))
+  inbound.close()
+  forward_connect_inbound_loop(inbound, box, fn() -> Unit { panic("woke a stopped actor") })
+  sd_closed(first)
+  match first.recv() { None => (); Some(_) => panic("Weixin received a delivery decision during shutdown") }
+  sd_closed(second)
+  debug_assert(host_connects::inbound_wait_ack(second, host_runtime::CancelToken::new(), 500L) is Unsettled, "Telegram must not count a wrong code")
+}
+
+test "inbound shutdown: the final drain refuses a queued event" {
+  let box = sd_open_box(2)
+  let ack = Channel::new(2)
+  let wakes = [0]
+  let sent = forward_connect_inbound(box, sd_inbound(ack), fn() -> Unit { wakes[0] = wakes[0] + 1 })
+  debug_assert(sent && wakes[0] == 1 && ack.try_recv() is Err(_), "actor owns the reply")
+  box.stop()
+  match box.receive() { Some(req) => refuse_stopping(req); None => panic("missing event") }
+  sd_closed(ack)
+}
+
+test "inbound shutdown: the handover drain refuses an event" {
+  let ack = Channel::new(2)
+  drain_stopping_request(wt_test_owner(""), Request::ConnectInbound(sd_inbound(ack, "telegram-pair")))
+  sd_closed(ack)
+}
+
+fn sd_quoted(key : String, reject : (FeishuQuotedFetchJob) -> Unit) -> Unit {
+  let first : Channel[Bool] = Channel::new(2)
+  let second : Channel[Bool] = Channel::new(2)
+  let ev = sd_inbound(first)
+  debug_assert(feishu_quoted_try_begin_inflight(key, ev), "first fetch")
+  debug_assert(!feishu_quoted_try_begin_inflight(key, sd_inbound(second)), "joined fetch")
+  let box = sd_open_box(2)
+  box.stop()
+  reject(FeishuQuotedFetchJob::{ data: "", home_ws: "", inflight_key: key, ev, parent_id: "p", box })
+  sd_closed(first)
+  sd_closed(second)
+  debug_assert(feishu_quoted_try_begin_inflight(key, ev), "key released")
+  let _ = feishu_quoted_finish_inflight(key)
+}
+
+test "inbound shutdown: the final drain refuses a quoted message and its waiters" {
+  sd_quoted("sd-final", fn(j) { refuse_stopping(Request::FeishuQuotedDone(j.inflight_key, j.ev, j.parent_id, "", "")) })
+}
+
+test "inbound shutdown: the handover drain refuses a quoted message and its waiters" {
+  sd_quoted("sd-handover", fn(j) { drain_stopping_request(wt_test_owner(""), Request::FeishuQuotedDone(j.inflight_key, j.ev, j.parent_id, "", "")) })
+}
+
+test "inbound shutdown: a quoted fetch finishes after the mailbox stops" {
+  sd_quoted("sd-complete", fn(j) { j.complete("", "") })
+}
+
+test "inbound shutdown: the pool refuses a queued quoted fetch" {
+  sd_quoted("sd-pool", fn(j) { refuse_wait_job(Job::FeishuQuotedFetch(j)) })
+}

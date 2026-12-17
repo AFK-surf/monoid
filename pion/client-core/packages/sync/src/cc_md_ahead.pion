@@ -12,6 +12,8 @@
 //   (`MD_AHEAD_STEP = 8`) AFTER `drain_and_emit` has emitted all pending `FrameOutbox` updates,
 //   returning relative `0L` (matching TS `laterSleep(0)`) while more items remain so incoming UI
 //   calls (`pion_core_runtime_send`) always run first and `stop()` leaves zero live timers.
+// - A history page applied only names its thread (`md_ahead_schedule_thread`: no read, no parse); the thread is looked
+//   through by a step of its own once the queue before it is drained, so an answer of many threads reads none of them.
 
 import "base_codec"
 import "present"
@@ -40,6 +42,11 @@ struct MdAheadState {
   replaced : Map[String, String]
   waiting : Map[String, Array[Int]]
   counts : Map[String, Int]
+  // threads to look through (`md_ahead_thread`), one a step, each named once (`pending_set`); a name dropped from the
+  // set is passed over as it comes up
+  pending_threads : Array[(String, Int)]
+  mut pending_head : Int
+  pending_set : Map[String, Bool]
 }
 
 fn MdAheadState::new() -> MdAheadState {
@@ -51,7 +58,41 @@ fn MdAheadState::new() -> MdAheadState {
     replaced: Map::new(),
     waiting: Map::new(),
     counts: Map::new(),
+    pending_threads: [],
+    pending_head: 0,
+    pending_set: Map::new(),
   }
+}
+
+fn md_pending_key(station : String, thread : Int) -> String {
+  station + "\u{01}" + thread.to_string()
+}
+
+/// Threads still to be looked through.
+fn MdAheadState::pending_threads_remaining(self : MdAheadState) -> Int {
+  self.pending_set.length()
+}
+
+fn MdAheadState::clear_pending(self : MdAheadState) -> Unit {
+  self.pending_threads.clear()
+  self.pending_head = 0
+  self.pending_set.clear()
+}
+
+/// The next thread still named, taken off the list.
+fn MdAheadState::take_pending(self : MdAheadState) -> Option[(String, Int)] {
+  while self.pending_head < self.pending_threads.length() {
+    let next = self.pending_threads[self.pending_head]
+    self.pending_head += 1
+    let key = md_pending_key(next.0, next.1)
+    if self.pending_set.contains(key) {
+      self.pending_set.remove(key)
+      if self.pending_set.length() == 0 { self.clear_pending() }
+      return Some(next)
+    }
+  }
+  self.clear_pending()
+  None
 }
 
 fn MdAheadState::remaining(self : MdAheadState) -> Int {
@@ -105,9 +146,19 @@ pub fn ClientCore::md_evicting(self : ClientCore) -> Bool {
   self.md_stores.evicting()
 }
 
-/// Whether `MdAhead` has queued Markdown items waiting to be pre-parsed.
+/// Whether `MdAhead` has queued Markdown items waiting to be pre-parsed, or threads to look through.
 pub fn ClientCore::md_ahead_has_work(self : ClientCore) -> Bool {
-  self.md_ahead.remaining() > 0
+  self.md_ahead.remaining() > 0 || self.md_ahead.pending_threads_remaining() > 0
+}
+
+/// Name `(station, thread)` to be looked through by a later step (`md_ahead_thread` then): no read, no parse, a thread
+/// named twice looked through once.
+pub fn ClientCore::md_ahead_schedule_thread(self : ClientCore, station : String, thread : Int) -> Unit {
+  let key = md_pending_key(station, thread)
+  if !self.md_ahead.pending_set.contains(key) {
+    self.md_ahead.pending_set.set(key, true)
+    self.md_ahead.pending_threads.push((station, thread))
+  }
 }
 
 /// Cancel any pending `MdAhead` items and clear its queue (zero fibers/timers to clean up).
@@ -119,12 +170,15 @@ fn ClientCore::md_ahead_reset(self : ClientCore) -> Unit {
   for key in self.chat_page_reads.things_kept.keys() { self.forget_older_things(key) }
   self.md_ahead.waiting.clear()
   self.md_ahead.counts.clear()
+  self.md_ahead.clear_pending()
 }
 
 /// Remove queued `MdAhead` items for `(station, thread)` when `cache.clear` forgets that chat,
 /// so background pre-parsing never writes a forgotten chat's Markdown back into SQLite.
 fn ClientCore::md_ahead_cancel_chat(self : ClientCore, station : String, thread : Int) -> Unit {
   let target_of = "t:" + thread.to_string()
+  self.md_ahead.pending_set.remove(md_pending_key(station, thread))
+  if self.md_ahead.pending_set.length() == 0 { self.md_ahead.clear_pending() }
   let kept : Array[MdAheadItem] = []
   let mut removed = false
   for i in self.md_ahead.queue_head..<self.md_ahead.queue.length() {
@@ -386,8 +440,9 @@ pub fn ClientCore::md_ahead_thread(
 }
 
 /// Synchronously pre-parse and flush at most one batch (`MD_AHEAD_STEP = 8`, `MD_STEP_CHARS` read afresh) of queued
-/// Markdown items, giving way before each while `yield_now` says the app's messages wait (none read then). Returns
-/// `true` if more items remain in the queue for a subsequent host turn.
+/// Markdown items, giving way before each while `yield_now` says the app's messages wait (none read then); with none
+/// queued, look through one named thread instead (never both in a step). Returns `true` if work remains for a
+/// subsequent host turn.
 pub fn ClientCore::md_ahead_step(self : ClientCore, yield_now : () -> Bool = fn() { false }, allow_evict : Bool = true) -> Bool {
   let rem = self.md_ahead.remaining()
   if rem == 0 {
@@ -395,7 +450,13 @@ pub fn ClientCore::md_ahead_step(self : ClientCore, yield_now : () -> Bool = fn(
       self.md_ahead.queue.clear()
       self.md_ahead.queue_head = 0
     }
-    return false
+    // (asked once, before the thread: the replies' loop below asks before each of its own)
+    if self.md_ahead.pending_threads_remaining() == 0 || yield_now() { return self.md_ahead_has_work() }
+    match self.md_ahead.take_pending() {
+      Some((station, thread)) => self.md_ahead_thread(station, thread)
+      None => ()
+    }
+    return self.md_ahead_has_work()
   }
   let most = if rem < MD_AHEAD_STEP { rem } else { MD_AHEAD_STEP }
   let now = self.choose_now()
@@ -460,5 +521,5 @@ pub fn ClientCore::md_ahead_step(self : ClientCore, yield_now : () -> Bool = fn(
     self.forget_older_things(chat_page_key(owner.0, owner.1))
     self.outbox.tell(CoreEvent::OverlayApplied(owner.0, owner.1.to_string(), "chat_window"))
   }
-  self.md_ahead.remaining() > 0
+  self.md_ahead_has_work()
 }

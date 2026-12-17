@@ -6,8 +6,8 @@ import "station_sys"
 
 // The query observer runs after statement reset. A second SQLite connection
 // can show the room without sharing a handle or racing a timer.
-fn archive_revoke_case(action : String) -> Unit {
-  let base = lw_temp_dir("archive-" + action)
+fn archive_revoke_case(w : World, action : String) -> Unit {
+  let base = lw_temp_dir(w, "archive-" + action)
   let data = station_sys::realpath(base).unwrap_or(base)
   let db = wt_setup_db(data)
   let owner = wt_test_owner(data)
@@ -91,6 +91,5 @@ fn archive_revoke_case(action : String) -> Unit {
 }
 
 test "archive transfer: cancellation, symlink and unarchive on either side of final admission" (w : World) {
-  station_sys::set_world(w)
-  for action in ["cancel", "link", "before", "after"] { archive_revoke_case(action) }
+  for action in ["cancel", "link", "before", "after"] { archive_revoke_case(w, action) }
 }

@@ -81,8 +81,7 @@ pub fn pick_bar_node(parent : view::View, items : Array[PickBarItem], compact? :
   } else {
     (base_density, true)
   }
-  let comma_made = comma_look_set.untracked()
-  let bar = glass::liquid_pill_group_node(parent, height=pick_bar_h, pad=pick_bar_pad, gap=0.0, popover=true, solid=if comma_made { pick_bar_ground } else { panel_ground }, shadow=if comma_made { pick_bar_shadow } else { glass_control_shadow }, solid_edge=fn() { (if comma_made && comma_look() { comma_control_edge_w } else { control_edge_w }, theme().p.line) }, fn(bar) {
+  let body = fn(bar : view::View) {
     comma_group_round(bar, pick_bar_h, pick_bar_pad)
     for it in items {
       if !it.mark {
@@ -96,7 +95,14 @@ pub fn pick_bar_node(parent : view::View, items : Array[PickBarItem], compact? :
     for it in marks {
       pick_bar_button(bar, it, density=density, show_icon=true, loc="src/controls/pick_bar_node.pion@ui") |> ignore
     }
-  }, loc=loc)
+  }
+  // (in Comma's look its floating action bar, as the desk's is (pick_bar_desk_node): raised, a hairline round it)
+  let bar = if comma_look_set.untracked() {
+    comma_ui::floating_action_bar_node(parent, height=pick_bar_h, pad=pick_bar_pad, radius=comma_control_corner,
+      ground=fn() { theme().p.raised }, edge_color=fn() { theme().p.line }, loc=loc, body)
+  } else {
+    glass::liquid_pill_group_node(parent, height=pick_bar_h, pad=pick_bar_pad, gap=0.0, popover=true, solid=panel_ground, shadow=glass_control_shadow, solid_edge=fn() { (control_edge_w, theme().p.line) }, body, loc=loc)
+  }
   bar
   // (it floats over what was picked: a wheel turned over it scrolls what is under it, as over the words themselves)
   .wheel_passes()
@@ -305,13 +311,3 @@ fn pick_bar_desk_button(parent : view::View, act : PickBarAction, loc~ : String 
 
 ///|
 // moved to 00_init_order.pion: pick_bar_desk_round
-
-///|
-fn pick_bar_ground() -> Int64 {
-  if comma_look() { theme().p.raised } else { panel_ground() }
-}
-
-///|
-fn pick_bar_shadow() -> (Double, Double, Int64) {
-  if comma_look() { comma_shadow_xs() } else { glass_control_shadow() }
-}

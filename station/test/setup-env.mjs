@@ -14,6 +14,11 @@ delete process.env.STILLFAIL_MESH_FRONT;
 // Nor the deployment's skills (agent-home.ts `siteSkills`: a Monoid Machine's, set for the station that runs the
 // tests there): a test's agent homes get the station's own skills alone.
 delete process.env.STILLFAIL_SITE_SKILLS;
+// Nor what else that machine sets for its own station: its instructions (instructions.ts `readSiteInstructions`), its
+// data directory (ops/files.ts `dataDir`, the default of a test that names none: the live station's), and the DSCP its
+// mesh marks packets with (mesh/native.ts `meshDscpOf`: a test's mesh then dials as only an addon with `dialTcpDscp`
+// can, and without one stops and starts again until the test times out). A test of them gives its own.
+for (const key of ["STILLFAIL_SITE_INSTRUCTIONS", "STILLFAIL_DATA", "STILLFAIL_MESH_DSCP"]) delete process.env[key];
 // Nor a Pion reader it was not given (`native.ts run pion-reader` gives one): a path where nothing is, which
 // mb-reader.ts `pionBinary()` takes as the only one, so a developer's `pion/station/_build/` build is never picked up
 // (pion-pinned.ts); an empty one too, which mb-reader.ts reads as none set. A test that removes it looks for one as a
@@ -25,7 +30,21 @@ process.env.STILLFAIL_STRICT_CODES = "1";
 
 // Each run its own temporary directory, named to every test file's process (they inherit it from the runner, which
 // makes it) and removed when the run ends: leftover files in a shared directory slow tests that list its parent. Short,
-// under /tmp, for the sockets made in it (104 bytes on macOS).
+// for the sockets made in it (104 bytes on macOS). On Linux ci-node-tmp.sh provides a short, executable tmpfs
+// directory for SQLite. Give each run its own child there, leaving the parent for the job to remove.
+function makeTestTmp() {
+  if (process.platform === "win32") return mkdtempSync(join(tmpdir(), "sft-"));
+  const base = process.env.TMPDIR;
+  if (process.platform === "linux" && base?.startsWith("/") && Buffer.byteLength(base) <= 32) {
+    try {
+      return mkdtempSync(join(base, "sft-"));
+    } catch {
+      // A stale or unwritable TMPDIR must not keep the tests from starting.
+    }
+  }
+  return mkdtempSync("/tmp/sft-");
+}
+
 function makeWritableTree(p) {
   let st;
   try { st = lstatSync(p); } catch { return; }
@@ -41,7 +60,7 @@ function makeWritableTree(p) {
 }
 
 if (!process.env.STILLFAIL_TEST_TMP) {
-  const own = mkdtempSync(process.platform === "win32" ? join(tmpdir(), "sft-") : "/tmp/sft-");
+  const own = makeTestTmp();
   process.env.STILLFAIL_TEST_TMP = own;
   process.env.TMPDIR = process.env.TMP = process.env.TEMP = own;
   process.on("exit", () => {

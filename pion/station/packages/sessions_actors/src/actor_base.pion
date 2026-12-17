@@ -72,6 +72,27 @@ pub fn ActorsGen::store_k(
   args : Array[base_codec::Json],
   k : (effect::Exit[base_codec::Json]) -> Unit,
 ) -> Unit {
+  // (a turn's end says what of its job runs was owed or handed back, read as it is asked: turn_runs_said)
+  let args = if f == "endTurn" && args.length() == 5 {
+    let with_runs = args.copy()
+    with_runs.push(self.turn_runs_said(a, match args[0] { base_codec::Json::Str(t) => t; _ => "" }))
+    with_runs
+  } else {
+    args
+  }
+  // (what a turn's end owed of its runs let go of once that end is kept)
+  let k = if f == "endTurn" {
+    let turn = match args[0] { base_codec::Json::Str(t) => t; _ => "" }
+    fn(ex : effect::Exit[base_codec::Json]) -> Unit {
+      match ex {
+        effect::Exit::Succeeded(_) => { let _ = a.bind_owed.remove(turn) }
+        _ => ()
+      }
+      k(ex)
+    }
+  } else {
+    k
+  }
   self.local_store_retry_k(
     a,
     true,

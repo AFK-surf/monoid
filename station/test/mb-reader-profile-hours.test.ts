@@ -11,11 +11,12 @@ import { Readers } from "../src/read/pool.ts";
 import { HOUR_MS, PACE_HOURS, SPEED_QUARTER_HOURS, type ProfileHoursReadRequest } from "../src/store/profile-hours.ts";
 import { Store } from "../src/store/store.ts";
 import { REFERENCE, readersOf } from "./reference.ts";
+import { readerSkip } from "./prereq.ts";
 
 const mb = pionBinary();
 const pion = pionBinary();
 
-test("the readers read profile quota hours, spend hours, speed quarters and the cache statistic identically to the store", { skip: mb === null ? "the reader is not built here" : false }, async () => {
+test("the readers read profile quota hours, spend hours, speed quarters and the cache statistic identically to the store", { skip: readerSkip(mb, "the reader is not built here") }, async () => {
   const data = mkdtempSync(join(tmpdir(), "mb-reader-profile-hours-"));
   const store = Store.open(join(data, "stillfail.db"), join(data, "archive"));
   const H = 498_900;

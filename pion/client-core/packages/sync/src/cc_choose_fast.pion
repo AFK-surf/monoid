@@ -35,6 +35,8 @@ fn choose_ov_index(overview : base_codec::Json) -> ChooseOvIndex {
     uf_default: Map::new(),
     uf_default_of: Map::new(),
   }
+  // A model name the subscriptions' lists share is made a key once.
+  let model_keys : Map[String, String] = Map::new()
   let ps = present::cj_arr(overview, "profiles")
   for i in 0..<ps.length() {
     let p = ps[i]
@@ -69,7 +71,15 @@ fn choose_ov_index(overview : base_codec::Json) -> ChooseOvIndex {
         }
         let ms = present::ch_strings(xs)
         for j in 0..<ms.length() {
-          keys.set(present::model_key(ms[j]), true)
+          let k = match model_keys.get(ms[j]) {
+            Some(k) => k
+            None => {
+              let k = present::model_key(ms[j])
+              model_keys.set(ms[j], k)
+              k
+            }
+          }
+          keys.set(k, true)
         }
       }
       _ => ix.uf_default.set(id, true)

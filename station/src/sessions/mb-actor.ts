@@ -789,9 +789,9 @@ export class MbActor {
   flushed() { return this.#call("flushed").then(() => undefined); }
   cleanArchive() { return this.#call("cleanArchive").then(() => undefined); }
   kick() { return this.#call("kick").then(() => undefined); }
-  notify(text: string): Promise<void> {
+  notify(text: string, run?: string): Promise<void> {
     if ((this.#deps.store.getSession(this.key)?.archivedAt ?? null) !== null) return Promise.resolve();
-    return this.#call("notify", [text]).then(() => undefined);
+    return this.#call("notify", run !== undefined && run !== "" ? [text, run] : [text]).then(() => undefined);
   }
   putAway() { return this.#call("putAway").then(() => undefined); }
   postedNow() { return this.#call("postedNow").then(() => undefined); }

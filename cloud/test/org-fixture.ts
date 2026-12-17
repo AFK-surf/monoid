@@ -1,5 +1,5 @@
-// What the enterprise org tests share (orgs, org-offboard, org-stations, org-audit): an org made by the operator,
-// its people signed in, and stations that hold their own keys.
+// What the enterprise org tests share (org-iam, org-oracle, org-security, org-pools, org-queries, org-audit): an org
+// made by the operator, its people signed in with their control roles, and stations that hold their own keys.
 import assert from "node:assert/strict";
 import { harness } from "./harness.ts";
 
@@ -30,7 +30,35 @@ export async function enroll(h: Harness, station: StationKey, token: string, opt
   return { status: response.status, body: await response.json() };
 }
 
-export const json = async (response: Answer | Promise<Answer>): Promise<any> => (await response).json();
+/** A station's presence socket (`caps` what it says it runs), and a read of the newest state frame it was told. */
+export async function connect(h: Harness, key: StationKey, caps?: string) {
+  const ts = h.now();
+  const response = await h.fetch("/v1/stations/connect", { headers: {
+    upgrade: "websocket", "x-stillfail-station": key.id, "x-stillfail-ts": String(ts),
+    "x-stillfail-signature": await key.sign(`stillfail-station-connect-v1:${h.origin}:${key.id}:${ts}`),
+    ...(caps ? { "x-stillfail-caps": caps } : {}),
+  } });
+  assert.equal(response.status, 101);
+  const ws = response.webSocket!;
+  const frames: any[] = [];
+  ws.addEventListener("message", (event) => {
+    if (event.data !== "pong") frames.push(JSON.parse(event.data as string));
+  });
+  ws.accept();
+  return async () => {
+    await h.settled();
+    await h.heard(ws);
+    const state = frames.filter((f) => f.type === "state").at(-1);
+    assert.ok(state, "expected a state frame");
+    return state;
+  };
+}
+
+export const json = async (response: Answer | Promise<Answer>): Promise<any> => {
+  const r = await response;
+  assert.ok(r.status < 300, `${r.status} ${await r.clone().text()}`);
+  return r.json();
+};
 
 /** The status and error code an answer refuses with. */
 export async function refused(response: Answer | Promise<Answer>): Promise<[number, string]> {
@@ -38,36 +66,51 @@ export async function refused(response: Answer | Promise<Answer>): Promise<[numb
   return [r.status, ((await r.json()) as { error: string }).error];
 }
 
+/** The test clock put forward by `seconds` (the Worker's and its objects'). */
+export async function later(h: Harness, seconds: number): Promise<number> {
+  const told = await h.fetch("/__test/later", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ seconds }) });
+  return ((await told.json()) as { now: number }).now;
+}
+
 /**
- * An org made by the operator (alice, ADMIN_EMAIL), its first owner `olga`; and its people: `adam` an admin, `aud` an
- * auditor, `mia` a member, `gus` of no org. Each signed in, their subs by name.
+ * An org made by the operator (alice, ADMIN_EMAIL), its first owner `olga`; and its people: `adam` an org-wide admin,
+ * `aud` an auditor, `mia` and `max` members, `gus` of no org. Each signed in, their subs by name.
  */
 export async function orgSetUp(h: Harness, max: { max_seats?: number; max_workspaces?: number; max_stations?: number; max_rigs?: number } = {}) {
   const operator = h.as(await h.login("alice"), "admin");
-  const people = ["olga", "adam", "aud", "mia", "gus"] as const;
+  const people = ["olga", "adam", "aud", "mia", "max", "gus"] as const;
   const calls = {} as Record<(typeof people)[number], Call>;
-  for (const p of people) calls[p] = h.as(await h.login(p));
-  const made = await operator("POST", "/v1/admin/orgs", { name: "Acme Corp", owner_email: "olga@example.test", max_seats: 20, max_workspaces: 10, max_stations: 10, max_rigs: 10, ...max });
+  const sub = {} as Record<(typeof people)[number], string>;
+  const tokens = await Promise.all(people.map((p) => h.login(p)));
+  people.forEach((p, i) => {
+    calls[p] = h.as(tokens[i]!);
+    sub[p] = tokens[i]!.subject;
+  });
+  const made = await operator("POST", "/v1/admin/orgs", { name: "Acme Corp", owner_email: "olga@example.test", max_seats: 50, max_workspaces: 30, max_stations: 40, max_rigs: 10, ...max });
   assert.equal(made.status, 200, await made.clone().text());
   const org = ((await made.json()) as { id: string }).id;
-  const added = await calls.olga("POST", `/v1/orgs/${org}/members`, { emails: ["adam@example.test"], role: "admin" });
-  assert.equal(added.status, 200, await added.clone().text());
-  assert.equal((await calls.olga("POST", `/v1/orgs/${org}/members`, { emails: ["aud@example.test"], role: "auditor" })).status, 200);
-  assert.equal((await calls.olga("POST", `/v1/orgs/${org}/members`, { emails: ["mia@example.test"], role: "member" })).status, 200);
-  const members = (await json(calls.olga("GET", `/v1/orgs/${org}/members`))).members as { sub: string; email: string }[];
-  const sub = Object.fromEntries(people.map((p) => [p, members.find((m) => m.email === `${p}@example.test`)?.sub ?? ""])) as Record<(typeof people)[number], string>;
-  sub.gus = ((await json(calls.gus("GET", "/v1/me"))).user.sub) as string;
+  await json(calls.olga("POST", `/v1/orgs/${org}/members`, { emails: ["adam@example.test", "aud@example.test", "mia@example.test", "max@example.test"] }));
+  await json(calls.olga("POST", `/v1/orgs/${org}/grants`, { principal_type: "user", principal_id: sub.adam, role: "admin", scope_type: "org" }));
+  await json(calls.olga("POST", `/v1/orgs/${org}/grants`, { principal_type: "user", principal_id: sub.aud, role: "auditor" }));
   return { operator, org, sub, ...calls };
 }
 
-/** A workspace made in the org by `as`, its id. */
+/** A team made in the org by `call` (under `parent`), its id. */
+export async function team(call: Call, org: string, name: string, parent?: string): Promise<string> {
+  return (await json(call("POST", `/v1/orgs/${org}/teams`, { name, ...(parent ? { parent_id: parent } : {}) }))).id;
+}
+
+/** A workspace made in the org by `call`, its id. */
 export async function orgWorkspace(call: Call, org: string, name: string, more: Record<string, unknown> = {}): Promise<string> {
-  const made = await call("POST", `/v1/orgs/${org}/workspaces`, { name, ...more });
-  assert.equal(made.status, 200, await made.clone().text());
-  return ((await made.json()) as { id: string }).id;
+  return (await json(call("POST", `/v1/orgs/${org}/workspaces`, { name, ...more }))).id;
 }
 
 /** The Directory's rows of a query of the test's own. */
 export async function rows(h: Harness, query: string, ...args: unknown[]): Promise<Record<string, unknown>[]> {
   return (await h.object("DIRECTORY", "primary")).sqlRows(query, ...args);
+}
+
+/** A workspace's members by its rules (`source = 'iam'`), as `sub:role`, sorted. */
+export async function iamOf(h: Harness, ws: string): Promise<string[]> {
+  return (await rows(h, "SELECT sub, role FROM members WHERE workspace = ? AND source = 'iam' ORDER BY sub", ws)).map((r) => `${r.sub}:${r.role}`);
 }

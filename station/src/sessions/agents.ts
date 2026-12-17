@@ -31,7 +31,7 @@ import { CopilotDriver } from "../agents/copilot.ts";
 import { KiroDriver } from "../agents/kiro.ts";
 import { GenericAcpDriver } from "../agents/generic-acp.ts";
 import { FxDriver } from "../agents/fx.ts";
-import { Jobs, liveMachine, notifyEndpoint, screenEndpoint } from "../jobs/jobs.ts";
+import { Jobs, liveMachine, notifyEndpoint, reportEndpoint, screenEndpoint } from "../jobs/jobs.ts";
 import { candidates as modelsRun } from "./model-choice.ts";
 import { liveMemory } from "../jobs/memory.ts";
 import { WorkspaceWatch, workspaceWorking, type WorkspaceReading } from "../jobs/workspace-size.ts";
@@ -506,9 +506,9 @@ export const AgentsLive = (control: Control) =>
             return (p === "normal" || p === null) && memoryHolding() ? "high" : p;
           },
         },
-        notify: (session, text) => {
+        notify: (session, text, run) => {
           try {
-            hub.notify(session, text);
+            hub.notify(session, text, run);
           } catch (error) {
             log.warn("jobs", "job notice not given", { session, error: (error as Error).message });
           }
@@ -1310,16 +1310,17 @@ export const AgentsLive = (control: Control) =>
         const named = config.raw()?.http?.port;
         const notified = (authorization: string | undefined, body: Buffer) => notifyEndpoint(jobs, authorization, body);
         const screened = (authorization: string | undefined, body: Buffer) => screenEndpoint(jobs, authorization, body);
+        const reported = (authorization: string | undefined, body: Buffer) => reportEndpoint(jobs, authorization, body);
         const unixMcp = platform.hasUnixSockets ? mcpSocket(data) : undefined;
-        if (control.mcpFd !== undefined) door = await openAgentsDoor({ fd: control.mcpFd }, mcp, notified, peerRoute, partRoutes, screened, unixMcp);
+        if (control.mcpFd !== undefined) door = await openAgentsDoor({ fd: control.mcpFd }, mcp, notified, peerRoute, partRoutes, screened, unixMcp, reported);
         // Behind the launcher's entrance (launcher.ts `ports`): any port here, its port the one agents are told.
-        else if (control.ports) door = await openAgentsDoor({ port: 0, shown: control.ports.mcp }, mcp, notified, peerRoute, partRoutes, screened, unixMcp);
+        else if (control.ports) door = await openAgentsDoor({ port: 0, shown: control.ports.mcp }, mcp, notified, peerRoute, partRoutes, screened, unixMcp, reported);
         else {
           const remembered = rememberedMcpPort(data);
           const tries = portsToTry(named === undefined ? undefined : Number(named), remembered, 4750, ownData(data));
           for (const [i, port] of tries.entries()) {
             try {
-              door = await openAgentsDoor({ port }, mcp, notified, peerRoute, partRoutes, screened, unixMcp);
+              door = await openAgentsDoor({ port }, mcp, notified, peerRoute, partRoutes, screened, unixMcp, reported);
               break;
             } catch (error) {
               // The one remembered is passed over whatever keeps it; the usual one only when it is taken.

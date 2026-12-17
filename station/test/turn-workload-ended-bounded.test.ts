@@ -17,6 +17,7 @@ import { Store } from "../src/store/store.ts";
 import { readersOf } from "./reference.ts";
 import { turnWorkloadEndedReady, turnWorkloadEndedStep } from "./reference/backfill/turn-workload-ended.ts";
 import { usageWorkload } from "./reference/usage-workload.ts";
+import { readerSkip } from "./prereq.ts";
 
 const Q0 = 1_795_860_000_000;
 const Q_MS = 900_000;
@@ -261,7 +262,7 @@ const nativeReaderBinary = pionBinary();
 
 test(
   "stillfail-pion usageWorkload turn_workload_ended fast path matches fallback and reference byte-for-byte",
-  { skip: nativeReaderBinary === null ? "stillfail-pion binary not built" : false },
+  { skip: readerSkip(nativeReaderBinary, "stillfail-pion binary not built") },
   withDir(async (dir) => {
     const path = join(dir, "stillfail.db");
     const store = Store.open(path);
@@ -317,6 +318,137 @@ test(
           db.prepare("UPDATE turn_workload_meta SET complete = 1 WHERE id = 1").run();
         }
       }
+    } finally {
+      readers.close();
+      store.close();
+    }
+  }),
+);
+
+// usageworkload.pion TURN_WORKLOAD_ENDED_SQL and SESSIONS_WS_OF_SQL, as the reader runs them: the ended turns of a
+// window from the covering lookup alone, then each session's workspace once from its covering index.
+const TURN_WORKLOAD_ENDED_SQL =
+  "SELECT w.session_key, w.started_at, w.ended_at FROM turn_workload_ended w WHERE w.ended_at > ?1 AND w.started_at < ?2";
+const SESSIONS_WS_OF_SQL =
+  "SELECT s.key, s.ws FROM json_each(?1) k CROSS JOIN sessions s INDEXED BY sessions_ws ON s.key = k.value";
+
+const planOf = (db: DatabaseSync, sql: string, ...params: Array<string | number>) =>
+  (db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...params) as { detail: string }[]).map((p) => p.detail);
+
+const addSession = (db: DatabaseSync, key: string, ws: string | null, running = 0) =>
+  db
+    .prepare(
+      `INSERT INTO sessions(key,connect,scope,title,created_by,runtime,profile,workspace,token,created_at,last_active_at,ws,running)
+       VALUES(?,'chat','thread','T','u','claude','cc','/w',?,1,1,?,?)`,
+    )
+    .run(key, `st-${key}`, ws, running);
+
+test("the ended turns of a window read turn_workload_ended alone and each session's workspace once from sessions_ws", () => {
+  const store = Store.open(":memory:");
+  const db = store.db;
+  try {
+    db.exec("BEGIN IMMEDIATE");
+    for (let i = 0; i < 300; i++) addSession(db, `s${i}`, i % 3 === 0 ? null : `ws-${i % 4}`);
+    for (let i = 0; i < 3000; i++) put(db, `t${i}`, { session: `s${i % 300}`, started: 1000 + i * 10, ended: 1500 + i * 10 });
+    db.exec("COMMIT");
+    for (const analyzed of [false, true]) {
+      if (analyzed) db.exec("ANALYZE");
+      const turns = planOf(db, TURN_WORKLOAD_ENDED_SQL, 2000, 20000);
+      assert.deepEqual(turns, ["SEARCH w USING PRIMARY KEY (ended_at>?)"], `analyzed=${analyzed}`);
+      const sessions = planOf(db, SESSIONS_WS_OF_SQL, JSON.stringify(["s1", "s2", "missing"]));
+      assert.equal(sessions.length, 2, `analyzed=${analyzed}: ${sessions.join(" | ")}`);
+      assert.match(sessions[0]!, /^SCAN k VIRTUAL TABLE INDEX /, `analyzed=${analyzed}`);
+      assert.equal(sessions[1], "SEARCH s USING COVERING INDEX sessions_ws (key=?)", `analyzed=${analyzed}`);
+    }
+  } finally {
+    store.close();
+  }
+});
+
+/// A small deterministic generator, so a failing case is the same every run.
+const prng = (seed: number) => () => {
+  seed = (seed + 0x6d2b79f5) | 0;
+  let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+  t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+};
+
+test(
+  "stillfail-pion usageWorkload looks each session up once and matches the reference for orphans, workspaces and old stores",
+  { skip: readerSkip(nativeReaderBinary, "stillfail-pion binary not built") },
+  withDir(async (dir) => {
+    const path = join(dir, "stillfail.db");
+    const store = Store.open(path);
+    const readers = readersOf(dir, nativeReaderBinary!);
+    try {
+      const db = store.db;
+      const rnd = prng(1307);
+      const pick = <T>(xs: T[]) => xs[Math.floor(rnd() * xs.length)]!;
+      const wss = ["ws-a", "ws-b", null, "ws-c"];
+      db.exec("BEGIN IMMEDIATE");
+      // More sessions than one lookup takes (1,000 keys), most at work once (sparse), some many times (dense).
+      const keys: string[] = [];
+      for (let i = 0; i < 1300; i++) {
+        const key = `s${String(i).padStart(4, "0")}`;
+        keys.push(key);
+        addSession(db, key, pick(wss), i % 97 === 0 ? 1 : 0);
+      }
+      let n = 0;
+      for (const key of keys) {
+        const turns = key.endsWith("0") ? 12 : 1;
+        for (let k = 0; k < turns; k++) {
+          const started = Q0 - Q_MS + Math.floor(rnd() * 3 * Q_MS);
+          put(db, `t${n++}`, { session: key, started, ended: started + 1 + Math.floor(rnd() * Q_MS) });
+        }
+      }
+      // A running session's open turn, the only ones in the last quarter.
+      const running = keys.filter((_, i) => i % 97 === 0);
+      for (const key of running) put(db, `open-${key}`, { session: key, started: Q0 + 2 * Q_MS + 1000, ended: null });
+      // Turns of sessions with no row (the turns of a session gone): never counted, whoever looks; alone in the last
+      // quarter, so counting them would show.
+      for (let i = 0; i < 40; i++) put(db, `orphan-${i}`, { session: `gone-${i % 7}`, started: Q0 + 3 * Q_MS + 1000 * i, ended: Q0 + 4 * Q_MS - 1 });
+      db.exec("COMMIT");
+
+      const viewers: Array<Record<string, unknown> | null> = [
+        { workspace: "ws-a", home: true },
+        { workspace: "ws-a", home: false },
+        { workspace: "ws-b", home: false },
+        { workspace: "ws-c", home: true },
+        { workspace: "bad/ws", home: true },
+        { workspace: null, home: false },
+        { workspace: 7, home: false },
+        null,
+      ];
+      const req = (viewer: Record<string, unknown> | null) => ({
+        from: String(Q0),
+        to: String(Q0 + 4 * Q_MS),
+        stepMs: String(Q_MS),
+        asOf: String(Q0 + 4 * Q_MS),
+        viewer,
+      });
+      const agents = (out: any) => out.buckets.map((b: any) => [b.agentAvgMilli, b.agentPeak]);
+      const check = async (what: string) => {
+        for (const viewer of viewers) {
+          const pion = JSON.parse(await readers.read("usageWorkload", req(viewer), "en"));
+          const ref = usageWorkload(store as any, req(viewer));
+          assert.deepStrictEqual(pion, ref, `${what}: pion vs ref for viewer=${JSON.stringify(viewer)}`);
+        }
+      };
+      // (the fixture is not empty for a workspace, and the orphans' quarter shows the running sessions alone)
+      const home = usageWorkload(store as any, req({ workspace: "ws-a", home: true })) as any;
+      assert.ok(agents(home).slice(0, 3).every(([avg]: number[]) => avg > 0), JSON.stringify(agents(home)));
+      const runningSeen = (db.prepare("SELECT COUNT(*) AS n FROM sessions WHERE running = 1 AND (ws = 'ws-a' OR ws IS NULL)").get() as { n: number }).n;
+      assert.ok(runningSeen > 0);
+      assert.deepEqual(agents(home)[3], [runningSeen * 1000, runningSeen]);
+      const none = usageWorkload(store as any, req({ workspace: 7, home: false })) as any;
+      assert.ok(agents(none).every(([avg, peak]: number[]) => avg === 0 && peak === 0));
+
+      await check("covering lookup");
+      db.prepare("UPDATE turn_workload_meta SET complete = 0 WHERE id = 1").run();
+      await check("turns while the lookup is built");
+      db.prepare("UPDATE turn_workload_meta SET complete = 1 WHERE id = 1").run();
+      db.exec("DROP INDEX sessions_ws");
+      await check("a store from before sessions_ws");
     } finally {
       readers.close();
       store.close();

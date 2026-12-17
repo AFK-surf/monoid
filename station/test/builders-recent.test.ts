@@ -30,6 +30,8 @@ import { readGlobalRecentChatIndex } from "./reference/chat-list/chat-list-index
 import { readPreparedRecentWorkspace } from "./reference/chat-list/chat-list-scope-rows.ts";
 import { golden } from "./pion-golden.ts";
 import { pinnedPion } from "./pion-pinned.ts";
+import { missing } from "./prereq.ts";
+import { givenElsewhere } from "./prereq.ts";
 
 const GOLDEN = golden("builders-recent");
 
@@ -104,7 +106,7 @@ function resolveBinaries(t: { skip: (msg: string) => void }): { realPion: string
     assert.ok(realPion !== null, `STILLFAIL_PION_READER is set (${explicitPion}) but resolved to null`);
   } else if (realPion === null) {
     if (process.env.CI) assert.fail("stillfail-pion is required in CI");
-    t.skip("STILLFAIL_PION_READER / built stillfail-pion binary not present in this environment");
+    missing(t, "STILLFAIL_PION_READER / built stillfail-pion binary not present in this environment");
     return null;
   }
   return { realPion: resolve(realPion!) };
@@ -490,15 +492,16 @@ test("builders_recent: nested savepoint_err partial rollback preserves outer tx 
     `stillfail-station-readops-harness-${target}${ext}`,
   );
   const harnessBin = explicitHarness || (existsSync(defaultHarness) ? defaultHarness : null);
-  if (!harnessBin || !existsSync(harnessBin)) {
+  const away = givenElsewhere(harnessBin !== null && existsSync(harnessBin) ? harnessBin : null, "STILLFAIL_PION_READOPS_HARNESS / built station-readops-harness not present in this environment (pion-station.yml's build-linux runs its --smoke-sql-db)");
+  if (away) {
     if (explicitHarness) {
       assert.fail(`STILLFAIL_PION_READOPS_HARNESS is set (${explicitHarness}) but binary does not exist`);
     }
-    t.skip("STILLFAIL_PION_READOPS_HARNESS / built station-readops-harness not present in this environment");
+    t.skip(away);
     return;
   }
   const dir = freshDir("builders-recent-sp-");
-  const out = execFileSync(harnessBin, ["--smoke-sql-db", join(dir, "smoke.db")], { encoding: "utf8" }).trim();
+  const out = execFileSync(harnessBin!, ["--smoke-sql-db", join(dir, "smoke.db")], { encoding: "utf8" }).trim();
   const parsed = JSON.parse(out) as { ok?: boolean; suite?: string };
   assert.equal(parsed.ok, true);
   assert.ok(parsed.suite?.includes("builders_recent"), `expected builders_recent in smoke-sql-db suite, got ${out}`);

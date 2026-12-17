@@ -25,6 +25,9 @@ pub struct Wake {
   pub network : Bool
   pub retry : Bool
   pub station : String
+  /// A serverless station a person asked to wake (`<workspace>/<station>`, "" none): woken by the Hub where it keeps
+  /// it asleep, whatever else the wake tries again (wake_asleep.pion).
+  pub asleep : String
 }
 
 pub fn Wake::left(self : Wake) -> Int64 {
@@ -84,11 +87,13 @@ pub fn wake_of(at : Int64, params : base_codec::Json) -> Wake {
     }
   }
   let retry = flag("retry")
-  let station = match base_codec::json_get(params, "station") {
-    Some(base_codec::Json::Str(s)) => s
-    _ => ""
+  let text = fn(key : String) -> String {
+    match base_codec::json_get(params, key) {
+      Some(base_codec::Json::Str(s)) => s
+      _ => ""
+    }
   }
-  Wake::{ at: at, away: away, network: flag("network") && !retry, retry: retry, station: station }
+  Wake::{ at: at, away: away, network: flag("network") && !retry, retry: retry, station: text("station"), asleep: text("asleep") }
 }
 
 /// The stations a wake is told to, those of the workspace in view first, each once (`#prioritizedOpenLinks`, as
@@ -201,6 +206,11 @@ pub fn runtime_wake(sess : RuntimeSession, wake : Wake, device : Bool = true) ->
         None => ()
       }
     }
+  }
+  // (a serverless station a person asked to wake: on the Hub socket redialled above where it was suspect, by the slot
+  // of the account that holds its workspace, its ask answered once the wake ends, wake_asleep.pion)
+  if wake.asleep.length() > 0 {
+    wake_asleep(sess, wake)
   }
   // (the stations' one mesh told once, whatever the stations on it: `mesh.ts` `#watch`; a wake that neither checks nor
   // suspects them leaves the links be)
@@ -337,7 +347,11 @@ fn handle_wake_call(sess : RuntimeSession, id : Int64, params : base_codec::Json
   if wake.station != "" && sess.core.station_events(wake.station).is_some() {
     (span.own_fn)("station", mesh::SpanValue::Str(wake.station))
   }
+  // (a person's ask to wake a serverless station: answered once its wake ends, wake_asleep.pion)
+  let held = wake.asleep.length() > 0 && hold_asleep_call(sess, id, wake.asleep)
   runtime_wake(sess, wake)
   (span.end_fn)()
-  emit_reply(sess, protocol::CoreEvent::Ok(id, base_codec::json_obj([]), None))
+  if !held {
+    emit_reply(sess, protocol::CoreEvent::Ok(id, base_codec::json_obj([]), None))
+  }
 }

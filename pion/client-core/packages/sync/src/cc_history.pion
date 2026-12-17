@@ -685,6 +685,7 @@ fn ClientCore::history_finish_entries_page(
   idle : Bool,
   window : Array[Bool],
   caught_dirty : Option[Array[Bool]] = None,
+  writes : Int = -1,
 ) -> Option[HistoryRead] {
   match caught_dirty {
     Some(flag) => if self.history_caught_up_mark(st, id, false) { flag[0] = true }
@@ -730,21 +731,20 @@ fn ClientCore::history_finish_entries_page(
       }
     }
     if is_open || (!idle && under_budget && is_recent) {
-      // Use the O(log N) locally held max sequence (`store::log_max_n`, never remote `body.last`)
-      // so partial `After` catch-up pages warm the newest locally held entries immediately while
-      // older `from=` / `before=` pages outside both windows skip Markdown loading altogether.
-      let local_max = match self.entry_span_cached(st, id) {
-        Some(Some((_, hi, _))) => hi
-        Some(None) => 0
-        None => match store::log_max_n(self.db, "entry", st, id) {
-          sql::SqlResult::Ok(m) => m
-          sql::SqlResult::Err(_) => 0
-        }
-      }
+      // A latest or `after=` page always warms (the thread is looked through by a later step, which reads its newest
+      // held entries itself); older `from=` / `before=` pages outside both windows skip Markdown loading altogether.
       let is_ranged = match read { TRead::Range(_, _, _) | TRead::Before(_) => true; _ => false }
       let should_warm = if !is_ranged {
-        local_max > 0
+        true
       } else {
+        let local_max = match self.entry_span_cached(st, id) {
+          Some(Some((_, hi, _))) => hi
+          Some(None) => 0
+          None => match store::log_max_n(self.db, "entry", st, id) {
+            sql::SqlResult::Ok(m) => m
+            sql::SqlResult::Err(_) => 0
+          }
+        }
         let mut min_n = 0
         let mut max_n = 0
         for i in 0..<came {
@@ -769,14 +769,11 @@ fn ClientCore::history_finish_entries_page(
         }
         self.md_ahead_range_overlaps(st, id, min_n, max_n, local_max)
       }
-      if should_warm {
-        if !is_open {
-          match link_opt {
-            Some(l) => l.md_warmed.set(id, true)
-            None => ()
-          }
-        }
-        self.md_ahead_thread(st, id, max_n_hint=Some(local_max), entries_hint=Some(entries))
+      // (a page that wrote nothing of a thread already warmed this sweep has nothing new to look through)
+      let warmed = match link_opt { Some(l) => l.md_warmed.contains(id); None => false }
+      if should_warm && !(writes == 0 && warmed) {
+        if !is_open && link_opt is Some(l) { l.md_warmed.set(id, true) }
+        self.md_ahead_schedule_thread(st, id)
       }
     }
   }
@@ -818,7 +815,7 @@ fn ClientCore::history_apply_entries_group(
   let before = self.db.write_generation()
   let before_entry_gen = self.db.table_generation("entry")
   let entry_writes = [0]
-  let committed_entries : Array[(Int, TRead, Array[base_codec::Json])] = []
+  let committed_entries : Array[(Int, TRead, Array[base_codec::Json], Int)] = []
   let tx_res = self.history_in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
     for g in group {
       let (id, path, body) = g
@@ -831,7 +828,7 @@ fn ClientCore::history_apply_entries_group(
             Some(base_codec::Json::Num(n, _)) => self.history_raise_last_in_burst(b, st, id, n.to_int())
             _ => ()
           }
-          committed_entries.push((id, path, entries))
+          committed_entries.push((id, path, entries, writes))
         }
       }
     }
@@ -856,7 +853,7 @@ fn ClientCore::history_apply_entries_group(
       let caught_dirty : Array[Bool] = [false]
       for c in committed_entries {
         ev.commit_thread_entries_side_effects(c.0, c.2, before, after, true, [])
-        match self.history_finish_entries_page(st, c.0, c.1, c.2, idle, window, caught_dirty=Some(caught_dirty)) {
+        match self.history_finish_entries_page(st, c.0, c.1, c.2, idle, window, caught_dirty=Some(caught_dirty), writes=c.3) {
           Some(next_r) => follow.push(next_r)
           None => ()
         }
@@ -923,7 +920,7 @@ fn ClientCore::history_apply(self : ClientCore, st : String, read : HistoryRead,
           (ev.on_entries_committed)(before_entry_gen, self.db.table_generation("entry"), [id])
           self.entry_span_committed(st, before_entry_gen, self.db.table_generation("entry"), [(id, entries)], writes~)
           ev.commit_thread_entries_side_effects(id, entries, before, self.db.write_generation(), true, [])
-          self.history_finish_entries_page(st, id, path, entries, idle, window)
+          self.history_finish_entries_page(st, id, path, entries, idle, window, writes~)
         }
       }
     }

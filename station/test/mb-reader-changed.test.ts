@@ -15,6 +15,7 @@ import { pionBinary } from "../src/read/mb-reader.ts";
 import { Readers } from "../src/read/pool.ts";
 import { Store, newMessage } from "../src/store/store.ts";
 import { REFERENCE, readersOf } from "./reference.ts";
+import { readerSkip } from "./prereq.ts";
 
 const binary = pionBinary();
 
@@ -39,7 +40,7 @@ test("the client shapes name a runtime where the program looks for one", () => {
   assert.deepEqual(found.sort(), ["RowAgent.runtime", "Session.runtime"]);
 });
 
-test("the reader reads what of a list changed as the worker does", { skip: binary === null ? "the reader is not built here" : false }, async () => {
+test("the reader reads what of a list changed as the worker does", { skip: readerSkip(binary, "the reader is not built here") }, async () => {
   const data = mkdtempSync(join(tmpdir(), "mb-reader-changed-"));
   const store = Store.open(join(data, "stillfail.db"), join(data, "archive"));
   const session = (key: string, runtime: string, at: number) =>
@@ -126,7 +127,7 @@ test("the reader reads what of a list changed as the worker does", { skip: binar
   }
 });
 
-test("chatMarks own=1 returns only the 7 viewer fields and both own/legacy filter scoped threads and whole pins by viewer workspace", { skip: binary === null ? "the reader is not built here" : false }, async () => {
+test("chatMarks own=1 returns only the 7 viewer fields and both own/legacy filter scoped threads and whole pins by viewer workspace", { skip: readerSkip(binary, "the reader is not built here") }, async () => {
   const data = mkdtempSync(join(tmpdir(), "mb-reader-marks-perm-"));
   const store = Store.open(join(data, "stillfail.db"), join(data, "archive"));
   const session = (key: string, ws: string | null, at: number) =>

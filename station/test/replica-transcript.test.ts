@@ -38,9 +38,10 @@ import { CHUNK_GC_GRACE_MS, Exporter, nothingTold } from "./reference/replica-ex
 import { decodeBatch } from "./reference/replica-format.ts";
 import { takeBack } from "./reference/replica-restore.ts";
 import { InlineRunner } from "./reference/replica-work.ts";
+import { readerSkip } from "./prereq.ts";
 
 const binary = pionBinary();
-const skipMb = binary === null ? "stillfail-pion is not built here (pion/station/scripts/build.sh)" : false;
+const skipMb = readerSkip(binary, "stillfail-pion is not built here (pion/station/scripts/build.sh)");
 
 const scopes: Scope.Closeable[] = [];
 const closing: (() => Promise<void>)[] = [];
@@ -3998,7 +3999,7 @@ test("W27: chunks found written charge an eighth of their bytes, a sweep of them
   await w27Sweeps(["ts"]);
 });
 
-test("W27: chunks found written charge an eighth of their bytes, pass for pass 0-diff (TS + Pion), chunks gone made again", { skip: binary === null ? "the reader is not built here" : false }, async () => {
+test("W27: chunks found written charge an eighth of their bytes, pass for pass 0-diff (TS + Pion), chunks gone made again", { skip: readerSkip(binary, "the reader is not built here") }, async () => {
   const byMode = await w27Sweeps(["ts", "mb"]);
   assert.deepEqual(byMode.mb!.passes.map((ps) => ps.map((p) => p.more)), byMode.ts!.passes.map((ps) => ps.map((p) => p.more)), "Pion and the TS reference: the same passes, more for more");
   assert.deepEqual(byMode.mb!.rows, byMode.ts!.rows, "row for row, chunk for chunk");

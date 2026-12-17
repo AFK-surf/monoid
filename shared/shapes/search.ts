@@ -18,6 +18,7 @@ export const SEARCH_SHAPES: Record<string, Shape> = {
     ["wait", "ListNote", { doc: "The stations not answered yet, and those that could not be searched." }],
     ["note", opt("String"), { said: true, doc: "What the list says under it: stations offline or too old to search." }],
     ["localReading", opt("bool"), { skipNone: true, doc: "The device's own chat index or initial local message walk is still finishing: absent once the first local pass completes, even while remote stations still answer." }],
+    ["recentQueries", opt(vec("String")), { skipNone: true, doc: "Up to 8 recent search queries in this workspace on this device, newest first. Only present on empty-query searches when non-empty." }],
   ], { doc: "What a few words find in a workspace (the `search` topic): ⌘K and the phones' search list it. With\n`kind`, that kind alone, more of it.", keepNone: true }),
   SearchGroup: struct([
     ["kind", "String", { doc: "file | job | station | member" }],
@@ -84,6 +85,8 @@ export const SEARCH_SHAPES: Record<string, Shape> = {
     ["marks", vec("TextMark"), { doc: "Where the words are in `text` (UTF-16 ranges), in order." }],
     ["createdAt", opt("i64"), { client: opt("I54") }],
     ["time", opt(map("Stamp")), { doc: "Its times in words, by field (`createdAt`)." }],
+    ["moreInChat", opt("u32"), { skipNone: true, doc: "Additional matching messages in the same chat collapsed under this newest hit in the All view. Absent when 0 or uncollapsed." }],
+    ["moreInChatAtLeast", opt("bool"), { skipNone: true, doc: "True when the source was truncated before collapsing, so `moreInChat` is a lower bound. Absent otherwise." }],
   ], { doc: "A message a search's words found (`ChatSearchView.messages`): its chat opens at it (thread, seq)." }),
   ArchiveView: struct([
     ["days", vec("ArchiveDay")],

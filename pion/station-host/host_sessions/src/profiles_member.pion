@@ -36,6 +36,7 @@ let NEW_SUBSCRIPTION_MOST : Int = 8
 // often it was told (a probe begun before its turns told it is not kept over them), the ticket of each profile's latest
 // check (one asked before it is older news), and the profiles looked at this run.
 struct TokenQuotas {
+  agy : AgyQuotaLane
   probing : Map[String,(String,Int,Int64)]
   probed_at : Map[String,(String,Int64)]
   told : Map[String,Int]
@@ -60,7 +61,7 @@ struct TokenQuotas {
   mut on_login_generation : Option[(String) -> Unit]
 }
 
-fn TokenQuotas::new(suppress_bg_io~ : Bool = false) -> TokenQuotas { TokenQuotas::{probing:Map::new(),probed_at:Map::new(),told:Map::new(),checks:Map::new(),quotas:Map::new(),quota_in_flight:Map::new(),quota_waiters:Map::new(),check_asked:Map::new(),check_waiters:Map::new(),signed_in_at:Map::new(),after_sign_in_quota:Map::new(),after_sign_in_quota_gen:Map::new(),login_gens:Map::new(),seen:Map::new(),tickets:0L,suppress_bg_io:suppress_bg_io,borrowed:BorrowedRecovery::new(),on_login_generation:None} }
+fn TokenQuotas::new(suppress_bg_io~ : Bool = false) -> TokenQuotas { TokenQuotas::{agy:AgyQuotaLane::new(),probing:Map::new(),probed_at:Map::new(),told:Map::new(),checks:Map::new(),quotas:Map::new(),quota_in_flight:Map::new(),quota_waiters:Map::new(),check_asked:Map::new(),check_waiters:Map::new(),signed_in_at:Map::new(),after_sign_in_quota:Map::new(),after_sign_in_quota_gen:Map::new(),login_gens:Map::new(),seen:Map::new(),tickets:0L,suppress_bg_io:suppress_bg_io,borrowed:BorrowedRecovery::new(),on_login_generation:None} }
 
 fn TokenQuotas::ticket(self : TokenQuotas) -> Int64 { self.tickets = self.tickets + 1L; self.tickets }
 
@@ -124,6 +125,7 @@ fn TokenQuotas::bump_login_generation(self : TokenQuotas, id : String) -> Int64 
   let _ = self.borrowed.local_recheck.remove(id)
   let _ = self.quotas.remove(id)
   let _ = self.quota_in_flight.remove(id)
+  let _ = self.agy.due.remove(id)
   match self.on_login_generation { Some(f) => f(id); None => () }
   next
 }
@@ -233,6 +235,7 @@ fn ProfileDoor::submit(self : ProfileDoor, work : ProfileWork, ask : Option[host
     _ => ()
   }
   if self.tokens.suppress_bg_io && ask.is_none() { return true }
+  if self.agy_work(work) { return self.submit_agy(work,ask) }
   let token = match ask { Some(a) => { self.next = self.next + 1L; self.asks.set(self.next,a); self.next }; None => 0L }
   if self.pool.submit(Profile(ProfileJob::{work:work,data:self.data,stop:self.stop,box:self.box,share:self.share,ask:token})) { return true }
   let _ = self.asks.remove(token)
@@ -659,8 +662,9 @@ fn ProfileDoor::apply_interactive_login_finished_with(
 }
 
 // How long until the allowances are asked again (or a host lent-health 5s gate fires).
-fn ProfileDoor::round_delay(self : ProfileDoor, now : Int64) -> Int64 {
-  let r = if self.next_round <= now { 0L } else { self.next_round - now }
+fn ProfileDoor::round_delay(self : ProfileDoor, now : Int64, followed~ : Bool = true) -> Int64 {
+  let at = if followed { self.tokens.agy.earliest(self.next_round) } else { self.next_round }
+  let r = if at <= now { 0L } else { at - now }
   let g = self.lent_health_delay(now)
   if g >= 0L && g < r { g } else { r }
 }
@@ -668,16 +672,28 @@ fn ProfileDoor::round_delay(self : ProfileDoor, now : Int64) -> Int64 {
 // Every QUOTA_EVERY_MS, while someone follows the station (accounts/index.ts `refreshQuotas`; timer: provider quotas
 // have no push): each local token login's allowance asked as it is due, each copy's check and allowance asked of its host.
 // When nobody follows, recheck `borrow_failed` profiles so Slack/Feishu-only stations recover automatically (FB-98).
-fn ProfileDoor::round(self : ProfileDoor, w : World, db : sql_db::Db, owner : TurnOwner, now : Int64, followed : Bool) -> Bool {
+fn ProfileDoor::round(self : ProfileDoor, w : World, db : sql_db::Db, owner : TurnOwner, now : Int64, followed : Bool, random~ : () -> Double = fn() -> Double { agy_proxy_crypto_rand_unit() }) -> Bool {
   cloud_notify_tick(w, self.stop, self.pool, self.box, self.data, self.share, db, owner, now)
   if !followed { return self.round_unfollowed(db, now) }
   let _ = self.tick_lent_health(db, now)
-  if now < self.next_round { return false }; self.next_round = now + QUOTA_EVERY_MS
+  let regular = now >= self.next_round
+  if !regular && self.tokens.agy.earliest(self.next_round) > now { return false }
+  if regular { self.next_round = now + QUOTA_EVERY_MS }
   let ps = match disk_json(w,self.data + "/config.json") { Ok(cfg) => match prop(cfg,"profiles") { Arr(ps) => ps; _ => [] }; Err(_) => [] }
+  let due = self.tokens.agy.due
+  self.tokens.plan_agy_round(ps,now,regular,random)
   let mut any = false
   for p in ps {
     if prop(p,"enabled") is Bool(false) { continue }
     let id = field(p,"id")
+    if local_agy_subscription(p) {
+      if due.get(id) == Some(now) {
+        let _ = due.remove(id)
+        if self.submit_quota(id,p,None) { any = true }
+      }
+      continue
+    }
+    if !regular { continue }
     let kind = field(prop(p,"access"),"kind")
     if kind == "subscription" {
       if is_borrowed(p) { let _ = self.submit_ask_host(id,false,None); continue }
@@ -873,9 +889,17 @@ fn ProfileDoor::check(self : ProfileDoor, id : String, home : String, then : Boo
 // Profile `id`'s allowance asked off-actor, stamped with a monotonic ticket (> 0) and logical login generation
 // so out-of-order or stale-credential results cannot overwrite a fresh sign-in while routine OAuth refresh succeeds.
 fn ProfileDoor::submit_quota(self : ProfileDoor, id : String, p : base_codec::Json, ask : Option[host_mesh::MemberAsk]) -> Bool {
+  let paced = local_agy_subscription(p)
+  if paced && ask.is_none() {
+    match self.tokens.quota_in_flight.get(id) {
+      Some(t) if self.tokens.quota_current(id,t) => return true
+      _ => ()
+    }
+  }
   match ask {
     Some(a) => match self.tokens.quota_in_flight.get(id) {
       Some(t) if self.tokens.quota_current(id,t) => {
+        if paced { self.tokens.agy.promote(id) }
         match self.tokens.quota_waiters.get(t) {
           Some(ws) => ws.push(a)
           None => self.tokens.quota_waiters.set(t,[a])
@@ -891,9 +915,13 @@ fn ProfileDoor::submit_quota(self : ProfileDoor, id : String, p : base_codec::Js
   let prev_in_flight = self.tokens.quota_in_flight.get(id)
   match ask {
     Some(_) => self.tokens.quota_in_flight.set(id,ticket)
+    None if paced => self.tokens.quota_in_flight.set(id,ticket)
     None => { let _ = self.tokens.quota_in_flight.remove(id) }
   }
-  if self.submit(QuotaAny(id,base_codec::json_stringify(p),ticket,login_gen),ask) { return true }
+  if self.submit(QuotaAny(id,base_codec::json_stringify(p),ticket,login_gen),ask) {
+    if paced { let _ = self.tokens.agy.due.remove(id) }
+    return true
+  }
   match prev_in_flight { Some(t) => self.tokens.quota_in_flight.set(id,t); None => { let _ = self.tokens.quota_in_flight.remove(id) } }
   self.tokens.undo_quota(id,before)
   false
@@ -969,6 +997,7 @@ fn ProfileDoor::done(self : ProfileDoor, w : World, db : sql_db::Db, owner : Tur
       else { self.page_opened(id,generation,token,screen,nothing) }
     }
     Refused(token,status,words) => {
+      self.release_agy(db,token,owner.wall_ms(w),Some((status,words)))
       self.release_borrowed_host_slot(token)
       answer_refused(self.asker(token),status,words)
       for f in self.tokens.check_followers(token) { answer_refused(Some(f),status,words) }
@@ -1007,6 +1036,7 @@ fn ProfileDoor::done(self : ProfileDoor, w : World, db : sql_db::Db, owner : Tur
       true
     }
     Checked(token,id,text,then,ticket,generation,quota_text) => {
+      self.release_agy(db,token,owner.wall_ms(w),None,read=quota_text != "")
       let ask = self.asker(token)
       let followers = self.tokens.check_followers(token)
       // (a check asked before another, or of the login before the one kept now, is older news: what stands answers)
@@ -1061,6 +1091,7 @@ fn ProfileDoor::done(self : ProfileDoor, w : World, db : sql_db::Db, owner : Tur
       self.apply_quota_reset_done(Some(w),db,owner,token,id,key,status,body_text,quota_text,notify_share)
     }
     QuotaChecked(token,id,text,ticket,login_gen) => {
+      self.release_agy(db,token,owner.wall_ms(w),None)
       self.release_borrowed_host_slot(token); codex_renew_running(owner, id, text)
       let ask = self.asker(token)
       match self.tokens.quota_in_flight.get(id) {

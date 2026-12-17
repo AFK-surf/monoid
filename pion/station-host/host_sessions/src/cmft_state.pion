@@ -67,6 +67,11 @@ struct CmftState {
   reported_buckets : Map[String, Map[String, (String, Bool, Int64)]]
   // High-water (delivered_at, rowid) of deliveries already consumed by finished turns, for back-to-back turn watermarks.
   last_delivered : Map[String, (Int64, Int64)]
+  // When each session's servers were last mounted, answered or of use (monotonic ms): those idle past
+  // CMFT_IDLE_SERVER_GRACE_MS are let go (cmft_idle.pion).
+  last_used : Map[String, Int64]
+  // When the idle sweep runs next at the soonest (monotonic ms).
+  mut sweep_at : Int64
   // (the actor's connect pool, kept for non-CMFT callers and unit tests; dedicated MCP pools below isolate CMFT work)
   mut pool : Option[WaitPool]
   mut mcp_pool : Option[WaitPool]
@@ -78,18 +83,23 @@ struct CmftState {
   mut seq : Int64
 }
 
-fn CmftState::new() -> CmftState { CmftState::{ servers: Map::new(), declared: Map::new(), unreadable: Map::new(), waking: Map::new(), mcp_waiters: [], hydrated_empty: Map::new(), reopen_pending: [], turns: Map::new(), settling: [], pending_usage: Map::new(), pending_idle: Map::new(), reopen_on_end: Map::new(), stale_marked: Map::new(), reported: Map::new(), reported_buckets: Map::new(), last_delivered: Map::new(), pool: None, mcp_pool: None, mcp_call_pool: None, counter: None, station_stop: host_runtime::CancelToken::new(), baseline_retry_mono: 0L, seq: 0L } }
+fn CmftState::new() -> CmftState { CmftState::{ servers: Map::new(), declared: Map::new(), unreadable: Map::new(), waking: Map::new(), mcp_waiters: [], hydrated_empty: Map::new(), reopen_pending: [], turns: Map::new(), settling: [], pending_usage: Map::new(), pending_idle: Map::new(), reopen_on_end: Map::new(), stale_marked: Map::new(), reported: Map::new(), reported_buckets: Map::new(), last_delivered: Map::new(), last_used: Map::new(), sweep_at: 0L, pool: None, mcp_pool: None, mcp_call_pool: None, counter: None, station_stop: host_runtime::CancelToken::new(), baseline_retry_mono: 0L, seq: 0L } }
 
 fn CmftState::submit(self : CmftState, conn : CmftMcpConn, work : CmftMcpWork, done : Option[host_http::Pending]) -> Bool {
   let target = match work {
     Call(_, _, _, _) => match self.mcp_call_pool { Some(p) => Some(p); None => self.pool }
     Handshake | Relist | Close => match self.mcp_pool { Some(p) => Some(p); None => self.pool }
   }
-  let job = CmftMcpJob::{ conn, work, done }
-  match target { Some(p) => p.submit(Job::CmftMcp(job)); None => { job.refuse(); false } }
+  let job = CmftMcpJob::new(conn, work, done)
+  // (a job the pool did not take is answered by its caller, never run: its count taken out here)
+  match target { Some(p) => { if p.submit(Job::CmftMcp(job)) { true } else { job.uncount(); false } }; None => { job.refuse(); false } }
 }
 
 fn CmftState::mounted(self : CmftState, key : String) -> Bool { self.servers.contains(key) }
+
+/// Session `key`'s own servers could not be read and none is mounted: which of the global managed tools it shadows is
+/// unknown, so none of them is listed for it (`cmft_unreadable_reply` refuses their calls alike).
+fn CmftState::hides_global_managed(self : CmftState, key : String) -> Bool { self.unreadable.contains(key) && !self.mounted(key) }
 
 fn CmftState::is_settling_mcp(self : CmftState, key : String) -> Bool {
   match self.servers.get(key) {
@@ -190,7 +200,13 @@ fn CmftState::mount(self : CmftState, key : String, specs : Array[CmftMcpSpec], 
     for name in next.keys() { if !had.contains(name) { renamed = true } }
     if renamed && !self.reopen_pending.contains(key) { self.reopen_pending.push(key) }
   }
-  if next.length() == 0 { let _ = self.servers.remove(key) } else { self.servers.set(key, next) }
+  if next.length() == 0 {
+    let _ = self.servers.remove(key)
+    let _ = self.last_used.remove(key)
+  } else {
+    self.servers.set(key, next)
+    self.last_used.set(key, now_mono)
+  }
   if waits { self.waking.set(key, now_mono + CMFT_MCP_WAKE_MS) } else { let _ = self.waking.remove(key) }
 }
 
@@ -215,6 +231,7 @@ fn CmftState::drop(self : CmftState, key : String) -> Unit {
   let _ = self.pending_idle.remove(key)
   let _ = self.reopen_on_end.remove(key)
   let _ = self.stale_marked.remove(key)
+  let _ = self.last_used.remove(key)
   if self.mcp_waiters.length() > 0 {
     let keep : Array[CmftMcpWaiter] = []
     let notify : Array[CmftMcpWaiter] = []
@@ -250,6 +267,7 @@ fn CmftState::stop_all(self : CmftState) -> Unit {
   }
   self.hydrated_empty.clear()
   self.servers.clear()
+  self.last_used.clear()
   self.waking.clear()
   self.reopen_pending.clear()
   self.settling.clear()
@@ -317,6 +335,7 @@ fn CmftState::settle_outcomes(self : CmftState, now_mono : Int64) -> (Bool, Arra
         }
         continue
       }
+      match got { Some(_) => self.last_used.set(key, now_mono); None => () }
       match got {
         Some(Ok(tools)) => {
           srv.tools = match base_codec::json_parse(tools) { Ok(Arr(xs)) => xs; _ => [] }

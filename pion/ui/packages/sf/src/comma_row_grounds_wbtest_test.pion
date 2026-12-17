@@ -192,3 +192,59 @@ fn crg_cursor(c : view::Cursor) -> String {
     _ => "other"
   }
 }
+
+///|
+/// The smallest rounded box held round the words `name`, wider than 100: its row.
+fn crg_row_box(t : ui::Tester, name : String) -> (Double, Double, Double, Double) {
+  let (x, y, _, _) = collections::opt_unwrap(t.rect_of(name))
+  let mut out = (x, y, 0.0, 0.0)
+  let mut least = 1.0e9
+  for b in t.boxes_held() {
+    if b.radius > 0.0 && b.w > 100.0 && b.h < 120.0 && x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h && b.w * b.h < least {
+      least = b.w * b.h
+      out = (b.x, b.y, b.w, b.h)
+    }
+  }
+  out
+}
+
+///|
+test "a question card's rows stand 4 apart in Comma's look (its QuestionCard's gap-xs), one or several chosen; none apart in still.fail's" {
+  let faults : Array[String] = []
+  for comma in [true, false] {
+    for multi in [false, true] {
+      set_comma_look(comma)
+      set_dark(Some(false))
+      let t = ui::Tester::new(fn(_c) { }, w=600.0, h=400.0, platform=0, loc="src/controls/comma_row_grounds_wbtest_test.pion:2@ui")
+      t.check_looks(false)
+      ui::set_view_app(fn(root) {
+        set_comma_look(comma)
+        root.box(fn(page) {
+          page.grow(.Is(1.0), loc="src/controls/comma_row_grounds_wbtest_test.pion@ui").padding(.Is((24.0, 24.0, 24.0, 24.0)), loc="src/controls/comma_row_grounds_wbtest_test.pion@ui") |> ignore
+          let options = fn() { [("One", "", false), ("Two", "", false)] }
+          if multi {
+            options_card_node(page, options, fn() { true }, fn() { Option::None }, picked=fn() { [0, 1] }, on_toggle=fn(_) { }, loc="src/controls/comma_row_grounds_wbtest_test.pion@ui") |> ignore
+          } else {
+            options_card_node(page, options, fn() { true }, fn() { Option::None }, chosen=fn() { [0] }, on_pick=fn(_) { }, loc="src/controls/comma_row_grounds_wbtest_test.pion@ui") |> ignore
+          }
+        }, loc="src/controls/comma_row_grounds_wbtest_test.pion@ui")
+        |> ignore
+      }, theme=ui_theme_now)
+      t.draw()
+      t.run_for(ui::move_most_ms)
+      let one = crg_row_box(t, "One")
+      let two = crg_row_box(t, "Two")
+      let apart = two.1 - (one.1 + one.3)
+      let want = if comma { 4.0 } else { 0.0 }
+      if (apart - want).abs() > 0.01 {
+        faults.push("comma=\{comma} multi=\{multi}: rows \{apart} apart, want \{want}")
+      }
+      t.dispose()
+    }
+  }
+  set_comma_look(false)
+  set_dark(Option::None)
+  if !faults.is_empty() {
+    panic(faults.join(", "))
+  }
+}

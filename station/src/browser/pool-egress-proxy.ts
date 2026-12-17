@@ -182,7 +182,7 @@ export class PoolEgressProxy {
       };
       this.#server.once("error", onError);
       this.#server.once("listening", onListening);
-      this.#server.listen(this.socketPath);
+      this.#server.listen(this.socketPath); // local-listen: the proxy's AF_UNIX socket in the login's run directory
     });
     await chmod(this.socketPath, 0o600);
   }

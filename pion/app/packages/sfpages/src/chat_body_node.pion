@@ -2557,7 +2557,7 @@ fn chat_body_row(slot : view::View, src : sfbase::Source, here : MessageNodeHere
     let frame = fn(body : (view::View) -> Unit) { message_row_frame_node(p, key, side, top, body) |> ignore }
     match kind {
       KTop => p.box(fn(b) { b.height(.By(fn() { Some(list_top()) }), loc="src/sfpages/chat_body_node.pion@stillfail") |> ignore }, loc="src/sfpages/chat_body_node.pion@stillfail") |> ignore
-      KOlder => frame(fn(b) { pages_coming_node(b, fn() { true }) |> ignore })
+      KOlder => frame(fn(b) { pages_coming_node(b, fn() { true }, active=fn() { (here.view)().older == "reading" }) |> ignore })
       KOlderFailed =>
       frame(fn(b) {
         older_failed_node(b, fn() {

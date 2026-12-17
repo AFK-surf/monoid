@@ -136,6 +136,10 @@ type Json = any;
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
+function localAgy(p: Profile): boolean {
+  return p.runtime === "agy" && accessKind(p) === "subscription" && !borrowed(p);
+}
+
 /// How often allowances are asked again while someone follows.
 const QUOTA_EVERY_MS = 5 * 60_000;
 /// How long an allowance read stands while its provider gives no answer (six rounds): past it the failure is said, so
@@ -319,6 +323,7 @@ export type AccountsDeps = {
   fx?: () => { catalog(profile: Profile): Promise<{ models: string[]; efforts: Record<string, string[]> }> } | undefined;
   /// Whether someone follows the events or a turn runs (allowances are asked again on a round only then).
   following?: () => boolean;
+  random?: () => number;
   /// The station's environment (where the machine's logins are, and the CLIs found); process.env by default.
   env?: Env;
   /// The installed Claude Code's version (updates.ts), which a Claude subscription's limit resets are asked as.
@@ -732,6 +737,9 @@ export class Accounts {
 
   async close() {
     this.closed = true;
+    for (const waiter of this.agyQuotaLane.splice(0)) waiter.resume(false);
+    for (const { cancel } of this.agyQuotaDueAt.values()) cancel();
+    this.agyQuotaDueAt.clear();
     this.#paceAbort.abort();
     if (this.#colabCoalesce !== null) {
       this.#colabCoalesce();
@@ -2821,7 +2829,8 @@ export class Accounts {
           check.detail = tr(lang, "station.profile.signedOut");
         } else if (kind === "subscription" && !borrowed(profile) && e instanceof AgyNoCatalog && this.quotaFn) {
           const generation = this.loginGeneration.get(id) ?? 0;
-          const probed = await this.quotaFn(profile).catch(() => null);
+          const probed = await this.providerQuota(profile, anew).catch(() => null);
+          if (this.closed) return check;
           if ((this.loginGeneration.get(id) ?? 0) !== generation) throw new Refusal(409, tr(lang, "station.profile.changedRecheck"));
           if (probed?.signedOut === true) {
             const { signedOut: _, unanswered: __, recheck: ___, ...asked } = probed;
@@ -3190,8 +3199,11 @@ export class Accounts {
       this.deps.loginBack?.(id);
     }
     const busy = this.quotaBusy.get(id);
-    if (busy && !wasRestricted) await busy;
-    else await this.readQuota(id, wasRestricted, true);
+    if (busy && !wasRestricted) {
+      const queued = this.agyQuotaLane.find((item) => item.id === id);
+      if (queued) queued.manual = true;
+      await busy;
+    } else await this.readQuota(id, wasRestricted, true);
     if (wasRestricted && profile && !borrowed(profile)) this.deps.shared?.statusUpdated?.(id);
     const unanswered = this.quotaUnanswered.get(id);
     if (unanswered !== undefined) throw new Refusal(502, unanswered.detail);
@@ -3286,7 +3298,9 @@ export class Accounts {
     // A provider account restriction (e.g. Anthropic Verification Portal, FB-68) stays blocked across routine quota
     // rounds even when `/api/oauth/usage` still answers 200 OK; cleared only by sign-in or explicit user check/refresh.
     if (stands && existing?.state === "blocked" && existing.restricted === true) return existing;
-    const { signedOut, unanswered, recheck, ...asked } = await this.quotaFn(profile);
+    const result = await this.providerQuota(profile, manual);
+    if (!result) return this.quotas.get(id) ?? null;
+    const { signedOut, unanswered, recheck, ...asked } = result;
     if ((this.loginGeneration.get(id) ?? 0) !== generation) return this.quotas.get(id) ?? null;
     if (out) out.unanswered = unanswered === true;
     // A login whose allowance cannot be asked of its provider (`claude setup-token`'s, claudeWithRefresh) is told it by
@@ -3422,19 +3436,80 @@ export class Accounts {
     }
   }
 
+  // One permit per station. Pass it directly to the next caller so a new arrival cannot steal it.
+  private agyQuotaRunning = false;
+  private readonly agyQuotaLane: { id: string; manual: boolean; resume: (run: boolean) => void }[] = [];
+  private readonly agyQuotaDueAt = new Map<string, { at: number; cancel: () => void }>();
+
+  private async providerQuota(profile: Profile, manual: boolean): Promise<ProfileQuota | null> {
+    if (!localAgy(profile)) return this.quotaFn!(profile);
+    if (this.closed) return null;
+    const { id } = profile;
+    this.agyQuotaDueAt.get(id)?.cancel();
+    this.agyQuotaDueAt.delete(id);
+    const generation = this.loginGeneration.get(id);
+    if (this.agyQuotaRunning) {
+      if (!(await new Promise<boolean>((resume) => this.agyQuotaLane.push({ id, manual, resume })))) return null;
+    }
+    this.agyQuotaRunning = true;
+    try {
+      if (this.closed || this.loginGeneration.get(id) !== generation || !this.profile(id)) return null;
+      const result = await this.quotaFn!(profile);
+      return this.closed ? null : result;
+    } finally {
+      const next = this.agyQuotaLane.findIndex((entry) => entry.manual);
+      const [waiter] = this.agyQuotaLane.splice(Math.max(0, next), 1);
+      this.agyQuotaRunning = !!waiter;
+      waiter?.resume(true);
+      const p = this.closed ? undefined : this.profile(id);
+      if (!this.closed && this.loginGeneration.get(id) === generation && p && localAgy(p) && p.enabled !== false) {
+        const jitter = Math.min(90_000, Math.floor((this.deps.random ?? Math.random)() * 90_001)) - 45_000;
+        this.scheduleAgyQuota(id, QUOTA_EVERY_MS + jitter, true);
+      }
+    }
+  }
+
+  private scheduleAgyQuota(id: string, delay: number, recurring = false) {
+    this.agyQuotaDueAt.get(id)?.cancel();
+    const at = this.background.now() + delay;
+    // timer: provider quota stagger
+    const cancel = this.background.after(delay, () => {
+      if (this.agyQuotaDueAt.get(id)?.at !== at) return;
+      this.agyQuotaDueAt.delete(id);
+      if (this.closed || !(this.deps.following?.() ?? !recurring)) return;
+      const p = this.profile(id);
+      if (p && localAgy(p) && p.enabled !== false) this.background.spawn(() => this.refreshQuota(id));
+    });
+    this.agyQuotaDueAt.set(id, { at, cancel });
+  }
+
   /// Asks again every profile's allowance older than a round (all of them, `all`).
   refreshQuotas(all: boolean) {
     if (!this.quotaFn) return;
     const now = this.background.now();
+    const due: string[] = [];
     for (const p of this.profiles()) {
       if (p.enabled === false) continue;
+      if (!all && localAgy(p) && (this.agyQuotaDueAt.has(p.id) || this.quotaBusy.has(p.id))) continue;
       const fresh = this.quotas.has(p.id) && now - this.quotaAskedAt(p.id) < QUOTA_EVERY_MS - 1000;
       if (fresh && !all) {
         this.refreshMissingBorrowedResetDetails(p);
         continue;
       }
-      this.background.spawn(() => this.refreshQuota(p.id));
+      if (!all && localAgy(p)) due.push(p.id);
+      else this.background.spawn(() => this.refreshQuota(p.id));
     }
+    if (!due.length) return;
+    const random = this.deps.random ?? Math.random;
+    for (let i = due.length - 1; i > 0; i--) {
+      const j = Math.min(i, Math.floor(random() * (i + 1)));
+      [due[i], due[j]] = [due[j], due[i]];
+    }
+    const slot = Math.max(1, Math.floor(QUOTA_EVERY_MS / due.length));
+    due.forEach((id, i) => {
+      if (i === 0) this.background.spawn(() => this.refreshQuota(id));
+      else this.scheduleAgyQuota(id, i * slot + Math.min(slot - 1, Math.floor(random() * slot)));
+    });
   }
 
   /// Copies of other stations' subscriptions checked again (their host answers again, or may); `host`: only those

@@ -99,42 +99,6 @@ fn is_truthy_json(j : base_codec::Json, key : String) -> Bool {
   }
 }
 
-// 1:1 with Node `secrets.ts` `tells(r)`:
-// - Non-plain, non-save, and without `browse`/`cross` fields: `{workspace, vault}` when vault != "", else None.
-// - Otherwise (plain, save, browse, or cross): `{workspace, email: owner}` when owner is present, else None.
-// Never falls back to broadcasting `{workspace}` to all workspace members.
-fn rebox_request_target(ws : String, body : base_codec::Json) -> Option[base_codec::Json] {
-  let vault_id = field(body, "vault")
-  if vault_id != "plain" && !is_truthy_json(body, "save") && !has_json_field(body, "browse") && !has_json_field(body, "cross") {
-    if vault_id == "" {
-      return None
-    }
-    return Some(base_codec::json_obj([("workspace", text(ws)), ("vault", text(vault_id))]))
-  }
-  match base_codec::json_get(body, "owner") {
-    Some(Str(owner)) if owner != "" => Some(base_codec::json_obj([("workspace", text(ws)), ("email", text(owner))]))
-    _ => None
-  }
-}
-
-fn VaultActor::publish_reboxed_request(self : VaultActor, ws : String, id : String, body : base_codec::Json) -> Unit {
-  let to = match rebox_request_target(ws, body) {
-    Some(t) => t
-    None => return
-  }
-  let ev_key = "vault-request\x00" + id
-  let map_key = ws + "\x00" + ev_key
-  let wake = self.browser_changes.with_lock(fn(changes) {
-    let wake = changes.length() == 0
-    if changes.length() >= 256 && !changes.contains(map_key) {
-      let _ = changes.remove(changes.keys()[0])
-    }
-    changes.set(map_key, ("vault-request", base_codec::json_stringify(body), base_codec::json_stringify(to), ev_key))
-    wake
-  })
-  if wake { sth_push_sys(1L, ptr_null(), 0L) }
-}
-
 // Rebox a single pending request while holding `self.held` across:
 //   check-held -> read orig body -> CAS UPDATE (`AND body = ?`) -> held.set
 // so concurrent `request_locked` / `request_save_in_db` can never mismatch DB pubkey and held privkey.
@@ -151,7 +115,7 @@ fn VaultActor::rebox_one_in(
   })?
   match saved {
     Some((updated, pk)) => {
-      self.publish_reboxed_request(ws, id, updated)
+      self.publish_vault_request(ws, id, updated)
       Ok(Some(ReboxedRequest::{ ws, id, box_pub: pk }))
     }
     None => Ok(None)

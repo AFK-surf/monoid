@@ -201,6 +201,37 @@ pub fn MembershipAuthority::set_role(self : MembershipAuthority, ws : String, ro
 
 pub fn MembershipAuthority::clear_role(self : MembershipAuthority, ws : String) -> Unit {
   self.ws_roles.remove(ws)
+  self.ws_chats_mine_only.remove(ws)
+}
+
+// ── What the operator turned off of a workspace's app (cloud `ui_config`) ──
+
+/// Whether workspace `ws`'s chat lists show only the viewer's own chats, whatever a page asks.
+pub fn MembershipAuthority::chats_mine_only(self : MembershipAuthority, ws : String) -> Bool {
+  self.ws_chats_mine_only.get(ws).is_some()
+}
+
+/// Takes what a committed `workspace` row (a `/v1/me` entry merged, or the view) says of `ui_config`; true where
+/// what the lists show moved.
+pub fn MembershipAuthority::note_ui_config(self : MembershipAuthority, ws : String, row : base_codec::Json) -> Bool {
+  let on = ui_config_chats_mine_only(row)
+  let was = self.ws_chats_mine_only.get(ws).is_some()
+  if on == was || ws.length() == 0 {
+    return false
+  }
+  if on { self.ws_chats_mine_only.set(ws, true) } else { self.ws_chats_mine_only.remove(ws) }
+  true
+}
+
+/// Whether a workspace's row or summary says `ui_config.chats_mine_only: true`.
+pub fn ui_config_chats_mine_only(row : base_codec::Json) -> Bool {
+  match base_codec::json_get(row, "ui_config") {
+    Some(cfg) => match base_codec::json_get(cfg, "chats_mine_only") {
+      Some(base_codec::Json::Bool(true)) => true
+      _ => false
+    }
+    None => false
+  }
 }
 
 pub fn MembershipAuthority::cred_epoch_of(self : MembershipAuthority, ws : String) -> Int64 {

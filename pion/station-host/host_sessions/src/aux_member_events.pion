@@ -40,9 +40,10 @@ fn tell_password_changes(w : World, s : Scope, engine : SessionEngine, db : sql_
   }
 }
 
-fn tell_vault_browser_changes(events : MemberEvents, vault : Option[host_vault::VaultDoor]) -> Unit {
+// (the requests changed read on the actor's own connection: no other opened, nothing waited on)
+fn tell_vault_browser_changes(events : MemberEvents, vault : Option[host_vault::VaultDoor], db : sql_db::Db) -> Unit {
   if let Some(door) = vault {
-    for event in door.actor.take_browser_changes() {
+    for event in door.actor.take_browser_changes(db=Some(db)) {
       events.tell(event.name,event.data,event.to,Some(event.key))
     }
   }

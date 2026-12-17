@@ -82,14 +82,32 @@ fn Plane::stream_open(self : Plane, token : Int64, status : Int, headers : Strin
   }
   let _ = self.members.asked.remove(token)
   if !self.members.doors.contains(asked.conn) { self.emit_ask_gone(token, asked.gone); return }
-  let hdr_fields = match base_codec::json_parse(headers) { Ok(Obj(f)) => f; _ => [] }
-  let use_zstd = asked.zstd && !headers_has_ci(hdr_fields, "content-encoding") && is_zstd_compressible_type(headers_get_str_ci(hdr_fields, "content-type"))
-  if use_zstd {
+  let raw_hdr_fields = match base_codec::json_parse(headers) { Ok(Obj(f)) => f; _ => [] }
+  // Strip any upstream-supplied reserved wire-encoding header on `/preview/` responses so an untrusted local service
+  // cannot spoof it on uncompressed responses or bypass compression negotiation.
+  let hdr_fields = if asked.is_preview || asked.wire_zstd {
+    strip_preview_wire_header(raw_hdr_fields)
+  } else {
+    raw_hdr_fields
+  }
+  let ct = headers_get_str_ci(hdr_fields, "content-type")
+  let has_ce = headers_has_ci(hdr_fields, "content-encoding")
+  let has_body = status != 204 && status != 304 && (status < 100 || status >= 200)
+  let use_wire_zstd = asked.wire_zstd && has_body && !has_ce && is_zstd_preview_type(ct)
+  let use_zstd = !use_wire_zstd && asked.zstd && !has_ce && is_zstd_compressible_type(ct)
+  if use_wire_zstd || use_zstd {
     let mut out_hdrs : Array[(String, base_codec::Json)] = []
-    for kv in hdr_fields {
-      if station_common::ascii_lower(kv.0) != "content-length" { out_hdrs.push(kv) }
+    if use_wire_zstd {
+      for kv in hdr_fields {
+        out_hdrs.push(kv)
+      }
+      base_codec::json_obj_set(out_hdrs, WIRE_ENCODING_HEADER, base_codec::json_str("zstd"))
+    } else {
+      for kv in hdr_fields {
+        if station_common::ascii_lower(kv.0) != "content-length" { out_hdrs.push(kv) }
+      }
+      base_codec::json_obj_set(out_hdrs, "content-encoding", base_codec::json_str("zstd"))
     }
-    base_codec::json_obj_set(out_hdrs, "content-encoding", base_codec::json_str("zstd"))
     let head = mesh_wire::encode_line(base_codec::json_obj([
       ("status", base_codec::json_int(status)),
       ("headers", base_codec::json_obj(out_hdrs)),

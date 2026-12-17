@@ -29,13 +29,14 @@ import { Store } from "../src/store/store.ts";
 import { installOutflowChatIndex, outflowChatIndexStep } from "./reference/backfill/outflow-index.ts";
 import { installRecentChatIndex, stepRecentChatIndex } from "./reference/chat-list/chat-list-index.ts";
 import { REFERENCE } from "./reference.ts";
+import { missing } from "./prereq.ts";
 
 /// The station's reader, or none given here (skipped; CI fails).
 function resolvePion(t: { skip: (msg: string) => void }): string | null {
   const pion = pionBinary();
   if (!pion) {
     if (process.env.CI) assert.fail("stillfail-pion is required in CI (native.ts run pion-reader)");
-    t.skip("stillfail-pion not given here (native.ts run pion-reader)");
+    missing(t, "stillfail-pion not given here (native.ts run pion-reader)");
     return null;
   }
   return realpathSync(pion);

@@ -260,6 +260,7 @@ fn new_slot_runtime_session(dev : RuntimeSession, db : sql::Sql, core : sync::Cl
     chat_emit_cache: core_bus::ChatEmitCache::new(),
     md_stores: Map::new(),
     mesh_transports: Map::new(),
+    asleep_calls: Map::new(),
     sign_out_routes: Map::new(),
     hub_pool: None,
     desired_mesh_stations: Map::new(),

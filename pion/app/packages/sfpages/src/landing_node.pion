@@ -227,7 +227,7 @@ fn invitation_node(row : view::View, src : sfbase::Source, p : () -> (Option[cod
   let th = fn() { ui::tree_theme() }
   let button_h = sf::button_height()
   let foot_in = sf::card_foot_in(button_h)
-  let card_in = sf::card_pad
+  let card_in = sf::card_pad_now()
   row
   .width_share(.Is(1.0), loc="src/sfpages/landing_node.pion@stillfail")
   .padding(.Is((0.0, card_in, 0.0, foot_in)), loc="src/sfpages/landing_node.pion@stillfail")

@@ -62,18 +62,31 @@ pub fn fixture_search(f : Fixture, params : collections::OrderedMap[String, code
     (archived || (!settings::flag(Some(item), "archived") && !settings::flag(Some(chat), "archived"))) &&
     (project.is_none() || project == Some(codec::Json::String(text_of(chat, "project"))))
   }
+  let requested = settings::number(params_json,"limit").to_int()
+  let limit = if requested > 200 { 200 } else if requested > 0 { requested } else { 50 }
+  let offset = settings::number(params_json,"offset").to_int()
+  let page = fn(items : Array[codec::Json], obj : collections::OrderedMap[String,codec::Json], more : String) {
+    if kind == "" { return items }
+    let out : Array[codec::Json] = []
+    for i,item in items {
+      if i < offset { continue }
+      if out.length() >= limit { obj.set(more,codec::Json::True); break }
+      out.push(item)
+    }
+    out
+  }
   let raw = fixture_search_all(f, params)
   guard raw is Some(codec::Json::Object(obj)) else { return raw }
   for pair in [("items", "chat"), ("messages", "message")] {
     let found = if kind == "" || kind == pair.1 { collections::arr_filter(settings::items(raw, pair.0), accepts) } else { [] }
-    obj.set(pair.0, codec::Json::Array(found))
+    obj.set(pair.0, codec::Json::Array(page(found,obj,if pair.1 == "chat" { "chatsMore" } else { "messagesMore" })))
   }
   let groups : Array[codec::Json] = []
   for g in settings::items(raw, "groups") {
     if kind != "" && kind != text_of(g, "kind") { continue }
     let items = collections::arr_filter(settings::items(Some(g), "items"), fn(it) { station == "" || text_of(it, "station") == station })
     if !items.is_empty() && g is codec::Json::Object(group) {
-      group.set("items", codec::Json::Array(items))
+      group.set("items", codec::Json::Array(page(items,group,"more")))
       groups.push(g)
     }
   }

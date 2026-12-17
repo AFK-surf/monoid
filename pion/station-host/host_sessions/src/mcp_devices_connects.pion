@@ -67,17 +67,11 @@ fn org_station_use(roster : base_codec::Json, target : String, device : Option[S
   for r in values(prop(roster, "rigs")) {
     if field(r, "id") != id || field(r, "managed") != "org" { continue }
     if done { return Some(text_result("Organization access needs no personal release.", false)) }
-    let caps = station_common::json_str_list(r, "caps")
+    // A compute node of a pool this workspace is bound to serves its tasks, files, devices and forwards one way.
     if device.is_some() {
-      if caps.contains("devices") {
-        return Some(text_result("Your organization has authorized access to this station's devices. Use the device directly. No approval card is needed.", false))
-      }
-      return Some(text_result("Ask an organization admin to grant devices access on this station.", true))
+      return Some(text_result("Your organization has authorized access to this station's devices. Use the device directly. No approval card is needed.", false))
     }
-    if caps.contains("tasks") {
-      return Some(text_result("Your organization has authorized one-way tasks on this station. Use station_task or station_file directly. No approval card is needed.", false))
-    }
-    return Some(text_result("Your organization has not granted tasks on this station. Ask an organization admin to grant tasks.", true))
+    return Some(text_result("Your organization has authorized one-way tasks on this station. Use station_task or station_file directly. No approval card is needed.", false))
   }
   None
 }

@@ -9,7 +9,7 @@ import "utf16"
 import "view"
 
 // Notifications, as still.fail's Android app has them (still.fail apps/android app/Notices.kt, Push.kt, App.kt,
-// MainActivity.kt): one channel (消息), one notification per chat (its tag), a tap
+// MainActivity.kt): one channel (named in the app's language, `notice_channel_name`), one notification per chat (its tag), a tap
 // opening the chat at the message it is about; on a phone's stack, a plain chat notification opens in a bottom sheet
 // drawer over the current page (or pushes over it for service/history) without clearing the stack or switching
 // workspace so dismissing/Back returns to it (open_links.pion's notice_over_stack).
@@ -49,10 +49,39 @@ pub struct NoticeHost {
 }
 
 ///|
+fn notice_channel_name() -> String {
+  sf::t("android-misc.notify.channel")
+}
+
+///|
+/// Tells Android's push service (Push.java) the channel's name in the app's language, as a push shows its notice
+/// while the app's frames are stopped. Told on Android alone (push_texts_android.pion; a test turns it on with
+/// `push_texts_force`), once `sf::set_words(sfbase::fill)` is installed and whenever the language changes (never at
+/// package init, before the catalogs are ready).
+pub fn push_texts_sync() -> Unit {
+  if !(push_texts_native() || push_texts_forced.v) {
+    return
+  }
+  let lang = sf::language()
+  if push_texts_lang.v == lang {
+    return
+  }
+  push_texts_lang.v = lang
+  let params = codec::Json::Object(collections::ordered_map_from_array([("android-misc.notify.channel", codec::Json::String(notice_channel_name()))]))
+  ui::native_call("push.texts", params) |> ignore
+}
+
+///|
+/// A test's switch for `push_texts_sync` on a host that is not Android's.
+pub fn push_texts_force(on : Bool) -> Unit {
+  push_texts_forced.v = on
+}
+
+///|
 pub fn host_notices() -> NoticeHost {
   NoticeHost::{
     show: fn(tag, title, body, opens) {
-      ui::notice_show(channel=sf::t("android-misc.notify.channel"), tag=tag, title=title, body=body, opens=opens)
+      ui::notice_show(channel=notice_channel_name(), tag=tag, title=title, body=body, opens=opens)
     },
     cancel: fn(tag) { ui::notice_cancel(tag) },
     permission: fn() { ui::notice_permission() },
@@ -103,6 +132,8 @@ fn notices_reset() -> Unit {
   notice_waiting.clear()
   notice_state.src = Option::None
   notice_host.v = host_notices()
+  push_texts_lang.v = ""
+  push_texts_forced.v = false
 }
 
 ///|

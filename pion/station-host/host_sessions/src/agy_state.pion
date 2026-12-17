@@ -7,6 +7,7 @@ import "station_sys"
 
 extern "C" fn host_agy_watch(path : Ptr) -> Int
 extern "C" fn host_agy_changed(fd : Int) -> Int
+extern "C" fn host_agy_unwatch(fd : Int) -> Int
 
 struct AgyState {
   tracker : station_drivers::AgyStateTracker
@@ -62,9 +63,9 @@ fn agy_state_in(dir : Option[String], data : String, key : String) -> Result[Agy
   let tracker = station_drivers::AgyStateTracker::new("",dir)
   if !path.starts_with(root+"/") { return Err("invalid Agy state directory") }
   let leaf = path.slice(root.length()+1,path.length())
-  if !station_drivers::is_valid_agy_session_id(leaf) || !station_sys::mkdir_p(path) { return Err("cannot create Agy state directory") }
+  if !station_drivers::is_valid_agy_session_id(leaf) || !station_sys::mkdir_p(path) { return Err(AGY_STATE_DIR_FAILED) }
   let fd = host_agy_watch(path.as_cstr())
-  if fd<0 { return Err("cannot watch Agy state") }
+  if fd<0 { return Err(AGY_STATE_WATCH_FAILED) }
   Ok(AgyState::{tracker:tracker,root:root,leaf:leaf,fd:fd,last_proxy_seq:0L,proxy_rearms:0})
 }
 
@@ -129,9 +130,15 @@ fn AgyState::sync(self : AgyState, now : Int64) -> Unit {
   if !tracker.holding { tracker.holding_since = None }
 }
 
+// The watch let go: on Linux through the process's one inotify instance it is on (host_runtime dir_watch.c), elsewhere
+// its descriptor closed here.
+fn agy_unwatch_fd(w : World, fd : Int) -> Unit {
+  if fd >= 0 && host_agy_unwatch(fd) == 0 { tcp_close(w,fd) }
+}
+
 // No longer followed here, its process left running (warm_agents.pion): its directory kept for whoever takes it up.
 fn AgyState::unwatch(self : AgyState, w : World) -> Unit {
-  if self.fd >= 0 { tcp_close(w,self.fd) }
+  agy_unwatch_fd(w,self.fd)
 }
 
 // Removes an Antigravity CLI state directory and its files under `<data>/run/agy-state/<runner_id>/<uuid>`,
@@ -156,7 +163,7 @@ fn remove_agy_state_dir(data : String, key : String, dir : Option[String]) -> Un
 
 fn AgyState::close(self : AgyState, w : World) -> Unit {
   if self.fd<0 { return }
-  tcp_close(w,self.fd)
+  agy_unwatch_fd(w,self.fd)
   match self.tracker.on_exited() {
     Some(pair) => {
       let (_,dir) = pair

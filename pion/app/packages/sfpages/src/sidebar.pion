@@ -2,6 +2,7 @@ import "codec"
 import "collections"
 import "comma_tokens"
 import "comma_ui"
+import "headless"
 import "motion"
 import "paint"
 import "sf"
@@ -136,7 +137,7 @@ pub fn close_filter_menu() -> Unit {
 /// Checks in-memory list filters before `workspace_projects_on` so unfiltered views never subscribe to `chats_topic`.
 pub fn filter_narrowed(src : sfbase::Source, ws : String, shown : String, archive_filtered? : Bool) -> Bool {
   let archive_filtered = match archive_filtered { Some(v) => v, None => false }
-  let norm = if shown == "chats" { "all" } else { shown }
+  let norm = filter_shown_norm(ws, shown)
   if norm == "archive" {
     return archive_filtered
   }
@@ -147,6 +148,13 @@ pub fn filter_narrowed(src : sfbase::Source, ws : String, shown : String, archiv
     return false
   }
   sfbase::workspace_projects_on(src, ws)
+}
+
+///|
+/// The list `shown` as it counts against what workspace `ws` stands at: `chats` is `all`, and `mine` too where its lists
+/// are the person's own alone (`sfbase::workspace_chats_mine_only`), what nobody narrowed to there.
+fn filter_shown_norm(ws : String, shown : String) -> String {
+  if shown == "chats" || (shown == "mine" && sfbase::workspace_chats_mine_only(ws)) { "all" } else { shown }
 }
 
 ///|
@@ -168,7 +176,7 @@ pub fn filter_summary(src : sfbase::Source, ws : String, shown : String, archive
   let archive_project = match archive_project { Some(v) => v, None => Option::None }
   let archive_tag = match archive_tag { Some(v) => v, None => Option::None }
   let archive_include_subchats = match archive_include_subchats { Some(v) => v, None => false }
-  let norm = if shown == "chats" { "all" } else { shown }
+  let norm = filter_shown_norm(ws, shown)
   let parts : Array[String] = []
   match norm {
     "mine" => parts.push(sf::t("web-main.filter.chats.mine"))
@@ -241,15 +249,21 @@ pub fn filter_menu(from : sf::Beside, shown : String, go : (String) -> Unit, in_
   let item = fn(key : String, words : String) -> Option[sf::MenuItem] {
     Some(sf::menu_item_of(sf::t(words), chosen=shown == key, fn() { choose(key) }))
   }
+  // (a workspace whose lists are the person's own alone: no 全部会话, and the board no scope to pick at all)
+  let mine_only = ws != "" && signals::untracked(fn() { sfbase::workspace_chats_mine_only(ws) })
   let items : Array[Option[sf::MenuItem]] = []
   if in_board {
-    items.push(item("all", "web-main.filter.chats.all"))
-    items.push(item("mine", "web-main.filter.chats.mine"))
-    items.push(Option::None)
+    if !mine_only {
+      items.push(item("all", "web-main.filter.chats.all"))
+      items.push(item("mine", "web-main.filter.chats.mine"))
+      items.push(Option::None)
+    }
     items.push(item("hidden", "web-main.filter.hidden"))
     items.push(item("archive", "web-main.filter.archived"))
   } else {
-    items.push(item("all", "web-main.filter.chats.all"))
+    if !mine_only {
+      items.push(item("all", "web-main.filter.chats.all"))
+    }
     items.push(item("mine", "web-main.filter.chats.mine"))
     // (等我处理, where the frame has 待处理 as a page of its own: a phone's Home)
     if waiting {
@@ -349,9 +363,9 @@ fn active_filter_bar_row_h() -> Double {
 // moved to 00_init_order.pion: cvp_nav_words
 
 ///|
-/// Hairline rule inside `chats_view_panel`. When `bleed` is given (Comma look), stretches edge-to-edge with zero
-/// horizontal padding across the panel container.
-fn cvp_rule_node(parent : view::View, bleed? : Double) -> Unit {
+/// Hairline rule inside a filter panel (`chats_view_panel`, the inbox's). When `bleed` is given (Comma look),
+/// stretches edge-to-edge with zero horizontal padding across the panel container.
+pub fn filter_panel_rule_node(parent : view::View, bleed? : Double) -> Unit {
   parent.box(fn(l) {
     match bleed {
       Some(bx) =>
@@ -364,6 +378,146 @@ fn cvp_rule_node(parent : view::View, bleed? : Double) -> Unit {
 }
 
 ///|
+/// One chip of radio group `rg` in `row`: Comma's filter chip (raised, selected while chosen, in a hairline
+/// strong while chosen) or the accent's tint while chosen, `round` its corner. `even`: an even share of its row, its
+/// words cut to it (a grid's); otherwise as wide as its words at least, the row's room left shared out (a wrapping row's).
+fn radio_chip_node(row : view::View, rg : headless::RadioGroup[String], key : String, label : () -> String, round : (view::View) -> Unit, even : Bool) -> Unit {
+  rg.item(row, fn() { key }, label, fn(chip, item) {
+    let chosen_w = motion::NodeWay::new(if signals::untracked(fn() { item.chosen() }) { 1.0 } else { 0.0 })
+    chip.reacts(fn() { item.chosen() }, at_start=false, fn(on) {
+      chosen_w.go_ms(chip, if on { 1.0 } else { 0.0 }, sf::dur_ms, loc="src/sfpages/sidebar.pion@stillfail")
+    })
+    chip
+    .row(view::Live::Is(true), loc="src/sfpages/sidebar.pion@stillfail")
+    .grow(view::Live::Is(1.0), loc="src/sfpages/sidebar.pion@stillfail")
+    .min_height(view::Live::By(fn() { Some(sf::theme().items.least) }), loc="src/sfpages/sidebar.pion@stillfail")
+    .padding(view::Live::Is((10.0, 6.0, 10.0, 6.0)), loc="src/sfpages/sidebar.pion@stillfail")
+    .lines_up(view::Live::Is(Some(.Middle)), loc="src/sfpages/sidebar.pion@stillfail")
+    .focus_ring_theme(loc="src/sfpages/sidebar.pion@stillfail")
+    |> ignore
+    if even {
+      // (a grid's: each chip an even share of its row, its words cut to it)
+      chip.basis(view::Live::Is(Some(0.0)), loc="src/sfpages/sidebar.pion@stillfail").min_width(view::Live::Is(Some(0.0)), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
+    } else {
+      // (a row's: each chip as wide as its words at least, the row's room left shared out, its words in its middle)
+      chip.lies_along(view::Live::Is(.Middle), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
+    }
+    if sf::comma_look_now() {
+      // (Comma's filter chip: chosen on the selected ground, the rest raised, in a hairline that is strong while
+      // chosen)
+      let line = fn() {
+        let p = sf::theme().p
+        if item.chosen() { p.line_strong } else { p.line }
+      }
+      comma_ui::filter_chip_decorate(chip, fn() { chosen_w.shown(chip) }, ground=fn() { sf::theme().p.raised }, selected_ground=fn() { sf::theme().p.selected }, edge_color=line, selected_edge=line) |> ignore
+    } else {
+      // (the accent's tint while chosen)
+      chip
+      .ground(view::Live::By(fn() {
+        let t = sf::theme()
+        let on_bg = sf::alpha(t.p.accent, if t.dark { 0.18 } else { 0.11 })
+        let off_bg = ui::tree_theme().color(.Tint)
+        let p = chosen_w.shown(chip)
+        if p <= 0.0 {
+          off_bg
+        } else if p >= 1.0 {
+          on_bg
+        } else {
+          sf::mix_seen(on_bg, p, off_bg)
+        }
+      }), loc="src/sfpages/sidebar.pion@stillfail")
+      |> ignore
+    }
+    round(chip)
+    motion::press_feel(chip, hovers=false, loc="src/sfpages/sidebar.pion@stillfail") |> ignore
+    sf::hover_ground_node(chip, on=fn() { !item.chosen() }, lit=Some(fn() { item.hovered() || item.pressed() || item.focus_shown() }))
+    let words = sf::words_node(chip, label, fn() {
+      if item.chosen() { radio_chip_grid_words_on } else { radio_chip_grid_words }
+    }, loc="src/sfpages/sidebar.pion@stillfail")
+    .ink(view::Live::By(fn() {
+      let p = sf::theme().p
+      if sf::comma_look() {
+        if item.chosen() || item.hovered() { p.text } else { p.muted }
+      } else {
+        let k = chosen_w.shown(chip)
+        if k <= 0.0 {
+          p.text
+        } else if k >= 1.0 {
+          p.accent_text
+        } else {
+          sf::mix(p.accent_text, k, p.text)
+        }
+      }
+    }), loc="src/sfpages/sidebar.pion@stillfail")
+    if even {
+      words.grow(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail")
+      .shrink(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail")
+      .basis(.Is(Some(0.0)), loc="src/sfpages/sidebar.pion@stillfail")
+      .min_width(.Is(Some(0.0)), loc="src/sfpages/sidebar.pion@stillfail")
+      .cuts(.Is(true), loc="src/sfpages/sidebar.pion@stillfail")
+      .allow_ellipsis(.Is(true), loc="src/sfpages/sidebar.pion@stillfail")
+      |> ignore
+    }
+  }, loc="src/sfpages/sidebar.pion@stillfail")
+  |> ignore
+}
+
+///|
+/// How a filter panel's column stands where it is drawn (`filter_panel_fit`): in a popover beside what opened it
+/// (`in_pop`) or a sheet, in Comma's look or not, how far its rules bleed past its column (Comma's, edge to edge), and
+/// how far in its sections stand.
+pub struct FilterPanelFit {
+  pub in_pop : Bool
+  pub comma : Bool
+  pub rule_bleed : Option[Double]
+  pub body_px : Double
+}
+
+///|
+/// A filter panel's column `col` in panel `pv` laid out as `chats_view_panel`'s (its gaps, its padding concentric with
+/// the panel's corner in a popover; `top_pad` over its first section there outside Comma's look), and how it stands.
+pub fn filter_panel_fit(pv : view::View, col : view::View, top_pad? : Double) -> FilterPanelFit {
+  let in_pop = sf::in_small_panel_node(pv)
+  let comma = sf::comma_look_now()
+  let rule_bleed : Option[Double] = if comma { Some(if in_pop { sf::panel_pad } else { sf::panel_words }) } else { Option::None }
+  let body_px = if in_pop { if comma { 6.0 } else { cvp_body_in } } else { 0.0 }
+  col.row(.Is(false), loc="src/sfpages/sidebar.pion@stillfail").gap(.Is(if comma { 8.0 } else { 10.0 }), loc="src/sfpages/sidebar.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
+  if in_pop {
+    if comma {
+      col.padding(.Is((0.0, 6.0, 0.0, 0.0)), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
+    } else {
+      col.padding(.Is((cvp_cap_pad, top_pad.unwrap_or(0.0), cvp_cap_pad, cvp_pad_x)), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
+      sf::corner_card_node(col, fn() { sf::r_menu }, inset=fn() { sf::panel_pad + cvp_pad_x })
+    }
+  }
+  FilterPanelFit::{ in_pop: in_pop, comma: comma, rule_bleed: rule_bleed, body_px: body_px }
+}
+
+///|
+/// How wide a filter panel is beside what opened it.
+pub fn filter_panel_w() -> Double {
+  cvp_panel_w
+}
+
+///|
+/// A filter panel's section head (`范围`, the inbox's `状态`) and a value said at a row's end.
+pub fn filter_panel_head_look() -> ui::TextStyle {
+  cvp_head_look
+}
+
+///|
+/// The words of a filter panel's rows (a nav row's, a select row's label).
+pub fn filter_panel_nav_words() -> ui::TextStyle {
+  cvp_nav_words
+}
+
+///|
+/// How far in a filter panel's section heads stand from their section (outside Comma's look).
+pub fn filter_panel_head_in() -> Double {
+  cvp_in
+}
+
+///|
 /// Shared 2×2 (or multi-row) radio chip grid for compact popovers (used by `chats_view_panel`'s scope picker and
 /// `board_display`'s 4-option grouping picker). `round` applies each chip's corner radius.
 fn radio_chip_grid_node(parent : view::View, said : () -> String, pairs : Array[Array[(String, () -> String)]], now : () -> String, on_pick : (String) -> Unit, round~ : (view::View) -> Unit) -> Unit {
@@ -373,79 +527,7 @@ fn radio_chip_grid_node(parent : view::View, said : () -> String, pairs : Array[
       grid.box(fn(row) {
         row.row(.Is(true), loc="src/sfpages/sidebar.pion@stillfail").gap(.Is(6.0), loc="src/sfpages/sidebar.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
         for entry in pair {
-          let key = entry.0
-          let label = entry.1
-          rg.item(row, fn() { key }, label, fn(chip, item) {
-            let chosen_w = motion::NodeWay::new(if signals::untracked(fn() { item.chosen() }) { 1.0 } else { 0.0 })
-            chip.reacts(fn() { item.chosen() }, at_start=false, fn(on) {
-              chosen_w.go_ms(chip, if on { 1.0 } else { 0.0 }, sf::dur_ms, loc="src/sfpages/sidebar.pion@stillfail")
-            })
-            chip
-            .row(view::Live::Is(true), loc="src/sfpages/sidebar.pion@stillfail")
-            .grow(view::Live::Is(1.0), loc="src/sfpages/sidebar.pion@stillfail")
-            .basis(view::Live::Is(Some(0.0)), loc="src/sfpages/sidebar.pion@stillfail")
-            .min_width(view::Live::Is(Some(0.0)), loc="src/sfpages/sidebar.pion@stillfail")
-            .min_height(view::Live::By(fn() { Some(sf::theme().items.least) }), loc="src/sfpages/sidebar.pion@stillfail")
-            .padding(view::Live::Is((10.0, 6.0, 10.0, 6.0)), loc="src/sfpages/sidebar.pion@stillfail")
-            .lines_up(view::Live::Is(Some(.Middle)), loc="src/sfpages/sidebar.pion@stillfail")
-            .focus_ring_theme(loc="src/sfpages/sidebar.pion@stillfail")
-            |> ignore
-            if sf::comma_look_now() {
-              // (Comma's filter chip: chosen on the selected ground, the rest raised, in a hairline that is strong while
-              // chosen)
-              let line = fn() {
-                let p = sf::theme().p
-                if item.chosen() { p.line_strong } else { p.line }
-              }
-              comma_ui::filter_chip_decorate(chip, fn() { chosen_w.shown(chip) }, ground=fn() { sf::theme().p.raised }, selected_ground=fn() { sf::theme().p.selected }, edge_color=line, selected_edge=line) |> ignore
-            } else {
-              // (the accent's tint while chosen)
-              chip
-              .ground(view::Live::By(fn() {
-                let t = sf::theme()
-                let on_bg = sf::alpha(t.p.accent, if t.dark { 0.18 } else { 0.11 })
-                let off_bg = ui::tree_theme().color(.Tint)
-                let p = chosen_w.shown(chip)
-                if p <= 0.0 {
-                  off_bg
-                } else if p >= 1.0 {
-                  on_bg
-                } else {
-                  sf::mix_seen(on_bg, p, off_bg)
-                }
-              }), loc="src/sfpages/sidebar.pion@stillfail")
-              |> ignore
-            }
-            round(chip)
-            motion::press_feel(chip, hovers=false, loc="src/sfpages/sidebar.pion@stillfail") |> ignore
-            sf::hover_ground_node(chip, on=fn() { !item.chosen() }, lit=Some(fn() { item.hovered() || item.pressed() || item.focus_shown() }))
-            sf::words_node(chip, label, fn() {
-              if item.chosen() { radio_chip_grid_words_on } else { radio_chip_grid_words }
-            }, loc="src/sfpages/sidebar.pion@stillfail")
-            .ink(view::Live::By(fn() {
-              let p = sf::theme().p
-              if sf::comma_look() {
-                if item.chosen() || item.hovered() { p.text } else { p.muted }
-              } else {
-                let k = chosen_w.shown(chip)
-                if k <= 0.0 {
-                  p.text
-                } else if k >= 1.0 {
-                  p.accent_text
-                } else {
-                  sf::mix(p.accent_text, k, p.text)
-                }
-              }
-            }), loc="src/sfpages/sidebar.pion@stillfail")
-            .grow(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail")
-            .shrink(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail")
-            .basis(.Is(Some(0.0)), loc="src/sfpages/sidebar.pion@stillfail")
-            .min_width(.Is(Some(0.0)), loc="src/sfpages/sidebar.pion@stillfail")
-            .cuts(.Is(true), loc="src/sfpages/sidebar.pion@stillfail")
-            .allow_ellipsis(.Is(true), loc="src/sfpages/sidebar.pion@stillfail")
-            |> ignore
-          }, loc="src/sfpages/sidebar.pion@stillfail")
-          |> ignore
+          radio_chip_node(row, rg, entry.0, entry.1, round, true)
         }
       }, loc="src/sfpages/sidebar.pion@stillfail")
       |> ignore
@@ -455,16 +537,45 @@ fn radio_chip_grid_node(parent : view::View, said : () -> String, pairs : Array[
 }
 
 ///|
-/// 2×2 scope radio group (`all`, `mine`, `watching`, `hidden`) styled as Fill count chips with single Tab stop and arrow keys.
-fn cvp_scope_grid_node(parent : view::View, scope_now : () -> String, on_pick : (String) -> Unit) -> Unit {
-  radio_chip_grid_node(parent, fn() { sf::t("web-main.projects.scope") }, [[("all", fn() { sf::t("web-main.filter.chats.all") }), ("mine", fn() { sf::t("web-main.filter.chats.mine") })], [("watching", fn() { sf::t("web-main.filter.watching") }), ("hidden", fn() { sf::t("web-main.filter.hidden") })]], scope_now, on_pick, round=fn(chip) { chip.radius(.By(fn() { if sf::comma_look() { sf::comma_menu_row_corner } else { ui::tree_theme().corner(.Lg) } }), loc="src/sfpages/sidebar.pion@stillfail") |> ignore })
+/// The corner of a filter panel's radio chip: Comma's menu row's, else the tree's large one.
+fn filter_chip_round(chip : view::View) -> Unit {
+  chip.radius(.By(fn() { if sf::comma_look() { sf::comma_menu_row_corner } else { ui::tree_theme().corner(.Lg) } }), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
 }
 
 ///|
-/// Bottom navigation row inside `chats_view_panel` (已隐藏 / 已归档).
-fn cvp_nav_row_node(parent : view::View, icon : String, label : () -> String, checked : Bool, on_press : () -> Unit, comma? : Bool) -> Unit {
+/// One row of radio chips in a filter panel (`chats_view_panel`'s look, the inbox's state): one Tab stop, arrow keys
+/// between them, each chip as wide as its words at least and the row's room shared out, wrapping to another line where
+/// they fit not (so no chip's words are ever cut). Where `now()` is none of `items`, none is chosen.
+pub fn filter_radio_row_node(parent : view::View, said : () -> String, items : Array[(String, () -> String)], now : () -> String, on_pick : (String) -> Unit) -> Unit {
+  sf::radio_chip_group(parent, said, now, on_pick, fn(row, rg) {
+    row.row(.Is(true), loc="src/sfpages/sidebar.pion@stillfail").wraps(.Is(Some(6.0)), loc="src/sfpages/sidebar.pion@stillfail").gap(.Is(6.0), loc="src/sfpages/sidebar.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
+    for entry in items {
+      radio_chip_node(row, rg, entry.0, entry.1, filter_chip_round, false)
+    }
+  }, loc="src/sfpages/sidebar.pion@stillfail")
+  |> ignore
+}
+
+///|
+/// 2×2 scope radio group (`all`, `mine`, `watching`, `hidden`) styled as Fill count chips with single Tab stop and arrow keys.
+fn cvp_scope_grid_node(parent : view::View, scope_now : () -> String, on_pick : (String) -> Unit) -> Unit {
+  radio_chip_grid_node(parent, fn() { sf::t("web-main.projects.scope") }, [[("all", fn() { sf::t("web-main.filter.chats.all") }), ("mine", fn() { sf::t("web-main.filter.chats.mine") })], [("watching", fn() { sf::t("web-main.filter.watching") }), ("hidden", fn() { sf::t("web-main.filter.hidden") })]], scope_now, on_pick, round=filter_chip_round)
+}
+
+///|
+/// The scope of a workspace whose lists are the person's own alone (`sfbase::workspace_chats_mine_only`): `mine`,
+/// `watching` and `hidden` in one row, as the 2×2 grid would leave a hole where 全部会话 was.
+fn cvp_scope_mine_row_node(parent : view::View, scope_now : () -> String, on_pick : (String) -> Unit) -> Unit {
+  filter_radio_row_node(parent, fn() { sf::t("web-main.projects.scope") }, [("mine", fn() { sf::t("web-main.filter.chats.mine") }), ("watching", fn() { sf::t("web-main.filter.watching") }), ("hidden", fn() { sf::t("web-main.filter.hidden") })], scope_now, on_pick)
+}
+
+///|
+/// A filter panel's bottom row that leads to a view of its own (`chats_view_panel`'s 已隐藏 / 已归档, the inbox's
+/// 最近通知记录): its icon, its words, and at its end a check while `checked()` (that view shown, read out checked too), a
+/// chevron otherwise.
+pub fn filter_panel_nav_row_node(parent : view::View, icon : String, label : () -> String, checked : () -> Bool, on_press : () -> Unit, comma? : Bool) -> Unit {
   let comma = match comma { Some(x) => x, None => false }
-  sf::action_box_node(parent, label, fn(_) { on_press() }, fn(row) {
+  sf::action_box_node(parent, label, fn(_) { on_press() }, check=fn() { if checked() { view::Check::On } else { view::Check::Off } }, fn(row) {
     let px = if comma { if sf::in_small_panel_node(row) { 6.0 } else { 0.0 } } else { 8.0 }
     row
     .row(.Is(true), loc="src/sfpages/sidebar.pion@stillfail")
@@ -485,11 +596,7 @@ fn cvp_nav_row_node(parent : view::View, icon : String, label : () -> String, ch
     .cuts(.Is(true), loc="src/sfpages/sidebar.pion@stillfail")
     .allow_ellipsis(.Is(true), loc="src/sfpages/sidebar.pion@stillfail")
     |> ignore
-    if checked {
-      sf::icon_node(row, "check", 14.0, .By(fn() { sf::theme().p.accent }), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
-    } else {
-      sf::icon_node(row, "chevron-right", 14.0, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
-    }
+    sf::icon_node(row, "", 14.0, .By(fn() { let p = sf::theme().p; if checked() { p.accent } else { p.muted } }), name_now=fn() { if checked() { "check" } else { "chevron-right" } }, loc="src/sfpages/sidebar.pion@stillfail") |> ignore
   }, loc="src/sfpages/sidebar.pion@stillfail")
   |> ignore
 }
@@ -497,12 +604,16 @@ fn cvp_nav_row_node(parent : view::View, icon : String, label : () -> String, ch
 ///|
 /// Compact left-right scope selector for Comma look: dropdown select on desktop popover (`in_pop`),
 /// stepped submenu row on mobile sheet (`!in_pop`).
-fn cvp_comma_scope_row_node(parent : view::View, scope_now : () -> String, in_pop : Bool, in_board : Bool, in_archive : Bool, from : sf::Anchor, along : view::Along, close : () -> Unit, go : (String) -> Unit) -> Unit {
-  let scopes : Array[(String, String)] = if in_board {
+fn cvp_comma_scope_row_node(parent : view::View, scope_now : () -> String, in_pop : Bool, in_board : Bool, in_archive : Bool, from : sf::Anchor, along : view::Along, close : () -> Unit, go : (String) -> Unit, mine_only? : Bool) -> Unit {
+  let mine_only = match mine_only { Some(x) => x, None => false }
+  let every : Array[(String, String)] = if in_board {
     [("all", "web-main.filter.chats.all"), ("mine", "web-main.filter.chats.mine")]
   } else {
     [("all", "web-main.filter.chats.all"), ("mine", "web-main.filter.chats.mine"), ("watching", "web-main.filter.watching"), ("hidden", "web-main.filter.hidden")]
   }
+  // (a workspace whose lists are the person's own alone offers no 全部会话)
+  let scopes = if mine_only { collections::arr_filter(every, fn(pair) { pair.0 != "all" }) } else { every }
+  let fallback = if mine_only { "web-main.filter.chats.mine" } else { "web-main.filter.chats.all" }
   let scope_label = fn() -> String {
     let cur = scope_now()
     if cur == "archive" {
@@ -513,7 +624,7 @@ fn cvp_comma_scope_row_node(parent : view::View, scope_now : () -> String, in_po
         return sf::t(pair.1)
       }
     }
-    sf::t("web-main.filter.chats.all")
+    sf::t(fallback)
   }
   if in_pop {
     parent.box(fn(row) {
@@ -593,6 +704,8 @@ fn chats_view_panel(src : sfbase::Source, ws : String, from : sf::Anchor, shown 
   let archive = match archive { Some(x) => x, None => Option::None }
 
   let in_archive = shown == "archive"
+  // (a workspace whose lists are the person's own alone: no 全部会话 to pick, and on the board no scope at all)
+  let mine_only = signals::untracked(fn() { sfbase::workspace_chats_mine_only(ws) })
   let arc_sheet = !in_archive && !in_board && ui::pointing() is .Finger && signals::untracked(fn() { sfbase::arc_sidebar_on(src) })
   let end : Option[(view::View) -> Unit] = if arc_sheet { Some(fn(h) { arc_filter_clear(h, ws) }) } else { None }
   sf::panel_nodes(sf::t("web-main.filter.chats"), fn(pv, close) {
@@ -606,23 +719,12 @@ fn chats_view_panel(src : sfbase::Source, ws : String, from : sf::Anchor, shown 
       }
     }
     pv.box(fn(col) {
-      let in_pop = sf::in_small_panel_node(pv)
-      let comma = sf::comma_look_now()
-      let rule_bleed : Option[Double] = if comma { Some(if in_pop { sf::panel_pad } else { sf::panel_words }) } else { Option::None }
-      let comma_px = if in_pop && comma { 6.0 } else { 0.0 }
-      let body_px = if in_pop { if comma { comma_px } else { cvp_body_in } } else { 0.0 }
+      let fit = filter_panel_fit(pv, col, top_pad=if in_archive || in_board { cvp_pad_x } else { 0.0 })
+      let in_pop = fit.in_pop
+      let comma = fit.comma
+      let rule_bleed = fit.rule_bleed
+      let body_px = fit.body_px
       let sec_in = if comma { 0.0 } else { cvp_in }
-      let cap_px = if comma { 0.0 } else { cvp_cap_pad }
-      col.row(.Is(false), loc="src/sfpages/sidebar.pion@stillfail").gap(.Is(if comma { 8.0 } else { 10.0 }), loc="src/sfpages/sidebar.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
-      if in_pop {
-        if comma {
-          col.padding(.Is((0.0, 6.0, 0.0, 0.0)), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
-        } else {
-          let top_pad = if in_archive || in_board { cvp_pad_x } else { 0.0 }
-          col.padding(.Is((cap_px, top_pad, cap_px, cvp_pad_x)), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
-          sf::corner_card_node(col, fn() { sf::r_menu }, inset=fn() { sf::panel_pad + cvp_pad_x })
-        }
-      }
       if in_archive {
         // Archive mode: scope switch on top, archive project/tag quick-picks & "更多…" picker in middle
         // (when candidates exist), and checked Archived nav row at the bottom (matching normal mode's spatial
@@ -630,23 +732,28 @@ fn chats_view_panel(src : sfbase::Source, ws : String, from : sf::Anchor, shown 
         col.box(fn(sec) {
           sec.row(.Is(false), loc="src/sfpages/sidebar.pion@stillfail").gap(.Is(6.0), loc="src/sfpages/sidebar.pion@stillfail").padding(.Is((body_px, 0.0, body_px, 0.0)), loc="src/sfpages/sidebar.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
           if comma {
-            cvp_comma_scope_row_node(sec, scope_now, in_pop, false, true, from, along, close, go)
+            cvp_comma_scope_row_node(sec, scope_now, in_pop, false, true, from, along, close, go, mine_only~)
           } else {
             sec.box(fn(t) {
               t.padding(.Is((cvp_in, 2.0, cvp_in, 2.0)), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
               sf::words_node(t, fn() { sf::t("web-main.projects.scope") }, fn() { cvp_head_look }, loc="src/sfpages/sidebar.pion@stillfail") |> ignore
             }, loc="src/sfpages/sidebar.pion@stillfail")
             |> ignore
-            cvp_scope_grid_node(sec, scope_now, fn(k) {
+            let pick = fn(k : String) {
               go(k)
               close()
-            })
+            }
+            if mine_only {
+              cvp_scope_mine_row_node(sec, scope_now, pick)
+            } else {
+              cvp_scope_grid_node(sec, scope_now, pick)
+            }
           }
         }, loc="src/sfpages/sidebar.pion@stillfail")
         |> ignore
         match archive {
           Some(af) => {
-            cvp_rule_node(col, bleed?=rule_bleed)
+            filter_panel_rule_node(col, bleed?=rule_bleed)
             col.box(fn(sec) {
               sec.row(.Is(false), loc="src/sfpages/sidebar.pion@stillfail").gap(.Is(0.0), loc="src/sfpages/sidebar.pion@stillfail").padding(.Is((body_px, 0.0, body_px, 0.0)), loc="src/sfpages/sidebar.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
               let keys_c = signals::computed(fn(_) {
@@ -792,11 +899,11 @@ fn chats_view_panel(src : sfbase::Source, ws : String, from : sf::Anchor, shown 
           }
           Option::None => ()
         }
-        cvp_rule_node(col, bleed?=rule_bleed)
+        filter_panel_rule_node(col, bleed?=rule_bleed)
         col.box(fn(nav) {
           let nav_px = if comma { 0.0 } else { body_px }
           nav.row(.Is(false), loc="src/sfpages/sidebar.pion@stillfail").padding(.Is((nav_px, 0.0, nav_px, 0.0)), loc="src/sfpages/sidebar.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
-          cvp_nav_row_node(nav, "archive", fn() { sf::t("web-main.filter.archived") }, true, close, comma=comma)
+          filter_panel_nav_row_node(nav, "archive", fn() { sf::t("web-main.filter.archived") }, fn() { true }, close, comma=comma)
         }, loc="src/sfpages/sidebar.pion@stillfail")
         |> ignore
         return
@@ -981,29 +1088,33 @@ fn chats_view_panel(src : sfbase::Source, ws : String, from : sf::Anchor, shown 
           }, loc="src/sfpages/sidebar.pion@stillfail")
           |> ignore
         }
-        cvp_rule_node(col, bleed?=rule_bleed)
+        filter_panel_rule_node(col, bleed?=rule_bleed)
       }
-      // Section 2: Scope
-      col.box(fn(sec) {
-        sec.row(.Is(false), loc="src/sfpages/sidebar.pion@stillfail").gap(.Is(6.0), loc="src/sfpages/sidebar.pion@stillfail").padding(.Is((body_px, 0.0, body_px, 0.0)), loc="src/sfpages/sidebar.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
-        if comma {
-          cvp_comma_scope_row_node(sec, scope_now, in_pop, in_board, false, from, along, close, go)
-        } else {
-          sec.box(fn(t) {
-            t.padding(.Is((cvp_in, 2.0, cvp_in, 2.0)), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
-            sf::words_node(t, fn() { sf::t("web-main.projects.scope") }, fn() { cvp_head_look }, loc="src/sfpages/sidebar.pion@stillfail") |> ignore
-          }, loc="src/sfpages/sidebar.pion@stillfail")
-          |> ignore
-          if in_board {
-            sf::seg_fill_node(sec, fn() { [sf::t("web-main.filter.chats.all"), sf::t("web-main.filter.chats.mine")] }, fn() { if scope_now() == "mine" { 1 } else { 0 } }, fn(i) { go(if i == 1 { "mine" } else { "all" }) }, said=sf::t("web-main.projects.scope"), loc="src/sfpages/sidebar.pion@stillfail")
-            |> ignore
+      // Section 2: Scope (none on a board that has no scope to pick)
+      if !(in_board && mine_only) {
+        col.box(fn(sec) {
+          sec.row(.Is(false), loc="src/sfpages/sidebar.pion@stillfail").gap(.Is(6.0), loc="src/sfpages/sidebar.pion@stillfail").padding(.Is((body_px, 0.0, body_px, 0.0)), loc="src/sfpages/sidebar.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
+          if comma {
+            cvp_comma_scope_row_node(sec, scope_now, in_pop, in_board, false, from, along, close, go, mine_only~)
           } else {
-            cvp_scope_grid_node(sec, scope_now, fn(k) { go(k) })
+            sec.box(fn(t) {
+              t.padding(.Is((cvp_in, 2.0, cvp_in, 2.0)), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
+              sf::words_node(t, fn() { sf::t("web-main.projects.scope") }, fn() { cvp_head_look }, loc="src/sfpages/sidebar.pion@stillfail") |> ignore
+            }, loc="src/sfpages/sidebar.pion@stillfail")
+            |> ignore
+            if in_board {
+              sf::seg_fill_node(sec, fn() { [sf::t("web-main.filter.chats.all"), sf::t("web-main.filter.chats.mine")] }, fn() { if scope_now() == "mine" { 1 } else { 0 } }, fn(i) { go(if i == 1 { "mine" } else { "all" }) }, said=sf::t("web-main.projects.scope"), loc="src/sfpages/sidebar.pion@stillfail")
+              |> ignore
+            } else if mine_only {
+              cvp_scope_mine_row_node(sec, scope_now, fn(k) { go(k) })
+            } else {
+              cvp_scope_grid_node(sec, scope_now, fn(k) { go(k) })
+            }
           }
-        }
-      }, loc="src/sfpages/sidebar.pion@stillfail")
-      |> ignore
-      cvp_rule_node(col, bleed?=rule_bleed)
+        }, loc="src/sfpages/sidebar.pion@stillfail")
+        |> ignore
+        filter_panel_rule_node(col, bleed?=rule_bleed)
+      }
       // Section 3: Filters (Projects + Tags)
       col.box(fn(sec) {
         sec.row(.Is(false), loc="src/sfpages/sidebar.pion@stillfail").gap(.Is(0.0), loc="src/sfpages/sidebar.pion@stillfail").padding(.Is((body_px, 0.0, body_px, 0.0)), loc="src/sfpages/sidebar.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
@@ -1176,24 +1287,24 @@ fn chats_view_panel(src : sfbase::Source, ws : String, from : sf::Anchor, shown 
         }
       }, loc="src/sfpages/sidebar.pion@stillfail")
       |> ignore
-      cvp_rule_node(col, bleed?=rule_bleed)
+      filter_panel_rule_node(col, bleed?=rule_bleed)
       // Bottom nav
       col.box(fn(nav) {
         let nav_px = if comma { 0.0 } else { body_px }
         nav.row(.Is(false), loc="src/sfpages/sidebar.pion@stillfail").gap(.Is(2.0), loc="src/sfpages/sidebar.pion@stillfail").padding(.Is((nav_px, 0.0, nav_px, 0.0)), loc="src/sfpages/sidebar.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
         if in_board {
-          cvp_nav_row_node(nav, "eye-off", fn() { sf::t("web-main.filter.hidden") }, false, fn() {
+          filter_panel_nav_row_node(nav, "eye-off", fn() { sf::t("web-main.filter.hidden") }, fn() { false }, fn() {
             go("hidden")
             close()
           }, comma=comma)
         }
         if waiting {
-          cvp_nav_row_node(nav, "bell", fn() { sf::t("web-main.filter.waiting") }, false, fn() {
+          filter_panel_nav_row_node(nav, "bell", fn() { sf::t("web-main.filter.waiting") }, fn() { false }, fn() {
             go("attention")
             close()
           }, comma=comma)
         }
-        cvp_nav_row_node(nav, "archive", fn() { sf::t("web-main.filter.archived") }, false, fn() {
+        filter_panel_nav_row_node(nav, "archive", fn() { sf::t("web-main.filter.archived") }, fn() { false }, fn() {
           go("archive")
           close()
         }, comma=comma)

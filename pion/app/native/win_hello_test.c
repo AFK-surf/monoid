@@ -80,6 +80,19 @@ int main(void) {
   same("ERROR_INVALID_WINDOW_HANDLE", win_hello_hresult_error(HRESULT_FROM_WIN32(ERROR_INVALID_WINDOW_HANDLE)), "not_in_front");
   same("E_FAIL", win_hello_hresult_error(E_FAIL), "windows_hello_0x80004005");
 
+  // Hello surely not here only where Windows says so (none, not set up, off by policy, no such class): busy, available,
+  // an answer not known or a failure to ask is not that
+  if (!win_hello_absent_for(S_OK, UserConsentVerifierAvailability_DeviceNotPresent)) printf("hello: DeviceNotPresent not absent\n"), bad = 1;
+  if (!win_hello_absent_for(S_OK, UserConsentVerifierAvailability_NotConfiguredForUser)) printf("hello: NotConfiguredForUser not absent\n"), bad = 1;
+  if (!win_hello_absent_for(S_OK, UserConsentVerifierAvailability_DisabledByPolicy)) printf("hello: DisabledByPolicy not absent\n"), bad = 1;
+  if (!win_hello_absent_for(REGDB_E_CLASSNOTREG, 0) || !win_hello_absent_for(E_NOINTERFACE, 0) || !win_hello_absent_for(CLASS_E_CLASSNOTAVAILABLE, 0))
+    printf("hello: no such class not absent\n"), bad = 1;
+  if (win_hello_absent_for(S_OK, UserConsentVerifierAvailability_Available)) printf("hello: Available taken as absent\n"), bad = 1;
+  if (win_hello_absent_for(S_OK, UserConsentVerifierAvailability_DeviceBusy)) printf("hello: DeviceBusy taken as absent\n"), bad = 1;
+  if (win_hello_absent_for(S_OK, 99)) printf("hello: an unknown answer taken as absent\n"), bad = 1;
+  if (win_hello_absent_for(E_FAIL, UserConsentVerifierAvailability_DeviceNotPresent) || win_hello_absent_for(E_ACCESSDENIED, 0))
+    printf("hello: a failure to ask taken as absent\n"), bad = 1;
+
   // the parameterized IIDs, as WinRT makes them (the algorithm first, on IAsyncOperation<Boolean>'s known IID)
   static const IID op_bool = {0xcdb5efb3, 0x5788, 0x509d, {0x9b, 0xe1, 0x71, 0xcc, 0xb8, 0xa3, 0x36, 0x2a}};
   iid_is("IAsyncOperation<Boolean>", OP "b1)", &op_bool);
@@ -119,6 +132,10 @@ int main(void) {
   // and again, on a thread WinRT was begun on already (win_core.c's person thread): the same
   const char *again = win_hello_check();
   same("availability again", again, avail);
+  // and whether it is surely not here, as that answer says
+  int absent = win_hello_definitely_no_lock();
+  printf("hello: surely no Hello here: %d\n", absent);
+  if (absent && !avail) printf("hello: available, yet said surely absent\n"), bad = 1;
   RoUninitialize();
 
   if (!bad) printf("hello: Windows Hello's answers said as the core's hosts say them, its IIDs WinRT's, nothing asked over no window\n");

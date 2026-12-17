@@ -83,6 +83,9 @@ struct McpListJob {
   visible : String
   // Session-scoped CMFT MCP server names (JSON array) whose `<server>__*` global tools are shadowed.
   shadowed : String
+  // A CMFT session whose own servers could not be read, none mounted (`CmftState::hides_global_managed`): which global
+  // tools they shadow is unknown, so the managed servers' are left out (the workspace's plugins kept).
+  hide_managed : Bool
   rid : String
   done : host_http::Pending
 }
@@ -104,7 +107,7 @@ fn McpListJob::run(self : McpListJob, w : World) -> Unit {
   } else { [] }
   let seen : Map[String, Bool] = Map::new()
   for d in visible { seen.set(d.name, true) }
-  if self.mcp_scope != "core" && self.mcp_scope != "plugins" { mcp_list_merge_managed(visible, seen, self.managed.exposed_for(w, self.ws), shadowed) }
+  mcp_list_job_merge(visible, seen, self.mcp_scope, self.hide_managed, shadowed, fn() { self.managed.exposed_for(w, self.ws) })
   match self.plugins { Some(t) if plugin_tools_listed(self.mcp_scope) => { match plugin_install_listed(w, t, self.ws, seen) { Some(d) => visible.push(d); None => () }; for d in plugin_decls(w, t, self.ws, seen) { visible.push(d) } }; _ => () }
   // (the plugins' own mount, as a server's, within no budget: Antigravity mounts it apart too, and its `station_tool`
   // would reach none of them there)
@@ -119,6 +122,13 @@ fn mcp_list_merge_managed(visible : Array[station_tools::ToolDecl], seen : Map[S
   for d in exposed {
     if !seen.contains(d.name) && !cmft_tool_shadowed(d.name, shadowed) { seen.set(d.name, true); visible.push(d) }
   }
+}
+
+// What a list job merges of the managed servers' (`exposed`, asked only where any is): on merged `/mcp` alone, none for a
+// CMFT session whose own servers cannot be read (`hide_managed`).
+fn mcp_list_job_merge(visible : Array[station_tools::ToolDecl], seen : Map[String, Bool], mcp_scope : String, hide_managed : Bool, shadowed : Array[String], exposed : () -> Array[station_tools::ToolDecl]) -> Unit {
+  if mcp_scope == "core" || mcp_scope == "plugins" || hide_managed { return }
+  mcp_list_merge_managed(visible, seen, exposed(), shadowed)
 }
 
 // Where the workspace's plugin tools are listed: merged `/mcp` (every runtime but Claude Code) and their own mount
@@ -152,11 +162,11 @@ fn McpCallJob::run(self : McpCallJob, w : World) -> Unit {
   let _ = self.done.send(reply(200, rpc.to_json()))
 }
 
-fn McpServers::list_later(self : McpServers, waits : WaitPool, ws : String, runtime : String, visible : Array[station_tools::ToolDecl], id : base_codec::Json, done : host_http::Pending, plugins_too : Bool = true, shadowed : Array[String] = [], mcp_scope : String = "") -> Bool {
+fn McpServers::list_later(self : McpServers, waits : WaitPool, ws : String, runtime : String, visible : Array[station_tools::ToolDecl], id : base_codec::Json, done : host_http::Pending, plugins_too : Bool = true, shadowed : Array[String] = [], mcp_scope : String = "", hide_managed : Bool = false) -> Bool {
   let wire : Array[base_codec::Json] = []
   for d in visible { wire.push(decl_wire(d)) }
   let shad = if shadowed.length() > 0 { base_codec::json_stringify(strs_json(shadowed)) } else { "" }
-  waits.submit(Job::McpList(McpListJob::{ managed: self.managed, plugins: if plugins_too { self.plugins } else { None }, ws: ws, runtime: runtime, mcp_scope: mcp_scope, visible: base_codec::json_stringify(base_codec::json_arr(wire)), shadowed: shad, rid: base_codec::json_stringify(id), done: done }))
+  waits.submit(Job::McpList(McpListJob::{ managed: self.managed, plugins: if plugins_too { self.plugins } else { None }, ws: ws, runtime: runtime, mcp_scope: mcp_scope, visible: base_codec::json_stringify(base_codec::json_arr(wire)), shadowed: shad, hide_managed, rid: base_codec::json_stringify(id), done: done }))
 }
 
 fn McpServers::call_later(self : McpServers, grants : WaitPool, ws : String, name : String, args : base_codec::Json, id : base_codec::Json, done : host_http::Pending, server : String = "") -> Bool {

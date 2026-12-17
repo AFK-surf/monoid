@@ -129,6 +129,57 @@ fn is_non_outflow_chats_table(tbl : String) -> Bool {
     "progress_last_post" => true
     "handed_over" => true
     "deliveries" => true
+    // A Comma index's own file (comma-indexes/<ws>.db), never read by an answer: `stats_index`'s triggers write only
+    // `comma_stats_age`, whose one trigger writes itself.
+    "stats_index" => true
+    "task_index" => true
+    "meta" => true
+    "comma_stats_age" => true
+    "comma_stats_age_progress" => true
+    "comma_stats_age_station_gen" => true
+    // Neither read by outflowchats.pion nor the table of any trigger.
+    "runtime_sessions" => true
+    "latest_thread_rows" => true
+    "latest_thread_scopes" => true
+    "latest_thread_members" => true
+    "latest_thread_meta" => true
+    "session_list_rows" => true
+    "session_binding_rows" => true
+    "session_count_meta" => true
+    "session_turns" => true
+    "workspace_activity" => true
+    "card_outbox_head" => true
+    "card_outbox_meta" => true
+    "card_posts" => true
+    "card_post_scopes" => true
+    "widget_source_rows" => true
+    "widget_source_scopes" => true
+    "widget_states" => true
+    "usage_chat_dirty_scope" => true
+    "usage_chat_progress" => true
+    "usage_detail_lookup" => true
+    "usage_history" => true
+    "usage_minute_scope" => true
+    "remote_run_progress" => true
+    "session_creators" => true
+    "cloud_archive_objects" => true
+    "cloud_catalog_upkeep" => true
+    "cloud_compactions" => true
+    "cloud_fence_pins" => true
+    "mesh_relay_records" => true
+    "mesh_relay_tokens" => true
+    "devices" => true
+    "identities" => true
+    "auth_kv" => true
+    "open_proposals" => true
+    "pending_proposals" => true
+    // Not read by outflowchats.pion; their triggers write only tables no answer reads, with no trigger writing one
+    // that does: `opened_chats` `cmft_short_lived`, `card_outcomes` `usage_chat_cards` (then `usage_chat_stats`),
+    // `usage_detail` `usage_detail_lookup`, `session_up_job_rows` `workspace_up_sessions` and `job_name_first`.
+    "opened_chats" => true
+    "card_outcomes" => true
+    "usage_detail" => true
+    "session_up_job_rows" => true
     _ => false
   }
 }

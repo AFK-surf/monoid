@@ -364,7 +364,7 @@ fn ots_array_end(t : String, pos : Int, xs : Array[base_codec::Json], items : Op
 }
 
 /// Reuse the entire input only after every field matched. Rebuild just a noncanonical field if its boundary is known.
-fn ots_slice_canonical(t : String, fs : Array[(String, base_codec::Json)]) -> Option[(String, Array[store::OverviewFieldText], Map[String, Int], Option[Array[store::OverviewProfileText]])] {
+fn ots_slice_canonical(t : String, fs : Array[(String, base_codec::Json)], split : Int = -1) -> Option[(String, Array[store::OverviewFieldText], Map[String, Int], Option[Array[store::OverviewProfileText]])] {
   if t.length() < 2 || t.code_unit_at(0) != 123 { return None }
   let fields : Array[store::OverviewFieldText] = Array::with_capacity(fs.length())
   let index : Map[String, Int] = Map::new()
@@ -411,5 +411,9 @@ fn ots_slice_canonical(t : String, fs : Array[(String, base_codec::Json)]) -> Op
     fields.push(store::OverviewFieldText::{ key, key_text, value, text })
   }
   if p != t.length() - 1 || t.code_unit_at(p) != 125 { return None }
-  Some((if whole { t } else { join_overview_fields(fields, t.length()) }, fields, index, profiles))
+  let text = if split >= 0 {
+    let size = t.length() - fields[index.get("profiles").unwrap_or(0)].text.length()
+    join_overview_fields(fields, if size < 0 { 24 } else { size + 24 }, split~)
+  } else if whole { t } else { join_overview_fields(fields, t.length()) }
+  Some((text, fields, index, profiles))
 }

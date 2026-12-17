@@ -33,14 +33,14 @@ test "rig_heard_load: what a rig last said of its load, an object alone" {
 }
 
 test "station_use resolves managed stations before personal approvals" {
-  let roster = rgl_j("{\"rigs\":[{\"id\":\"a\",\"name\":\"Build\",\"managed\":\"org\",\"caps\":[\"tasks\"]},{\"id\":\"b\",\"managed\":\"org\",\"caps\":[\"devices\"]},{\"id\":\"c\"}]}")
-  let allowed = match org_station_use(roster, "build", None, false) { Some(j) => j; None => panic("missing task guidance") }
-  let denied = match org_station_use(roster, "b", None, false) { Some(j) => j; None => panic("missing refusal") }
-  rgl_must(base_codec::json_stringify(allowed).contains("station_task"), "preauthorized tasks")
-  rgl_must(prop(denied, "isError") is Bool(true), "no task capability")
+  let roster = rgl_j("{\"rigs\":[{\"id\":\"a\",\"name\":\"Build\",\"managed\":\"org\",\"pool_id\":\"p1\",\"vault_allow\":false},{\"id\":\"b\",\"managed\":\"org\",\"vault_allow\":true},{\"id\":\"c\"}]}")
+  for id in ["build", "b"] {
+    let tasks = match org_station_use(roster, id, None, false) { Some(j) => j; None => panic("missing task guidance") }
+    rgl_must(base_codec::json_stringify(tasks).contains("station_task") && !(prop(tasks, "isError") is Bool(true)), "preauthorized tasks")
+  }
   for id in ["a", "b"] {
     let dev = match org_station_use(roster, id, Some("screen"), false) { Some(j) => j; None => panic("missing device guidance") }
-    rgl_must((prop(dev, "isError") is Bool(true)) == (id == "a"), "devices scope")
+    rgl_must(!(prop(dev, "isError") is Bool(true)), "preauthorized devices")
     let done = match org_station_use(roster, id, Some("screen"), true) { Some(j) => j; None => panic("missing release guidance") }
     rgl_must(base_codec::json_stringify(done).contains("no personal release"), "no release")
   }

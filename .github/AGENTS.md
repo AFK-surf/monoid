@@ -1,6 +1,7 @@
 # Working on CI (for agents)
 
-- `workflows/pipeline.yml` targets `main`. Ready same-repo PRs run Linux checks (incl. ARM64 shell for portable tests); forks use `contributions`; drafts skip. Queue (`merge_group`) tests the combined tree on Linux/Mac/Windows + release smoke. Both require `gate`. Main pushes deploy beta: `pipeline.yml` (`deployed/beta`, clients/cloud/TUI) and `workflows/beta-station.yml` (`deployed/beta-station`, bootstrapping from `deployed/beta`, station). Use `workflow_dispatch` for manual checks; `scripts/plan.sh` selects parts/checks.
+- Ready same-repo PRs to main run Linux checks (ARM64 shell for portable tests). Forks use `contributions`, drafts skip. Merge groups test Linux/Mac/Windows and release smoke. Both require `gate`. Use `workflow_dispatch` for manual checks. `scripts/plan.sh` selects parts.
+- Hosted jobs record GitHub deployments (`deployed/beta`, `deployed/beta-station`, `deployed/stable`). Require a valid success. Only a full scan with no statuses allows old tags, then beta for Station. API errors stop planning. Deployments do not prevent Git GC. Keep refs like `release/*` so `git cat-file -e` can find old release SHAs.
 - `scripts/wait-shell.sh` and `scripts/acquire-*` find runs by head SHA (`event=push` on main, `event=merge_group` in queue, else PR/push); verify receipts by artifact suffix (PR merge SHA) and keep checkout/OIDC/uploads on `github.sha`.
 - `workflows/preview.yml` is `main` push/dispatch only. Standalone workflows (`pion-updater`, `pion-launcher`, `pion-runner`, `rules`, `apptools`, `pion-plugin-registry`, `pion-plugin-sdk`, `station-docker`, `pion-ui`, `pion-station-main`, `pion-station`) use `push: [main]` + `pull_request: [main]` (matching `paths` except `pion-ui`/`pion-station-main`/`pion-station` omit `pull_request.paths` for Ruleset `*-gate`, PR concurrency, draft/fork guards; L4ES excludes `pull_request`; `pion-station*` pass `PIPELINE_HEAD_SHA`). `pion-ui`, `pion-station-main`, and `pion-station` add `merge_group`, PR tiering, `main` `tree_id`/skip reuse (`pion-station-main`: +4h CAS freshness, 5d idle-skip `schedule`; `pion-ui`: 4h cache-warm `schedule`), and `*-gate`. `cache-prune.yml` uses schedule/dispatch. Stay under `GITHUB_TOKEN`'s 1,000 req/hr REST limit: prefer git/GraphQL, poll 15 s (skip `/artifacts` while queued), save caches on change only.
 - Every job sets `timeout-minutes` <= 5 except `scripts/ci-timeouts.py`'s `LONGER` (10m; 15m: `prebuild.yml` `build`,
@@ -33,12 +34,12 @@
   from stage 1 when rebuilt, keeping pionc's CAS via `actions/pion-cas`. Each Rust check shard uses its own runner
   and Cargo target; `plan.sh` selects Rust checks when inputs change.
 - Keep Apple natives, Xcode, and simulators on Mac pools. `check-mac`, `station-host-macos*`, and `desktop-build`
-  use `macos-26` in the queue (`macos-ci` on main unless `vars.MINI1 = 'off'`). `desktop-build` uses R2 `--hand`.
+  use `macos-26` in the queue (`macos-ci` on main unless `vars.MINI1 = 'off'`). Stable keeps R2 `--hand` on hosted Macs.
   `workflows/macos-pion-cache.yml` alone may save hosted CAS on `release/*` after a manual warm. Keep the four `natives-mac*` builds separate
-  so readers and the station shell can finish within five minutes. On main's self-hosted Macs these jobs and
-  `workflows/stable.yml`'s `station-natives-*` use `native.ts ensure --publish-store` (Cloudflare token, `production`
-  env), never `--publish` (Shanghai's uploads cut at 5m; native-artifacts keeps main's newest 10); `macos-26` or no
-  token use `--publish`. Android builds and `station-update` use Mini1; Mac app/station signing use `macos-26`.
+  so readers and the station shell can finish within five minutes. Main's hosted Macs use `--publish`. Main's self-hosted
+  Macs and stable's `station-natives-*` use `--publish-store` when the production token is available. This avoids
+  slow uploads from Shanghai and keeps stable parts for reruns after main replaces the newest 10 in native-artifacts.
+  Android builds use `ubuntu-24.04`. Mac signing uses `macos-26`.
 - A job that needs another job's output says that job's result in its `if:` (`contains(fromJSON('["success","skipped"]'),
   needs.natives.result)`): one cut at its `timeout-minutes` is `cancelled`, not `failure`, so `!cancelled() && !failure()`
   alone runs downstream jobs without the readers. A `skipped` upstream with `needs:` of its own may be skipped by their
@@ -67,7 +68,7 @@
   jobs; readers kept 14 days, `scripts/release-prune.ts`) has.
 - In `workflows/rules.yml`, `built` runs independently (restoring or preparing Pion itself). `tools` caches upstream Lean
   only on main (passing misses by run artifact; `proved` fails on eviction) and proves fresh code; Tamarin stays independent.
-- Stable builds the Pion apps with the release's own scripts in `pion/app/scripts`. Windows reads the beta's CAS
+- Stable builds the Pion apps with the release's own scripts in `pion/app/scripts`. Android, macOS and Windows read the beta's CAS
   slots without saving; a release whose checkout still has the Hermes core's `win_core.c` (from before the native apps
   dropped Hermes) still gets the engine and `core.hbc` it builds with. Validate both toolchain pins bytewise as `check-toolchain.sh --read` does.
   Promote the beta web artifact (`cloud-web-pion-<sha>`, prefixed with `monoid-` for monoid) unchanged when present.
@@ -106,8 +107,7 @@
   network fetches on warm hits; on a cache miss or `apk.lock` change it intentionally fetches from Google Maven and
   Maven Central fail-closed (`check-android-java.py: failed to fetch ...` on a Maven outage).
 - Keep `fetch-depth: 0` and a complete checkout on persistent `macos-ci` workspaces. A shallow job leaves
-  `.git/shallow` and sends the next full-depth job through an expensive unshallow. Dedicated shallow pools
-  (`quick` and `mbui-render`) use shallow checkouts. On ephemeral hosted runners that need commit history, use a
+  `.git/shallow` and sends the next full-depth job through an expensive unshallow. On ephemeral hosted runners that need commit history, use a
   shallow actions/checkout@v7 followed by `bash scripts/git-history.sh [--tags] [branch...]` instead of
   `filter: "blob:none"` on actions/checkout (checkout's lazy promisor blob fetch has no retries). Quote `'0'` in
   GitHub Actions expressions because numeric `0` is falsy in `&&` and `||`.

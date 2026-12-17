@@ -163,3 +163,31 @@ test "notice end moves below the count without a leading dot, keeping both butto
     }
   }
 }
+
+///|
+test "list_coming_node spins only while active and keeps identical row height when idle" {
+  let active = signals::signal(false)
+  let t = u5_case(fn(root) {
+    root.box(fn(b) {
+      b.width(.Is(Some(400.0)), loc="src/controls/chat_notice_pill_node_wbtest_test.pion@ui") |> ignore
+      list_coming_node(b, fn() { true }, active=fn() { active.get() }, loc="src/controls/chat_notice_pill_node_wbtest_test.pion@ui") |> ignore
+      words_node(b, fn() { "anchor" }, fn() { u5_words }, loc="src/controls/chat_notice_pill_node_wbtest_test.pion@ui") |> ignore
+    }, loc="src/controls/chat_notice_pill_node_wbtest_test.pion@ui")
+    |> ignore
+  })
+  t.run_for(2000.0)
+  let (_, y_idle, _, _) = collections::opt_unwrap(t.rect_of("anchor"))
+  if !t.drawn_lines().is_empty() { panic("idle list_coming_node should draw no spinner lines") }
+  if !(t.audit() == []) { panic("idle list_coming_node audit failed") }
+  active.set(true)
+  t.draw()
+  let (_, y_active, _, _) = collections::opt_unwrap(t.rect_of("anchor"))
+  if (y_active - y_idle).abs() > 0.5 { panic("layout jump toggling active: idle=\{y_idle} active=\{y_active}") }
+  if t.drawn_lines().is_empty() { panic("active list_coming_node should draw spinner lines") }
+  if !(t.audit() == []) { panic("active list_coming_node audit failed") }
+  active.set(false)
+  t.draw()
+  let (_, y_back, _, _) = collections::opt_unwrap(t.rect_of("anchor"))
+  if (y_back - y_idle).abs() > 0.5 { panic("layout jump toggling back to idle: idle=\{y_idle} back=\{y_back}") }
+  if !t.drawn_lines().is_empty() { panic("returning to idle should remove spinner lines") }
+}

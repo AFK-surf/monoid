@@ -218,6 +218,7 @@ fn account_circuit(owner : TurnOwner, profile_id : String, account_key : String,
 // Whether a turn's failure is its provider's own (a 5xx, an overload): what counts against the account's circuit, and
 // says nothing of the model. A limit is the account's (`mark_spent`), a lost connection may be this machine's.
 fn upstream_failed(kind : TurnFailKind, error : String) -> Bool {
+  if local_failure(error) { return false }
   match kind {
     TurnFailKind::Overloaded => return true
     TurnFailKind::RateLimit | TurnFailKind::Auth | TurnFailKind::ModelUnsupported => return false

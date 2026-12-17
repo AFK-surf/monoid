@@ -237,10 +237,10 @@ fn Batch3FakeDb::answer(self : Batch3FakeDb, op : String, args : base_codec::Jso
         ]))
       }
     }
-  } else if stmt == store::sql_hydrate_listed_messages() || stmt == store::sql_hydrate_picker_messages() {
+  } else if stmt == store::sql_hydrate_listed_messages() || stmt == store::sql_hydrate_search_messages() || stmt == store::sql_hydrate_picker_messages() {
     let keys = match base_codec::json_parse(b3_p_str(p, 0)) { base_codec::JsonParseResult::Ok(base_codec::Json::Arr(ks)) => ks; _ => [] }
     for idx in 0..<keys.length() {
-      rows.push(base_codec::json_arr([
+      let row = [
         base_codec::json_int(idx),
         base_codec::json_str("chat1"),
         base_codec::json_int(0),
@@ -248,7 +248,9 @@ fn Batch3FakeDb::answer(self : Batch3FakeDb, op : String, args : base_codec::Jso
         base_codec::json_null(),
         base_codec::json_null(),
         base_codec::json_null(),
-      ]))
+      ]
+      if stmt == store::sql_hydrate_search_messages() { row.push(base_codec::json_int(0)) }
+      rows.push(base_codec::json_arr(row))
     }
   } else if stmt == store::sql_chat_by_thread() {
     let st = b3_p_str(p, 0)

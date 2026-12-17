@@ -219,12 +219,14 @@ test "rigs: each rig's machine as it last said it to the station that heard it l
   rdt_must(rdt_f(pm[0], "percent") == "0" && rdt_f(pm[1], "percent") == "0" && rdt_f(pm[2], "percent") == "0", "partly meters: " + rdt_s(partly))
 }
 
-test "only organization rigs carry managed and caps" {
-  let view = rdt_j("{\"rigs\":[{\"id\":\"box\",\"owner\":\"u-lin\",\"managed\":\"org\",\"caps\":[\"tasks\",\"devices\",\"forward\"]},{\"id\":\"mine\"}]}")
+test "only organization rigs carry managed and their pool" {
+  let view = rdt_j("{\"rigs\":[{\"id\":\"box\",\"owner\":\"u-lin\",\"managed\":\"org\",\"pool_id\":\"p1\",\"pool_name\":\"GPU\",\"isolation_mode\":\"sandboxed\",\"vault_allow\":true,\"caps\":[\"tasks\"]},{\"id\":\"node\",\"managed\":\"org\"},{\"id\":\"mine\",\"pool_id\":\"p1\",\"vault_allow\":true}]}")
   let rows = rdt_list(rigs_value(rdt_viewer(false), view, []), "rigs")
   rdt_must(rdt_f(rows[0], "mine") == "false", rdt_s(view))
   rdt_must(rdt_f(rows[0], "managed") == "\"org\"", rdt_s(view))
-  rdt_must(rdt_f(rows[0], "caps") == "[\"tasks\",\"devices\",\"forward\"]", rdt_s(view))
-  rdt_must(rdt_f(rows[1], "managed") == "absent", rdt_s(view))
-  rdt_must(rdt_f(rows[1], "caps") == "absent", rdt_s(view))
+  rdt_must(rdt_f(rows[0], "poolId") == "\"p1\"" && rdt_f(rows[0], "poolName") == "\"GPU\"", rdt_s(view))
+  rdt_must(rdt_f(rows[0], "isolationMode") == "\"sandboxed\"" && rdt_f(rows[0], "vaultAllow") == "true", rdt_s(view))
+  rdt_must(rdt_f(rows[0], "caps") == "absent", rdt_s(view))
+  rdt_must(rdt_f(rows[1], "managed") == "\"org\"" && rdt_f(rows[1], "poolId") == "absent" && rdt_f(rows[1], "vaultAllow") == "false", rdt_s(view))
+  for k in ["managed", "poolId", "poolName", "isolationMode", "vaultAllow", "caps"] { rdt_must(rdt_f(rows[2], k) == "absent", k) }
 }

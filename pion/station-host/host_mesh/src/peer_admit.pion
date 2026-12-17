@@ -61,7 +61,7 @@ fn rig_exchange_allowed(store : station_cloud::CloudStore, q : Exchange, secs : 
 
 fn may_notify(store : station_cloud::CloudStore, ws : String, method : String, secs : Int64) -> Bool {
   match store.membership(ws, secs.to_double()) {
-    Some(m) if m.is_oneway() => method == "task.changed" && m.rig.is_none() && store.managed_by_org() && m.has_cap("tasks")
+    Some(m) if m.is_oneway() => org_oneway_admitted(store, m) && org_oneway_notify(m.vault_allow, method)
     Some(m) => m.rig.is_some() && is_rig_outbound_notify(method)
     None => false
   }
@@ -192,18 +192,36 @@ fn PeerTransport::outsiders(self : PeerTransport) -> Int {
   n
 }
 
-pub fn org_oneway_method(caps : Array[String], method : String) -> Bool {
-  let tasks = caps.contains("tasks")
-  let devices = caps.contains("devices")
-  if method == "describe" || method == "session.close" || method == "session.size" { return tasks || devices || caps.contains("forward") }
-  if method == "rig.describe" { return tasks || devices }
-  if method.starts_with("rig.") { return devices }
-  tasks && (method.starts_with("task.") || method.starts_with("sync.") || method == "file.put" || method == "file.get")
+// What a workspace an organization's compute node serves one way may ask of it (RFD §4): its tasks, files, devices
+// and forwarded ports; the workspace's secrets only where its pool's binding lets the node take them (`vault_allow`).
+// Nothing reads the workspace back through it (`file.delete`, locks, marks, memory, skills, ways and the rest).
+pub fn org_oneway_method(vault_allow : Bool, method : String) -> Bool {
+  if method == "describe" || method == "session.close" || method == "session.size" { return true }
+  if method.starts_with("rig.") || method.starts_with("task.") || method.starts_with("sync.") { return true }
+  if method == "file.put" || method == "file.get" { return true }
+  if method == "vault.run" || method == "vault.capture" || method == "vault.capabilities" || method == "vault.revoke" { return vault_allow }
+  false
+}
+
+// What a compute node tells the workspace it serves one way: its tasks' changes, and its secrets' uses only with `vault_allow`.
+pub fn org_oneway_notify(vault_allow : Bool, method : String) -> Bool {
+  method == "task.changed" || (vault_allow && (method == "vault.used" || method == "vault.done"))
+}
+
+// A one-way workspace counts only on an organization's station that is a compute node (or says no mode, as before
+// modes) and no rig of it.
+fn org_oneway_admitted(store : station_cloud::CloudStore, m : station_cloud::Membership) -> Bool {
+  store.managed_by_org() && m.rig.is_none() && org_serves_oneway(store)
+}
+
+pub fn org_serves_oneway(store : station_cloud::CloudStore) -> Bool {
+  let mode = store.org_mode()
+  mode == "" || mode == "compute"
 }
 
 fn restricted_method(store : station_cloud::CloudStore, ws : String, secs : Int64, method : String) -> Bool {
   match store.membership(ws, secs.to_double()) {
-    Some(m) if m.is_oneway() => store.managed_by_org() && m.rig.is_none() && org_oneway_method(m.caps, method)
+    Some(m) if m.is_oneway() => org_oneway_admitted(store, m) && org_oneway_method(m.vault_allow, method)
     Some(m) if m.rig.is_some() => is_rig_allowed_rpc_method(method)
     _ => false
   }
@@ -212,7 +230,7 @@ fn restricted_method(store : station_cloud::CloudStore, ws : String, secs : Int6
 fn org_oneway_forward_peer(store : station_cloud::CloudStore, ws : String, id : String, secs : Int64) -> Bool {
   if !store.managed_by_org() || !store.reached { return false }
   match store.membership(ws, secs.to_double()) {
-    Some(m) if m.is_oneway() && m.has_cap("forward") && m.rig.is_none() => eligible_rig_peer(store, ws, id, secs).is_some()
+    Some(m) if m.is_oneway() && org_oneway_admitted(store, m) => eligible_rig_peer(store, ws, id, secs).is_some()
     _ => false
   }
 }
@@ -220,13 +238,13 @@ fn org_oneway_forward_peer(store : station_cloud::CloudStore, ws : String, id : 
 fn org_forward_rig_peer(store : station_cloud::CloudStore, ws : String, id : String, secs : Int64) -> Bool {
   if !store.peers_current || store.removed() { return false }
   let (rigs, _) = rigs_info_of(store, ws, secs)
-  for r in rigs { if r.id == id && r.managed == Some("org") && r.caps.contains("forward") { return true } }
+  for r in rigs { if r.id == id && r.managed == Some("org") { return true } }
   false
 }
 
 fn accepts_rig_notification(store : station_cloud::CloudStore, ws : String, peer : String, method : String, secs : Int64) -> Bool {
   if !is_rig_outbound_notify(method) || !store.peers_current || store.removed() { return false }
   let (rigs, _) = rigs_info_of(store, ws, secs)
-  for r in rigs { if r.id == peer { return r.managed.is_none() || (r.managed == Some("org") && method == "task.changed" && r.caps.contains("tasks")) } }
+  for r in rigs { if r.id == peer { return r.managed.is_none() || (r.managed == Some("org") && org_oneway_notify(r.vault_allow, method)) } }
   false
 }

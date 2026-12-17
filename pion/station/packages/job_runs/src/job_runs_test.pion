@@ -1,0 +1,11 @@
+test "a waiting notice carries its run past its words, and gives both back" {
+  let marked = notice_with_run("reflect says: tick", "ab12")
+  if notice_run_of(marked) != ("reflect says: tick", "ab12") { panic(marked) }
+  if notice_with_run("a job ended", "") != "a job ended" { panic("none carried: its words as they are") }
+  if notice_run_of("a job ended") != ("a job ended", "") { panic("none") }
+}
+
+test "a turn's end says why it stopped in a person's words" {
+  if aborted_words(Some("user")) != "stopped" || aborted_words(None) != "stopped" { panic("a person's stop") }
+  if aborted_words(Some("other: cut off by restart")) != "cut off by restart" { panic("a restart's cut") }
+}

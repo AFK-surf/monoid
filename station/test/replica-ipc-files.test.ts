@@ -10,10 +10,11 @@ import { MbProcess, pionBinary } from "../src/read/mb-reader.ts";
 import { ProgramRunner, exportThread, type RunnerOptions } from "../src/replica/runner.ts";
 import { nothingTold } from "./reference/replica-export.ts";
 import { HOME, ORIGIN, OTHER, attach, station } from "./replica-fakes.ts";
+import { readerSkip } from "./prereq.ts";
 
 type Json = any;
 const binary = pionBinary();
-const skip = binary === null ? "stillfail-pion is not built here (pion/station/scripts/build.sh)" : false;
+const skip = readerSkip(binary, "stillfail-pion is not built here (pion/station/scripts/build.sh)");
 const places = { home: HOME, workspaces: [{ workspace: HOME, name: "laptop" }, { workspace: OTHER, name: "laptop there" }] };
 const started = new Set<{ terminate?(): Promise<number> }>();
 after(() => Promise.all([...started].map((p) => p.terminate?.())));

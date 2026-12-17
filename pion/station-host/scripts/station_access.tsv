@@ -607,7 +607,7 @@ spawn	host_plugins/src/plugins.pion	PluginsHandle::start	h.authority.wait,settle
 spawn	host_plugins/src/plugins.pion	PluginsHandle::start	h.latch.wait,h.box.rosters	resident	1
 spawn	host_plugins/src/plugins.pion	PluginsHandle::start	run_sync	resident	1
 spawn	host_sessions/src/actor.pion	run	Some,ch.recv_timeout	short	1
-spawn	host_sessions/src/actor.pion	run	connect_inbound.recv,Some	resident	1
+spawn	host_sessions/src/actor.pion	run	forward_connect_inbound_loop	resident	1
 spawn	host_sessions/src/actor.pion	run	counter.serve	resident	1
 spawn	host_sessions/src/actor.pion	run	dev_ev.wait,Some	resident	1
 spawn	host_sessions/src/actor.pion	run	fence_probe.resolve,box.send	startup	1
@@ -648,8 +648,8 @@ spawn	host_sessions/src/cmft_mcp.pion	CmftMcpConn::handshake	s.pump_stream,chang
 spawn	host_sessions/src/codex.pion	start_codex	pending:Map::new,turns:Map::new	resource	1
 spawn	host_sessions/src/codex_runner.pion	follow_codex_host	Map::new,codex_restore_interrupt	resource	1
 spawn	host_sessions/src/comma_files.pion	read_archived_member_async	clock_now_ms,Err	short	1
+spawn	host_sessions/src/comma_indexes.pion	run_comma_indexes	BuilderConns::new,worker.run_worker	resident	1
 spawn	host_sessions/src/comma_indexes.pion	run_comma_indexes	PeerNotifyTracker::new,worker.run_worker	resident	1
-spawn	host_sessions/src/comma_indexes.pion	run_comma_indexes	worker.run_worker,index_build	resident	1
 spawn	host_sessions/src/comma_live.pion	comma_stands_at	comma_recv_reply,Ok	short	1
 spawn	host_sessions/src/comma_peer_reads.pion	index_peer_pool	worker.run_worker,index_peer_rows	resident	1
 spawn	host_sessions/src/comma_relay.pion	Remoting::comma_task_back	req.answer,comma_recv_reply	short	1

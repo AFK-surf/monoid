@@ -379,9 +379,14 @@ test "perf(usage-workload): covering job_workload_ended avoids jobs lookups and 
   //    from job_workload_ended and executes zero queries joining `job_ended_by_time` or scanning `jobs` for ended jobs.
   let mut saw_covering = 0
   let mut saw_ended_jobs_join = 0
+  let mut saw_remote_runs = 0
   db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _rows : Int, _st : Int) -> Unit {
     if sql.contains("FROM job_workload_ended") {
       saw_covering = saw_covering + 1
+      debug_assert(sql == readops_local::JOB_WORKLOAD_ENDED_SQL, "ended jobs read job_workload_ended alone: " + sql)
+    }
+    if sql == readops_local::REMOTE_RUNS_OF_SQL {
+      saw_remote_runs = saw_remote_runs + 1
     }
     if sql.contains("job_ended_by_time") || sql.contains("WHERE j.ended_at >") {
       saw_ended_jobs_join = saw_ended_jobs_join + 1
@@ -404,6 +409,7 @@ test "perf(usage-workload): covering job_workload_ended avoids jobs lookups and 
   db.set_query_observer(None)
   debug_assert(saw_covering == 1, "expected 1 covering query on job_workload_ended, got " + saw_covering.to_string())
   debug_assert(saw_ended_jobs_join == 0, "expected 0 ended-job joins against jobs table, got " + saw_ended_jobs_join.to_string())
+  debug_assert(saw_remote_runs == 1, "expected the viewer's tasks' remote_runs read at once, got " + saw_remote_runs.to_string())
 
   // 2. Byte-for-byte parity between covering path (complete=1) and seamless fallback (complete=0, zero 503) across all viewer variants.
   let viewers : Array[base_codec::Json] = [
@@ -531,9 +537,14 @@ test "perf(usage-workload): covering turn_workload_ended avoids turns lookups an
   //    from turn_workload_ended and executes zero queries scanning `turns` for ended turns.
   let mut saw_covering = 0
   let mut saw_ended_turns_join = 0
+  let mut saw_sessions_ws = 0
   db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _rows : Int, _st : Int) -> Unit {
     if sql.contains("FROM turn_workload_ended") {
       saw_covering = saw_covering + 1
+      debug_assert(sql == readops_local::TURN_WORKLOAD_ENDED_SQL, "ended turns read turn_workload_ended alone: " + sql)
+    }
+    if sql == readops_local::SESSIONS_WS_OF_SQL {
+      saw_sessions_ws = saw_sessions_ws + 1
     }
     if sql.contains("FROM turns t INDEXED BY turns_ended") {
       saw_ended_turns_join = saw_ended_turns_join + 1
@@ -556,6 +567,7 @@ test "perf(usage-workload): covering turn_workload_ended avoids turns lookups an
   db.set_query_observer(None)
   debug_assert(saw_covering == 1, "expected 1 covering query on turn_workload_ended, got " + saw_covering.to_string())
   debug_assert(saw_ended_turns_join == 0, "expected 0 ended-turn joins against turns table, got " + saw_ended_turns_join.to_string())
+  debug_assert(saw_sessions_ws == 1, "expected the turns' sessions looked up at once, got " + saw_sessions_ws.to_string())
 
   // 2. Byte-for-byte parity between covering path (complete=1) and seamless fallback (complete=0) across all viewer variants.
   let viewers : Array[base_codec::Json] = [

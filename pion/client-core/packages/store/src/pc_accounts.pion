@@ -25,14 +25,33 @@ pub let PC_MAKING : String = "10"
 /// Most rows a page of an account's members (or anything else read here by page) has.
 pub let PC_PAGE_MOST : Int = 200
 
+/// A share's profiles and a host's, read of the index alone (`raw` never read with them: every column `pc_rows_of`
+/// reads beside the key), as SQLite keeps their statements. One of an older database (its two columns alone) stands,
+/// read through `pc_profile` as before, till the register's `log.index` makes it again (`maint_log_index`): an open
+/// neither reads nor makes it.
+pub let PC_PROFILE_SHARE_INDEX : String = "CREATE INDEX pc_profile_share ON pc_profile (ws, share_id, at, sum, share_host) WHERE share_id IS NOT NULL"
+pub let PC_PROFILE_HOST_INDEX : String = "CREATE INDEX pc_profile_host ON pc_profile (ws, share_host, share_id, at, sum) WHERE share_host IS NOT NULL"
+
+/// This core's statement of `pc_profile_share` or `pc_profile_host` (`PC_PROFILE_SHARE_INDEX`), or "" for another name.
+pub fn pc_profile_index(name : String) -> String {
+  if name == "pc_profile_share" { PC_PROFILE_SHARE_INDEX } else if name == "pc_profile_host" { PC_PROFILE_HOST_INDEX } else { "" }
+}
+
+/// Whether the kept statement `ddl` of `pc_profile_share` or `pc_profile_host` is this core's, whitespace aside: its
+/// columns in their order and its `WHERE`.
+pub fn pc_profile_index_current(name : String, ddl : String) -> Bool {
+  let want = pc_profile_index(name)
+  want != "" && spaced(ddl) == want
+}
+
 fn pc_schema_sql() -> String {
   "CREATE TABLE IF NOT EXISTS pc_dirty (address TEXT PRIMARY KEY) WITHOUT ROWID;\n" +
   "CREATE TABLE IF NOT EXISTS pc_view_gen (ws TEXT PRIMARY KEY, gen INTEGER NOT NULL, roster TEXT NOT NULL, accounts INTEGER NOT NULL, looks INTEGER NOT NULL) WITHOUT ROWID;\n" +
   "CREATE TABLE IF NOT EXISTS pc_station_head (address TEXT PRIMARY KEY, ws TEXT NOT NULL, head TEXT NOT NULL) WITHOUT ROWID;\n" +
   "CREATE TABLE IF NOT EXISTS pc_profile (address TEXT NOT NULL, pid TEXT NOT NULL, ws TEXT NOT NULL, at INTEGER NOT NULL, raw TEXT NOT NULL, sum TEXT NOT NULL, share_id TEXT, share_host TEXT, PRIMARY KEY (address, pid)) WITHOUT ROWID;\n" +
   "CREATE TABLE IF NOT EXISTS pc_share_allow (address TEXT NOT NULL, pid TEXT NOT NULL, station TEXT NOT NULL, PRIMARY KEY (address, pid, station)) WITHOUT ROWID;\n" +
-  "CREATE INDEX IF NOT EXISTS pc_profile_share ON pc_profile (ws, share_id) WHERE share_id IS NOT NULL;\n" +
-  "CREATE INDEX IF NOT EXISTS pc_profile_host ON pc_profile (ws, share_host) WHERE share_host IS NOT NULL;\n" +
+  "CREATE INDEX IF NOT EXISTS " + PC_PROFILE_SHARE_INDEX.slice(13, PC_PROFILE_SHARE_INDEX.length()) + ";\n" +
+  "CREATE INDEX IF NOT EXISTS " + PC_PROFILE_HOST_INDEX.slice(13, PC_PROFILE_HOST_INDEX.length()) + ";\n" +
   "CREATE TABLE IF NOT EXISTS pc_connect (address TEXT NOT NULL, cid TEXT NOT NULL, row TEXT NOT NULL, PRIMARY KEY (address, cid)) WITHOUT ROWID;\n" +
   "CREATE TABLE IF NOT EXISTS pc_account_member (address TEXT NOT NULL, pid TEXT NOT NULL, ws TEXT NOT NULL, key TEXT NOT NULL, ord INTEGER NOT NULL, owns INTEGER NOT NULL, twin INTEGER NOT NULL, PRIMARY KEY (address, pid)) WITHOUT ROWID;\n" +
   "CREATE INDEX IF NOT EXISTS pc_account_member_key ON pc_account_member (ws, key, ord, address, pid);\n" +
@@ -346,6 +365,43 @@ pub fn pc_members_sums_of_keys(db : sql::Sql, ws : String, keys : Array[String])
   sql::SqlResult::Ok(out)
 }
 
+/// Members of accounts `keys` of workspace `ws` by key, in the order `pc_members_sums_of_keys` reads them, without their
+/// profiles' sums: the sums a caller holds of what it wrote are taken as they are, and only the rest read
+/// (`pc_profile_sums_of_pairs`), so counting again reads no `pc_profile` page a member's sum is held of.
+pub fn pc_members_of_keys(db : sql::Sql, ws : String, keys : Array[String]) -> sql::SqlResult[Map[String, Array[PcMember]]] {
+  let out : Map[String, Array[PcMember]] = Map::new()
+  let q = "SELECT m.key, m.address, m.pid, m.ord, m.owns, m.twin FROM pc_account_member m WHERE m.ws = ? AND m.key IN (SELECT value FROM json_each(?)) " +
+  "ORDER BY m.key, m.ord, m.address, m.pid"
+  for batch in pc_key_batches(keys, 64) {
+    match db.query_each(q, [sql::SqlParam::Text(ws), batch], fn(r : sql::SqlRow) -> Bool {
+      let key = r.col_text(0)
+      match out.get(key) {
+        Some(g) => g.push(pc_member_at(r, 1))
+        None => out.set(key, [pc_member_at(r, 1)])
+      }
+      true
+    }) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
+    }
+  }
+  sql::SqlResult::Ok(out)
+}
+
+/// Kept profiles' sums of `pairs` (station, profile) by `address\npid`, 256 a statement; one not kept absent.
+pub fn pc_profile_sums_of_pairs(db : sql::Sql, pairs : Array[(String, String)]) -> sql::SqlResult[Map[String, String]] {
+  let out : Map[String, String] = Map::new()
+  match pc_profiles_by_pairs(db, pairs, false) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) => {
+      for r in rows {
+        out.set(r.0 + "\n" + r.1, r.2)
+      }
+    }
+  }
+  sql::SqlResult::Ok(out)
+}
+
 pub fn pc_members_by_pairs(db : sql::Sql, pairs : Array[(String, String)]) -> sql::SqlResult[Array[(String, PcMember)]] {
   let out : Array[(String, PcMember)] = []
   let q = "SELECT m.address, m.pid, m.key, m.ord, m.owns, m.twin FROM json_each(?) AS j CROSS JOIN pc_account_member AS m " +
@@ -401,6 +457,22 @@ pub fn pc_profile_raw(db : sql::Sql, address : String, pid : String) -> sql::Sql
 /// A station's head as kept (JSON text), none where its overview is not.
 pub fn pc_head_of(db : sql::Sql, address : String) -> sql::SqlResult[Option[String]] {
   pc_text_row(db, "SELECT head FROM pc_station_head WHERE address = ?", [sql::SqlParam::Text(address)])
+}
+
+/// The heads of stations `addresses` as kept (`pc_head_of` of each), by address: one not kept absent. One statement a
+/// 256 stations.
+pub fn pc_heads_of(db : sql::Sql, addresses : Array[String]) -> sql::SqlResult[Map[String, String]] {
+  let out : Map[String, String] = Map::new()
+  for batch in pc_key_batches(addresses, 256) {
+    match db.query_each("SELECT address, head FROM pc_station_head WHERE address IN (SELECT value FROM json_each(?))", [batch], fn(r : sql::SqlRow) -> Bool {
+      out.set(r.col_text(0), r.col_text(1))
+      true
+    }) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
+    }
+  }
+  sql::SqlResult::Ok(out)
 }
 
 /// One of a station's connects as kept (JSON text).
@@ -679,6 +751,30 @@ pub fn pc_ranks_of(db : sql::Sql, ws : String, key : String) -> sql::SqlResult[M
   }
 }
 
+/// `pc_ranks_of` of every account `keys` of workspace `ws` at once, by key (one with none an empty map), of the same
+/// covering index: one statement a 256 keys, never one a key.
+pub fn pc_ranks_of_keys(db : sql::Sql, ws : String, keys : Array[String]) -> sql::SqlResult[Map[String, Map[String, (Int, Int)]]] {
+  let out : Map[String, Map[String, (Int, Int)]] = Map::new()
+  for k in keys {
+    if !out.contains(k) { out.set(k, Map::new()) }
+  }
+  for batch in pc_key_batches(keys, 256) {
+    match db.query_each(PC_RANKS_OF_KEYS, [sql::SqlParam::Text(ws), batch], fn(r : sql::SqlRow) -> Bool {
+      match out.get(r.col_text(0)) {
+        Some(m) => m.set(r.col_text(1) + "\n" + r.col_text(2), (r.col_int(3), r.col_int(4)))
+        None => ()
+      }
+      true
+    }) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
+    }
+  }
+  sql::SqlResult::Ok(out)
+}
+
+pub let PC_RANKS_OF_KEYS : String = "SELECT key, address, pid, rank, ord FROM pc_account_rank WHERE ws = ? AND key IN (SELECT value FROM json_each(?))"
+
 pub fn pc_put_rank(b : sql::Burst, ws : String, key : String, address : String, pid : String, rank : Int, ord : Int, batch : Option[PcBatch] = None) -> sql::SqlResult[Int] {
   let insert_head = "INSERT OR REPLACE INTO pc_account_rank (address, pid, ws, key, rank, ord) VALUES "
   pc_insert(b, batch,
@@ -760,26 +856,23 @@ pub fn pc_accounts_page(db : sql::Sql, ws : String, after : Option[PcOrder], mos
   }
 }
 
-/// An account of a page of the list (`pc_accounts_page_rows`): its place, its representative, its seed and what its
-/// representative's kept profile is of (`sum`; none where it is not kept).
+/// An account of a page of the list: its place, representative and seed.
 pub struct PcListedAccount {
   pub order : PcOrder
   pub rep_address : String
   pub rep_pid : String
   pub seed : String
-  pub rep_sum : Option[String]
 }
 
 /// A page of the list as `pc_accounts_page` reads it (the same order and place after `after`, by its index), each
-/// account's row beside its place and its representative's `sum` by its key: one statement a page.
+/// account's row beside its place, without reading profiles for accounts the caller can reuse.
 pub fn pc_accounts_page_rows(db : sql::Sql, ws : String, after : Option[PcOrder], most : Int) -> sql::SqlResult[Array[PcListedAccount]] {
   let n = sql::SqlParam::Int(pc_clamp(most))
-  let cols = "SELECT a.key, a.grp_rank, a.mid, a.title16, a.first, a.rep_address, a.rep_pid, a.seed, p.sum FROM pc_account AS a " +
-  "LEFT JOIN pc_profile AS p ON p.address = a.rep_address AND p.pid = a.rep_pid WHERE a.ws = ?"
+  let cols = "SELECT a.key, a.grp_rank, a.mid, a.title16, a.first, a.rep_address, a.rep_pid, a.seed FROM pc_account AS a WHERE a.ws = ?"
   let of = fn(r : sql::SqlRow) -> PcListedAccount {
     PcListedAccount::{
       order: PcOrder::{ key: r.col_text(0), rank: r.col_int(1), mid: r.col_double(2), title16: r.col_text(3), first: r.col_int(4) },
-      rep_address: r.col_text(5), rep_pid: r.col_text(6), seed: r.col_text(7), rep_sum: r.col_opt_text(8),
+      rep_address: r.col_text(5), rep_pid: r.col_text(6), seed: r.col_text(7),
     }
   }
   match after {
@@ -899,12 +992,13 @@ pub fn pc_station_overview_slice(db : sql::Sql, address : String) -> sql::SqlRes
   let query = "SELECT CASE WHEN json_valid(s.json) AND json_type(s.json) = 'object' THEN " +
   "(SELECT json_group_object(o.key, json(" +
   "CASE o.key " +
+  (if db.verified_tables.contains("station_overview_profiles") { "WHEN 'profiles' THEN coalesce(op.json, s.json -> o.fullkey) " } else { "" }) +
   "WHEN 'autoChats' THEN CASE WHEN json_type(s.json, '$.autoChats.enabled') IS NOT NULL THEN json_object('enabled', s.json -> '$.autoChats.enabled') ELSE json_object() END " +
   "WHEN 'mesh' THEN CASE WHEN json_type(s.json, '$.mesh.reached') IS NOT NULL THEN json_object('reached', s.json -> '$.mesh.reached') ELSE json_object() END " +
   "ELSE s.json -> o.fullkey END)) " +
   "FROM json_each(s.json) AS o " +
   "WHERE o.key IN ('" + PC_OVERVIEW_FIELDS.join("', '") + "')) " +
-  "END FROM station AS s WHERE s.address = ? AND s.kind = 'overview'"
+  "END" + overview_from(db) + " WHERE s.address = ? AND s.kind = 'overview'"
   match row_typed(db, query, [sql::SqlParam::Text(address)], fn(r : sql::SqlRow) -> Option[String] { r.col_opt_text(0) }) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(found) => sql::SqlResult::Ok(found.unwrap_or(None))

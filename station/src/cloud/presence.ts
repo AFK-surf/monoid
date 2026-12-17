@@ -325,7 +325,7 @@ const connect = (s: CloudState, key: StationKey, plane: ProviderSpec, said: ((ev
         tell();
         tellWays();
       });
-      if (plane.provider === "stillfail") unlistenWays = waysOf(s).listen(tellWays);
+      if (plane.provider === "stillfail") unlistenWays = waysOf(s).listen(tellWays); // local-listen: the ways' change listener (waysTeller's function), no socket
       let failed: Error | null = null;
       // What the plane said that this station could not take (a write a full disk refused: ENOSPC, or anything else it
       // threw; the error's code says which): not taken, said as an error, and never thrown out of the socket's

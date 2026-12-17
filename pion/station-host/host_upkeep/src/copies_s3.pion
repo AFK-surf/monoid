@@ -209,7 +209,9 @@ fn S3Backup::run(self : S3Backup, w : World, data : String, real : String, expor
   // (the station's one shared rate, never made anew as the worker starts over: copies.ts keeps one `#pace` for every
   // upload, and the cloud archive's thread may be taking from it meanwhile)
   let pace = upload_pace()
-  let mut head_text : base_codec::Json = base_codec::json_null()
+  // (the last heads as said, parsed anew each level and let go of with it: a parsed tree held while the worker waits
+  // pins tens of thousands of nodes for nothing)
+  let mut head_raw : String = ""
   let mut again = -1L
   let synced : Map[String, Int64] = Map::new()
   // (a level's heads and leaves are let go of as it ends: the caches they leave go back as the copies' threads' do,
@@ -243,8 +245,11 @@ fn S3Backup::run(self : S3Backup, w : World, data : String, real : String, expor
       (heads, forced)
     })
     match heads {
-      Some(text) => head_text = match base_codec::json_parse(text) { Ok(j) => j; Err(_) => base_codec::json_null() }
+      Some(text) => head_raw = text
       None => ()
+    }
+    let head_text = if head_raw == "" { base_codec::json_null() } else {
+      match base_codec::json_parse(head_raw) { Ok(j) => j; Err(_) => base_codec::json_null() }
     }
     let config = station_replica::read_backup_config(match read_json(w,data + "/config.json") { Ok(j) => j; Err(_) => base_codec::json_null() })
     let active : Map[String,Bool] = Map::new()

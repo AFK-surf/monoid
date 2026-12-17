@@ -9,6 +9,9 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
 
+// @ts-expect-error: the generator is plain JavaScript
+import { generateCarried } from "../pion/app/scripts/gen-carried.mjs";
+
 const root = resolve(import.meta.dirname, "..");
 const script = join(root, "pion/app/scripts/gen-carried.mjs");
 const TABLES: string[] = ["pion/app/packages/sfbase/src/00_init_order.pion", "pion/app/packages/settings/src/00_init_order.pion"];
@@ -49,13 +52,21 @@ function putKeys(dir: string, keys: string[], table = TABLES[0]!): void {
   lines.splice(at + 1, end - at - 1, ...keys.map(keyLine));
   writeFileSync(f, lines.join("\n"));
 }
-const run = (dir: string, ...args: string[]) => spawnSync(process.execPath, [script, "--root", dir, ...args], { encoding: "utf8", timeout: 30_000 });
+const cli = (dir: string, ...args: string[]) => spawnSync(process.execPath, [script, "--root", dir, ...args], { encoding: "utf8", timeout: 30_000 });
+function run(dir: string, ...args: string[]) {
+  let stdout = "", stderr = "";
+  const status = generateCarried(dir, args.includes("--check"), {
+    log: (line: string) => { stdout += line + "\n"; },
+    error: (line: string) => { stderr += line + "\n"; },
+  });
+  return { status, stdout, stderr };
+}
 const tables = (dir: string) => TABLES.map((rel) => readFileSync(join(dir, rel)));
 
 test("current as checked in", () => {
   const dir = copy();
   try {
-    const r = run(dir, "--check");
+    const r = cli(dir, "--check");
     assert.equal(r.status, 0, r.stderr);
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -70,9 +81,11 @@ test("a word changed in the catalog: --check fails, writing puts it in", () => {
     assert.ok(typeof words[KEY] === "string", `${KEY} is ja's`);
     words[KEY] = words[KEY] + "（改）";
     writeFileSync(f, JSON.stringify(words, null, 2) + "\n");
-    assert.equal(run(dir, "--check").status, 1);
-    assert.equal(run(dir).status, 0);
-    assert.equal(run(dir, "--check").status, 0);
+    const stale = cli(dir, "--check");
+    assert.equal(stale.status, 1);
+    assert.match(stale.stderr, /ja_packed is not what client\/i18n\/catalog\/ja says/);
+    assert.equal(cli(dir).status, 0);
+    assert.equal(cli(dir, "--check").status, 0);
     assert.ok(readFileSync(join(dir, TABLES[0]!), "utf8").includes("（改）"));
   } finally {
     rmSync(dir, { recursive: true, force: true });

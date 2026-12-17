@@ -742,12 +742,18 @@ fn station_actions_node(a : view::View, core : settings::Core, here : () -> sett
         sf::button_node(e, fn() { sf::t("web-pages.localStation.start") }, fn() { local_start(core, signals::untracked(stopped)) }, tone=.Ghost, busy=working, disabled=working, loc="src/sfpages/station_node.pion@stillfail")
         |> ignore
       }
-      // tried again now (station_retry's: the core's `client.wake`, every station at once)
-      // tried again now (station_retry's: the core's `client.wake`, every station at once)
+      // tried again now (station_retry's: the core's `client.wake`, every station at once; a serverless one also asked
+      // to wake, which the core has the Hub do where it sleeps)
       2 => {
-        let trying = fn() { settings::flag(settings::field(s(), "link"), "retrying") || settings::is_doing(core, ["client.wake"], []) }
+        // (a serverless one busy while its wake is under way, as the core says it; any other while a retry is)
+        let trying = fn() {
+          settings::flag(settings::field(s(), "link"), "retrying") ||
+          settings::is_doing(core, ["client.wake"], [("asleep", asleep_of(core, here(), settings::text(s(), "id")))])
+        }
         sf::button_node(e, fn() { sf::t("common.retry") }, fn() {
-          settings::act(core, sf::t("common.retry"), "client.wake", settings::obj([("away", codec::Json::Number(0.0, Option::None)), ("network", codec::Json::True), ("retry", codec::Json::True)]))
+          let where_ = signals::untracked(here)
+          let station = settings::text(signals::untracked(s), "id")
+          settings::act(core, sf::t("common.retry"), "client.wake", settings::obj(retry_params(core, where_, station)))
         }, tone=.Ghost, busy=trying, disabled=trying, loc="src/sfpages/station_node.pion@stillfail")
         |> ignore
       }

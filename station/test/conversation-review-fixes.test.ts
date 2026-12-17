@@ -11,6 +11,7 @@ import { Store } from "../src/store/store.ts";
 import { backfillConversationsStep } from "../src/sessions/conversation-backfill.ts";
 import { Rig } from "./hub-fakes.ts";
 import { readersOf } from "./reference.ts";
+import { readerSkip } from "./prereq.ts";
 
 const binary = pionBinary();
 
@@ -138,7 +139,7 @@ test("Review #3: backfill converges via sessions_conv_todo partial index; lone s
   }
 });
 
-test("Review #5, #6, #7: dangling threads.home fallback, stable unchatted agents order, and archived pagination dedup", { skip: binary === null ? "MoonBit reader not built" : false }, async () => {
+test("Review #5, #6, #7: dangling threads.home fallback, stable unchatted agents order, and archived pagination dedup", { skip: readerSkip(binary, "MoonBit reader not built") }, async () => {
   const data = mkdtempSync(join(tmpdir(), "conv-review-list-"));
   try {
     writeFileSync(join(data, "config.json"), JSON.stringify({ connects: [] }));
@@ -235,7 +236,7 @@ test("Review #5, #6, #7: dangling threads.home fallback, stable unchatted agents
   }
 });
 
-test("narrowed home-chat row id: multi-member conversation uses anchor even when anchor left birth thread; non-conversation home chat keeps agents[0]", { skip: binary === null ? "MoonBit reader not built" : false }, async () => {
+test("narrowed home-chat row id: multi-member conversation uses anchor even when anchor left birth thread; non-conversation home chat keeps agents[0]", { skip: readerSkip(binary, "MoonBit reader not built") }, async () => {
   const r = new Rig();
   try {
     writeFileSync(join(r.dir, "config.json"), JSON.stringify({ connects: [] }));
@@ -293,7 +294,7 @@ test("narrowed home-chat row id: multi-member conversation uses anchor even when
   }
 });
 
-test("the reader's conversation-backfill builder settles legacy thread pairs and lone sessions end-to-end", { skip: binary === null ? "MoonBit reader not built" : false }, async () => {
+test("the reader's conversation-backfill builder settles legacy thread pairs and lone sessions end-to-end", { skip: readerSkip(binary, "MoonBit reader not built") }, async () => {
   const dir = mkdtempSync(join(tmpdir(), "mb-conv-backfill-"));
   const dbPath = join(dir, "stillfail.db");
   const store = Store.open(dbPath, join(dir, "archive"));
