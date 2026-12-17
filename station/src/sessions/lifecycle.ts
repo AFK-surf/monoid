@@ -75,6 +75,7 @@ export type NewChat = {
   createdBy: string;
   /// The creator's account `sub` (for reading per-person carried preset project preferences).
   createdBySub?: string | null;
+  folder?: string;
   /// Explicit project override (`""` or `null` unclassified, non-empty project name); undefined defers to preset preference / agent.
   project?: string | null;
   autoProject?: boolean;
@@ -238,7 +239,8 @@ function oneByKey<T>(hub: Hub, key: string, f: () => Promise<T>): Promise<T> {
   return run;
 }
 
-function resolveInitialProject(hub: Hub, options: NewChat, preset: string | null): string | null | undefined {
+function resolveInitialProject(hub: Hub, options: NewChat, preset: string | null, useFolder: (id: string) => void): string | null | undefined {
+  if (options.folder && options.project === undefined) return undefined;
   if (!hub.projectsOn()) return undefined;
   if (options.project !== undefined) {
     return options.project === null ? null : normalizeProject(options.project);
@@ -260,6 +262,13 @@ function resolveInitialProject(hub: Hub, options: NewChat, preset: string | null
           isActiveProject: (name) => hub.store.hasLocalProject(wsKey, name, hub.homeWorkspace()),
         });
         const pref = map[presetId];
+        if (pref?.folder) {
+          const folder = hub.store.userFolders(wsKey, sub).folders[pref.folder];
+          if (folder && !("gone" in folder)) {
+            useFolder(pref.folder);
+            return undefined;
+          }
+        }
         if (pref !== undefined && pref.project !== null) return pref.project;
       } catch {
         // Corrupt preset_projects JSON: leave thread unclassified.
@@ -292,7 +301,8 @@ function registerInitialProjectSoon(hub: Hub, ws: string | null, project: string
 async function sessionMade(hub: Hub, key: string, client: string | null, options: NewChat, lang: Lang): Promise<[string, ThreadRow]> {
   const config = hub.config();
   const preset = trimmed(options.preset);
-  const initialProject = resolveInitialProject(hub, options, preset);
+  let initialFolder = options.folder;
+  const initialProject = resolveInitialProject(hub, options, preset, id => { initialFolder = id; });
   const made = (): [string, ThreadRow] | null => {
     const existing = hub.store.getSession(key);
     if (existing === null) return null;
@@ -398,6 +408,7 @@ async function sessionMade(hub: Hub, key: string, client: string | null, options
     title,
     createdBy: options.createdBy,
     createdBySub: trimmed(options.createdBySub),
+    initialFolder,
     runtime,
     profile: profile.id,
     profilePinned: wantedProfiles?.length === 1,

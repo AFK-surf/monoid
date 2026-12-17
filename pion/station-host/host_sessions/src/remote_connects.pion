@@ -405,6 +405,28 @@ fn resolve_connect_event_surface(db : sql_db::Db, data : String, home_ws : Strin
   Ok((local, surface))
 }
 
+// Refuses a peer-forwarded new chat when this station has no enabled profile for its target runtime in `ws`.
+// Defaults to `"claude"` when neither the event nor the connect bind names a runtime (connect_peer_forward.pion:463).
+fn peer_connect_missing_runtime_refusal(
+  cfg : base_codec::Json,
+  home : Option[String],
+  ws : String,
+  ev : host_connects::ConnectInboundEvent,
+  auto_runtime : String = "",
+) -> String {
+  if ev.kind == "slack-edit" { return "" }
+  let rt = if auto_runtime != "" {
+    auto_runtime
+  } else if ev.explicit_runtime != "" {
+    ev.explicit_runtime
+  } else if ev.bind_runtime != "" {
+    ev.bind_runtime
+  } else {
+    "claude"
+  }
+  if enabled_runtimes_in(cfg, home, ws).contains(rt) { "" } else { "no profile to run on" }
+}
+
 /// workspace.ts `taken`: an event of a connect another station runs, for a chat of its thread here.
 fn Remoting::connect_event(self : Remoting, w : World, s : Scope, engine : SessionEngine, owner : TurnOwner, req : host_mesh::PeerRequest, request : base_codec::Json) -> Unit {
   let ev = prop(request, "event")
@@ -573,13 +595,14 @@ fn Remoting::connect_event(self : Remoting, w : World, s : Scope, engine : Sessi
   let mut resolved_auto : Option[AutoRun] = None
   let mut auto_text = ""
   let mut auto_ws : Option[String] = None
+  let peer_forwarded = !from_hub && imported.is_none() && !(prop(request, "kept") is Bool(true))
   // (kept to the runtime, model and accounts its connect binds, as the connect's station said them)
   let account = fn(ev : host_connects::ConnectInboundEvent, bind : base_codec::Json) -> (Option[InboundRun], String) {
     let ws = if ev.workspace != "" { Some(ev.workspace) } else { home }
     let runtime = if ev.explicit_runtime != "" { ev.explicit_runtime } else { ev.bind_runtime }
     let skip_auto = ev.kind == "slack-edit" || ev.explicit_runtime != "" || ev.explicit_model != ""
     let remote_auto = if skip_auto || imported.is_some() { None } else { auto_run_of(bind) }
-    let needs_cfg = imported.is_some() || remote_auto.is_some() || runtime == "acp"
+    let needs_cfg = imported.is_some() || remote_auto.is_some() || runtime == "acp" || (peer_forwarded && ev.kind != "slack-edit")
     let cfg = if needs_cfg { base_codec::json_obj(read_config_obj(w, self.data)) } else { base_codec::json_null() }
     let auto = if skip_auto {
       None
@@ -591,11 +614,19 @@ fn Remoting::connect_event(self : Remoting, w : World, s : Scope, engine : Sessi
     resolved_auto = auto
     auto_text = ev.text
     auto_ws = ws
+    let check_peer_runtime = fn(auto_rt : String, res : (Option[InboundRun], String)) -> (Option[InboundRun], String) {
+      if peer_forwarded && res.1 == "" {
+        let why = peer_connect_missing_runtime_refusal(cfg, home, ws.unwrap_or(""), ev, auto_runtime=auto_rt)
+        if why != "" { return (None, why) }
+      }
+      res
+    }
     match auto {
       Some(a) => {
         let medium_bind = a.tiers.get("medium").unwrap_or(base_codec::json_null())
         let picked = tier_pick(w, self.db, owner, cfg, ws, medium_bind, new_chat=true)
-        return connect_run(Some(w), self.db, owner, ws, picked, fn() -> InboundRun { inbound_run(self.data, ev, bind, auto) }, owner.wall_ms(w), bound=connect_bound(ev, medium_bind))
+        let med_rt = field(medium_bind, "runtime")
+        return check_peer_runtime(med_rt, connect_run(Some(w), self.db, owner, ws, picked, fn() -> InboundRun { inbound_run(self.data, ev, bind, auto) }, owner.wall_ms(w), bound=connect_bound(ev, medium_bind)))
       }
       None => ()
     }
@@ -614,7 +645,7 @@ fn Remoting::connect_event(self : Remoting, w : World, s : Scope, engine : Sessi
         Err(e) => (Some(run),e)
       }
     }
-    connect_run(Some(w), self.db, owner, ws, None, fn() -> InboundRun { inbound_run(self.data, ev, bind, None) }, owner.wall_ms(w), bound=connect_bound(ev, bind))
+    check_peer_runtime("", connect_run(Some(w), self.db, owner, ws, None, fn() -> InboundRun { inbound_run(self.data, ev, bind, None) }, owner.wall_ms(w), bound=connect_bound(ev, bind)))
   }
   let made : Array[String] = []
   let now = clock_now_ms(w)

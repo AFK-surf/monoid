@@ -575,7 +575,7 @@ fn ops_session_request(op : String, params : base_codec::Json) -> OpResult {
   }
   if op == "session.new" {
     let body = p_pick(params, [
-      "runtime", "profile", "profiles", "model", "effort", "fast", "speed", "tui", "context", "preset",
+      "runtime", "profile", "profiles", "model", "effort", "fast", "speed", "tui", "context", "preset", "folder",
     ])
     return make_station_op(params, "POST", "/sessions", Some(body), OpEffect::Session(None))
   }
@@ -682,12 +682,12 @@ fn ops_chat_request(op : String, params : base_codec::Json) -> OpResult {
   if op == "chat.pin" {
     let station = match op_str(params, "station") { Ok(s) => s; Err(e) => return OpResult::Invalid(e) }
     let sess_enc = match p_at(params, "session") { Ok(s) => s; Err(e) => return OpResult::Invalid(e) }
-    let method_name = if p_bool(params, "pinned") { "PUT" } else { "DELETE" }
+    let method_name = if p_bool(params, "pinned") || (!j_has(params,"pinned") && j_str(params,"folder") != "") { "PUT" } else { "DELETE" }
     return OpResult::Ok(OpRequest::{
       target: OpTarget::Station(station),
       method: method_name,
       path: "/sessions/" + sess_enc + "/pin",
-      body: None,
+      body: if method_name == "PUT" && base_codec::json_get(params,"folder").is_some() { Some(p_pick(params,["folder"])) } else { None },
       fallback: None,
       effect: OpEffect::Session(p_word(params, "session")),
     })

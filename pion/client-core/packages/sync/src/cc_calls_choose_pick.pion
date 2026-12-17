@@ -1038,7 +1038,7 @@ fn ClientCore::call_choose(self : ClientCore, id : Int64, call_name : String, ra
       let made = fn(at : Option[ChoosePlacement]) -> protocol::CoreEvent {
         let carry = match at { Some(p) => p.carry; None => None }
         match self.choose_create(station, of_name, carry) {
-          Ok(ask) => self.choose_create_made(id, station, of_name, key, ask, project=cj_string(params, "project"))
+          Ok(ask) => self.choose_create_made(id, station, of_name, key, ask, project=cj_string(params, "project"),folder=cj_string(params,"folder"))
           Err(e) => protocol::CoreEvent::Err(id, e)
         }
       }
@@ -1188,15 +1188,15 @@ fn ClientCore::call_choose(self : ClientCore, id : Int64, call_name : String, ra
 /// `next`, else one made now), looked at again where it waited (`write_refused`).
 /// `project`: the folder it is opened in (choose-calls.ts): asked beside what was picked, kept from agents there, before a
 /// preset's default project; never in what is remembered of the picks (`choose_used`).
-fn ClientCore::choose_create_made(self : ClientCore, id : Int64, station : String, of_name : String, key : String, picked : base_codec::Json, project~ : Option[String] = None) -> protocol::CoreEvent {
-  let ask = match project {
+fn ClientCore::choose_create_made(self : ClientCore, id : Int64, station : String, of_name : String, key : String, picked : base_codec::Json, project~ : Option[String] = None, folder~ : Option[String] = None) -> protocol::CoreEvent {
+  let ask = if folder is Some(fid) { j_set_field(picked,"folder",base_codec::json_str(fid)) } else { match project {
     Some(p) if p.trim() != "" => j_set_field(picked, "project", base_codec::json_str(p.trim()))
     _ => match self.current_prefs_doc() {
       sql::SqlResult::Ok(prefs) if store::feature_enabled("arcSidebar", prefs, cloud_channel_is_beta()) =>
       j_set_field(picked, "autoProject", base_codec::json_bool(false))
       _ => picked
     }
-  }
+  } }
   match self.write_refused(station) {
     Some(e) => return protocol::CoreEvent::Err(id, e)
     None => ()

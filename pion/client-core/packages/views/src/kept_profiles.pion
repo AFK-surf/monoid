@@ -227,8 +227,10 @@ fn ppm_part_of_kept(memo : Option[ProfilePartsMemo], address : String, brief : S
 /// `confirmed` of `station_kind_addr_confirmed`, its brief, and of its kept row only what stands before the rows: none
 /// of its overview, of its profiles' part, or of the rows' text, and no `->` read, its part made here of the brief and
 /// meta (`profile_part_of_kept`). The rest read as before: the profiles' part, asked by its key for them alone, the
-/// overview read whole only for a station of no accounts kept or said.
-fn kept_profiles_stmt(briefed : Bool, ranged : Bool, rows : Bool) -> String {
+/// overview read whole only for a station of no accounts kept or said. `slim`: a part kept slim (`profiled` naming its
+/// profiles' count, `station_profile` known made) says by that count whether it has any, so one of rows not kept whose
+/// brief is kept reads none of its overview either, its profiles read after of `station_profile` (`slim_profiles_batch`).
+fn kept_profiles_stmt(briefed : Bool, ranged : Bool, rows : Bool, slim : Bool = false) -> String {
   // (the profiles' part, asked by its key only where the meta kept beside the rows is not: never a join, so a station
   // whose meta is kept seeks none of its table)
   let of_part = fn(cols : String) -> String { "(SELECT " + cols + " FROM station_part_profiles WHERE address=s.address)" }
@@ -240,11 +242,18 @@ fn kept_profiles_stmt(briefed : Bool, ranged : Bool, rows : Bool) -> String {
     "'shareAllowAuto'," + meta + "->'$.shareAllowAuto','autoChats'," + meta + "->'$.autoChats','mesh'," + meta + "->'$.mesh'," +
     "'machineLogins'," + meta + "->'$.machineLogins')"
   }
+  // (of no profiles: its part names none, by their list or, kept slim, their count (a count is no list, its text the
+  // count itself; none named, none))
+  let none = if slim {
+    "NOT coalesce(json_array_length(" + profiled + "->'$.profiles') OR " + profiled + "->'$.profiles',0)"
+  } else {
+    "coalesce(json_array_length(" + profiled + ",'$.profiles'),0)=0"
+  }
   // (its part: none where its brief is kept, made of the brief and the meta (that kept, else as it is kept: the same
   // text either way, so a part read as its rows are made and read after says the same); the overview whole for a
   // station of no accounts kept or said, for the roster's merge; else of the overview)
   "SELECT s.address,s.confirmed,CASE " + (if briefed { "WHEN b.brief_rev IS NOT NULL AND r.meta IS NOT NULL THEN NULL " } else { "" }) +
-  "WHEN r.address IS NULL AND coalesce(json_array_length(" + profiled + ",'$.profiles'),0)=0 THEN s.json " +
+  "WHEN r.address IS NULL AND " + none + " THEN s.json " +
   (if briefed { "WHEN b.brief_rev IS NOT NULL THEN NULL " } else { "" }) + "ELSE " + part_of("s.json") + " END," +
   (if rows { "r.rows" } else { "r.address" }) + ",CASE WHEN r.meta IS NULL THEN " + profiled + " END," +
   "coalesce(r.profiled_rev," + of_part("profiled_rev") + "),r.profiled," +
@@ -253,6 +262,34 @@ fn kept_profiles_stmt(briefed : Bool, ranged : Bool, rows : Bool) -> String {
   " FROM station AS s LEFT JOIN profile_row r ON r.address=s.address AND r.key=?1 " +
   (if briefed { "LEFT JOIN station_part b ON b.address=s.address " } else { "" }) + "WHERE " +
   (if ranged { "s.address >= ?2 AND s.address < ?3 AND " } else { "" }) + "s.kind='overview' ORDER BY s.address"
+}
+
+/// The profiles of the overviews of `legacy` (each read whole by the accounts' statement) and of `missed` (each read
+/// none of it, its part kept slim of slots that could not all be read), as the overview's split writer keeps them, into
+/// `profiles` by address; of `missed` its overview whole too, into `whole`, as the statement read it before its part was
+/// read slim.
+fn cold_overview_profiles(
+  db : sql::Sql, legacy : Array[String], missed : Array[String], profiles : Map[String, String], whole : Map[String, String],
+) -> sql::SqlResult[Unit] {
+  let list : Array[base_codec::Json] = []
+  for a in legacy { list.push(base_codec::json_str(a)) }
+  for a in missed { list.push(base_codec::json_str(a)) }
+  if list.length() == 0 { return sql::SqlResult::Ok(()) }
+  let missed_list : Array[base_codec::Json] = []
+  for a in missed { missed_list.push(base_codec::json_str(a)) }
+  match db.query_each(
+    "SELECT s.address," + store::overview_profiles_sql(db) + ",CASE WHEN s.address IN (SELECT value FROM json_each(?2)) THEN s.json END " +
+    "FROM station s WHERE s.kind='overview' AND s.address IN (SELECT value FROM json_each(?1))",
+    [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(list))), sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(missed_list)))],
+    fn(r : sql::SqlRow) -> Bool {
+      match r.col_opt_text(1) { Some(ps) => profiles.set(r.col_text(0), ps); None => () }
+      match r.col_opt_text(2) { Some(t) => whole.set(r.col_text(0), t); None => () }
+      true
+    },
+  ) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
+  }
 }
 
 /// The rows' text kept of each of `addresses` under `key`, by address.
@@ -306,34 +343,44 @@ fn kept_stations_for_profiles(
   // (Left as JSON rows on purpose: a row's revision is kept as its JSON number (`r[5]`), its spelling the memo's key
   // (`ppm_rows_key`) and bound back unchanged by the writes after. Where a memo is kept, the rows' text is read after,
   // of the stations whose rows it does not hold as they are kept now: none where it holds every one.)
-  let rows = match db.all(kept_profiles_stmt(briefed, ranged, memo.is_none()), params=params) {
+  // (a part kept slim of rows not kept, its brief kept: none of its overview read, its profiles of `station_profile`)
+  let slim = briefed && db.verified_tables.contains("station_profile")
+  let rows = match db.all(kept_profiles_stmt(briefed, ranged, memo.is_none(), slim=slim), params=params) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(rs) => rs
   }
   // A missing profile_row can leave either a complete overview or a part made by
   // json_object. Only a complete split overview has a top-level integer marker.
+  // (a part kept slim: its profiles of its slots alone; one whose slots could not all be read, its overview read whole
+  // after, as the statement read it before, so it says what it said then)
   let cold_profiles : Map[String, String] = Map::new()
+  let whole : Map[String, String] = Map::new()
   if store::has_overview_profiles(db) {
-    let cold_addrs : Array[base_codec::Json] = []
+    let slim_addrs : Array[String] = []
+    let legacy : Array[String] = []
     for r in rows {
       if sql::col_opt_text(r, 3).is_some() { continue }
-      match sql::col_opt_text(r, 2) {
-        Some(text) if store::overview_profiles_marker(text).is_some() => cold_addrs.push(base_codec::json_str(sql::col_text(r, 0)))
+      let address = sql::col_text(r, 0)
+      match (sql::col_opt_text(r, 4), sql::col_opt_text(r, 2)) {
+        (Some(p), _) if slim && store::overview_profiles_marker(p).is_some() => slim_addrs.push(address)
+        (_, Some(text)) if store::overview_profiles_marker(text).is_some() => legacy.push(address)
         _ => ()
       }
     }
-    if cold_addrs.length() > 0 {
-      match db.query_each(
-        "SELECT s.address," + store::overview_profiles_sql(db) + " FROM station s WHERE s.kind='overview' AND s.made IN (2,-2) AND s.address IN (SELECT value FROM json_each(?1))",
-        [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(cold_addrs)))],
-        fn(r : sql::SqlRow) -> Bool {
-          match r.col_opt_text(1) { Some(ps) => cold_profiles.set(r.col_text(0), ps); None => () }
-          true
-        },
-      ) {
+    let missed : Array[String] = []
+    if slim_addrs.length() > 0 {
+      match store::slim_profiles_batch(db, slim_addrs) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-        sql::SqlResult::Ok(_) => ()
+        sql::SqlResult::Ok(got) => {
+          for a in slim_addrs {
+            match got.get(a) { Some(ps) => cold_profiles.set(a, ps); None => missed.push(a) }
+          }
+        }
       }
+    }
+    match cold_overview_profiles(db, legacy, missed, cold_profiles, whole) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
     }
   }
   let rows_texts : Map[String, String] = match memo {
@@ -365,8 +412,10 @@ fn kept_stations_for_profiles(
     // (its profiles' part kept slim made whole once, for its part, what is said of it and its rows)
     let slimmed = slim_profiled(r, cold_profiles.get(address))
     let ok = match allowed { Some(f) => f(address); _ => true }
-    // (its part: of its brief and what is kept beside its rows, else as the statement made it)
-    let (part, part_said) = match (sql::col_opt_text(r, 2), sql::col_opt_text(r, 7), sql::col_opt_text(r, 8)) {
+    // (its part: of its brief and what is kept beside its rows, else as the statement made it, or its overview read
+    // whole after)
+    let read_part = match whole.get(address) { Some(t) => Some(t); None => sql::col_opt_text(r, 2) }
+    let (part, part_said) = match (read_part, sql::col_opt_text(r, 7), sql::col_opt_text(r, 8)) {
       // (a part of no profiles' part kept: none of its fields, as `->` reads none)
       (None, brief_opt, meta_opt) => {
         let brief = brief_opt.unwrap_or("")

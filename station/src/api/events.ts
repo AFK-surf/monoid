@@ -2233,7 +2233,9 @@ export class Events {
       case "dismissed":
         // What the viewer wrote, as written, to their own streams: a device puts it in place in its rows (`pin`,
         // `dismiss`, `kept`).
-        if (change.type === "pins" && change.session !== undefined) this.emit("pin", { session: change.session, at: change.at ?? null }, { email: change.viewer });
+        if (change.type === "pins" && change.session !== undefined) this.emit("pin", change.folder && change.at != null
+          ? { session: change.session, pinned: false, at: null, folder: change.folder, folderAt: change.at }
+          : { session: change.session, pinned: change.at != null, at: change.at ?? null, folder: null }, { email: change.viewer });
         if (change.type === "dismissed" && change.card !== undefined) this.emit("dismiss", change.card, { email: change.viewer, sees: { thread: change.card.thread } });
         if (change.type === "dismissed" && change.kept !== undefined) this.emit("kept", change.kept, { email: change.viewer, sees: { thread: change.kept.thread } });
         this.rowsChanged(change.viewer, (change.type === "pins" && change.session !== undefined) || (change.type === "dismissed" && (change.card !== undefined || change.kept !== undefined)));

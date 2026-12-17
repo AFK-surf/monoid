@@ -222,6 +222,12 @@ fn presets_projects_of(raw : base_codec::Json) -> Result[Array[(String, base_cod
       Some(r) => e.push(("ren", r))
       None => ()
     }
+    if let Some(folder) = present::cj_get(v,"folder") {
+      guard folder is Str(fid) && pp_id_ok(fid) && project is Str(name) && name != "" else {
+        return Err("presetProjects: " + k + ".folder must be a folder id on a named project")
+      }
+      e.push(("folder",folder))
+    }
     out.push((k, base_codec::json_obj(e)))
   }
   Ok(out)
@@ -508,6 +514,7 @@ fn ClientCore::carry_preset_projects(self : ClientCore, address : String) -> Uni
         self.stars_mark(ws, sid, "metPresetProjects", true)
         let there = pp_said(present::cj_at(said, "presetProjects"))
         if self.pp_keep(ws, there) {
+          if self.folder_scopes.contains(ws) { self.migrate_presets(ws,shared_field(self.folder_doc(ws),"folders")) }
           self.carry_all_preset_projects(ws, Some(address))
         }
         let bring : Array[(String, base_codec::Json)] = []

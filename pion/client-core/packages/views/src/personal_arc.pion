@@ -1,0 +1,64 @@
+// The personal Arc list uses the same chat projection as the time list. Only top-level
+// pins form pin groups. A missing or deleted folder leaves its chats on the timeline.
+import "base_codec" as b
+
+pub fn live_pin_row(row : b::Json,folders : b::Json) -> b::Json {
+  guard j_opt_str(row,"pinFolder") is Some(fid) else { return row }
+  if b::json_get(folders,fid) is Some(f) && j_opt_str(f,"name").is_some() && !j_bool(f,"gone") { return row }
+  srn_without(srn_without(row,"pinFolder"),"pinFolderAt")
+}
+
+fn personal_bucket(items : Array[DayRow],manual : Array[b::Json]) -> GroupBucket {
+  let bucket = GroupBucket::{items:[],breaks:[]}
+  let by : Map[String,DayRow] = Map::new()
+  for item in items { by.set(j_str(item.row,"station") + "/" + j_str(item.row,"id"),item) }
+  for key in manual {
+    if key is Str(k) && by.get(k) is Some(item) { bucket_push(bucket,item); by.remove(k) }
+  }
+  for item in items {
+    if by.contains(j_str(item.row,"station") + "/" + j_str(item.row,"id")) { bucket_push(bucket,item) }
+  }
+  bucket
+}
+
+pub fn personal_arc(body : b::Json,doc : b::Json,pg : GroupPaging,lang : String,empty : Bool) -> b::Json {
+  let folders = b::json_get(doc,"folders").unwrap_or(b::json_obj([]))
+  let order = b::json_get(doc,"order").unwrap_or(b::json_obj([]))
+  let manual = b::json_get(order,"byFolder").unwrap_or(b::json_obj([]))
+  let top : Array[String] = []
+  for key in j_arr(order,"top") {
+    if key is Str(k) { top.push(if k.starts_with("folder:") { k } else { "pin:" + k }) }
+  }
+  let pins : Array[b::Json] = []
+  let by : Map[String,Array[DayRow]] = Map::new()
+  let loose = GroupBucket::{items:[],breaks:[]}
+  for day in j_arr(body,"days") {
+    for raw in j_arr(day,"items") {
+      let row = live_pin_row(raw,folders)
+      let item = DayRow::{label:j_str(day,"label"),row,created_at:j_opt_int64(row,"createdAt").unwrap_or(0L),last_active:j_opt_int64(row,"lastActiveAt").unwrap_or(0L)}
+      if j_bool(row,"pinned") { pins.push(row) }
+      else if j_opt_str(row,"pinFolder") is Some(fid) {
+        if !by.contains(fid) { by.set(fid,[]) }
+        by.get(fid).unwrap_or([]).push(item)
+      } else { bucket_push(loose,item) }
+    }
+  }
+  let groups : Array[b::Json] = []
+  if folders is Obj(rows) {
+    for pair in rows {
+      let (fid,f) = pair
+      if j_bool(f,"gone") || (!empty && !by.contains(fid)) { continue }
+      let key = "folder:" + fid
+      let bucket = personal_bucket(by.get(fid).unwrap_or([]),j_arr(manual,fid))
+      let collapsed = pg.collapsed(key)
+      let shown = if collapsed { GroupBucket::{items:[],breaks:[]} } else { bucket }
+      let mut group = make_group(key,"folder",j_str(f,"name"),None,bucket,Map::new(),lang,shown=shown,collapsed~)
+      if let Some(icon) = b::json_get(f,"icon") { group = cl_with(group,"icon",icon) }
+      if j_str(f,"prompt") != "" || j_arr(f,"refs").length() > 0 { group = cl_with(group,"hasInfo",b::json_bool(true)) }
+      groups.push(group)
+    }
+  }
+  if loose.items.length() > 0 { groups.push(make_group("unclassified","unclassified","",None,loose,Map::new(),lang)) }
+  let out = cl_with(body,"days",b::json_arr([]))
+  cl_with(out,"groups",b::json_arr(arc_groups(pins,groups,top)))
+}

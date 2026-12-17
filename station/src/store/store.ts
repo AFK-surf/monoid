@@ -1,3 +1,5 @@
+import { folderName, legacyFolderId, mergeUserFolders, userFoldersOf, type UserFoldersDoc } from "../../../shared/folder-records.ts";
+import { canonical } from "../../../shared/preset-records.ts";
 import { modelSpeed, type ModelSpeed } from "../../../shared/model-speed.ts";
 import { PROGRESS_DEFAULT, type ProgressChoice, progressOf } from "../../../shared/progress-prefs.ts";
 import { latest as latestNote } from "../agents/migrations.ts";
@@ -1437,8 +1439,12 @@ export class Store {
         if (sub !== null) {
           this.#run("INSERT OR REPLACE INTO session_creators (session_key, email_lower, sub) VALUES (?1, ?2, ?3)", s.key, emailLower, sub);
         }
+        if (s.initialFolder && sub && s.createdBy) {
+          this.#run("UPDATE session_creators SET initial_folder=? WHERE session_key=?",s.initialFolder,s.key);
+          this.#pin(changes,s.createdBy,s.key,true,s.initialFolder);
+        }
       };
-      if (onCreated) this.#tx(insert);
+      if (onCreated || s.initialFolder) this.#tx(insert);
       else insert();
       changes.push({ type: "session", key: s.key });
       this.#sessionWorkspaceChanged();
@@ -2149,7 +2155,7 @@ export class Store {
                 continue;
               }
               if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) continue;
-              const obj = parsed as Record<string, { project?: unknown; rev?: unknown; at?: unknown; ren?: unknown }>;
+              const obj = parsed as Record<string, { folder?: unknown; project?: unknown; rev?: unknown; at?: unknown; ren?: unknown }>;
               const meta: Record<string, { at: number; wallAt?: number; originSeq: number; seq: number }> = Object.create(null);
               if (typeof r.meta === "string" && r.meta !== "") {
                 try {
@@ -2197,7 +2203,7 @@ export class Store {
                         seq: input.effectiveWatermark.seq,
                       }
                     : { at: input.renamedAt, wallAt, originSeq, seq };
-                  obj[pid] = { project: effectiveTo, rev: Number(entry.rev ?? 0), at: entryAt, ren: nextWm.at };
+                  obj[pid] = { ...(entry.folder === undefined ? {} : { folder: entry.folder }), project: effectiveTo, rev: Number(entry.rev ?? 0), at: entryAt, ren: nextWm.at };
                   meta[pid] = nextWm;
                   changed = true;
                 }
@@ -5208,20 +5214,109 @@ export class Store {
     };
   }
 
+  // Keep the discovery result locally so a lost response can be replayed without re-pinning a chat the viewer let go.
+  migrateFolders(ws: string, home: boolean, sub: string, viewer: string, single: boolean, manual: string[], visible: (key: string) => boolean) {
+    const changes: Changes = [];
+    const result = this.#tx(() => {
+      const saved = this.#one("SELECT discovered FROM folder_migrations WHERE ws=? AND sub=?", ws, sub);
+      if (saved) return { migratedCount: 0, discoveredFolders: JSON.parse(saved.discovered) };
+      const names = new Map<string,string>();
+      const seen = new Set<string>();
+      const now = this.now();
+      const doc = this.userFolders(ws, sub);
+      const rows = this.#all(`WITH manual AS (SELECT value FROM json_each(?4)), candidates AS (
+  SELECT COALESCE(NULLIF(s.conv,''),s.key) AS anchor,s.key AS candidate,t.project,t.id,
+    (?5 OR lower(t.created_by)=lower(?1) OR lower(s.created_by)=lower(?1) OR EXISTS (
+      SELECT 1 FROM entries e WHERE e.thread=t.id AND e.kind='message' AND e.author_kind='person'
+      AND (lower(e.author)=lower(?1) OR e.author IN (SELECT slack_user FROM identities WHERE viewer=?1)))
+    OR EXISTS (SELECT 1 FROM pins WHERE viewer=?1 AND session=s.key)) AS mine
+  FROM threads t JOIN thread_sessions m ON m.thread=t.id JOIN sessions s ON s.key=m.session
+  WHERE t.hidden_at IS NULL AND t.archived_at IS NULL AND s.archived_at IS NULL
+    AND (s.ws=?2 OR (?3 AND s.ws IS NULL)) AND NULLIF(t.project,'') IS NOT NULL
+) SELECT c.anchor,c.candidate,c.project,p.at,p.folder FROM candidates c LEFT JOIN pins p ON p.viewer=?1 AND p.session=c.anchor
+  WHERE c.mine OR c.anchor IN manual OR p.session IS NOT NULL ORDER BY c.id,c.anchor`, viewer, ws, Number(home), JSON.stringify(manual), Number(single));
+      for (const r of rows) {
+        if (!folderName(r.project) || !visible(r.candidate) || (r.anchor !== r.candidate && !visible(r.anchor))) continue;
+        const id = legacyFolderId(r.project);
+        names.set(id, r.project);
+        if (r.folder || seen.has(r.anchor) || "gone" in (doc.folders[id] ?? {})) continue;
+        seen.add(r.anchor);
+        this.#run("INSERT INTO pins(viewer,session,at,folder) VALUES(?1,?2,?3,?4) ON CONFLICT(viewer,session) DO UPDATE SET folder=COALESCE(NULLIF(pins.folder,''),excluded.folder)", viewer, r.anchor, now, id);
+        changes.push({ type: "pins", viewer, session: r.anchor, at: r.at ?? now, folder: id });
+      }
+      const discoveredFolders = [...names].map(([id,name]) => ({ id, name }));
+      this.#run("INSERT INTO folder_migrations(ws,sub,discovered) VALUES(?,?,?)", ws, sub, JSON.stringify(discoveredFolders));
+      return { migratedCount: changes.length, discoveredFolders };
+    });
+    this.#send(changes);
+    return result;
+  }
+
+  // The caller's choice at creation is independent of later changes to anyone's pins.
+  initialFolder(key: string, homeWs = "") {
+    const row = this.#one("SELECT c.initial_folder AS id,c.sub,s.ws FROM session_creators c JOIN sessions s ON s.key=c.session_key WHERE c.session_key=? AND c.initial_folder IS NOT NULL",key);
+    if (!row) return null;
+    const f = this.userFolders(row.ws ?? homeWs, row.sub).folders[row.id];
+    return f && !("gone" in f) && "name" in f ? f : null;
+  }
+
+  userFolders(ws: string, sub: string): UserFoldersDoc {
+    const row = this.#one("SELECT json FROM user_folders WHERE ws=? AND sub=?", ws, sub);
+    return row ? userFoldersOf(JSON.parse(row.json)) : { folders: {} };
+  }
+
+  putUserFolders(ws: string, sub: string, viewer: string, given: UserFoldersDoc, home = false) {
+    const changes: Changes = [];
+    const result = this.#tx(() => {
+      const old = this.userFolders(ws, sub);
+      const doc = mergeUserFolders(old, given);
+      const changed = canonical(old) !== canonical(doc);
+      if (changed) this.#run("INSERT INTO user_folders(ws,sub,json) VALUES(?,?,?) ON CONFLICT(ws,sub) DO UPDATE SET json=excluded.json", ws, sub, JSON.stringify(doc));
+      // Even a repeated PUT may be the first after this station received stale pins.
+      const gone = Object.values(doc.folders).filter(f => "gone" in f).map(f => f.id);
+      if (gone.length) {
+        const removed = this.#all("DELETE FROM pins WHERE viewer=? AND folder IN (SELECT value FROM json_each(?)) AND session IN (SELECT COALESCE(NULLIF(conv,''),key) FROM sessions WHERE ws=? OR (? AND ws IS NULL)) RETURNING session", viewer, JSON.stringify(gone), ws, Number(home));
+        for (const r of removed) changes.push({ type: "pins", viewer, session: r.session, at: null, folder: null });
+      }
+      return { doc, changed };
+    });
+    this.#send(changes);
+    return result;
+  }
+
+  batchPin(viewer: string, items: { session: string; pinned: boolean; folder: string | null; expectPinned?: boolean; expectFolder?: string | null }[]) {
+    const changes: Changes = [];
+    const previous = this.#tx(() => items.map(item => {
+      const anchor = conversationOf(this.db, item.session);
+      const old = this.#one("SELECT folder FROM pins WHERE viewer=? AND session=?", viewer, anchor);
+      const before = { session: anchor, pinned: !!old, folder: old?.folder || null };
+      if ((item.expectPinned !== undefined && before.pinned !== item.expectPinned) ||
+          (item.expectFolder !== undefined && before.folder !== item.expectFolder)) return { ...before, skipped: true };
+      this.#pin(changes, viewer, item.session, item.pinned, item.folder);
+      return before;
+    }));
+    this.#send(changes);
+    return { applied: changes.length, skipped: items.length - changes.length, previous };
+  }
+
   /// Pins a chat to the top of a viewer's list, or lets it go. Pinned again, it keeps when it was first pinned.
-  setPin(viewer: string, session: string, pinned: boolean): void {
-    this.#with((changes) => {
+  setPin(viewer: string, session: string, pinned: boolean, folder: string | null = null): void {
+    const changes: Changes = [];
+    this.#atomic("pin_chat", () => this.#pin(changes, viewer, session, pinned, folder));
+    this.#send(changes);
+  }
+
+  #pin(changes: Changes, viewer: string, session: string, pinned: boolean, folder: string | null): void {
       const anchor = conversationOf(this.db, session);
       if (pinned) {
-        this.#run("INSERT OR IGNORE INTO pins (viewer, session, at) VALUES (?, ?, ?)", viewer, anchor, this.now());
+        this.#run("INSERT INTO pins (viewer, session, at, folder) VALUES (?, ?, ?, ?) ON CONFLICT(viewer,session) DO UPDATE SET folder=excluded.folder", viewer, anchor, this.now(), folder);
       } else {
         const targets = new Set<string>([anchor, session, ...membersOf(this.db, anchor)]);
         for (const m of targets) this.#run("DELETE FROM pins WHERE viewer = ? AND session = ?", viewer, m);
       }
       // As it stands now (pinned again, it keeps when it was first).
       const at = pinned ? (this.#one("SELECT at FROM pins WHERE viewer = ? AND session = ?", viewer, anchor)?.at ?? null) : null;
-      changes.push({ type: "pins", viewer, session: anchor, at });
-    });
+      changes.push({ type: "pins", viewer, session: anchor, at, folder: pinned ? folder : null });
   }
 
   /// When a chat was last relayed to each of a connect's channels and groups (by their ids).

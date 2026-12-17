@@ -154,6 +154,13 @@ fn answer_member_s1a_or_projected(
 // `route_read`, reader_data's readops) on a read connection (`ReadConn`, the members' read lane's), in one read
 // snapshot. None: not a read the reader serves.
 fn member_read_view_at(conn : ReadConn, data : String, names : Map[String, String], who : host_mesh::Viewer, headers : String, path : String, query : String, now_ms : Int64, changed~ : Option[String] = None, cancel : Option[host_runtime::CancelToken] = None, bring : Option[BringBudget] = None, etag_out : Option[Array[String]] = None) -> Option[host_http::Reply] {
+  if path == "/folders" && changed.is_none() {
+    if who.sub == "" { return Some(said(403,"folders are a person's own")) }
+    return Some(match folder_doc(conn.db,[base_codec::json_str(who.workspace),base_codec::json_str(who.sub)]) {
+      Ok(doc) => reply(200,base_codec::json_stringify(doc))
+      Err(_) => said(500,"cannot read folders")
+    })
+  }
   let viewer = viewer_json(who)
   let heads = match base_codec::json_parse(headers) { Ok(h) => h; Err(_) => base_codec::json_obj([]) }
   let lang = station_ops::core_lang(heads)

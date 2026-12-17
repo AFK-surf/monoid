@@ -521,6 +521,7 @@ fn ClientCore::fetch_projects_info(self : ClientCore, st : String) -> Unit {
           info.by_station.set(st, projects_info_normalize(base_codec::json_get(said, "projects")))
           let (advanced, redraw) = self.project_read_back(ws, st, snapshot=true)
           let _ = self.projects_info_persist(ws, info, redraw~, advanced~)
+          if self.folder_lanes.contains(st) { self.folders_carry(st) }
           self.project_drain_reads(ws)
         } else {
           self.project_read_failed(ws, st)

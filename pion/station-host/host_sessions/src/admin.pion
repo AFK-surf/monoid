@@ -14,6 +14,7 @@ fn resolve_initial_project(
   asked : base_codec::Json,
   preset_id : String,
   creator_sub : String,
+  use_folder : (String) -> Unit = fn(_id) { () },
 ) -> Result[Option[String], String] {
   match base_codec::json_get(asked, "project") {
     Some(Null) => return Ok(None)
@@ -45,6 +46,11 @@ fn resolve_initial_project(
   let (migrated, _, _) = migrate_preset_projects(parsed, renames, Some(meta), fn(name : String) -> Bool { has_local_project(db, ws_key, name, home_ws).unwrap_or(false) })
   for item in migrated {
     if item.0 == pid {
+      if item.1.folder is Some(fid) && folder_doc(db,[base_codec::json_str(ws_key),base_codec::json_str(sub)]) is Ok(doc) &&
+      base_codec::json_get(prop(doc,"folders"),fid) is Some(row) && !is_gone_record(row) {
+        use_folder(fid)
+        return Ok(None)
+      }
       return Ok(item.1.project)
     }
   }
@@ -409,10 +415,19 @@ fn open_local(w : World, db : sql_db::Db, owner : TurnOwner, body : String, crea
     Ok(o) => o
     Err(e) => return open_err_reply(words_lazy(), e)
   }
-  let initial_project = match resolve_initial_project(db, home_ws, ws, asked, opts.preset_id, creator_sub) {
-    Ok(p) => p
-    Err(e) => return project_said(400, e)
+  let mut folder = match base_codec::json_get(asked,"folder") {
+    None => None
+    Some(Str(id)) if preset_id_ok(id) && creator_sub != "" => Some(base_codec::json_str(id))
+    _ => return said(400,"invalid folder")
   }
+  let resolved : Array[base_codec::Json] = []
+  let initial_project = if folder.is_some() && base_codec::json_get(asked,"project").is_none() { None } else {
+    match resolve_initial_project(db, home_ws, ws, asked, opts.preset_id, creator_sub,use_folder=fn(fid) { resolved.push(base_codec::json_str(fid)) }) {
+      Ok(p) => p
+      Err(e) => return project_said(400, e)
+    }
+  }
+  if resolved.length() > 0 { folder = Some(resolved[0]) }
   // (a project the opener named, not a preset's default, is theirs: kept from agents, lifecycle.ts `lockedByOpener`)
   let lock_project = opener_locks_project(asked, initial_project)
   let cfg = match open_local_config(w, owner.data) {
@@ -463,10 +478,15 @@ fn open_local(w : World, db : sql_db::Db, owner : TurnOwner, body : String, crea
   }
   let model = match req.model { Some(m) => base_codec::json_str(m); None => if mode == "acp" { base_codec::json_null() } else { match profile.model { Some(m) => base_codec::json_str(m); None => base_codec::json_null() } } }
   let effort = match req.effort { Some(s) => base_codec::json_str(s); None => base_codec::json_null() }
+  let pin_at = sql_db::int64_to_json(owner.wall_ms(w))
   let opened = db.tx(fn(t : sql_db::Db) -> Result[(String,Int64),sql_db::SqlError] {
     let pair = new_chat(w,t,owner.data,req.title.unwrap_or(""),base_codec::json_str(creator),base_codec::json_str(mode),base_codec::json_str(profile.id),model,effort,match ws { Some(v) => base_codec::json_str(v); None => base_codec::json_null() },owner.wall_ms(w),fixed_id=fixed_id)?
     let (key,tid) = pair
     apply_open_local_options(t, key, mode, creator, creator_sub, opts)?
+    if let Some(id) = folder {
+      let _ = t.run("UPDATE session_creators SET initial_folder=?1 WHERE session_key=?2",[id,base_codec::json_str(key)])?
+      let _ = t.run(sql_db::PUT_PIN,[base_codec::json_str(creator),base_codec::json_str(key),pin_at,id])?
+    }
     if wanted.length()>0 {
       let ids : Array[base_codec::Json] = []
       for id in wanted { ids.push(base_codec::json_str(id)) }
@@ -486,6 +506,9 @@ fn open_local(w : World, db : sql_db::Db, owner : TurnOwner, body : String, crea
   match opened {
     Ok(pair) => {
       let (key,tid) = pair
+      if folder is Some(id) && events is Some(ev) {
+        ev.tell("pin",folder_pin_event(base_codec::json_str(key),pin_at,id),base_codec::json_obj([("email",base_codec::json_str(creator)),("workspace",base_codec::json_str(ws_key))]),None)
+      }
       register_initial_project(db, events, home_dir, ws_key, initial_project, owner.wall_ms(w))
       told_session(owner,key)
       chat_made(owner,key,owner.wall_ms(w))

@@ -28,6 +28,11 @@ fn whole_marks(payload : base_codec::Json) -> Map[String, SharedMarkChange] {
       _ => ()
     }
   }
+  if shared_field(payload, "pinFolders") is base_codec::Json::Obj(entries) {
+    for item in entries {
+      if folder_mark_value(item.1) is Some(value) && !marks.contains("pin:" + item.0) { add("pinFolder",item.0,value) }
+    }
+  }
   for kind in ["kept", "hidden", "muted", "dismissed"] {
     for value in shared_items(payload, kind) {
       match value {
@@ -82,7 +87,7 @@ fn StationEvents::apply_whole_marks_in_burst(
   // Distinct wire keys may parse to the same thread. Read it again after its first change.
   let read_seen : Map[Int, Bool] = Map::new()
   for change in changes {
-    if change.kind == "pin" {
+    if change.kind == "pin" || change.kind == "pinFolder" {
       sessions.push(change.key)
       push_unique_str(affected, seen, change.key)
       continue

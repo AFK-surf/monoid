@@ -19,6 +19,7 @@
 // every actor into <data>/run/handover.json; the runners keep the processes. A starting hub takes them up from that
 // file (`takeUp`), and from the runners a crashed station left (no snapshot), then `recover` resumes the turns marked
 // running that nothing took up.
+import { folderInstructions as initialInstructions } from "../projects/folder.ts";
 import { pluginAskWaits, SystemCards } from "./system-cards.ts";
 import type { CloudArchive } from "../replica/cloud-archive.ts";
 
@@ -1941,10 +1942,10 @@ export class Hub {
   // ── messages in ────────────────────────────────────────────────────────────────────────────────────────────────
 
   /// Takes one event from a connect's platform. Resolves once it is durably recorded (or deliberately ignored).
-  async receive(connectId: string, event: ChatEvent) {
+  async receive(connectId: string, event: ChatEvent, options?: { refuseCreateFailure?: boolean }) {
     if ((event.type === "message" || event.type === "changed") && this.connectKind(connectId) === "telegram") {
       try {
-        await this.receiveOne(connectId, event);
+        await this.receiveOne(connectId, event, options);
       } catch (error) {
         await this.passOrHold(connectId, event, error);
         passedEvents.add(event);
@@ -1953,7 +1954,7 @@ export class Hub {
       this.failedUpdates.delete(this.failedKey(connectId, event));
       return;
     }
-    return this.receiveOne(connectId, event);
+    return this.receiveOne(connectId, event, options);
   }
 
   private connectKind(connectId: string): string | null {
@@ -2002,8 +2003,8 @@ export class Hub {
     return true;
   }
 
-  private async receiveOne(connectId: string, event: ChatEvent) {
-    if (event.type === "message") return this.accept(connectId, event.message);
+  private async receiveOne(connectId: string, event: ChatEvent, options?: { refuseCreateFailure?: boolean }) {
+    if (event.type === "message") return this.accept(connectId, event.message, options);
     if (event.type === "ownNotice") return this.acceptOwnNotice(connectId, event.message);
     if (event.type === "loginCode") return this.enterCode(connectId, event);
     if (event.type === "capAction") return this.handleCapAction(connectId, event);
@@ -2110,9 +2111,9 @@ export class Hub {
 
   /// Accepts one message seen by a connect, one at a time per thread. Resolves once it is durably recorded (or
   /// deliberately ignored).
-  async accept(connectId: string, message: InboundMessage) {
+  async accept(connectId: string, message: InboundMessage, options?: { refuseCreateFailure?: boolean }) {
     const at = `${this.surface(connectId)}\0${message.channel}\0${message.threadTs}`;
-    return this.inThread(at, () => this.acceptInTurn(connectId, message));
+    return this.inThread(at, () => this.acceptInTurn(connectId, message, options));
   }
 
   private async inThread<T>(at: string, run: () => Promise<T>, blockFollowingOnError = false): Promise<T> {
@@ -2206,7 +2207,7 @@ export class Hub {
     }
   }
 
-  private async acceptInTurn(connectId: string, message: InboundMessage) {
+  private async acceptInTurn(connectId: string, message: InboundMessage, options?: { refuseCreateFailure?: boolean }) {
     const config = this.config();
     // What a bot of this station posted is its agent's, recorded and handed to the thread as it was posted: Slack's
     // copy of it, seen through another connect, is not a message of its own.
@@ -2285,6 +2286,9 @@ export class Hub {
         }
       } catch (error) {
         log.error("hub", "cannot create session", { session: key, error: (error as Error).message });
+        if (options?.refuseCreateFailure === true) {
+          throw new Error(`connect.event refused: ${(error as Error).message}`);
+        }
         // Durable-cursor transports like WeChat and Telegram must not acknowledge or advance their cursor on transient failures.
         if ((connect.kind === "weixin" || connect.kind === "telegram") && !(error instanceof PermanentSessionError)) {
           throw error;
@@ -4510,7 +4514,11 @@ export class Hub {
       autoProject: (key) => this.store.sessionAutoProject(key),
       untoldProjects: (key) => formatWorkspaceProjectsDelta(this, key, this.projectsTold),
       // (a Comma-managed chat is told Comma's memory, not the workspace's folders, as its projects: actor.ts handedWithChoices)
-      folderInstructions: async (key) => (this.commaMemory(key) !== null ? "" : (await sessionFolderInstructions(this, key)).text),
+      folderInstructions: async (key) => {
+        if (this.commaMemory(key) !== null) return "";
+        const f = this.store.initialFolder(key, this.homeWorkspace() ?? "");
+        return f ? initialInstructions(f.name, f.prompt, f.refs) : (await sessionFolderInstructions(this, key)).text;
+      },
       untoldFolder: (key) => formatFolderContextDelta(this, key, this.projectsTold),
       ownName: () => {
         const me = this.options.station?.() ?? null;

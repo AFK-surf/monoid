@@ -42,11 +42,11 @@ test("the_overview_says_what_is_on_and_graduated_features_on_every_channel", () 
   const beta = app("beta");
   const stable = app("stable");
   const before = app(null);
-  assert.deepEqual(GRADUATED_SAID, ["terminal", "projects", "stationMove"]);
-  assert.deepEqual(stationFeatures({}, beta), ["stationBackupSlowTiming", "terminal", "projects", "stationMove"]);
-  assert.deepEqual(stationFeatures({}, stable), ["terminal", "projects", "stationMove"]);
-  assert.deepEqual(stationFeatures({}, before), ["terminal", "projects", "stationMove"]);
-  assert.deepEqual(stationFeatures({ updateChannel: "beta" }, stable), ["stationBackupSlowTiming", "terminal", "projects", "stationMove"]);
-  assert.deepEqual(stationFeatures({}, beta, REGISTRY), ["sampleBeta", "terminal", "projects", "stationMove"]);
-  assert.deepEqual(stationFeatures({}, stable, REGISTRY), ["terminal", "projects", "stationMove"]);
+  assert.deepEqual(GRADUATED_SAID, ["terminal", "projects", "folders", "stationMove"]);
+  assert.deepEqual(stationFeatures({}, beta), ["stationBackupSlowTiming", "terminal", "projects", "folders", "stationMove"]);
+  assert.deepEqual(stationFeatures({}, stable), ["terminal", "projects", "folders", "stationMove"]);
+  assert.deepEqual(stationFeatures({}, before), ["terminal", "projects", "folders", "stationMove"]);
+  assert.deepEqual(stationFeatures({ updateChannel: "beta" }, stable), ["stationBackupSlowTiming", "terminal", "projects", "folders", "stationMove"]);
+  assert.deepEqual(stationFeatures({}, beta, REGISTRY), ["sampleBeta", "terminal", "projects", "folders", "stationMove"]);
+  assert.deepEqual(stationFeatures({}, stable, REGISTRY), ["terminal", "projects", "folders", "stationMove"]);
 });

@@ -1,0 +1,182 @@
+import "base_codec" as b
+import "effect"
+import "present"
+import "sql"
+import "store"
+import "sqlite_shell"
+import "views"
+
+test "personal folders: activation, update, ordering, deletion and archived project isolation" {
+  let core = gp_core(effect::Runtime::new(),FileStation::new())
+  core.folders_opened(DL_ST)
+  gp_must(!core.folder_scopes.contains(OPS_WS) && !core.folder_lanes.contains(DL_ST),"old client remains inactive")
+  let params = "{\"scope\":\"" + OPS_WS + "\",\"id\":\"blue\""
+  let made = gp_call(core,1,"folder.create",params + ",\"name\":\"Blue\",\"prompt\":\"Build\"}")
+  gp_must(j_has(made,"ok") && core.folder_scopes.contains(OPS_WS),"activate " + b::json_stringify(made))
+  let _ = gp_call(core,2,"folder.update",params + ",\"name\":\"Navy\"}")
+  let f = shared_field(shared_field(core.folder_doc(OPS_WS),"folders"),"blue")
+  gp_must(j_str(f,"name") == "Navy" && j_str(f,"prompt") == "Build","update preserves prompt")
+  let _ = gp_call(core,3,"folder.reorder",params + ",\"top\":[\"folder:blue\"]}")
+  let shown = arc_shape(arc_groups_of(core,4,40))
+  gp_must(shown.starts_with("folder:blue=") && !shown.contains("project:"),shown)
+  let _ = gp_call(core,6,"folder.delete",params + "}")
+  gp_must(!live_folder(core.folder_doc(OPS_WS),"blue") && !arc_shape(arc_groups_of(core,7,40)).contains("folder:blue"),"tombstone")
+}
+
+test "personal folders: 201 migrated records, manual limit, pagination and convergent ids" {
+  let core = gp_core(effect::Runtime::new(),FileStation::new())
+  let rows : Array[(String,b::Json)] = []
+  let big = "设计📚设计📚设计📚设计📚设计📚设计📚设计📚设计📚设计📚设计📚设计📚设计📚设计📚设计📚设计📚设计📚"
+  for i in 0..<201 {
+    let name = big + i.to_string()
+    rows.push((legacy_folder_id(name),legacy_folder(name,b::json_obj([]),10L)))
+  }
+  let doc = b::json_obj([("folders",b::json_obj(rows))])
+  gp_must(core.folder_take(OPS_WS,doc).is_some(),"migration")
+  let all = folder_summaries(core.folder_doc(OPS_WS),"")
+  let page = folder_page(b::json_obj([]),"items",all,0)
+  gp_must(all.length() == 201 && j_has(page,"nextCursor") && b::json_stringify(page).to_bytes().length() <= 32000,"bounded")
+  let answer = gp_call(core,1,"folder.create","{\"scope\":\"" + OPS_WS + "\",\"name\":\"Another\"}")
+  gp_must(gp_code(answer) == "invalid_params","manual only " + b::json_stringify(answer))
+  gp_must(legacy_folder_id("设计📚") == "p_c5265a7230ed","utf8")
+}
+
+test "personal folders: migrated metadata, order, collapsed keys and preset id" {
+  let core = gp_core(effect::Runtime::new(),FileStation::new())
+  let name = "Blue"
+  let fid = legacy_folder_id(name)
+  fo_order(core,1,OPS_WS,name,["a1","a0"])
+  arc_set_top(core,["project:Blue",arc_k("u0")])
+  let _ = store::put_workspace_pref(core.db,OPS_WS,"choice:projectsInfo","{\"bad\u{80}\":{},\"Blue\":{\"note\":\"Do it\",\"refs\":[\"a\"],\"icon\":\"glyph:folder\"}}")
+  let _ = core.pp_keep(OPS_WS,[("mine",gp_parse("{\"project\":\"Blue\",\"rev\":1,\"at\":1}"))])
+  let _ = core.patch_prefs_doc(b::json_obj([("groupCollapsed",b::json_obj([(OPS_WS,b::json_str("{\"d\":false,\"x\":[\"project:Blue\"]}"))]))]),false)
+  core.migrate_collapsed(OPS_WS)
+  guard core.current_prefs_doc() is sql::SqlResult::Ok(prefs) else { panic("prefs") }
+  gp_must(j_str(shared_field(prefs,"groupCollapsed"),OPS_WS).contains("folder:" + fid),"collapsed")
+  guard core.folder_upgrade(OPS_WS,core.folder_doc(OPS_WS)) is Some(doc) else { panic("upgrade") }
+  let folders = shared_field(doc,"folders")
+  core.migrate_presets(OPS_WS,folders)
+  let row = shared_field(folders,fid)
+  gp_must(j_str(row,"prompt") == "Do it" && j_str(row,"icon") == "glyph:folder" && present::cj_arr(row,"refs").length() == 1,"metadata")
+  let order = shared_field(doc,"order")
+  gp_must(present::cj_arr(shared_field(order,"byFolder"),fid).length() == 2 && b::json_eq(present::cj_arr(order,"top")[0],b::json_str("folder:" + fid)),"order")
+  gp_must(core.pp_held(OPS_WS) is Some(records) && records.length() == 1 && j_str(records[0].1,"project") == name && j_str(records[0].1,"folder") == fid,"preset")
+}
+
+test "personal folders: stale marks, replay and dangling ids" {
+  let marks = whole_marks(gp_parse("{\"pins\":{\"top\":7},\"pinFolders\":{\"in\":{\"folder\":\"a\",\"at\":9}}}"))
+  gp_must(marks.contains("pin:top") && !marks.contains("pin:in") && marks.contains("pinFolder:in"),"exclusive")
+  let row = with_folder_mark(b::json_obj([]),match marks.get("pinFolder:in") { Some(m) => m.value; None => None })
+  gp_must(j_str(row,"pinFolder") == "a" && j_opt_int64(row,"pinFolderAt") == Some(9L),"pair")
+  gp_must(!j_has(views::live_pin_row(row,b::json_obj([])),"pinFolder"),"dangling")
+  gp_must(!j_has(with_folder_mark(row,None),"pinFolderAt"),"unpin")
+}
+
+test "personal folders: a rejected pin restores both the optimistic row and its order" {
+  let rt = effect::Runtime::new()
+  let (core, _sim, st, station) = b6e1a_cc_rig(rt,"folder-rollback")
+  let _ = core.set_db_account_sub("s1")
+  core.activate_folders(CH_WS)
+  let _ = b6e1a_cc_wire(core,"{\"id\":2,\"call\":\"chat.pin\",\"params\":{\"station\":\"" + station + "\",\"session\":\"k1\",\"pinned\":true,\"folder\":\"\"}}")
+  let _ = rt.run_ready()
+  let top = fn() { present::cj_arr(shared_field(core.folder_doc(CH_WS),"order"),"top") }
+  let pinned = fn() { present::cj_true(b6e1a_cc_chats_row(core,CH_WS,"k1").unwrap_or(b::json_null()),"pinned") }
+  gp_must(st.count("PUT","/sessions/k1/pin") == 1 && pinned() && top().length() == 1,"pending " + b::json_stringify(core.folder_doc(CH_WS)))
+  st.answer("PUT","/sessions/k1/pin",403,"{}")
+  let _ = rt.run_ready()
+  gp_must(!pinned() && top().length() == 0,"restored")
+}
+
+test "personal folders: detail pages retain references before sessions within the frame budget" {
+  let refs : Array[b::Json] = []
+  let mut text = "中"
+  for _ in 0..<8 { text = text + text }
+  for i in 0..<50 { refs.push(b::json_str(text + i.to_string())) }
+  let record = b::json_obj([("refs",b::json_arr(refs))])
+  let sessions = [b::json_str("ws/st/key")]
+  let first = folder_detail(record,sessions,0)
+  let start = present::cj_arr(first,"refs").length()
+  let last = folder_detail(record,sessions,start)
+  gp_must(j_str(first,"nextCursor") == start.to_string() && b::json_stringify(first).to_bytes().length() <= 32000,"detail limit")
+  gp_must(start + present::cj_arr(last,"refs").length() == 50 && present::cj_arr(last,"sessions").length() == 1,"no omissions")
+}
+
+test "personal folders: organize a classified chat and undo only the unchanged pin" {
+  let rt = effect::Runtime::new()
+  let st = ChStation::new()
+  let shell = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(shell,"organize-personal")
+  guard store::open_account_db(shell.sh,"organize-personal") is sql::SqlResult::Ok(h) else { panic("open") }
+  let core = ch_core_db(rt,st,h.db)
+  tg_set_stations(core,"[{\"id\":\"st1\",\"name\":\"S1\"}]")
+  let _ = core.events.apply_snapshot(b::json_obj([("chats",b::json_arr([og_chat(2,"Guide","Docs",true)]))]))
+  ch_overview(core,"st1","{\"features\":[\"projects\",\"folders\"]}")
+  let ws = "{\"scope\":\"" + CH_WS + "\""
+  gp_must(core.folders_enabled(ch_st("st1")),"station capability")
+  gp_must(core.organize_chats(CH_WS,false,personal=true).length() == 1,"one candidate")
+  ch_start(core,100,"folders.organizePlan",ws + "}")
+  let _ = rt.run_ready()
+  let asked = tg_answer_last(st,"POST","/folders/organize-plan",200,"{\"newFolders\":[{\"name\":\"Manual\"}],\"moves\":[{\"station\":\"st1\",\"thread\":2,\"project\":\"Manual\"}]}")
+  gp_must(asked.contains("\"thread\":2"),"legacy classification must not exclude candidates " + asked)
+  let _ = rt.run_ready()
+  let plan = shared_field(ch_later(core,100),"ok")
+  ch_start(core,101,"folders.organizeApply",b::json_stringify(j_set_field(plan,"scope",b::json_str(CH_WS))))
+  let _ = rt.run_ready()
+  let path = "/sessions/batch-pin"
+  let body = tg_answer_last(st,"POST",path,200,"{\"previous\":[{\"session\":\"c-2\",\"pinned\":false,\"folder\":null}]}")
+  gp_must(body.contains("\"expectPinned\":false") && body.contains("\"session\":\"c-2\""),body)
+  let _ = rt.run_ready()
+  let done = shared_field(ch_later(core,101),"ok")
+  ch_start(core,102,"folders.organizeUndo",b::json_stringify(j_set_field(done,"scope",b::json_str(CH_WS))))
+  let _ = rt.run_ready()
+  let undo = tg_answer_last(st,"POST",path,200,"{\"previous\":[{\"skipped\":true}]}")
+  gp_must(undo.contains("\"expectFolder\":\"f_") && undo.contains("\"pinned\":false"),undo)
+  let _ = rt.run_ready()
+  gp_must(j_opt_int64(shared_field(ch_later(core,102),"ok"),"skipped") == Some(1L),"newer move wins")
+}
+
+test "personal folders: subscription migrates a connected station once and carries its marker on reconnect" {
+  let rt = effect::Runtime::new()
+  let (core,st) = fr_core_held(rt,[])
+  let _ = core.db.run(sql_station_overview_upsert(),params=[b::json_str(DL_ST),b::json_str("{\"features\":[\"projects\",\"folders\"]}")])
+  core.projects_info_of(OPS_WS).loaded.set(DL_ST,true)
+  core.sidebar_opened(DL_ST,false)
+  core.folders_opened(DL_ST)
+  let _ = rt.run_ready()
+  gp_must(st.seen == ["GET /sidebar-order"],"no connection migration")
+  let _ = ch_topic(core,1,"{\"topic\":\"folders\",\"scope\":\"" + OPS_WS + "\"}")
+  let _ = rt.run_ready()
+  gp_must(st.seen.length() == 2 && st.seen[1] == "GET /folders",st.seen.join(","))
+  let answer = fn(index : Int,route : String,body : String) {
+    gp_must(st.seen.length() > index && st.seen[index] == route,route + " in " + st.seen.join(","))
+    fr_answer(st,index,200,body)
+    let _ = rt.run_ready()
+  }
+  answer(1,"GET /folders","{\"folders\":{}}")
+  answer(2,"PUT /folders",b::json_stringify(core.folder_doc(OPS_WS)))
+  answer(3,"POST /folders/migrate-from-projects","{\"discoveredFolders\":[]}")
+  let doc = core.folder_doc(OPS_WS)
+  gp_must(j_has(shared_field(doc,"migratedStations"),"st1"),"station marker")
+  let kept = b::json_stringify(doc)
+  answer(4,"GET /folders","{\"folders\":{}}")
+  answer(5,"PUT /folders",kept)
+  core.folders_opened(DL_ST)
+  let _ = rt.run_ready()
+  answer(6,"GET /folders",kept)
+  answer(7,"PUT /folders",kept)
+  gp_must(st.seen.length() == 8,"idempotent reconnect " + st.seen.join(","))
+}
+
+test "personal folders: an older filed pin survives a ten chat window" {
+  let rows : Array[b::Json] = []
+  for i in 0..<50 { rows.push(gp_chat("new" + i.to_string(),i+1,"",1790000000000L - i.to_int64())) }
+  let old = gp_chat("old",51,"",1780000000000L)
+  rows.push(present::cj_with(present::cj_with(old,"pinFolder",b::json_str("blue")),"pinFolderAt",b::json_int64(4L)))
+  let (core,_) = ok_core(effect::Runtime::new(),rows)
+  let _ = gp_call(core,1,"folder.create","{\"scope\":\"" + OPS_WS + "\",\"id\":\"blue\",\"name\":\"Blue\"}")
+  for n in [10,51] {
+    if n == 51 { core.db.indexes_later.set("chat_pin_folder",true) }
+    let v = arc_groups_of(core,n,n)
+    gp_must(fo_ids(v,"folder:blue") == ["old"],"old pin missing or duplicated " + arc_shape(v))
+  }
+}

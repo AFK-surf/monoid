@@ -77,6 +77,8 @@ export const TOPIC_SHAPES: Record<string, Ty> = {
   newChat: "NewChatView",
   preset: "PresetOne",
   otherPresets: "OtherPresetsView",
+  folders: "PersonalFoldersView",
+  folder: "PersonalFolderView",
   projects: "ProjectsView",
   project: "ProjectDetailView",
   tags: "TagsView",

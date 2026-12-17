@@ -111,7 +111,7 @@ export type SessionRow = {
 
 /// A session as it is first recorded (what NewSession::default leaves out may be left out).
 export type NewSession = {
-  key: string; connect: string; scope?: SessionScope | null; title?: string | null; createdBy?: string | null; createdBySub?: string | null;
+  key: string; connect: string; scope?: SessionScope | null; title?: string | null; createdBy?: string | null; createdBySub?: string | null; initialFolder?: string;
   runtime: string; profile: string; profilePinned?: boolean; profiles?: string[] | null; model?: string | null; effort?: string | null;
   fast?: boolean | null; speed?: ModelSpeed | null; tui?: boolean; context?: number | null; workspace: string; cwd?: string | null; runtimeSessionId?: string | null; token: string;
   createdAt: number; lastActiveAt: number; ws?: string | null; toldNotes?: number;
@@ -489,7 +489,7 @@ export type StoreChange =
   /// The Slack users a viewer said are them changed.
   | { type: "identities"; viewer: string }
   /// The chats a viewer pinned changed.
-  | { type: "pins"; viewer: string; session?: string; at?: number | null }
+  | { type: "pins"; viewer: string; folder?: string | null; session?: string; at?: number | null }
   /// The decisions a viewer dismissed changed.
   /// `card`: the card dismissed (its thread and entry); `kept`: a chat kept from archiving, or let go again.
   | { type: "dismissed"; viewer: string; card?: { thread: number; n: number }; kept?: { thread: number; kept: boolean } }

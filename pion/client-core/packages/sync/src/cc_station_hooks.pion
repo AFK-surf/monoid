@@ -252,6 +252,10 @@ fn ClientCore::wire_station_hooks(
     self.sync_viewer_marks_from_payload(station, payload, is_whole, affected, scoped_sessions, scoped_threads)
   })
   events.set_marks_dirty_hook(fn(ev_name : String, payload : base_codec::Json) -> Unit {
+    if ev_name == "pin" {
+      if let Some(sess) = j_opt_str(payload,"session") { self.viewer_marks.set_pin(station,sess,j_opt_int64(payload,"at")) }
+      return
+    }
     if ev_name == "chat-changed" {
       let thread = proto_int(payload, "thread")
       if thread is Some(th) && th > 0 { self.revision_due(events, th, true) }
@@ -492,6 +496,9 @@ fn ClientCore::wire_station_hooks(
     let drawn_pages = self.forget_drawn_chats_pages(st, ids, known_sessions=known)
     let drawn_seq = self.drawn_named_seq.n
     self.workspace_marks_changed(st, ids)
+    if self.folder_scopes.contains(choose_scope_of(st)) {
+      self.push_subs_where(fn(t : protocol::Topic) { t.name == "folder" && topic_text(t,"scope") == choose_scope_of(st) })
+    }
     let batch_threads : Map[Int, Bool] = Map::new()
     for th in staged_row_threads.keys() { batch_threads.set(th, true) }
     staged_row_threads.clear()
@@ -578,6 +585,7 @@ fn ClientCore::wire_station_hooks(
     self.moves_asked_confirmed(st, seq)
   })
   events.set_on_overview_written(fn(st : String, changed : Array[String], batch_updates : Array[base_codec::Json]) -> Unit {
+    if self.folder_scopes.contains(choose_scope_of(st)) && !self.folder_lanes.contains(st) && self.sidebar_lanes.contains(st) && self.folders_enabled(st) { self.folders_opened(st) }
     let ws = self.membership.station_workspace(st, fallback_ws=self.workspace)
     let delta = self.station_overview_delta(st)
     self.invalidate_overview_cache(st, bump_row=overview_changes_station_row(changed, delta=delta), delta=delta)

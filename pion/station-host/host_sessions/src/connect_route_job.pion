@@ -70,7 +70,7 @@ struct PeerConnectRouteJob {
 // left (with what each said of itself).
 enum RouteNext {
   Single
-  Ranked(ImmArray[StationCandidate], ImmArray[String], ImmArray[String])
+  Ranked(ImmArray[StationCandidate], ImmArray[String], ImmArray[String], Bool, Bool, String)
   // (each station's word as JSON text: `policy_left`)
   Policy(ImmArray[(String, String)], ImmArray[String])
 }
@@ -214,6 +214,7 @@ fn PeerConnectRouteJob::run(self : PeerConnectRouteJob, w : World, cache : host_
       Forward(dest) => {
         let akey = away_key_of(self.ws, self.connect_id, self.ev.channel, self.ev.thread_ts)
         let mut refused = false
+        let mut refused_reason = ""
         // (an answer, whatever it says of `delivered`, is the station having it: workspace.ts `forward` reads none)
         let ok = if dest == station_mesh::HUB_PEER {
           self.plane.connector_ask(self.stop, self.ws, "connect.call", self.asked()).is_ok()
@@ -223,6 +224,9 @@ fn PeerConnectRouteJob::run(self : PeerConnectRouteJob, w : World, cache : host_
             Ok(_) => true
             Err(e) => {
               io_eprintln(w, "connect.event forward to " + dest + " failed: " + e)
+              if e.starts_with(CONNECT_REFUSED) {
+                refused_reason = e.slice(CONNECT_REFUSED.length(), e.length()) // cap: strip CONNECT_REFUSED prefix
+              }
               refused = self.unconfirmed && connect_refused_outright(rep)
               false
             }
@@ -239,8 +243,12 @@ fn PeerConnectRouteJob::run(self : PeerConnectRouteJob, w : World, cache : host_
           away_told_clear(akey)
         } else if self.is_message && away_told_should_post(akey, self.is_mention) {
           let words = host_upkeep::config_lang(w, self.data)
-          let st_name = station_display_name(self.plane, self.ws, dest)
-          let notice = "⚠️ " + words.tr("station.connect.stationAway", [("station", st_name)])
+          let notice = if refused_reason != "" {
+            "⚠️ " + words.tr("station.slack.sessionFailed", [("error", refused_reason)])
+          } else {
+            let st_name = station_display_name(self.plane, self.ws, dest)
+            "⚠️ " + words.tr("station.connect.stationAway", [("station", st_name)])
+          }
           post_connect_route_notice(w, self.stop, self.data, self.home_ws, self.ws, self.connect_id, self.kind, self.ev.channel, self.ev.thread_ts, notice, self.groups)
         }
         self.told(w, ok, ok)
@@ -310,13 +318,13 @@ fn PeerConnectRouteJob::fresh(self : PeerConnectRouteJob, w : World, cache : hos
     return
   }
   // 2. Multi-station allowlist or `autoStation` (`workspace.ts:1131-1198`).
-  let probed = probe_stations_concurrent(w, self.plane, self.stop, self.data, self.ws, self.here, self.connect_id, pool, self.auto_mode)
+  let probed = probe_stations_concurrent(w, self.plane, self.stop, self.data, self.ws, self.here, self.connect_id, pool, self.auto_mode, target_runtime=self.runtime)
   let cursor = rr_cursor_get(self.connect_id, pool.length())
-  self.rank_on(w, rank_station_candidates(probed, pool.length(), cursor), pool, raw_pool)
+  self.rank_on(w, rank_station_candidates(probed.candidates, pool.length(), cursor), pool, raw_pool, probed.lacked_runtime, probed.here_lacked_runtime, "")
 }
 
 // The next of `ranked` chosen (this station's: kept here), or, none left, the connect's allowlist rule.
-fn PeerConnectRouteJob::rank_on(self : PeerConnectRouteJob, w : World, ranked : Array[StationCandidate], pool : Array[String], raw_pool : Array[String]) -> Unit {
+fn PeerConnectRouteJob::rank_on(self : PeerConnectRouteJob, w : World, ranked : Array[StationCandidate], pool : Array[String], raw_pool : Array[String], lacked_runtime : Bool, here_lacked_runtime : Bool, refused_error : String) -> Unit {
   if ranked.length() > 0 {
     if host_runtime::cancelled(self.stop) {
       self.told(w, false, false)
@@ -330,22 +338,26 @@ fn PeerConnectRouteJob::rank_on(self : PeerConnectRouteJob, w : World, ranked : 
       return
     }
     // (the one handed it first: the round robin moves past it once it answers, and the rest are tried should it not)
-    self.choose(cand.station, RouteNext::Ranked(ranked.to_imm(), pool.to_imm(), raw_pool.to_imm()))
+    self.choose(cand.station, RouteNext::Ranked(ranked.to_imm(), pool.to_imm(), raw_pool.to_imm(), lacked_runtime, here_lacked_runtime, refused_error))
     return
   }
-  // Hard allowlist safety invariant (`workspace.ts:1188-1197`).
-  match decide_fresh_fallback(self.auto_mode, pool, self.here) {
-    FallbackLocal => self.settle(None, self.drop_of(), Some(self.local_item))
-    RefusePostAway => {
-      let words = host_upkeep::config_lang(w, self.data)
-      let names : Array[String] = []
-      for s in raw_pool { names.push(station_display_name(self.plane, self.ws, s)) }
-      let notice = "⚠️ " + words.tr("station.connect.stationAway", [("station", names.join(words.tr("station.list.separator", [])))])
-      post_connect_route_notice(w, self.stop, self.data, self.home_ws, self.ws, self.connect_id, self.kind, self.ev.channel, self.ev.thread_ts, notice, self.groups)
-      self.told(w, false, false)
-      self.settle(None, self.drop_of(), None)
-    }
+  // Hard allowlist safety invariant (`workspace.ts:1188-1197`): never fall back locally if `here` lacked the target runtime.
+  if !here_lacked_runtime && decide_fresh_fallback(self.auto_mode, pool, self.here) is FallbackLocal {
+    self.settle(None, self.drop_of(), Some(self.local_item))
+    return
   }
+  let words = host_upkeep::config_lang(w, self.data)
+  let notice = if lacked_runtime || refused_error != "" {
+    let reason = if refused_error != "" { refused_error } else { "no profile to run on" }
+    "⚠️ " + words.tr("station.slack.sessionFailed", [("error", reason)])
+  } else {
+    let names : Array[String] = []
+    for s in raw_pool { names.push(station_display_name(self.plane, self.ws, s)) }
+    "⚠️ " + words.tr("station.connect.stationAway", [("station", names.join(words.tr("station.list.separator", [])))])
+  }
+  post_connect_route_notice(w, self.stop, self.data, self.home_ws, self.ws, self.connect_id, self.kind, self.ev.channel, self.ev.thread_ts, notice, self.groups)
+  self.told(w, false, false)
+  self.settle(None, self.drop_of(), None)
 }
 
 // The message handed to `hand_to`, the thread pinned to it and marked: taken (whatever its answer says of `delivered`),
@@ -378,14 +390,29 @@ fn PeerConnectRouteJob::hand_off(self : PeerConnectRouteJob, w : World, cache : 
   }
   match self.next {
     Single => {
-      io_eprintln(w, "connect.event fresh hand-off to " + station + " failed; falling back locally: " + e)
-      self.settle(None, self.drop_of(), Some(self.local_item))
+      if e.starts_with(CONNECT_REFUSED) {
+        let reason = e.slice(CONNECT_REFUSED.length(), e.length()) // cap: strip CONNECT_REFUSED prefix
+        io_eprintln(w, "connect.event fresh hand-off to " + station + " refused; refusing local fallback: " + reason)
+        let words = host_upkeep::config_lang(w, self.data)
+        let notice = "⚠️ " + words.tr("station.slack.sessionFailed", [("error", reason)])
+        post_connect_route_notice(w, self.stop, self.data, self.home_ws, self.ws, self.connect_id, self.kind, self.ev.channel, self.ev.thread_ts, notice, self.groups)
+        self.told(w, false, false)
+        self.settle(None, self.drop_of(), None)
+      } else {
+        io_eprintln(w, "connect.event fresh hand-off to " + station + " failed; falling back locally: " + e)
+        self.settle(None, self.drop_of(), Some(self.local_item))
+      }
     }
-    Ranked(ranked, pool, raw_pool) => {
+    Ranked(ranked, pool, raw_pool, lacked_runtime, here_lacked_runtime, prev_refused) => {
       io_eprintln(w, "connect.event candidate " + station + " did not take fresh chat; trying next: " + e)
       let rest : Array[StationCandidate] = []
       for i in 1..<ranked.length() { rest.push(ranked[i]) }
-      self.rank_on(w, rest, pool.to_array(), raw_pool.to_array())
+      let next_refused = if e.starts_with(CONNECT_REFUSED) {
+        e.slice(CONNECT_REFUSED.length(), e.length()) // cap: strip CONNECT_REFUSED prefix
+      } else {
+        prev_refused
+      }
+      self.rank_on(w, rest, pool.to_array(), raw_pool.to_array(), lacked_runtime, here_lacked_runtime, next_refused)
     }
     Policy(left, raw_pool) => {
       // (one that said it is full or its circuits open stays in so, one that could not be reached as offline, which
@@ -410,7 +437,7 @@ fn PeerConnectRouteJob::hand_off(self : PeerConnectRouteJob, w : World, cache : 
 // The round robin moved past the ranked candidate just handed the message.
 fn PeerConnectRouteJob::rr_past(self : PeerConnectRouteJob) -> Unit {
   match self.next {
-    Ranked(ranked, pool, _) if ranked.length() > 0 && pool.length() > 0 => rr_cursor_set(self.connect_id, (ranked[0].idx + 1) % pool.length())
+    Ranked(ranked, pool, _, _, _, _) if ranked.length() > 0 && pool.length() > 0 => rr_cursor_set(self.connect_id, (ranked[0].idx + 1) % pool.length())
     _ => ()
   }
 }

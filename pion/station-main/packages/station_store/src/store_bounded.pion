@@ -357,3 +357,19 @@ pub fn jobs_mark_of(
   }
   Ok(out)
 }
+
+let USER_FOLDERS_DDL : String = "CREATE TABLE IF NOT EXISTS folder_migrations (ws TEXT NOT NULL, sub TEXT NOT NULL, discovered TEXT NOT NULL, PRIMARY KEY (ws, sub));CREATE TABLE IF NOT EXISTS user_folders (ws TEXT NOT NULL, sub TEXT NOT NULL, json TEXT NOT NULL, PRIMARY KEY (ws, sub));"
+
+/// A v13 database opened without replaying the fresh schema keeps existing pins at the top.
+pub fn ensure_pin_folders(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+  let _ = db.exec(USER_FOLDERS_DDL)?
+  if db.has_schema("table","session_creators")? && db.first("SELECT 1 AS x FROM pragma_table_info('session_creators') WHERE name='initial_folder'",[] )?.is_none() {
+    let _ = db.exec("ALTER TABLE session_creators ADD COLUMN initial_folder TEXT")?
+  }
+  if !db.has_schema("table", "pins")? { return Ok(()) }
+  match db.first("SELECT 1 AS x FROM pragma_table_info('pins') WHERE name = 'folder' LIMIT 1", [])? {
+    None => { let _ = db.exec("ALTER TABLE pins ADD COLUMN folder TEXT")? }
+    Some(_) => ()
+  }
+  Ok(())
+}

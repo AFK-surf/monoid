@@ -47,15 +47,15 @@ fn ClientCore::organize_folders(self : ClientCore, ws : String) -> Array[base_co
 /// `organizeAsk`: the workspace's chats the list shows first in no folder (`include_classified`: or in one no member
 /// put them in), at most ORGANIZE_CHATS_MOST (store's `sql_chat_organize`), each by its station's id, thread, title
 /// and tags.
-fn ClientCore::organize_chats(self : ClientCore, ws : String, include_classified : Bool) -> Array[base_codec::Json] {
+fn ClientCore::organize_chats(self : ClientCore, ws : String, include_classified : Bool, personal : Bool = false) -> Array[base_codec::Json] {
   let stations : Array[String] = []
   for st in self.choose_ws_stations(ws) {
     let id = organize_str(st, "id")
     let mode = organize_str(st, "mode")
-    if id != "" && mode != "tasks" && mode != "rig" { stations.push(ws + "/" + id) }
+    if id != "" && mode != "tasks" && mode != "rig" && (!personal || (self.can_read_station(ws + "/" + id) && self.folders_enabled(ws + "/" + id))) { stations.push(ws + "/" + id) }
   }
   let out : Array[base_codec::Json] = []
-  let found = match store::query_chat_organize(self.db, stations, include_classified, ORGANIZE_CHATS_MOST) {
+  let found = match store::query_chat_organize(self.db, stations, include_classified, ORGANIZE_CHATS_MOST,personal~) {
     sql::SqlResult::Ok(f) => f
     sql::SqlResult::Err(_) => return out
   }

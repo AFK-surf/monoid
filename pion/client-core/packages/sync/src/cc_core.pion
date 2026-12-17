@@ -345,6 +345,8 @@ pub struct ClientCore {
   inbox_carry_wanted : Map[String, Int64]
   inbox_carry_settled : Map[String, Int64]
   sidebar_lanes : Map[String, SidebarLane]
+  folder_scopes : Map[String,Bool]
+  folder_lanes : Map[String, SidebarLane]
   /// The files of board drafts going up now, by id: one at a time (`views/board-drafts.ts` `#going`).
   board_going : Map[String, Bool]
   /// Whether this device's push registration was given to the cloud (`attend.ts` `#pushing`): a notice then shows on a
@@ -840,6 +842,8 @@ pub fn ClientCore::new(
     inbox_carry_wanted: Map::new(),
     inbox_carry_settled: Map::new(),
     sidebar_lanes: Map::new(),
+    folder_scopes: Map::new(),
+    folder_lanes: Map::new(),
     board_going: Map::new(),
     push_pushing: false,
     push_gen: 0L,

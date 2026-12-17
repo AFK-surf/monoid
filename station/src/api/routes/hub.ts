@@ -1,3 +1,4 @@
+import { folderId } from "../../../../shared/folder-records.ts";
 import { modelSpeed } from "../../../../shared/model-speed.ts";
 // What the pages ask of the hub, the jobs and the files (admin/mod.rs `route`): new chats and sessions,
 // uploads, messages, adding a session to a chat, archiving, deleting, stopping, evicting, warming, a session's settings,
@@ -522,6 +523,8 @@ export const routes = (tools: Tools): Route[] => {
                 title: typeof i.title === "string" ? chars(i.title, 120) : null,
                 createdBy: r.viewer.email,
                 createdBySub: r.viewer.sub || null,
+                folder: i.folder === undefined ? undefined : folderId(i.folder) && r.viewer.sub ? i.folder :
+                  (() => { throw new Refused(400, "invalid folder"); })(),
                 autoProject: i.autoProject !== false,
                 ...("project" in i
                   ? {

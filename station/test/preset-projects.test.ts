@@ -88,14 +88,14 @@ test("GET and PUT /preset-projects validate, merge, persist, and notify only on 
       routes,
       makeReq("PUT", "/preset-projects", {
         presetProjects: {
-          "p-1": { project: "monoid", rev: 1, at: 100 },
+          "p-1": { project: "monoid", folder: "mine", rev: 1, at: 100 },
           "p-2": { project: "", rev: 1, at: 100 },
         },
       }),
     );
     assert.equal(p1.status, 200);
     const p1Map = JSON.parse(p1.body.toString("utf8")).presetProjects;
-    assert.deepEqual(p1Map["p-1"], { project: "monoid", rev: 1, at: 100 });
+    assert.deepEqual(p1Map["p-1"], { project: "monoid", folder: "mine", rev: 1, at: 100 });
     assert.deepEqual(p1Map["p-2"], { project: "", rev: 1, at: 100 });
     assert.deepEqual(told, [["ws-1", "u1"]]);
 
@@ -103,7 +103,7 @@ test("GET and PUT /preset-projects validate, merge, persist, and notify only on 
     const p2 = await dispatch(
       routes,
       makeReq("PUT", "/preset-projects", {
-        presetProjects: { "p-1": { project: "monoid", rev: 1, at: 100 } },
+        presetProjects: { "p-1": { project: "monoid", folder: "mine", rev: 1, at: 100 } },
       }),
     );
     assert.equal(p2.status, 200);
@@ -148,6 +148,19 @@ test("newSession applies carried preset_projects preference when projects featur
         [presetAuto.id]: { project: null, rev: 1, at: 100 },
       }),
     );
+
+    const personal = await f.hub.presets.add(ws, { name: "Personal", dirs: [], instructions: "" }, "alice@example.com", sub);
+    const id = "p_559aead08264";
+    f.hub.store.putUserFolders(ws, sub, "alice@example.com", {
+      folders: { [id]: { id, name: "A", rev: 1, updatedAt: 100 } }, migratedFromProjects: { rev: 1, at: 100 },
+    });
+    const kept = JSON.parse(f.hub.store.presetProjects(ws, sub)!);
+    f.hub.store.putPresetProjects(ws, sub, JSON.stringify({ ...kept, [personal.id]: { project: "A", folder: id, rev: 1, at: 100 } }));
+    const [personalKey, personalThread] = await newSession(f.hub, {
+      runtime: "claude", model: "claude-opus-4-6", createdBy: "alice@example.com", createdBySub: sub, ws, preset: personal.id,
+    });
+    assert.equal(personalThread.project, undefined);
+    assert.equal(f.hub.store.initialFolder(personalKey)?.id, id);
 
     // 1. Named project preference -> applied unlocked
     const [, t1] = await newSession(f.hub, {

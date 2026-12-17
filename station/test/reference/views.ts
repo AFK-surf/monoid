@@ -475,6 +475,7 @@ export function chatMarks(station: Store, viewer: Viewer, scope: { sessions: str
   const ids = own.map((t) => t.thread.id);
   const dismissed = store.dismissed(s, viewer.email, ids);
   const kept = [...store.keptChats(s, viewer.email, ids)];
+  const folderMap = new Map<string,{folder:string;at:number}>();
   const pinMap = new Map<string, number>();
   const pinScope = scope === null ? null : (() => {
     const out = new Set(keys);
@@ -485,21 +486,27 @@ export function chatMarks(station: Store, viewer: Viewer, scope: { sessions: str
     }
     return [...out];
   })();
-  for (const [k, at] of store.pins(s, viewer.email, pinScope)) {
+  for (const [k, at, folder] of store.pinRows(s, viewer.email, pinScope)) {
     const row = store.getSession(s, k);
     const anchor = typeof row?.conv === "string" && row.conv !== "" ? row.conv : k;
     if (!seesPin(k, anchor)) continue;
     const prev = pinMap.get(anchor);
-    if (prev === undefined || at < prev) pinMap.set(anchor, at);
+    if (prev === undefined || at < prev) {
+      pinMap.set(anchor, at);
+      if (folder) folderMap.set(anchor, {folder,at});
+      else folderMap.delete(anchor);
+    }
   }
+  for (const key of folderMap.keys()) pinMap.delete(key);
   const pins = Object.fromEntries(pinMap);
+  const extra = folderMap.size ? { pinFolders: Object.fromEntries(folderMap) } : {};
   const selves = store.slackIdentities(s, viewer.email);
   // What is the viewer's own of the chat list (client/core-ts/src/chat-row.ts): the cards they let go, where they read.
   const reads = Object.fromEntries(store.readsOf(s, viewer.email, ids));
   const hidden = [...store.hiddenChats(s, viewer.email, hideIds)];
   const muted = [...store.mutedChats(s, viewer.email, ids)];
   if (ownOnly) {
-    return { kept, hidden, muted, pins, selves, dismissed: [...dismissed], reads };
+    return { kept, hidden, muted, pins, selves, dismissed: [...dismissed], reads, ...extra };
   }
   const listed = new Set(keys);
   const listedOne = (key: string) => {
@@ -557,7 +564,7 @@ export function chatMarks(station: Store, viewer: Viewer, scope: { sessions: str
   stage("rest");
   const ms = Math.round(performance.now() - started);
   if (ms >= 1_000) log.warn("readers", "a chat marks read's stages", { ms, chats: own.length, scoped: scope !== null, ...(scope !== null ? { sessions: scope.sessions.length, threads: scope.threads.length } : {}), ...stages });
-  return { card, need, answered, suggested: [], verdicts: {}, reviews: false, kept, hidden, muted, pins, openers, opened, shares, clientKeys, teams, selves, dismissed: [...dismissed], reads };
+  return { card, need, answered, suggested: [], verdicts: {}, reviews: false, kept, hidden, muted, pins, openers, opened, shares, clientKeys, teams, selves, dismissed: [...dismissed], reads, ...extra };
 }
 
 /// The viewer's sidebar: one kind of item, an agent (a shown session) merged with its internal chat. An agent in an
@@ -598,16 +605,22 @@ export function chats(station: Store, viewer: Viewer, archived: boolean, scope: 
     // When the viewer pinned each to the top of their list.
     pins: (() => {
       const m = new Map<string, number>();
+      const filed = new Set<string>();
       const pinScope = scope === null ? null : [...new Set([
         ...keys,
         ...rows.flatMap((row) => (Array.isArray(row.agents) ? row.agents.flatMap((a: any) => (typeof a?.key === "string" ? [a.key as string] : [])) : [])),
       ])];
-      for (const [k, at] of store.pins(s, viewer.email, pinScope)) {
+      for (const [k, at, folder] of store.pinRows(s, viewer.email, pinScope)) {
         const row = store.getSession(s, k);
         const anchor = typeof row?.conv === "string" && row.conv !== "" ? row.conv : k;
         const prev = m.get(anchor);
-        if (prev === undefined || at < prev) m.set(anchor, at);
+        if (prev === undefined || at < prev) {
+          m.set(anchor, at);
+          if (folder) filed.add(anchor);
+          else filed.delete(anchor);
+        }
       }
+      for (const k of filed) m.delete(k);
       return m;
     })(),
   };
