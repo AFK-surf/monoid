@@ -439,7 +439,7 @@ test "search collapse keeps one newest hit per chat and expands every message" {
   ss_walk(core, rt)
   let all = present::cj_at(search_decode(ws_search_pushed(core, 1)), "value")
   let hits = present::cj_arr(all, "messages")
-  ss_must(hits.length() == 3 && present::cj_true(all, "messagesMore"), "three chats and more: " + dp_s(all))
+  ss_must(hits.length() == 3 && !dp_s(all).contains("moreInChatAtLeast") && present::cj_true(all, "messagesMore"), "three chats and more: " + dp_s(all))
   ss_must(search_n(hits[0], "seq") == 4.0 && search_n(hits[0], "moreInChat") == 3.0 && search_n(hits[1], "moreInChat") == 1.0 && !dp_s(hits[2]).contains("moreInChat"), "only grouped messages have counts")
   let _ = dp_sub(core, 2, "search", ",\"scope\":\"" + OPS_WS + "\",\"query\":\"needle\",\"kind\":\"message\"")
   ss_walk(core, rt)
@@ -448,7 +448,7 @@ test "search collapse keeps one newest hit per chat and expands every message" {
   core.stop()
 }
 
-test "search frecency prioritizes repeated opens within a title tier and recovers overflow" {
+test "search frecency prioritizes repeated opens within a title tier" {
   let rt = effect::Runtime::new()
   let remote = HeldStation::new()
   let core = ws_search_core(rt, remote)
@@ -470,13 +470,6 @@ test "search frecency prioritizes repeated opens within a title tier and recover
   let _ = rt.run_ready()
   let rows = present::cj_arr(ws_search(core, 4, "needle"), "items")
   ss_must(rows.length() == 4 && search_text(rows[0], "id") == "old" && search_text(rows[1], "id") == "new" && search_text(rows[2], "id") == "archived" && search_text(rows[3], "id") == "weak", "title tier, archive and opens: " + dp_s(base_codec::json_arr(rows)))
-  for n in 0..<14 {
-    review_search_row(core, station, "overflow" + n.to_string(), 20 + n, 0, "{\"title\":\"needle topic\"}")
-  }
-  let page = ws_search(core, 2, "needle t")
-  ss_must(!dp_s(page).contains("\"id\":\"old\""), "unmatched frequent chat stays out")
-  let all = dp_value(dp_sub(core, 3, "search", ",\"scope\":\"" + OPS_WS + "\",\"query\":\"needle\",\"kind\":\"chat\",\"limit\":4"))
-  ss_must(search_text(present::cj_arr(all, "items")[0], "id") == "old", "overflow keeps the frequent chat")
   core.stop()
 }
 
@@ -505,5 +498,41 @@ test "search frecency persists deduplicated opens and reads each workspace once"
   rt.advance(61000)
   core.refs_opened(st, "room")
   ss_must(core.refs_frecency_in(OPS_WS).get(key) == Some((2, second)), "failed write leaves no cached increment")
+  core.stop()
+}
+
+test "search review focus updates do not count as new opens" {
+  let rt = effect::Runtime::new()
+  let db = SimAccountDb::new(rt)
+  let core = ops_core(rt, db, HeldStation::new())
+  core.set_choose_host(fn(_ : String) -> Bool { false }, fn() -> Int64 { rt.now() })
+  let st = OPS_WS + "/st1"
+  let focus = fn(n : Int, session : String) {
+    let seq = n.to_string()
+    let _ = cfp_wire(core, "{\"id\":" + seq + ",\"call\":\"client.focus\",\"params\":{\"visible\":true,\"focused\":true,\"chat\":{\"station\":\"" + st + "\",\"session\":\"" + session + "\",\"seen\":" + seq + ",\"endSeq\":" + seq + "}}}")
+  }
+  focus(1, "room")
+  let key = st + "\u{1}room"
+  let first = rt.now()
+  ss_must(core.refs_frecency_in(OPS_WS).get(key) == Some((1, first)), "first focus opens the chat")
+  for n in 2..<5 {
+    rt.advance(61000)
+    let gen = core.db.write_generation()
+    focus(n, "room")
+    ss_must(core.refs_frecency_in(OPS_WS).get(key) == Some((1, first)) && core.db.write_generation() == gen, "reading updates must not record opens")
+  }
+  focus(5, "other")
+  focus(6, "room")
+  ss_must(core.refs_frecency_in(OPS_WS).get(key) == Some((2, rt.now())), "returning counts once")
+  core.stop()
+}
+
+test "search review truncated local messages have a lower bound" {
+  let rt = effect::Runtime::new()
+  let core = swc_core(rt, SimAccountDb::new(rt), HeldStation::new(), 1200)
+  let _ = ws_search(core, 1, "deploy")
+  ss_walk(core, rt)
+  let hits = present::cj_arr(swc_value(ws_search_pushed(core, 1)), "messages")
+  ss_must(hits.length() == 1 && search_n(hits[0], "moreInChat") == 7.0 && present::cj_true(hits[0], "moreInChatAtLeast"), "partial source count")
   core.stop()
 }

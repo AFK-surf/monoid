@@ -34,6 +34,7 @@ pub struct FoundMessage {
   pub seq : Double
   pub chat : ChatItem
   pub more_in_chat : Int
+  pub more_in_chat_at_least : Bool
   pub by : String
   pub text : String
   pub marks : Array[(Int, Int)]
@@ -146,6 +147,7 @@ pub fn search_view(v : codec::Json) -> SearchView {
         },
         by: settings::text(o, "by"),
         more_in_chat: count(o, "moreInChat"),
+        more_in_chat_at_least: settings::flag(o, "moreInChatAtLeast"),
         text: settings::text(o, "text"),
         marks: marks_of(o, "marks"),
         ago: settings::text(settings::field(settings::field(o, "time"), "createdAt"), "ago"),

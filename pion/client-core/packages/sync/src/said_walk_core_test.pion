@@ -42,6 +42,13 @@ fn swc_value(pushed : String) -> base_codec::Json {
   present::cj_at(search_decode(pushed), "value")
 }
 
+fn swc_full_page(core : ClientCore, rt : effect::Runtime) -> Unit {
+  let _ = dp_sub(core, 3, "search", ",\"scope\":\"" + OPS_WS + "\",\"query\":\"deploy\",\"kind\":\"message\",\"limit\":5")
+  ss_walk(core, rt)
+  let page = ws_search_pushed(core, 3)
+  ss_must(present::cj_arr(swc_value(page), "messages").length() == 5 && !page.contains("moreInChat"), "full message page")
+}
+
 test "said walk core: the first answer reads no message and says reading; a page asked meanwhile is answered first" {
   let rt = effect::Runtime::new()
   let db = SimAccountDb::new(rt)
@@ -70,10 +77,11 @@ test "said walk core: the first answer reads no message and says reading; a page
   ss_must(swc_parts(db) == 8 && turns >= 2, "parts " + swc_parts(db).to_string() + " turns " + turns.to_string())
   let done = swc_value(ws_search_pushed(core, 1))
   let messages = present::cj_arr(done, "messages")
-  ss_must(messages.length() == 1 && search_n(messages[0], "moreInChat") == 7.0 && dp_s(messages[0]).contains("deploy 1907"), "the latest found: " + dp_s(done))
+  ss_must(messages.length() == 1 && search_n(messages[0], "moreInChat") == 7.0 && present::cj_true(messages[0], "moreInChatAtLeast") && dp_s(messages[0]).contains("deploy 1907"), "the latest found: " + dp_s(done))
   ss_must(!present::cj_true(present::cj_at(done, "wait"), "reading") && present::cj_true(done, "messagesMore"), "walked: " + dp_s(done))
   // (asked again: no walk, what was found)
   ss_must(!core.search_said_turn(), "nothing left to walk")
+  swc_full_page(core, rt)
   core.stop()
 }
 
@@ -93,7 +101,8 @@ test "said walk core: a page let go of drops its walk; two searches walk side by
   let _ = rt.run_ready()
   let pushed = swc_value(ws_search_pushed(core, 2))
   let shown = present::cj_arr(pushed, "messages")
-  ss_must(shown.length() == 1 && search_n(shown[0], "moreInChat") == 7.0, "the one shown is said: " + dp_s(pushed))
+  ss_must(shown.length() == 1 && search_n(shown[0], "moreInChat") == 7.0 && present::cj_true(shown[0], "moreInChatAtLeast"), "the one shown is said: " + dp_s(pushed))
+  swc_full_page(core, rt)
   core.stop()
 }
 

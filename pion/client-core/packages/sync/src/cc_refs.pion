@@ -440,6 +440,7 @@ fn ClientCore::refs_frecency_in(self : ClientCore, ws : String) -> Map[String, (
     Some(db) if physical_equal(db, self.db) => ()
     _ => {
       cache.frecency_db = Some(self.db)
+      cache.frecency_gen += 1L
       cache.frecency_loaded.clear()
       cache.frecency.clear()
     }
@@ -500,7 +501,7 @@ fn frecency_json(records : Map[String, (Int, Int64)]) -> String {
 }
 
 /// The recent list and search weights share one deferred write. Only a list change refreshes pickers.
-pub fn ClientCore::refs_opened(self : ClientCore, station : String, key : String) -> Unit {
+pub fn ClientCore::refs_opened(self : ClientCore, station : String, key : String, count_open : Bool = true) -> Unit {
   if station.length() == 0 || key.length() == 0 || key.starts_with("new:") || !self.can_read_station(station) {
     return
   }
@@ -510,12 +511,13 @@ pub fn ClientCore::refs_opened(self : ClientCore, station : String, key : String
   }
   let all = opened_record(self.db, ws)
   let opened_changed = all.is_empty() || all[all.length() - 1] != (station, key)
-  let records = self.refs_frecency_in(ws)
+  if !count_open && !opened_changed { return }
+  let records = if count_open { self.refs_frecency_in(ws) } else { Map::new() }
   let id = station + "\u{1}" + key
   let now = { let t = self.choose_now(); if t < 0L { 0L } else { t } }
   let (count, last) = records.get(id).unwrap_or((0, 0L))
   let diff = if now >= last { now - last } else { last - now }
-  let frecency_changed = count == 0 || diff >= FRECENCY_DEDUP_MS
+  let frecency_changed = count_open && (count == 0 || diff >= FRECENCY_DEDUP_MS)
   if !opened_changed && !frecency_changed { return }
   let next : Map[String, (Int, Int64)] = Map::new()
   if frecency_changed {
@@ -541,7 +543,10 @@ pub fn ClientCore::refs_opened(self : ClientCore, station : String, key : String
   })
   if saved is sql::SqlResult::Ok(_) {
     self.advance_group_write(before_write)
-    if frecency_changed { self.station_searches.frecency.set(ws, next) }
+    if frecency_changed {
+      self.station_searches.frecency.set(ws, next)
+      self.station_searches.frecency_gen += 1L
+    }
     if !opened_changed { return }
     self.device_touch("chatSearch")
     self.push_subs_where(fn(t : protocol::Topic) -> Bool {

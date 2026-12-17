@@ -261,7 +261,6 @@ fn search_chat_frecency(
   }
   check_key(id)
   check_key(search_text(row, "session"))
-  for agent in present::cj_arr(row, "agents") { check_key(search_text(agent, "key")) }
   best
 }
 
@@ -512,10 +511,13 @@ fn ClientCore::merge_search(
   }
   if remote.length() > 0 { self.search_station_messages(recent, remote, briefs, words, ctx, active) }
   // Hydration replaces the entire message, so add the local count last.
-  for i in 0..<extra_counts.length() {
-    if extra_counts[i] > 0 { recent[i] = present::cj_with(recent[i], "moreInChat", base_codec::json_num(extra_counts[i].to_double())) }
-  }
   let source_more = present::cj_true(local, "messagesMore") || more.get("message").is_some()
+  for i in 0..<extra_counts.length() {
+    if extra_counts[i] > 0 {
+      recent[i] = present::cj_with(recent[i], "moreInChat", base_codec::json_num(extra_counts[i].to_double()))
+      if source_more { recent[i] = present::cj_with(recent[i], "moreInChatAtLeast", base_codec::json_bool(true)) }
+    }
+  }
   let messages_more = if kind.is_none() { recent.length() > 0 && (collapsed_more || source_more) } else { messages.length() > 0 && (messages.length() > limit || source_more) }
   // (with `elsewhere`, the viewer's other workspaces' chats among this one's, as the `@` menu has them: `search.ts`
   // `outside`)
