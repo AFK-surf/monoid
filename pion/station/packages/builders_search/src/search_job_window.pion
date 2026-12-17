@@ -1,0 +1,94 @@
+// Unscoped job search walks distinct keys in SQLite order, including keys with no session.
+import "base_codec"
+import "sql_db"
+
+struct JobWindow {
+  end : Map[String, base_codec::Json]
+  after : Map[String, base_codec::Json]
+  sessions : Array[(Map[String, base_codec::Json], SessionJobsState)]
+  version : Result[Int64, sql_db::SqlError]
+  changes : Int64
+}
+
+fn JobWindow::unchanged(self : JobWindow, db : sql_db::Db) -> Bool {
+  match (self.version, db.data_version()) {
+    (Ok(a), Ok(b)) => a == b && self.changes == db.total_changes()
+    _ => false
+  }
+}
+
+// A lossy UTF-8 conversion can make two different keys look the same.
+fn batch_key(row : Map[String, base_codec::Json]) -> Option[String] {
+  match (row_field(row, "session_key"), row_field(row, "bytes")) {
+    (Str(k), Arr(raw)) => {
+      let bytes = k.to_bytes()
+      if bytes.length() != raw.length() { return None }
+      for i in 0..<raw.length() {
+        if bytes[i].to_int() == 0 || bytes[i] != sql_db::json_blob_byte(raw[i]) { return None }
+      }
+      Some(k)
+    }
+    _ => None
+  }
+}
+
+fn ReadingStepper::job_window(
+  self : ReadingStepper,
+  db : sql_db::Db,
+  end_row : Map[String, base_codec::Json],
+  after_opt : Option[Map[String, base_codec::Json]],
+) -> Result[Option[JobWindow], String] {
+  let version = db.data_version()
+  let changes = db.total_changes()
+  let bound = fn(row : Map[String, base_codec::Json], p : String) -> String {
+    if json_val_eq(row_field(row, "storage"), base_codec::json_str("text")) {
+      "CAST(" + p + " AS TEXT)"
+    } else {
+      p
+    }
+  }
+  let val_of = fn(row : Map[String, base_codec::Json]) -> base_codec::Json {
+    if json_val_eq(row_field(row, "storage"), base_codec::json_str("text")) {
+      row_field(row, "bytes")
+    } else {
+      row_field(row, "session_key")
+    }
+  }
+  let rows = match after_opt {
+    None => db.all(search_job_sessions_first_sql(bound(end_row, "?1")), [val_of(end_row)])
+    Some(a) => db.all(search_job_sessions_next_sql(bound(a, "?1"), bound(end_row, "?2")), [val_of(a), val_of(end_row)])
+  }
+  let keys = match rows { Ok(rs) => rs; Err(e) => return Err(e.message) }
+  if keys.length() == 0 { return Ok(None) }
+  let columns = session_columns_present(db)?
+  let texts : Array[base_codec::Json] = []
+  let names : Array[Option[String]] = []
+  for row in keys {
+    let name = batch_key(row)
+    names.push(name)
+    match name {
+      Some(_) => texts.push(row_field(row, "session_key"))
+      None => ()
+    }
+  }
+  let visible = if texts.length() == 0 { Map::new() } else { self.visible_jobs(db, texts, None, columns)? }
+  let win = JobWindow::{ end: end_row, after: keys[keys.length() - 1], sessions: [], version: version, changes: changes }
+  for i in 0..<keys.length() {
+    let row = keys[i]
+    let state = match names[i] {
+      Some(k) => visible.get(k)
+      None => {
+        let key = row_field(row, "session_key")
+        match read_job_session_with(db, key, columns)? {
+          Some(s) if sees(s.ws, None, self.asker) => init_session_jobs(db, key, s)?
+          _ => None
+        }
+      }
+    }
+    match state {
+      Some(st) => win.sessions.push((row, st))
+      None => ()
+    }
+  }
+  Ok(Some(win))
+}
