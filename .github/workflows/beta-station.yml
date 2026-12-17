@@ -4,7 +4,7 @@
 # and client-only merges never block each other's release queue.
 #
 # A feed never goes backward between rounds, provided no superseded main run is ever run again (.github/AGENTS.md: it
-# would put its older build, and done-station force-moves the tag): put-station runs inside this workflow's one
+# would put its older build, and done-station records that older revision): put-station runs inside this workflow's one
 # serialized concurrency group (beta-station-refs/heads/main, cancel-in-progress: false), so the next main run starts
 # only once this run's put-station and done-station end.
 name: beta-station
@@ -22,6 +22,7 @@ concurrency:
 
 permissions:
   contents: read
+  deployments: read
   actions: read
 
 env:
@@ -48,8 +49,13 @@ jobs:
             scripts/
       - run: bash scripts/git-history.sh --tags main
       - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          base=$(git rev-parse -q --verify "refs/tags/deployed/beta-station^{commit}" || git rev-parse -q --verify "refs/tags/deployed/beta^{commit}" || true)
+          base=$(python3 scripts/deployed-marker.py get deployed/beta-station --fallback-tag deployed/beta-station --fallback-env deployed/beta --fallback-tag deployed/beta)
+          if [ -n "$base" ] && ! git cat-file -e "$base^{commit}" 2>/dev/null; then
+            git fetch --no-tags --depth=1 origin "$base"
+          fi
           if [ -n "$base" ]; then range="$base..$GITHUB_SHA"; changed=$(git diff --name-only "$base" "$GITHUB_SHA"); else range=all; changed=$(git ls-files); fi
           printf '%s\n' "$changed" | range=$range bash scripts/plan.sh > "$RUNNER_TEMP/plan"
           cat "$RUNNER_TEMP/plan" >> "$GITHUB_OUTPUT"
@@ -317,66 +323,22 @@ jobs:
   done-station:
     needs: [plan, wait-natives, station, put-station]
     if: always() && !cancelled() && github.ref == 'refs/heads/main' && needs.plan.result == 'success' && needs.plan.outputs.station == 'true' && contains(fromJSON('["success","skipped"]'), needs.wait-natives.result) && needs.station.result == 'success' && needs.put-station.result == 'success'
-    runs-on: [self-hosted, quick]
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
-      contents: write # only this job updates the tag deployed/beta-station
+      contents: read
+      deployments: write
     steps:
       - uses: actions/checkout@v7
-        with: { persist-credentials: false }
-      - uses: ./.github/actions/disk-mark
-      - run: |
-          update_tag_api() {
-            local tag="$1" sha="$2" tok i code
-            case "$sha" in ''|*[!0-9a-fA-F]*) return 1 ;; esac
-            tok=$(printf 'protocol=https\nhost=github.com\npath=%s\n\n' "$GITHUB_REPOSITORY" \
-              | env -u GITHUB_TOKEN -u GH_TOKEN GIT_TERMINAL_PROMPT=0 git credential fill 2>/dev/null \
-              | sed -n 's/^password=//p' | head -n 1 | tr -d '\r' || true)
-            if [ -z "$tok" ] && command -v gh >/dev/null 2>&1; then
-              tok=$(env -u GITHUB_TOKEN -u GH_TOKEN gh auth token 2>/dev/null | head -n 1 | tr -d '\r' || true)
-            fi
-            case "$tok" in ''|*[\"\\]*|*$'\n'*) return 1 ;; esac
-            for i in 1 2 3; do
-              code=$(printf 'header = "Authorization: Bearer %s"\n' "$tok" \
-                | curl -sS --connect-timeout 10 --max-time 15 -o /dev/null -w '%{http_code}' -K - \
-                    -X PATCH \
-                    -H "Accept: application/vnd.github+json" \
-                    -H "X-GitHub-Api-Version: 2022-11-28" \
-                    -H "Content-Type: application/json" \
-                    -d "{\"sha\":\"$sha\",\"force\":true}" \
-                    "https://api.github.com/repos/$GITHUB_REPOSITORY/git/refs/tags/$tag" || echo 000)
-              if [ "$code" = 200 ]; then
-                echo "Updated tag '$tag' to $sha via GitHub API"
-                return 0
-              fi
-              if [ "$code" = 404 ] || [ "$code" = 422 ]; then
-                code=$(printf 'header = "Authorization: Bearer %s"\n' "$tok" \
-                  | curl -sS --connect-timeout 10 --max-time 15 -o /dev/null -w '%{http_code}' -K - \
-                      -X POST \
-                      -H "Accept: application/vnd.github+json" \
-                      -H "X-GitHub-Api-Version: 2022-11-28" \
-                      -H "Content-Type: application/json" \
-                      -d "{\"ref\":\"refs/tags/$tag\",\"sha\":\"$sha\"}" \
-                      "https://api.github.com/repos/$GITHUB_REPOSITORY/git/refs" || echo 000)
-                if [ "$code" = 201 ]; then
-                  echo "Created tag '$tag' at $sha via GitHub API"
-                  return 0
-                fi
-              fi
-              [ "$i" = 3 ] && return 1
-              sleep 5
-            done
-          }
-          if ! update_tag_api deployed/beta-station "$GITHUB_SHA"; then
-            echo "::warning::GitHub API tag update failed; falling back to git push"
-            git fetch --depth=1 --no-tags "https://github.com/$GITHUB_REPOSITORY" +refs/tags/deployed/beta-station:refs/tags/deployed/beta-station-prev || true
-            git tag -f deployed/beta-station "$GITHUB_SHA"
-            for i in 1 2 3; do
-              git -c http.lowSpeedTime=45 push --no-verify -f "https://github.com/$GITHUB_REPOSITORY" refs/tags/deployed/beta-station && break
-              [ "$i" = 3 ] && exit 1; sleep 10
-            done
-            git tag -d deployed/beta-station-prev >/dev/null 2>&1 || true
-          fi
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: scripts/deployed-marker.py
+          sparse-checkout-cone-mode: false
+      - name: Record the published revision
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/deployed-marker.py set deployed/beta-station "$GITHUB_SHA"
 
   planned-out-station:
     needs: [plan, wait-natives, station]
