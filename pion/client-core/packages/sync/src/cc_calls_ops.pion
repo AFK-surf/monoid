@@ -630,9 +630,10 @@ fn ClientCore::call_overlay_op(
   st_target : String,
   chat_id : String,
   arc_was~ : Option[ArcPinWas] = None,
+  folder_end~ : Option[(Bool) -> Unit] = None,
 ) -> Option[protocol::CoreEvent] {
   // (refused, or never asked: the Arc sidebar's top as it was before `chat.pin`, `arc_pinned`)
-  let undo = fn() -> Unit { match arc_was { Some(w) => self.arc_pin_undone(w); None => () } }
+  let undo = fn() -> Unit { if let Some(end) = folder_end { end(false) }; match arc_was { Some(w) => self.arc_pin_undone(w); None => () } }
   match self.write_refused(st_target) {
     Some(e) => {
       undo()
@@ -648,7 +649,7 @@ fn ClientCore::call_overlay_op(
       protocol::CoreEvent::Err(id, signed_out_error(self.lang))
     } else {
       match res {
-        Ok(v) => protocol::CoreEvent::Ok(id, v, None)
+        Ok(v) => { if let Some(end) = folder_end { end(true) }; protocol::CoreEvent::Ok(id,v,None) }
         Err(e) => {
           undo()
           if op_kind == "session.delete" {

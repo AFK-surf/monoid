@@ -19,6 +19,7 @@
 // every actor into <data>/run/handover.json; the runners keep the processes. A starting hub takes them up from that
 // file (`takeUp`), and from the runners a crashed station left (no snapshot), then `recover` resumes the turns marked
 // running that nothing took up.
+import { folderInstructions as initialInstructions } from "../projects/folder.ts";
 import { pluginAskWaits, SystemCards } from "./system-cards.ts";
 import type { CloudArchive } from "../replica/cloud-archive.ts";
 
@@ -4509,7 +4510,11 @@ export class Hub {
       autoProject: (key) => this.store.sessionAutoProject(key),
       untoldProjects: (key) => formatWorkspaceProjectsDelta(this, key, this.projectsTold),
       // (a Comma-managed chat is told Comma's memory, not the workspace's folders, as its projects: actor.ts handedWithChoices)
-      folderInstructions: async (key) => (this.commaMemory(key) !== null ? "" : (await sessionFolderInstructions(this, key)).text),
+      folderInstructions: async (key) => {
+        if (this.commaMemory(key) !== null) return "";
+        const f = this.store.initialFolder(key, this.homeWorkspace() ?? "");
+        return f ? initialInstructions(f.name, f.prompt, f.refs) : (await sessionFolderInstructions(this, key)).text;
+      },
       untoldFolder: (key) => formatFolderContextDelta(this, key, this.projectsTold),
       ownName: () => {
         const me = this.options.station?.() ?? null;

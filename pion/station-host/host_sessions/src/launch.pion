@@ -861,6 +861,7 @@ fn launch_instructions(db : sql_db::Db, data : String, row : Map[String, base_co
 // of the workspace's.
 fn launch_folder_text(db : sql_db::Db, data : String, key : String, row : Map[String, base_codec::Json], home : Option[String]) -> String {
   if is_external_plugin_session(db, key) || host_connects::comma_memory_by_session(data + "/comma-tasks.json", key).is_some() { return "" }
+  if let Some(text) = initial_folder_instructions(db,key,optional(text_column(row,"ws")).unwrap_or(home.unwrap_or(""))) { return text }
   session_folder_instructions(db, data, key, optional(text_column(row, "ws")), home).1
 }
 

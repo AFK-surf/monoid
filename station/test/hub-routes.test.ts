@@ -1101,7 +1101,7 @@ test("the sidebar items a change can touch are read as the whole sidebar has the
     const mark = r.store.db.prepare("INSERT INTO dismissed VALUES (?, ?, 1, ?)");
     const keep = r.store.db.prepare("INSERT INTO kept_chats VALUES (?, ?)");
     const closeCard = r.store.db.prepare("INSERT INTO closed_cards VALUES (?, 1, ?, ?)");
-    const pin = r.store.db.prepare("INSERT INTO pins VALUES (?, ?, ?)");
+    const pin = r.store.db.prepare("INSERT INTO pins(viewer, session, at) VALUES (?, ?, ?)");
     for (let i = 0; i < 500; i++) {
       const thread = 100_000 + i;
       mark.run(viewer.email, thread, Date.now());
@@ -1553,6 +1553,38 @@ test("row writes and keyed retries name a head covering their own viewer mark or
     await pump;
   } finally {
     controller.abort();
+    await r.close();
+  }
+});
+
+test("a personal folder pins for the creator and supplies only the launch instructions", async () => {
+  const r = rig();
+  try {
+    r.hub.homeWorkspace = () => viewer.workspace;
+    const folder = { id: "notes", name: "Notes", prompt: "Write plainly.", refs: ["https://example.com/guide"], rev: 1, updatedAt: 10 };
+    assert.equal((await r.ask("PUT", "/folders", { folders: { notes: folder } }))[0], 200);
+    const [status, made] = await r.ask("POST", "/sessions", { runtime: "claude", folder: "notes" });
+    assert.equal(status, 200);
+    r.store.db.prepare("UPDATE sessions SET ws=NULL WHERE key=?").run(made.key);
+    assert.equal(r.store.initialFolder(made.key, viewer.workspace)?.id, "notes");
+    assert.equal(r.store.db.prepare("SELECT folder FROM pins WHERE viewer=? AND session=?").get(viewer.email, made.key)?.folder, "notes");
+    assert.equal((await r.ask("POST", `/threads/${made.thread.id}/messages`, { text: "Please read" }))[0], 200);
+    await settle();
+    const started = r.claude.last();
+    assert.equal(started.options.instructions.match(/<folder-instructions /g)?.length, 1);
+    assert.match(started.options.instructions, /Write plainly\.[\s\S]*https:\/\/example.com\/guide/);
+    const readMarks = async () => (await r.ask("GET", "/chats", undefined, [["marks", "1"]]))[1];
+    const inside = await readMarks();
+    assert.equal(inside.pins[made.key], undefined);
+    assert.equal(inside.pinFolders[made.key].folder, "notes");
+    assert.ok(inside.pinFolders[made.key].at > 0);
+    await r.ask("PUT", `/sessions/${made.key}/pin`, { folder: null });
+    const top = await readMarks();
+    assert.ok(top.pins[made.key] > 0);
+    assert.equal(top.pinFolders?.[made.key], undefined);
+    assert.equal(r.store.initialFolder(made.key, viewer.workspace)?.id, "notes");
+    assert.doesNotMatch(started.prompts.join(" "), /folder-context-changed/);
+  } finally {
     await r.close();
   }
 });

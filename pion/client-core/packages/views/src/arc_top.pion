@@ -153,7 +153,7 @@ pub fn arc_groups(pins : Array[base_codec::Json], groups : Array[base_codec::Jso
   }
   let pin_n = made.length()
   for g in groups {
-    if j_str(g, "kind") == "project" {
+    if j_str(g, "kind") == "project" || j_str(g,"kind") == "folder" {
       made.push(g)
       by_key.set(j_str(g, "key"), made.length() - 1)
     }
@@ -174,7 +174,7 @@ pub fn arc_groups(pins : Array[base_codec::Json], groups : Array[base_codec::Jso
   for g in named { out.push(g) }
   for i in 0..<pin_n { if !placed[i] { out.push(made[i]) } }
   for i in pin_n..<made.length() { if !placed[i] { out.push(made[i]) } }
-  for g in groups { if j_str(g, "kind") != "project" { out.push(g) } }
+  for g in groups { if j_str(g, "kind") != "project" && j_str(g,"kind") != "folder" { out.push(g) } }
   out
 }
 

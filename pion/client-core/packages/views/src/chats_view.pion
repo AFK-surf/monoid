@@ -520,6 +520,7 @@ fn build_listed_chat(
   push_opt_json(out, "people", people_out)
   push_opt_json(out, "creator", creator_out)
   push_opt_str(out, "peopleText", people_text)
+  project_pin_folder(out,raw,overlay)
   if is_pinned {
     out.push(("pinned", base_codec::json_bool(true)))
   } else if base_codec::json_get(raw, "pinned").is_some() {

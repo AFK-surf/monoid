@@ -455,7 +455,7 @@ test("what a viewer marks is told as written to their streams alone", async () =
   change({ type: "muted", viewer: "a@x", thread: 3, muted: true });
   await settle();
   const told = (got: { event?: string; data?: any }[]) => got.filter((e) => e.event === "pin" || e.event === "dismiss" || e.event === "kept" || e.event === "hidden" || e.event === "muted").map((e) => [e.event, e.data]);
-  assert.deepEqual(told(a.got), [["pin", { session: "s", at: 5 }], ["dismiss", { thread: 3, n: 7 }], ["kept", { thread: 3, kept: false }], ["hidden", { thread: 3, hidden: true }], ["muted", { thread: 3, muted: true }]]);
+  assert.deepEqual(told(a.got), [["pin", { session: "s", at: 5, pinned: true, folder: null }], ["dismiss", { thread: 3, n: 7 }], ["kept", { thread: 3, kept: false }], ["hidden", { thread: 3, hidden: true }], ["muted", { thread: 3, muted: true }]]);
   assert.deepEqual(told(b.got), []);
   // What is written of a chat beside what is said in it, to those who see it.
   change({ type: "chatMark", thread: 3, session: "s", opened: { thread: 4 } });
@@ -832,7 +832,7 @@ test("the sidebar's rows are made from the shared list and what is told: no per-
   change({ type: "dismissed", viewer: "a@x", card: { thread: 4, n: 1 } });
   await settle();
   assert.deepEqual(reads, ["sharedOf", "summary", "sharedOf"], "only the session summary and shared chat list");
-  assert.deepEqual(theirs.got.filter((e) => e.event === "pin").map((e) => e.data), [{ session: "s1", at: 5 }], "what it makes them of, told");
+  assert.deepEqual(theirs.got.filter((e) => e.event === "pin").map((e) => e.data), [{ session: "s1", at: 5, pinned: true, folder: null }], "what it makes them of, told");
   // Nor what changes which rows there are (a chat's sessions, a chat gone): told that, it reads what it needs itself.
   change({ type: "thread", id: 4, entries: [] });
   change({ type: "threadRemoved", id: 5 });

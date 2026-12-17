@@ -1337,7 +1337,7 @@ function rewritePresetProjectsForRename(hub: Hub, ws: string | null, from: strin
         let changed = false;
         for (const pid of Object.keys(map)) {
           if (Object.hasOwn(map, pid) && map[pid]!.project === from) {
-            map[pid] = { project: to, rev: map[pid]!.rev + 1, at: now };
+            map[pid] = { ...map[pid]!, project: to, rev: map[pid]!.rev + 1, at: now };
             changed = true;
           }
         }

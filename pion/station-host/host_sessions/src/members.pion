@@ -98,7 +98,7 @@ fn member_request(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db,
       remoting.events.after_shared_flushed(fn(at) { answer_json_with_event(ask, r, at) })
       None
     }
-    Some(r) if r.status == 200 && ["pin", "hidden", "muted", "keep", "dismissed"].contains(action) => {
+    Some(r) if r.status == 200 && (["pin", "hidden", "muted", "keep", "dismissed"].contains(action) || (ask.method != "GET" && ["/folders","/folders/migrate-from-projects","/sessions/batch-pin"].contains(path_of(ask)))) => {
       answer_json_with_event(ask, r, remoting.events.event_head())
       None
     }
@@ -160,6 +160,13 @@ fn member_request_now(w : World, s : Scope, engine : SessionEngine, db : sql_db:
   }
   if path.starts_with("/passwords/") { return passwords_route(passwords, pool, ask, path) }
   match remoting.login_route(pool,owner.stop,owner.box,ask,path) { Some(r) => return r; None => () }
+  if path == "/folders" && ask.method == "GET" {
+    if ask.body.to_bytes().length() > 1048576 { return Some(generic(413,"request too large")) }
+    return Some(read_later(owner,ask,LaneAsked::Route(path,query,None),wait=ReadWait::WaitSync))
+  }
+  if path == "/folders" && ask.method == "PUT" { return Some(remoting.folder_request(ask,path)) }
+  if path == "/folders/migrate-from-projects" && ask.method == "POST" { return Some(remoting.folder_request(ask,path)) }
+  if path == "/sessions/batch-pin" && ask.method == "POST" { return Some(remoting.folder_request(ask,path)) }
   match remoting.personal_mark(ask,path) {
     Some(r) => {
       cloud_notify_read_mark(w,db,owner,ask,path,r.status)
@@ -230,7 +237,7 @@ fn member_request_now(w : World, s : Scope, engine : SessionEngine, db : sql_db:
       Err(e) => return Some(said(503,e))
     }
   }
-  if ask.method == "POST" && path == "/projects/organize-plan" {
+  if ask.method == "POST" && (path == "/projects/organize-plan" || path == "/folders/organize-plan") {
     return member_organize(w,db,owner,pool,ask)
   }
   if path == "/projects/info" || path == "/threads/batch-classify" || (ask.method == "DELETE" && path.starts_with("/projects/") && path.split("/").length() == 3) || path == "/preset-projects" || path == "/tags/rename" || path == "/tags/delete" || (path.starts_with("/threads/") && path.ends_with("/classification")) || (path.starts_with("/threads/") && path.ends_with("/resolve")) {

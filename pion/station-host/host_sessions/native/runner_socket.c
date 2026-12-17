@@ -1403,7 +1403,7 @@ int r3arm(const char *path) {
   sqlite3_cancel_auto_extension((void (*)(void))r3capture);
   r3committed = 0;
   if (!r3reader || sqlite3_open(path, &r3writer) != 0) return 7;
-  if (sqlite3_exec(r3writer, "BEGIN IMMEDIATE;INSERT INTO pins VALUES('person','eligible',1)", 0, 0, 0) != 0) return 8;
+  if (sqlite3_exec(r3writer, "BEGIN IMMEDIATE;INSERT INTO pins(viewer,session,at) VALUES('person','eligible',1)", 0, 0, 0) != 0) return 8;
   return sqlite3_busy_handler(r3reader, r3release, 0);
 }
 int r3finish(void) { sqlite3_close(r3writer); r3writer = 0; r3reader = 0; return r3committed; }

@@ -130,6 +130,7 @@ pub fn ClientCore::attach_station_transport(
   }
   // (every request says this core's build, and a station older than it talks to is refused: `station_build.pion`)
   self.sidebar_lanes.remove(station)
+  self.folder_lanes.remove(station)
   self.forget_station_contact(station)
   let transport = self.with_station_contact(station, transport.with_build(self.build_said), on_request_done=on_request_done)
   let event_stream = match event_stream {
@@ -857,6 +858,7 @@ pub fn ClientCore::station_events(self : ClientCore, station : String) -> Option
 /// and revert it to offline transport (removing extra stations from `extra_events`/`extra_sync`).
 pub fn ClientCore::detach_station_transport(self : ClientCore, station : String) -> Unit {
   self.sidebar_lanes.remove(station)
+  self.folder_lanes.remove(station)
   self.client_reports.cancel_station_read(station)
   self.client_reports.station_traces.remove(station)
   self.forget_station_contact(station)
@@ -988,6 +990,7 @@ pub fn ClientCore::stop(self : ClientCore) -> Unit {
   self.adb_end_offers()
   self.view_refresh.clear()
   self.sidebar_lanes.clear()
+  self.folder_lanes.clear()
   self.live = false
   self.archive_forget_where(fn(_st : String) -> Bool { true })
   self.run_epoch += 1L

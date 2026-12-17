@@ -90,6 +90,7 @@ fn call_doing_written(name : String) -> Option[CallDoingPolicy] {
     "plugin.rejectInstall" | "plugin.resignHead" | "plugin.setEnabled" | "plugin.stt.device.end" | "plugin.stt.device.start" | "plugin.stt.end" | "plugin.stt.start" | "plugin.uninstall" | "preset.add" |
     "preset.clone" | "preset.cloneDrop" | "preset.copy" | "preset.delete" | "preset.put" |
     "preset.setProject" | "process.end" | "profile.add" | "profile.cancelLogin" | "profile.check" | "projects.organizeApply" |
+    "folder.create" | "folder.update" | "folder.delete" | "folder.reorder" | "folders.organizeApply" | "folders.organizeUndo" |
     "profile.flow.submit" | "profile.fusion" | "profile.login" | "profile.loginBrowser" |
     "profile.loginCode" | "profile.loginToken" | "profile.move" | "profile.newClaudeToken" | "profile.quota" |
     "profile.resetQuota" | "profile.setPriorities" | "profile.useMachineLogin" | "profiles.reorder" | "progress.set" |
@@ -135,7 +136,7 @@ fn call_doing_written(name : String) -> Option[CallDoingPolicy] {
 /// (`calls.ts` `counts`): a read or this device's own whose answer is asked far.
 fn call_doing_asked(name : String, params : base_codec::Json) -> Bool {
   match name {
-    "station.measure" | "chat.latest" | "machineLogin.open" | "notify.set" | "auth.signOut" | "projects.organizePlan" => true
+    "station.measure" | "chat.latest" | "machineLogin.open" | "notify.set" | "auth.signOut" | "projects.organizePlan" | "folders.organizePlan" => true
     "client.wake" => j_bool(params, "retry")
     _ => false
   }

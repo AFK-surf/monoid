@@ -65,7 +65,7 @@ fn handoff_chat_insert_row_in_tx(
       "INSERT OR IGNORE INTO dismissed(viewer,thread,n,at) VALUES(?1,?2,?3,?4)",
       [g("viewer"), tid_j, g("n"), g("at")],
     )
-    "pins" => t.run("INSERT OR REPLACE INTO pins(viewer,session,at) VALUES(?1,?2,?3)", [g("viewer"), sk_j, g("at")])
+    "pins" => t.run("INSERT OR REPLACE INTO pins(viewer,session,at,folder) VALUES(?1,?2,?3,?4)", [g("viewer"), sk_j, g("at"), sql_db::pin_folder(g("folder")).unwrap_or(base_codec::json_null())])
     "deliveries" => t.run(
       "INSERT OR IGNORE INTO deliveries(thread,n,session,delivered_at) VALUES(?1,?2,?3,?4)",
       [tid_j, g("n"), sk_j, g("delivered_at")],

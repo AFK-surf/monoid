@@ -759,6 +759,7 @@ fn LocalOutbox::build_changing_row_json(
   } else if op_kind == "chat.pin" || op_kind == "pin" {
     let pinned_on = req.method != "DELETE"
     fields.push(("pinned", base_codec::json_bool(pinned_on)))
+    if base_codec::json_get(body_j,"folder") is Some(Str(fid)) && fid != "" { fields.push(("pinFolder",base_codec::json_str(fid))) }
     if pinned_on {
       fields.push(("pinnedAt", base_codec::json_int64(if now_ms > 0L { now_ms } else { 1L })))
     }
