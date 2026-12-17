@@ -2831,10 +2831,10 @@ jobs:
           upkeep_bin="$RUNNER_TEMP/host-upkeep-contract-darwin-arm64"
           source scripts/station-host-macos-cleanup.sh
           job_tmp=$(mktemp -d /private/tmp/sf-ci-XXXXXX)
-          p_bin= p_dbg= p_fast= p_hc_core= p_hr= p_up= p_pack=
+          p_bin= p_dbg= p_fast= p_hc_a= p_hc_b= p_hc_tail= p_hr= p_up= p_pack=
           cleanup() {
             trap '' INT TERM
-            stop_tree "$p_bin" "$p_dbg" "$p_fast" "$p_hc_core" "$p_hr" "$p_up" "$p_pack" || return 1
+            stop_tree "$p_bin" "$p_dbg" "$p_fast" "$p_hc_a" "$p_hc_b" "$p_hc_tail" "$p_hr" "$p_up" "$p_pack" || return 1
             rm -f "$rt_bin" "$st_bin" "$hub_rig_bin" "$hc_bin" "$pt_bin" "$upkeep_bin"
             find "$job_tmp" -type d ! -perm -0700 -exec chmod u+rwx {} \; 2>/dev/null || true
             rm -rf "$job_tmp"
@@ -2898,21 +2898,26 @@ jobs:
                 --github-output "$pack_out"
             ) > "$pack_log" 2>&1 & p_pack=$!
           fi
-          # Phase 2: run all 6 contract/integration suites with zero compilers competing.
-          # Chain the 3 short suites + --terminal-hub-tail alongside --terminal-hub-core, hub_rig, and upkeep
-          # (7 concurrent processes at t=0 instead of 8 on 3-core macos-26) with isolated TMPDIRs so
-          # host_connects neither tail-drags past hub_rig/upkeep nor contends with the t=0 burst.
-          hc_core_tmp=$(mktemp -d "$job_tmp/hc-core-XXXXXX")
+          # Phase 2: run all 6 contract/integration suites with zero compilers competing, host_connects/tests
+          # (--terminal-hub-core and --terminal-hub-tail, each once) in four processes with isolated TMPDIRs so
+          # none tail-drags past hub_rig/upkeep: the 3 short suites, then the tail's read lane and Linux media (none on
+          # macOS); the tail's other cases; the core but for -b's; and -b's three, mostly waiting on timers and sockets.
+          hc_a_tmp=$(mktemp -d "$job_tmp/hc-core-a-XXXXXX")
+          hc_b_tmp=$(mktemp -d "$job_tmp/hc-core-b-XXXXXX")
+          hc_lane_tmp=$(mktemp -d "$job_tmp/hc-lane-XXXXXX")
           hc_tail_tmp=$(mktemp -d "$job_tmp/hc-tail-XXXXXX")
           (
             rc_fast=0
             "$rt_bin" || { echo "FAILED: tests/runtime"; rc_fast=1; }
             "$st_bin" || { echo "FAILED: tests/streams"; rc_fast=1; }
             "$pt_bin" --presence-tools || { echo "FAILED: host_mesh presence tools"; rc_fast=1; }
-            TMPDIR="$hc_tail_tmp" "$hc_bin" --terminal-hub-tail || { echo "FAILED: host_connects/tests (--terminal-hub-tail)"; rc_fast=1; }
+            TMPDIR="$hc_lane_tmp" "$hc_bin" --read-lane || { echo "FAILED: host_connects/tests (--read-lane)"; rc_fast=1; }
+            TMPDIR="$hc_lane_tmp" "$hc_bin" --linux-desktop-media || { echo "FAILED: host_connects/tests (--linux-desktop-media)"; rc_fast=1; }
             exit "$rc_fast"
           ) & p_fast=$!
-          TMPDIR="$hc_core_tmp" "$hc_bin" --terminal-hub-core & p_hc_core=$!
+          TMPDIR="$hc_tail_tmp" "$hc_bin" --tail-only & p_hc_tail=$!
+          TMPDIR="$hc_a_tmp" "$hc_bin" --terminal-hub-core-a & p_hc_a=$!
+          TMPDIR="$hc_b_tmp" "$hc_bin" --terminal-hub-core-b & p_hc_b=$!
           (
             set -o pipefail
             rc_hr=0
@@ -2930,8 +2935,12 @@ jobs:
           rc=0
           wait "$p_fast" || { echo "FAILED: fast contract suites"; rc=1; }
           p_fast=
-          wait "$p_hc_core" || { echo "FAILED: host_connects/tests (--terminal-hub-core)"; rc=1; }
-          p_hc_core=
+          wait "$p_hc_tail" || { echo "FAILED: host_connects/tests (--tail-only)"; rc=1; }
+          p_hc_tail=
+          wait "$p_hc_a" || { echo "FAILED: host_connects/tests (--terminal-hub-core-a)"; rc=1; }
+          p_hc_a=
+          wait "$p_hc_b" || { echo "FAILED: host_connects/tests (--terminal-hub-core-b)"; rc=1; }
+          p_hc_b=
           wait "$p_hr" || { echo "FAILED: tests/hub_rig"; rc=1; }
           p_hr=
           wait "$p_up" || { echo "FAILED: host_upkeep contract/integration"; rc=1; }

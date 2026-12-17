@@ -741,6 +741,26 @@ test("station-host-macos-build saves its CAS with 35 s left, as its 25 s reserve
   assert.match(build, /slot: pipeline-station-host-macos-build, .*reserve: '25' \}/);
 });
 
+test("station-host-macos-build runs host_connects/tests' --terminal-hub-core and --terminal-hub-tail once, as four parts", () => {
+  const build = jobBlock(pipeline, "station-host-macos-build");
+  const count = (re: RegExp) => build.split("\n").filter((l) => re.test(l)).length;
+  // (-a and -b are --terminal-hub-core's cases; --read-lane, --linux-desktop-media and --tail-only --terminal-hub-tail's)
+  for (const flag of ["--terminal-hub-core-a", "--terminal-hub-core-b", "--read-lane", "--linux-desktop-media", "--tail-only"]) {
+    assert.equal(count(new RegExp(`"\\$hc_bin" ${flag}( |$)`)), 1, `host_connects tests ${flag} once`);
+  }
+  assert.equal(count(/"\$hc_bin" --terminal-hub-(core|tail)( |$)/), 0, "the whole core or tail is not run beside its parts");
+  const main = readFileSync(new URL("../pion/station-host/host_connects/tests/src/main.pion", import.meta.url), "utf8");
+  const b = main.slice(main.indexOf("fn run_terminal_hub_core_b("), main.indexOf("fn run_terminal_hub_tail("));
+  const bCases = [...b.matchAll(/run_e2e_step\(w, "([a-z0-9_]+)"/g)].map((m) => m[1]);
+  assert.deepEqual(bCases, ["comma_ws_inflight_and_surface_scope", "wave7b_cc_feishu_failover_e2e", "account_profile_e2e"]);
+  for (const name of bCases) {
+    // each of -b's cases is the full core's once, behind a guard -a takes
+    const at = main.indexOf(`run_e2e_step(w, "${name}"`, main.indexOf("let core_a = "));
+    assert.ok(at >= 0 && at < main.indexOf("fn run_terminal_hub_core_b("), `${name} in the full core`);
+    assert.match(main.slice(main.lastIndexOf("\n  if ", at), at), /core_a|without_comma_ws/, `${name} left out of -a`);
+  }
+});
+
 test("pion-station-main: station-host-sessions and station-host-upkeep run every host_upkeep suite, each once", () => {
   const sessions = jobBlock(stationMain, "station-host-sessions");
   const upkeep = jobBlock(stationMain, "station-host-upkeep");

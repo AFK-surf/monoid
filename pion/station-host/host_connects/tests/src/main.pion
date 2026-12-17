@@ -597,9 +597,15 @@ fn run_main_with_base(w : World, args : Array[String], base : String) -> Int {
   if args.length() >= 2 && args[1] == "--terminal-hub-tail" {
     return run_terminal_hub_tail(w, base)
   }
+  // (--terminal-hub-core in two processes run at once: -b its three cases mostly waiting on timers and sockets, -a all
+  // else, together exactly --terminal-hub-core's cases)
+  if args.length() >= 2 && args[1] == "--terminal-hub-core-b" {
+    return run_terminal_hub_core_b(w, base)
+  }
   let ci_core = args.length() >= 2 && args[1] == "--core-only"
-  let core_only = ci_core || (args.length() >= 2 && args[1] == "--terminal-hub-core")
-  let hub_only = args.length() >= 2 && (args[1] == "--terminal-hub" || args[1] == "--terminal-hub-core")
+  let core_a = args.length() >= 2 && args[1] == "--terminal-hub-core-a"
+  let core_only = ci_core || core_a || (args.length() >= 2 && args[1] == "--terminal-hub-core")
+  let hub_only = args.length() >= 2 && (args[1] == "--terminal-hub" || args[1] == "--terminal-hub-core" || core_a)
   let shares_only = args.length() >= 2 && args[1] == "--shares"
   if !hub_only && !ci_core {
     if let Err(e) = run_e2e_step(w, "skills_shared_between_stations", run_skills_share(w, base)) { return fail(w, e) }
@@ -734,12 +740,9 @@ fn run_main_with_base(w : World, args : Array[String], base : String) -> Int {
     Ok(_) => io_println(w, "PASS: telegram_call_stop_e2e")
     Err(e) => return fail(w, e)
   }
-  let without_comma_ws = args.length() == 3 && args[1] == "--core-only" && args[2] == "--without-comma-ws"
+  let without_comma_ws = core_a || (args.length() == 3 && args[1] == "--core-only" && args[2] == "--without-comma-ws")
   if !without_comma_ws {
-    match test_comma_ws_inflight_and_surface_scope(w, base) {
-      Ok(_) => io_println(w, "PASS: comma_ws_inflight_and_surface_scope")
-      Err(e) => return fail(w, e)
-    }
+    if let Err(e) = run_e2e_step(w, "comma_ws_inflight_and_surface_scope", test_comma_ws_inflight_and_surface_scope(w, base)) { return fail(w, e) }
   }
   match test_search_job_bg_start_with_gate(w, base) {
     Ok(_) => io_println(w, "PASS: search_job_bg_start_with_gate")
@@ -753,7 +756,7 @@ fn run_main_with_base(w : World, args : Array[String], base : String) -> Int {
     Ok(_) => io_println(w, "PASS: wave7_slack_subscription_apps_and_routes")
     Err(e) => return fail(w, e)
   }
-  if !ci_core {
+  if !ci_core && !core_a {
     if let Err(e) = run_e2e_step(w, "wave7b_cc_feishu_failover_e2e", test_wave7b_cc_feishu_failover_e2e(w, base)) { return fail(w, e) }
   }
   if let Err(e) = run_e2e_step(w, "feishu_ws_reliability_e2e", test_feishu_ws_reliability_e2e(w, base)) { return fail(w, e) }
@@ -765,10 +768,20 @@ fn run_main_with_base(w : World, args : Array[String], base : String) -> Int {
   if let Err(e) = run_e2e_step(w, "wave11_signin_slack_external_http_e2e", test_wave11_signin_slack_external_http_e2e(w, base)) { return fail(w, e) }
   if let Err(e) = run_e2e_step(w, "colab_closed_key_e2e", test_colab_closed_key_e2e(w, base)) { return fail(w, e) }
   if let Err(e) = run_e2e_step(w, "login_sibling_e2e", test_login_sibling_e2e(w, base)) { return fail(w, e) }
-  if let Err(e) = run_e2e_step(w, "account_profile_e2e", test_account_profile_e2e(w, base)) { return fail(w, e) }
+  if !core_a {
+    if let Err(e) = run_e2e_step(w, "account_profile_e2e", test_account_profile_e2e(w, base)) { return fail(w, e) }
+  }
   if let Err(e) = run_e2e_step(w, "connect_fence_foreground_and_coalesce_e2e", test_connect_fence_foreground_and_coalesce_e2e(w, base)) { return fail(w, e) }
   if core_only { return 0 }
   run_terminal_hub_tail(w, base)
+}
+
+// (--terminal-hub-core-a leaves out exactly these, in this order)
+fn run_terminal_hub_core_b(w : World, base : String) -> Int {
+  if let Err(e) = run_e2e_step(w, "comma_ws_inflight_and_surface_scope", test_comma_ws_inflight_and_surface_scope(w, base)) { return fail(w, e) }
+  if let Err(e) = run_e2e_step(w, "wave7b_cc_feishu_failover_e2e", test_wave7b_cc_feishu_failover_e2e(w, base)) { return fail(w, e) }
+  if let Err(e) = run_e2e_step(w, "account_profile_e2e", test_account_profile_e2e(w, base)) { return fail(w, e) }
+  0
 }
 
 fn run_terminal_hub_tail(w : World, base : String) -> Int {
