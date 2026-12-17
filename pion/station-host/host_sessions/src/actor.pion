@@ -535,10 +535,10 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           if cmft_freed { match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () } }
           fire_due_waiting(w,s,engine,db,owner,owner.mono_ms())
         }
-        // (Slack cards that stopped waiting since the last look, changed where they show: card-ends.ts)
-        slack_shown.look(w, db, data, connect_pool, slack_answered, transport_seq=remoting.transport_changes_seq.load().to_int64(), now_ms=owner.mono_ms())
-        // (Telegram's likewise, and the "typing" of a turn under way goes by `group_notify_live`)
-        telegram_shown.look(db, data, connect_pool, waits, transport_seq=remoting.transport_changes_seq.load().to_int64(), now_ms=owner.mono_ms())
+        // Check Slack and Telegram cards against the same clock and database version.
+        let card_now = owner.mono_ms()
+        let card_seq = remoting.transport_changes_seq.load().to_int64()
+        look_cards_shown(Some(w), db, data, connect_pool, slack_answered, waits, slack_shown, telegram_shown, card_seq, card_now)
         let now_tick = owner.wall_ms(w)
         let now_mono = owner.mono_ms()
         // timer: backoff retry for pending cross-station handoff recovery
@@ -672,10 +672,11 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         if once_ms >= 0L && (wait_ms < 0L || once_ms < wait_ms) { wait_ms = once_ms }
         wait_ms = actor_trace_and_lengths_wait_ms(wait_ms, traces, lengths, owner.mono_ms())
         // timer: one-shot trailing data_version check after coalesced wakeups
-        let slack_dv_ms = slack_shown.delay(owner.mono_ms())
+        let card_delay_now = owner.mono_ms()
+        let slack_dv_ms = slack_shown.delay(card_delay_now)
         if slack_dv_ms >= 0L && (wait_ms < 0L || slack_dv_ms < wait_ms) { wait_ms = slack_dv_ms }
         // timer: one-shot trailing data_version check after coalesced wakeups
-        let telegram_dv_ms = telegram_shown.delay(owner.mono_ms())
+        let telegram_dv_ms = telegram_shown.delay(card_delay_now)
         if telegram_dv_ms >= 0L && (wait_ms < 0L || telegram_dv_ms < wait_ms) { wait_ms = telegram_dv_ms }
         match moves {
           Some(m) => {

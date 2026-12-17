@@ -79,7 +79,9 @@ fn handoff_chat_finalize_source_db(db : sql_db::Db, key : String, ws : String, n
       [sql_db::int64_to_json(now_ms), base_codec::json_str(key)],
     )
     Ok(())
-  }, fn(e : sql_db::SqlError) -> String { e.message })
+  }, fn(e : sql_db::SqlError) -> String { e.message })?
+  enqueue_usage_maintenance()
+  Ok(())
 }
 
 fn handoff_chat_emit_moved_event(
