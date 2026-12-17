@@ -533,7 +533,7 @@ pub fn Folded::with_open[T](
     Ok(d) => d
     Err(e) => return Err(e.message)
   }
-  match db.exec("PRAGMA journal_mode = OFF; PRAGMA synchronous = OFF; PRAGMA cache_size = -1024; PRAGMA temp_store = FILE;") {
+  match db.set_offline_export_pragmas(1024) {
     Ok(()) => ()
     Err(e) => {
       db.close()

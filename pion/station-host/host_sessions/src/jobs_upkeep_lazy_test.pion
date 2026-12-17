@@ -29,10 +29,7 @@ test "job upkeep: a steady pass over cached ended jobs opens no reader and still
   let mut opens = 0
   let open = fn() -> Result[sql_db::Db, String] {
     opens = opens + 1
-    match sql_db::Db::attach(db_path, wait_ms=250) {
-      Ok(ro) => match ro.exec("PRAGMA query_only = ON;") { Ok(_) => Ok(ro); Err(e) => { ro.close(); Err(e.message) } }
-      Err(e) => Err(e.message)
-    }
+    job_upkeep_reader(db_path)
   }
   let pass = fn() -> Int {
     let ch : Channel[host_http::Reply] = Channel::new(1)

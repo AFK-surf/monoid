@@ -261,7 +261,7 @@ pub fn run_usage_maintenance(
 ) -> Unit {
   if host_runtime::cancelled(token) { return }
   let db = match sql_db::Db::attach(db_path, wait_ms=250) {
-    Ok(d) => { let _ = d.exec(sql_db::WRITER_WAL_PRAGMAS); d }
+    Ok(d) => { let _ = d.set_writer_wal_pragmas(); d }
     Err(_) => return
   }
   let slot = UsageMaintSlot::{

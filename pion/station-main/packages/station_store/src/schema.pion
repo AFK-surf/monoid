@@ -1105,21 +1105,7 @@ pub fn init_schema(
   read_archive : Option[(Int64, (String) -> Result[Unit, String]) -> Result[Unit, String]] = None,
   remove_archive : Option[(Int64) -> Unit] = None,
 ) -> Result[Int, sql_db::SqlError] {
-  match db.exec(
-    "PRAGMA busy_timeout = " +
-    wait_ms.to_string() +
-    "; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON;" +
-    " PRAGMA cache_size = -" +
-    CACHE_KIB.to_string() +
-    "; PRAGMA wal_autocheckpoint = " +
-    WAL_PAGES.to_string() +
-    "; PRAGMA journal_size_limit = " +
-    WAL_KEEP_BYTES.to_string() +
-    ";",
-  ) {
-    Ok(_) => ()
-    Err(e) => return Err(e)
-  }
+  db.set_store_open_pragmas(wait_ms, CACHE_KIB, WAL_PAGES, WAL_KEEP_BYTES)?
   let has_any_table = match db.first(
     "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' LIMIT 1",
     [],

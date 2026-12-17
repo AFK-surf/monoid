@@ -311,6 +311,17 @@ fn EmptyWorkspaceJob::finish(self : EmptyWorkspaceJob, scan : Option[ArchiveSwee
   wake()
 }
 
+// The sweep's own connection to the store: writes refused, and the read connection's page cache and temporary b-trees
+// in memory (`sql_db::READ_CONN_PRAGMAS`) for the scans of each archived chat's rooms, set as the connection's own
+// (`Db::set_read_pragmas`), which lets go no cache the process keeps by its shared write generations.
+fn archive_reader(data : String) -> Option[sql_db::Db] {
+  let db = match sql_db::Db::attach(data + "/stillfail.db") { Ok(d) => d; Err(_) => return None }
+  match db.set_read_pragmas(query_only=true) {
+    Ok(_) => Some(db)
+    Err(_) => { db.close(); None }
+  }
+}
+
 fn EmptyWorkspaceJob::run(self : EmptyWorkspaceJob, w : World) -> Unit {
   let mut saved : Option[ArchiveSweep] = None
   self.progress.with_lock(fn(p) {
@@ -321,11 +332,11 @@ fn EmptyWorkspaceJob::run(self : EmptyWorkspaceJob, w : World) -> Unit {
     Some(cur) if cur.age == self.age => cur
     _ => ArchiveSweep::new(self.now, self.age)
   }
-  let db = match sql_db::Db::attach(self.data + "/stillfail.db") {
-    Ok(d) => d
-    Err(_) => { self.finish(Some(scan), ArchiveStep::Retry); return }
+  let db = match archive_reader(self.data) {
+    Some(d) => d
+    None => { self.finish(Some(scan), ArchiveStep::Retry); return }
   }
-  let outcome = if db.exec("PRAGMA query_only = ON").is_ok() { self.inspect(w, db, scan) } else { ArchiveStep::Retry }
+  let outcome = self.inspect(w, db, scan)
   db.close()
   self.finish(if outcome is Done(_) { None } else { Some(scan) }, outcome)
 }

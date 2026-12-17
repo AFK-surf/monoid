@@ -461,7 +461,7 @@ pub fn Exporter::new(
     Ok(d) => d
     Err(e) => return Err(e.message)
   }
-  match reading.exec("PRAGMA cache_size = -1024;") {
+  match reading.set_cache_size_kib(1024) {
     Ok(()) => ()
     Err(e) => {
       reading.close()
@@ -482,7 +482,11 @@ pub fn Exporter::new(
       return Err(e.message)
     }
   }
-  match state.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA cache_size = -1024;") {
+  let tuned = match state.set_journal_wal() {
+    Ok(()) => match state.set_synchronous_normal() { Ok(()) => state.set_cache_size_kib(1024); Err(e) => Err(e) }
+    Err(e) => Err(e)
+  }
+  match tuned {
     Ok(()) => ()
     Err(e) => {
       reading.close()

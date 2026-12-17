@@ -213,7 +213,7 @@ fn check_connect_call_thread_owner(
     Ok(d) => d
     Err(_) => return Ok(())
   }
-  let _ = db.exec("PRAGMA query_only = ON;")
+  let _ = db.set_query_only(true)
   let mut res : Result[Unit, String] = Ok(())
   for pair in checks {
     match check_thread_owner_ro(db, data, here, local, peer, pair.0, pair.1) {
