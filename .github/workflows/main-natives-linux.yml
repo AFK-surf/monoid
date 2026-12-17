@@ -170,6 +170,7 @@ jobs:
       missing_mac_shell_station_list: ${{ steps.plan.outputs.missing_mac_shell_station_list }}
       missing_mac_station_pion_list: ${{ steps.plan.outputs.missing_mac_station_pion_list }}
       mac_runner: ${{ steps.plan.outputs.mac_runner }}
+      mac_matrix: ${{ steps.plan.outputs.mac_matrix }}
     steps:
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v7
@@ -191,6 +192,7 @@ jobs:
             echo 'missing_mac_shell_station_list=' >> "$GITHUB_OUTPUT"
             echo 'missing_mac_station_pion_list=' >> "$GITHUB_OUTPUT"
             echo 'mac_runner="macos-26"' >> "$GITHUB_OUTPUT"
+            echo 'mac_matrix={"include":[]}' >> "$GITHUB_OUTPUT"
           }
           missing="$(node scripts/native.ts missing --linux --mac)"
           if [ -z "$missing" ]; then
@@ -302,10 +304,15 @@ jobs:
           echo "planned mac: base=${missing_mac:-none} reader=${missing_mac_reader:-none} shell-station=${missing_mac_shell_station:-none} station-pion=${missing_mac_station_pion:-none}"
 
           if [ "${{ vars.MINI1 }}" != off ]; then
-            echo 'mac_runner=["self-hosted","quick"]' >> "$GITHUB_OUTPUT"
+            mac_runner='["self-hosted","quick"]'
           else
-            echo 'mac_runner="macos-26"' >> "$GITHUB_OUTPUT"
+            mac_runner='"macos-26"'
           fi
+          echo "mac_runner=$mac_runner" >> "$GITHUB_OUTPUT"
+          # (on macos-26 each shell-apple target, mesh and rescue on a VM of its own, as pipeline.yml's natives-mac)
+          mac_matrix="$(bash scripts/mac-natives-matrix.sh "$mac_runner" $missing_mac | sed -n 's/^mac_matrix=//p')"
+          echo "mac_matrix=$mac_matrix" >> "$GITHUB_OUTPUT"
+          echo "planned mac matrix: $mac_matrix"
 
   publish:
     name: publish (${{ matrix.label }})
@@ -505,14 +512,17 @@ jobs:
           fi
 
   publish-mac:
-    name: publish (mac)
+    name: publish (mac · ${{ matrix.label }})
     needs: [plan]
-    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.missing_mac_list != '' }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.missing_mac_list != '' && needs.plan.outputs.mac_matrix != '{"include":[]}' }}
     runs-on: ${{ fromJSON(needs.plan.outputs.mac_runner) }}
     environment: production
     timeout-minutes: 5
     permissions:
       contents: write
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.mac_matrix) }}
     steps:
       - run: |
           echo "JOB_END=$(( $(date +%s) + 5 * 60 - 5 ))" >> "$GITHUB_ENV"
@@ -531,33 +541,63 @@ jobs:
           echo "CARGO_TARGET_DIR=$RUNNER_TEMP/target" >> "$GITHUB_ENV"
           echo "CARGO_INCREMENTAL=0" >> "$GITHUB_ENV"
       - if: runner.environment != 'self-hosted'
-        uses: actions/cache/restore@v6
+        uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-          key: native-cargo-reg-v2-client-mac-${{ hashFiles('client/Cargo.lock') }}
-          restore-keys: native-cargo-reg-v2-client-mac-
-      - if: runner.environment != 'self-hosted' && (contains(needs.plan.outputs.missing_mac_list, 'runner:') || contains(needs.plan.outputs.missing_mac_list, 'launcher:'))
+          key: native-cargo-reg-v2-${{ matrix.family }}-mac-${{ hashFiles(matrix.lockfile) }}
+          restore-keys: native-cargo-reg-v2-${{ matrix.family }}-mac-
+      # (a heavy part's target, saved only by a build cut short below, so the next run carries on from it)
+      - if: runner.environment != 'self-hosted' && matrix.cache_part != ''
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/target/native/${{ matrix.cache_part }}
+          key: native-mac-cargo-v1-${{ matrix.cache_part }}-${{ hashFiles(matrix.lockfile) }}
+          restore-keys: native-mac-cargo-v1-${{ matrix.cache_part }}-
+      - if: runner.environment != 'self-hosted' && (contains(matrix.parts, 'runner:') || contains(matrix.parts, 'launcher:'))
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion-station-toolchain
           key: pion-station-toolchain-darwin-arm64-v1-${{ hashFiles('pion/station/TOOLCHAIN') }}
           restore-keys: pion-station-toolchain-darwin-arm64-v1-
       - name: Build and publish Apple native parts
+        id: build
         env:
           GH_TOKEN: ${{ github.token }}
           PION_TOKEN: ${{ secrets.PION_TOKEN }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.MONOID_CLOUDFLARE_API_TOKEN }}
           GITHUB_RUNNER: ${{ runner.environment }}
-          MISSING_MAC: ${{ needs.plan.outputs.missing_mac_list }}
+          MISSING_MAC: ${{ matrix.parts }}
+          CACHE_PART: ${{ matrix.cache_part }}
         run: |
           read -ra parts <<< "$MISSING_MAC"
           if [ "$GITHUB_RUNNER" = self-hosted ] && [ -n "${CLOUDFLARE_API_TOKEN:-}" ]; then
             node scripts/native.ts ensure --publish-store "${parts[@]}"
+          elif [ -n "$CACHE_PART" ]; then
+            bash scripts/with-timeout.sh @$((JOB_END - 45)) node scripts/native.ts ensure --publish "${parts[@]}"
           else
             bash scripts/with-timeout.sh @$((JOB_END - 25)) node scripts/native.ts ensure --publish "${parts[@]}"
           fi
+      - id: cargo-save-budget
+        if: always() && !cancelled() && runner.environment != 'self-hosted' && github.ref == 'refs/heads/main' && steps.build.outcome != 'success' && matrix.cache_part != ''
+        env:
+          CACHE_DIR: ${{ runner.temp }}/target/native/${{ matrix.cache_part }}
+        run: |
+          left=$((JOB_END - $(date +%s)))
+          if [ "$left" -ge 20 ] && [ -d "$CACHE_DIR" ]; then
+            find "$CACHE_DIR" -name '*.d' -type f -delete || true
+            find "$CACHE_DIR" -type d -name incremental -prune -exec rm -rf {} + || true
+            echo "save=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "no target saved: ${left}s left"
+          fi
+      - if: always() && !cancelled() && steps.cargo-save-budget.outputs.save == 'true'
+        uses: actions/cache/save@v6
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/target/native/${{ matrix.cache_part }}
+          key: native-mac-cargo-v1-${{ matrix.cache_part }}-${{ github.run_id }}-${{ github.run_attempt }}
 
   publish-mac-reader:
     name: publish (mac · reader)
