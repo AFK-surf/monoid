@@ -8,10 +8,7 @@ import "present"
 let OVERVIEW_PROFILED_FIELDS : Array[String] = ["profiles", "sharing", "shareAllowAuto", "autoChats", "mesh", "machineLogins"]
 
 /// Non-volatile overview fields read by model pickers (`choose.ts` `MODEL_OVERVIEW_FIELDS`).
-let MODEL_OVERVIEW_FIELDS : Array[String] = [
-  "profiles", "sharing", "modelMakers", "contextCaps", "accountSubsets", "modelSpeeds",
-  "claudeTui", "sessionRuntimeChange", "connectRuntimeChange", "updates", "schedulingEnforced",
-]
+let MODEL_OVERVIEW_FIELDS : Array[String] = ["profiles", "sharing", "modelMakers", "contextCaps", "updates", "schedulingEnforced"]
 
 /// Non-volatile overview fields read by `agentCard` (`views.ts` `AGENT_OVERVIEW_FIELDS`).
 let AGENT_OVERVIEW_FIELDS : Array[String] = ["profiles", "connects", "modelMakers", "contextCaps", "disk"]
@@ -24,7 +21,7 @@ let SETTINGS_OVERVIEW_FIELDS : Array[String] = ["automaticDecisions", "archiving
 let ROW_OVERVIEW_FIELDS : Array[String] = ["viewer", "counts", "disk", "drive", "autoChats", "features"]
 
 /// Overview fields projected into `station_part.connects`.
-let CONNECTS_OVERVIEW_FIELDS : Array[String] = ["connects", "slackApps", "profiles", "connectRuntimeChange", "connectDirectory"]
+let CONNECTS_OVERVIEW_FIELDS : Array[String] = ["connects", "slackApps", "profiles", "connectDirectory"]
 
 /// Project `raw` to only the keys in `fields` (preserving SQLite `json_group_object` omission of absent keys).
 pub fn project_overview_fields(raw : base_codec::Json, fields : Array[String]) -> base_codec::Json {
