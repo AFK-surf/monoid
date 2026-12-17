@@ -354,6 +354,7 @@ jobs:
           # a disk each commit and fsync waits on it while the lanes beside them write too, the CPU the same.
           # (these unit tests on 4 CPUs, 2026-12-15: 80-93 s on a disk, 58-71 s on a tmpfs, 10-18 MB at most there)
           unit_tmp="$(bash pion/client-core/test/ci-node-tmp.sh)"
+          export NODE_COMPILE_CACHE="${unit_tmp:-$RUNNER_TEMP}/node-compile-cache"
           unit_env=()
           [ -z "$unit_tmp" ] || unit_env=("TMPDIR=$unit_tmp")
           env ${unit_env[@]+"${unit_env[@]}"} ${git_auth[@]+"${git_auth[@]}"} pionc test --json --exclude host_sessions --exclude host_mesh --exclude host_upkeep --exclude host_connects pion/station-host & p_test=$!
@@ -602,6 +603,7 @@ jobs:
           # All four lanes share a private tmpfs for test files. Keep the compiler cache on disk.
           # On four Linux CPUs the lanes peaked at 351.3 MB together. The longest socket path used 90 of 108 bytes.
           unit_tmp="$(bash pion/client-core/test/ci-node-tmp.sh)"
+          export NODE_COMPILE_CACHE="${unit_tmp:-$RUNNER_TEMP}/node-compile-cache"
           unit_env=()
           [ -z "$unit_tmp" ] || unit_env=("TMPDIR=$unit_tmp")
           shards=4
@@ -958,6 +960,7 @@ jobs:
           set -euo pipefail
           unit_tmp="$(bash pion/client-core/test/ci-node-tmp.sh)"
           trap 'bash pion/client-core/test/ci-node-tmp.sh --leave "$unit_tmp"' EXIT
+          export NODE_COMPILE_CACHE="${unit_tmp:-$RUNNER_TEMP}/node-compile-cache"
           unit_env=()
           [ -z "$unit_tmp" ] || unit_env=("TMPDIR=$unit_tmp")
           STILLFAIL_NATIVE_INBOX="$RUNNER_TEMP/natives-e2e" \
@@ -1381,6 +1384,7 @@ jobs:
           p_pnpm=""
           at "station's packages installed"
           unit_tmp="$(bash pion/client-core/test/ci-node-tmp.sh)"
+          export NODE_COMPILE_CACHE="${unit_tmp:-$RUNNER_TEMP}/node-compile-cache"
           unit_env=()
           [ -z "$unit_tmp" ] || unit_env=("TMPDIR=$unit_tmp")
           # (rows_parity's comparer held to what it must find, no station started: its tests/e2e/AGENTS.md says whose
@@ -1565,6 +1569,7 @@ jobs:
           # (on 4 CPUs, 2026-12-15: the host_upkeep unit tests 122-183 s on a disk, 46-89 s on a tmpfs, 191 MB at most
           # there; host_connects' core run 52-60 s against 45-47 s, its unit tests the same; the six all at once under 400 MB)
           unit_tmp="$(bash pion/client-core/test/ci-node-tmp.sh)"
+          export NODE_COMPILE_CACHE="${unit_tmp:-$RUNNER_TEMP}/node-compile-cache"
           unit_env=()
           [ -z "$unit_tmp" ] || unit_env=("TMPDIR=$unit_tmp")
           hc_bin="$RUNNER_TEMP/host-connects-tests-linux-x64"
@@ -1764,6 +1769,8 @@ jobs:
           export STILLFAIL_PION_READER="$reader_bin"
           export STILLFAIL_RUNNER="$(node scripts/native.ts file runner linux-x64)"
           unit_tmp="$(bash pion/client-core/test/ci-node-tmp.sh)"
+          export NODE_COMPILE_CACHE="${unit_tmp:-$RUNNER_TEMP}/node-compile-cache"
+          node station/src/main.ts status --data "$NODE_COMPILE_CACHE/empty-station" > /dev/null
           unit_env=()
           [ -z "$unit_tmp" ] || unit_env=("TMPDIR=$unit_tmp")
           source /dev/stdin <<< "$TAP_SUITES"
@@ -1873,6 +1880,9 @@ jobs:
           export STILLFAIL_MESH_NATIVE="$(node scripts/native.ts file mesh linux-x64)"
           export STILLFAIL_PION_READER="$reader_bin"
           export STILLFAIL_RUNNER="$(node scripts/native.ts file runner linux-x64)"
+          unit_tmp="$(bash pion/client-core/test/ci-node-tmp.sh)"
+          trap 'bash pion/client-core/test/ci-node-tmp.sh --leave "$unit_tmp" ${p_side:-} ${p_hand:-}' EXIT
+          export NODE_COMPILE_CACHE="${unit_tmp:-$RUNNER_TEMP}/node-compile-cache"
           parity() { node --import ./station/test/setup-env.mjs --test --test-reporter=tap "$@"; }
           source /dev/stdin <<< "$TAP_SUITES"
           load_suite rows-parity:side-by-side
