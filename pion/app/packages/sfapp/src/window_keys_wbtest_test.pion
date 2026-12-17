@@ -1116,11 +1116,36 @@ test "in Comma's look on Windows' tape the window's buttons keep their room at t
         let line = if tape { sf::window_in + sf::tape_bar_over() + sf::bar_keys_top() + sf::bar_key_side() / 2.0 } else { sf::bar_keys_top() + sf::bar_key_side() / 2.0 }
         let mid = my + mh / 2.0
         if (mid - line).abs() > 0.5 { fails.push("\{at}: the window's buttons' middle \{mid}, the bars' keys' line \{line}") }
-        // (nothing else pressed where they stand, over the window's top band)
+        // (nothing else pressed where they stand, over the window's top band: what scrolls under the bar and is covered
+        // there, a press on it landing on the bar or the window's buttons, is not pressed; a bar's key always is)
         let keys_left = mx
         let keys_right = cx + cw
+        let mid_of = fn(r : (Double, Double, Double, Double)) { (r.0 + r.2 / 2.0, r.1 + r.3 / 2.0) }
+        let win_names = ["最小化", "最大化", "还原", "关闭窗口", "移回主窗口"]
+        // (what a press on the window's own buttons lands on)
+        let win_take : Array[String] = []
+        for s in t.semantics() {
+          if !s.hidden && s.role is view::Role::Button && win_names.contains(s.label) {
+            let (x, y) = mid_of(s.rect)
+            win_take.push(t.press_target_at(x, y).to_string())
+          }
+        }
         let over = collections::arr_filter(t.semantics(), fn(s) {
-          !s.hidden && s.role is view::Role::Button && s.rect.2 < 100.0 && s.rect.1 + s.rect.3 / 2.0 > my && s.rect.1 + s.rect.3 / 2.0 < my + mh && s.rect.0 < keys_right && s.rect.0 + s.rect.2 > keys_left - 2.0 && !(["最小化", "最大化", "还原", "关闭窗口", "移回主窗口"].contains(s.label))
+          if s.hidden || !(s.role is view::Role::Button) || win_names.contains(s.label) {
+            return false
+          }
+          if !(s.rect.2 < 100.0 && s.rect.1 + s.rect.3 / 2.0 > my && s.rect.1 + s.rect.3 / 2.0 < my + mh && s.rect.0 < keys_right && s.rect.0 + s.rect.2 > keys_left - 2.0) {
+            return false
+          }
+          // (a bar's key there is a fault whatever covers it; content under the solid bar, covered by it or by the
+          // window's buttons, is not)
+          let is_bar_key = (s.rect.3 - sf::bar_key_side()).abs() < 0.5 || (s.rect.3 - 28.0).abs() < 0.5
+          if is_bar_key {
+            return true
+          }
+          let (x, y) = mid_of(s.rect)
+          let lands = t.press_target_at(x, y)
+          !(lands is ui::PressTarget::TreeTopRow(_, _) || win_take.contains(lands.to_string()))
         })
         if over.length() > 0 { fails.push("\{at}: under the window's buttons: " + collections::arr_map(over, fn(s) { "\{s.label} \{s.rect.0},\{s.rect.1} \{s.rect.2}" }).join(", ")) }
         // (a bar's key beside them on the same line)

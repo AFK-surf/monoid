@@ -30,7 +30,8 @@ pub fn appearance_node(v : view::View, core : settings::Core, on_back~ : () -> U
       // (what is shown and how it moves, one card: its language and dropped files gone to 通用, the feel's two alone
       // would be a card too short to stand at a panel's foot)
       "display" => {
-        let k = ["fonts", "glass"]
+        // (no glass row in Comma's look: its frame is solid whatever the row says, so the row would change nothing)
+        let k = if sf::comma_look() { ["fonts"] } else { ["fonts", "glass"] }
         if ui::window_zoom_supported() {
           k.push("zoom")
         }

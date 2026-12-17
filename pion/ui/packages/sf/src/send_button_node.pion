@@ -47,7 +47,7 @@ pub fn send_button_node(parent : view::View, label : () -> String, ready : () ->
     return comma_ui::send_button_node(parent, label, fn(_) { press() }, disabled=fn() { !ready() }, width=side,
       height=side, radius=side / 2.0, hold=hold_cfg, primary=fn() { send_colors().1 }, primary_hover=fn() { send_colors().2 },
       disabled_bg=fn() { send_colors().3 }, active_ink=fn() { send_colors().4 }, disabled_ink=fn() { send_colors().5 },
-      focus_ring=false, cursor=false, loc=loc, fn(v, _b, ink) {
+      focus_ring=false, cursor=false, made_for=loc, loc="src/controls/send_button_node.pion@ui", fn(v, _b, ink) {
         v.focus_ring_theme(loc="src/controls/send_button_node.pion@ui") |> ignore
         content(v, ink)
     })
