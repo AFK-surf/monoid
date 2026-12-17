@@ -44,6 +44,8 @@ export class MbExport {
   readonly #waiting = new Map<number, { resolve: (v: Json) => void; reject: (e: Error) => void; close: boolean }>();
   #next = 0;
   now = NOW;
+  /// What the last answer said beside it (`"diag"`: a pass's, the steps a `sources` took).
+  lastDiag: Json = undefined;
 
   constructor(db: string, replica: string, data: string, options: ExportOptions) {
     const args = ["--builder", "replica-export", "--db", db, "--replica", replica, "--data-dir", data, "--origin", ORIGIN, "--sep", sep];
@@ -61,7 +63,10 @@ export class MbExport {
       // (every answer but `close`'s says the thread CPU it took)
       if (w !== undefined && !w.close) m = withoutCpuMs(m, "a replica-export answer");
       if (m.error !== undefined) w?.reject(new Error(m.error));
-      else w?.resolve(m.answer);
+      else {
+        this.lastDiag = m.diag;
+        w?.resolve(m.answer);
+      }
     });
     this.#p.on("exit", () => {
       for (const w of this.#waiting.values()) w.reject(new Error("the program ended"));
