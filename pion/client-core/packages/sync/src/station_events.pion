@@ -785,9 +785,7 @@ pub struct StationEvents {
   mut last_connects_overview : Option[base_codec::Json]
   /// Its `station_fit` readable as last written here: the handle, its overview row's and its fit row's generations then.
   mut last_fit_readable : Option[(Int, Int64, Int64, Bool)]
-  /// Its `profile_row` key as last read (`profile_key_before`) and the generations it stands by; its overview tag let go
-  /// of here (the handle, `sync_tag`'s generation then).
-  mut last_profile_key : Option[(Int, Int64, Int64, Int64, String)]
+  /// The handle and sync_tag generation when this station dropped its overview tag.
   mut overview_tag_gone : Option[(Int, Int64)]
   /// This station's part revisions as last read or written here (`read_part_revisions`): the handle, its overview
   /// row's generation, its row generation in each projection (`store::station_part_row_gen_sync`), then what they said.
@@ -947,7 +945,6 @@ pub fn StationEvents::new(
     last_row_overview: None,
     last_connects_overview: None,
     last_fit_readable: None,
-    last_profile_key: None,
     overview_tag_gone: None,
     last_part_revs: None,
     burst_overview_delta: None,
@@ -972,7 +969,6 @@ pub fn StationEvents::clear_overview_baselines(self : StationEvents, clear_disk 
   self.last_row_overview = None
   self.last_connects_overview = None
   self.last_fit_readable = None
-  self.last_profile_key = None
   self.overview_tag_gone = None
   self.rd.kept_json = None
   self.last_part_revs = None

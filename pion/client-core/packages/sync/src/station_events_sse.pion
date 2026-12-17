@@ -836,7 +836,6 @@ fn StationEvents::write_overview(
   let (was_proven, profiles_checked) : (Bool, Array[Bool]) = (self.profiles_part_proven(b.db, spp_gen_before), [])
   let delta_trusted = self.borrow_delta_trusted(b.db, baselines_held, was_proven)
   let cold_proven = was_proven && self.rd.cold_pair && store::row_cache_trusted(b.db) && before.contains("profiles") && before.contains("profiled")
-  let prior = if b.db.verified_tables.contains("profile_row") { self.profile_key_before(b, spp_gen_before) } else { "" }
   // The trigger also protects other writers. Only undo a mark created by this patch.
   let pc_edit = match moved_edits { Some(ed) => edits_touch_any(ed, store::PC_OVERVIEW_FIELDS); None => true }
   let clear_mark = if b.db.verified_tables.contains("pc_dirty") && !pc_edit {
@@ -861,23 +860,14 @@ fn StationEvents::write_overview(
   let sp_gen_before = store::station_part_row_gen_sync(b.db, self.station, false)
   let split = overview_split_count(b.db, value)
   let previous = self.overview_json_kept(b.db)
-  let profiles_gen = b.db.table_generation("station_overview_profiles")
+  let profiles_gen = b.db.table_generation("station_profile")
   let (json_text, json_fields, json_index, json_profiles) = match value {
     base_codec::Json::Obj(fs) => serialize_overview_fields(fs, previous, text_edits, split~, raw=if edited.is_none() { raw } else { None })
     _ => (base_codec::json_stringify(value), [], Map::new(), None)
   }
-  let prepared = match (self.rd.prepared, prior_fields, before.get("profiled")) {
-    (None, Some(fs), Some(rev)) if prior != "" &&
-    (match moved_edits { Some(ed) => edits_touch_any(ed, OVERVIEW_PROFILED_FIELDS); None => true }) =>
-    match base_codec::json_obj_get(fs, "profiles") {
-      Some(base_codec::Json::Arr(ps)) => views::previous_profile_rows(b.db, self.station, prior, rev, ps, present::cj_arr(value, "profiles"))
-      _ => None
-    }
-    _ => self.rd.prepared
-  }
-  let profiles_text = if split >= 0 { Some(json_fields[json_index.get("profiles").unwrap_or(0)].text) } else { None }
+  let prev_profiles = match previous { Some(p) if self.rd.profiles_split_proven => p.profiles; _ => None }
   match store::upsert_overview_with_parts(b, self.station, value, json_text, before, text_edits, prior_fields, sql_station_overview_upsert(),
-    profiles_text~, split_proven=self.rd.profiles_split_proven && previous.is_some(), pc_edit~, profiles_checked=Some(profiles_checked), cold_proven~, reordered=whole_diff.is_some() && !whole_ordered, pre=match value {
+    split=split >= 0, prev_profiles~, pc_edit~, profiles_checked=Some(profiles_checked), cold_proven~, reordered=whole_diff.is_some() && !whole_ordered, pre=match value {
       base_codec::Json::Obj(_) => Some(store::OverviewTexts::{ fields: json_fields, profiles: json_profiles })
       _ => None
   }) {
@@ -943,17 +933,6 @@ fn StationEvents::write_overview(
       }
       self.burst_rows_writes.push((rows_before, rows_tables_of(b.db)))
       if pc_edit || clear_mark { self.rd.pc_reloaded = false }
-      let rewrite = prior != "" && before.get("profiled") != after.get("profiled")
-      if rewrite {
-        // The revision was read back after this direct write, with the same burst still open.
-        let locked = if direct && cold_proven && profiles_checked.length() > 0 &&
-        store::station_part_row_gen_sync(b.db, self.station, true) != spp_gen_before { Some(b) } else { None }
-        match self.rewrite_profile_rows(b.db, value, prior, after.get("profiled"), prepared, locked) {
-          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-          _ => ()
-        }
-      }
-      if b.db.verified_tables.contains("profile_row") { self.profile_key_after(b, prior, direct, spp_gen_before, rewrite) }
       let check_model = match page_edits {
         Some(ed) => self.last_model_overview.is_none() || edits_touch_any(ed, MODEL_OVERVIEW_FIELDS)
         None => true

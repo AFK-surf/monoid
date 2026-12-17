@@ -818,8 +818,8 @@ pub fn upsert_station_doc_in_burst(
 
 /// List station documents of a given `kind` (e.g. `"overview"`, `"roster"`), ordered by `address`.
 pub fn list_stations(db : sql::Sql, kind : String = "overview") -> sql::SqlResult[Array[StationDocRow]] {
-  if kind == "overview" && db.verified_tables.contains("station_overview_profiles") {
-    return rows_typed(db, overview_rows("s.kind = ? ORDER BY s.address"), [sql::SqlParam::Text(kind)], overview_row_of)
+  if kind == "overview" && has_overview_profiles(db) {
+    return rows_typed(db, overview_rows("s.kind = ? ORDER BY s.address", legacy=db.verified_tables.contains("station_overview_profiles")), [sql::SqlParam::Text(kind)], overview_row_of)
   }
   rows_typed(db, sql_station_doc_by_kind(), [sql::SqlParam::Text(kind)], station_doc_row_of)
 }
@@ -830,8 +830,8 @@ pub fn list_workspace_station_docs(
   ws : String,
   kind : String = "overview",
 ) -> sql::SqlResult[Array[StationDocRow]] {
-  if kind == "overview" && db.verified_tables.contains("station_overview_profiles") {
-    return rows_typed(db, overview_rows("s.address >= ? AND s.address < ? AND s.kind = ? ORDER BY s.address"), [sql::SqlParam::Text(ws + "/"), sql::SqlParam::Text(ws + "0"), sql::SqlParam::Text(kind)], overview_row_of)
+  if kind == "overview" && has_overview_profiles(db) {
+    return rows_typed(db, overview_rows("s.address >= ? AND s.address < ? AND s.kind = ? ORDER BY s.address", legacy=db.verified_tables.contains("station_overview_profiles")), [sql::SqlParam::Text(ws + "/"), sql::SqlParam::Text(ws + "0"), sql::SqlParam::Text(kind)], overview_row_of)
   }
   rows_typed(db, sql_station_doc_by_ws_kind(), [
     sql::SqlParam::Text(ws + "/"),
@@ -887,8 +887,8 @@ pub fn delete_workspace_station_docs(db : sql::Sql, ws : Option[String], kind : 
 
 /// Fetch one station document by `(address, kind)`.
 pub fn get_station_doc(db : sql::Sql, address : String, kind : String = "overview") -> sql::SqlResult[Option[StationDocRow]] {
-  if kind == "overview" && db.verified_tables.contains("station_overview_profiles") {
-    return row_typed(db, OVERVIEW_ONE, [sql::SqlParam::Text(address), sql::SqlParam::Text(kind)], overview_row_of)
+  if kind == "overview" && has_overview_profiles(db) {
+    return row_typed(db, if db.verified_tables.contains("station_overview_profiles") { LEGACY_OVERVIEW_ONE } else { OVERVIEW_ONE }, [sql::SqlParam::Text(address), sql::SqlParam::Text(kind)], overview_row_of)
   }
   row_typed(db, sql_station_doc_one(), [sql::SqlParam::Text(address), sql::SqlParam::Text(kind)], station_doc_row_of)
 }
@@ -896,11 +896,10 @@ pub fn get_station_doc(db : sql::Sql, address : String, kind : String = "overvie
 /// `get_station_model_overview`'s statement: the row named `station.json` (inside `json_each` a bare `json` is its own
 /// hidden column), its `CASE`s nested (SQLite's `AND` may ask `json_type` of a row that is not JSON, an error). A row
 /// naming one of the fields twice reads `''`: `->` takes the first of them, a parse the last.
-fn model_overview_sql(split : Bool) -> String {
-  let value = if split { "CASE WHEN o.key='profiles' AND op.json IS NOT NULL THEN json(op.json) ELSE station.json -> o.fullkey END" } else { "station.json -> o.fullkey" }
-  let source = if split { "station LEFT JOIN station_overview_profiles op ON op.address=station.address AND station.made IN (2,-2)" } else { "station" }
+fn model_overview_sql(split : Bool, legacy : Bool = false) -> String {
+  let value = if split { "CASE WHEN o.key='profiles' THEN json(coalesce(" + profile_array_sql("station", legacy) + ",station.json -> o.fullkey)) ELSE station.json -> o.fullkey END" } else { "station.json -> o.fullkey" }
   "SELECT CASE WHEN json_valid(station.json) THEN CASE json_type(station.json) WHEN 'object' THEN (SELECT CASE WHEN coalesce(sum(o.key = 'profiles'), 0) <= 1 AND coalesce(sum(o.key = 'sharing'), 0) <= 1 AND coalesce(sum(o.key = 'modelMakers'), 0) <= 1 AND coalesce(sum(o.key = 'contextCaps'), 0) <= 1 AND coalesce(sum(o.key = 'accountSubsets'), 0) <= 1 AND coalesce(sum(o.key = 'modelSpeeds'), 0) <= 1 AND coalesce(sum(o.key = 'claudeTui'), 0) <= 1 AND coalesce(sum(o.key = 'sessionRuntimeChange'), 0) <= 1 AND coalesce(sum(o.key = 'connectRuntimeChange'), 0) <= 1 AND coalesce(sum(o.key = 'updates'), 0) <= 1 AND coalesce(sum(o.key = 'schedulingEnforced'), 0) <= 1 THEN json_group_object(o.key, " + value +
-  ") ELSE '' END FROM json_each(station.json) AS o WHERE o.key IN ('profiles', 'sharing', 'modelMakers', 'contextCaps', 'accountSubsets', 'modelSpeeds', 'claudeTui', 'sessionRuntimeChange', 'connectRuntimeChange', 'updates', 'schedulingEnforced')) END END FROM " + source + " WHERE station.address = ? AND station.kind = ?"
+  ") ELSE '' END FROM json_each(station.json) AS o WHERE o.key IN ('profiles', 'sharing', 'modelMakers', 'contextCaps', 'accountSubsets', 'modelSpeeds', 'claudeTui', 'sessionRuntimeChange', 'connectRuntimeChange', 'updates', 'schedulingEnforced')) END END FROM station WHERE station.address = ? AND station.kind = ?"
 }
 
 pub let STATION_MODEL_OVERVIEW_SQL : String = model_overview_sql(true)
@@ -911,7 +910,7 @@ let MODEL_INLINE_SQL : String = model_overview_sql(false)
 /// …) is never handed over nor parsed. `None`: no row, or a row that is not a JSON object; `{}` where it is one naming
 /// none of them; `""` where it names one of them twice (to be read whole). Only for real SQLite (`verified_tables` `station_part`): `SimAccountDb` knows no `json_each`.
 pub fn get_station_model_overview(db : sql::Sql, address : String) -> sql::SqlResult[Option[String]] {
-  let stmt = if db.verified_tables.contains("station_overview_profiles") { STATION_MODEL_OVERVIEW_SQL } else { MODEL_INLINE_SQL }
+  let stmt = if db.verified_tables.contains("station_overview_profiles") { model_overview_sql(true, legacy=true) } else if has_overview_profiles(db) { STATION_MODEL_OVERVIEW_SQL } else { MODEL_INLINE_SQL }
   match row_typed(db, stmt, [sql::SqlParam::Text(address), sql::SqlParam::Text("overview")], fn(r : sql::SqlRow) -> Option[String] { r.col_opt_text(0) }) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(found) => sql::SqlResult::Ok(found.unwrap_or(None))

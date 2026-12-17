@@ -1957,7 +1957,7 @@ test("live contract: station runtime-compat headers keep agy/hermes chats and se
     readAccountDb(dataDir, (db) => {
       const kept = db.prepare("SELECT id FROM chat WHERE archived = 0 ORDER BY id").all().map((r) => r.id);
       assert.ok(kept.includes("chat-agy") && kept.includes("chat-hermes"), `SQLite kept agy/hermes chats: ${JSON.stringify(kept)}`);
-      const ov = db.prepare("SELECT s.json, op.json AS profiles FROM station s LEFT JOIN station_overview_profiles op ON op.address=s.address AND s.made IN (2,-2) WHERE s.address = ? AND s.kind = 'overview'").get(STATION_ID);
+      const ov = db.prepare("SELECT s.json, CASE WHEN s.made IN (2,-2) THEN coalesce((SELECT '[' || group_concat(json, ',') || ']' FROM (SELECT p.json FROM station_profile p WHERE p.address=s.address ORDER BY p.ord)),'[]') END AS profiles FROM station s WHERE s.address = ? AND s.kind = 'overview'").get(STATION_ID);
       const profiles = ov?.profiles == null ? JSON.parse(ov.json).profiles : JSON.parse(ov.profiles);
       assert.ok(ov?.json && profiles?.some((p) => p.id === "p-svc"), `service profile survived overview: ${ov?.json}`);
       assert.ok(ov?.json && profiles?.some((p) => p.id === "p-agy"), `agy profile survived overview: ${ov?.json}`);

@@ -1,6 +1,6 @@
 // What a station's overview write leaves out where nothing kept would change (`overview_write_fast.pion`), on real
-// SQLite (`sqlite_shell`), counted in the statements asked: an overview patch reads its `profile_row` key and its
-// `station_fit` readable only once something may have moved them; an `overview` told whole as kept, or moving only
+// SQLite (`sqlite_shell`), counted in the statements asked: an overview patch skips the `profile_row` key and reads
+// `station_fit` readable only once something may have moved it; an `overview` told whole as kept, or moving only
 // its readings, writes nothing; its text, made again only of the fields that moved, is `json_stringify`'s byte for
 // byte; and a memory document written again as it stands sends no statement, each read and written again once
 // anything else may have moved it.
@@ -127,7 +127,7 @@ fn owf_roll_back(core : ClientCore) -> Unit {
   owf_must(lost is sql::SqlResult::Err(_), "the burst rolled back")
 }
 
-test "real SQLite: overview patches read the profile_row key and station_fit readable only once something may have moved them" {
+test "real SQLite: overview patches skip profile_row and recheck station_fit only when needed" {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   let core = owf_core(rt, sh, "owf-aux")
@@ -148,13 +148,13 @@ test "real SQLite: overview patches read the profile_row key and station_fit rea
   owf_must(fits == 0, "20 patches read station_fit " + fits.to_string() + " times")
   let tags = sqc_count(sh, start, owf_tag_drop)
   owf_must(tags == 0, "20 patches let the gone tag go " + tags.to_string() + " times")
-  // (what is profiled moved: its rows written again of the key read, then read again once)
   or_patch(core, [("profiles", base_codec::json_arr(owf_profiles(50, 7)))])
-  owf_must(owf_profile_rows(core).contains("Renamed 7"), "the profile rows written again")
+  owf_must(owf_profile_rows(core) == "", "profile rows invalidated")
+  sab_read_profiles(core)
   let moved_at = sh.ran.length()
   owf_running(core, 40)
   owf_running(core, 41)
-  owf_must(sqc_count(sh, moved_at, owf_profile_key_read) == 1, "the key read again once after the rows were written")
+  owf_must(sqc_count(sh, moved_at, owf_profile_key_read) == 0, "no eager key read")
   owf_must(owf_profile_rows(core).contains("Renamed 7"), "the profile rows stand")
   // (each write outside: read again once)
   let fit_at = sh.ran.length()
@@ -168,18 +168,18 @@ test "real SQLite: overview patches read the profile_row key and station_fit rea
   owf_running(core, 44)
   owf_running(core, 45)
   owf_must(sqc_count(sh, station_at, owf_fit_read) == 1, "a direct station write read station_fit again once")
-  owf_must(sqc_count(sh, station_at, owf_profile_key_read) == 1, "a direct station write read the profile key again once")
+  owf_must(sqc_count(sh, station_at, owf_profile_key_read) == 0, "no eager key read")
   let rows_at = sh.ran.length()
   owf_run(core, "UPDATE profile_row SET rows = rows WHERE address = 'ws/a'")
   owf_running(core, 46)
   owf_running(core, 47)
-  owf_must(sqc_count(sh, rows_at, owf_profile_key_read) == 1, "a direct profile_row write read the key again once")
+  owf_must(sqc_count(sh, rows_at, owf_profile_key_read) == 0, "no eager key read")
   let rolled_at = sh.ran.length()
   owf_roll_back(core)
   owf_running(core, 48)
   owf_running(core, 49)
   owf_must(sqc_count(sh, rolled_at, owf_fit_read) == 1, "a rollback read station_fit again once")
-  owf_must(sqc_count(sh, rolled_at, owf_profile_key_read) == 1, "a rollback read the profile key again once")
+  owf_must(sqc_count(sh, rolled_at, owf_profile_key_read) == 0, "no eager key read")
   // (another station's fit written: this station's kept)
   let other_at = sh.ran.length()
   let _ = store::upsert_station_doc(core.db, "ws/b", "overview", "{\"id\":\"b\"}")

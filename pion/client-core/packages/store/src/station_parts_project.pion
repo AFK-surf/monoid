@@ -568,15 +568,14 @@ pub fn upsert_overview_with_parts(
   profiles_checked : Option[Array[Bool]] = None,
   cold_proven : Bool = false,
   reordered : Bool = false,
-  profiles_text : Option[String] = None,
-  split_proven : Bool = false,
+  split : Bool = false,
+  prev_profiles : Option[Array[OverviewProfileText]] = None,
   pc_edit : Bool = true,
 ) -> sql::SqlResult[Int] {
   let args = [sql::SqlParam::Text(station), sql::SqlParam::Text(json_text)]
   if !b.db.verified_tables.contains("station_part_made") || !(value is base_codec::Json::Obj(_)) {
     return b.run_typed(fallback, params=args)
   }
-  let split = profiles_text.is_some()
   let made = if split { "2" } else { "1" }
   let stmt = "INSERT INTO station (address, kind, json, confirmed, made) VALUES (?, 'overview', ?, NULL, " + made + ") " +
   "ON CONFLICT (address, kind) DO UPDATE SET json = excluded.json, confirmed = coalesce(excluded.confirmed, confirmed), " +
@@ -593,14 +592,14 @@ pub fn upsert_overview_with_parts(
   }
   // Inline inserts and updates clear any companion in their trigger. The made predicate forces
   // that update even when a user's inline object is byte-identical to the previous slim row.
-  let companion = match profiles_text {
-    Some(text) if !(split_proven && (match edited { Some(ed) => !ed.contains("profiles"); None => false })) =>
-    match b.run_typed("INSERT INTO station_overview_profiles (address, json) VALUES (?, ?) ON CONFLICT (address) DO UPDATE SET json = excluded.json WHERE station_overview_profiles.json IS NOT excluded.json", params=[sql::SqlParam::Text(station), sql::SqlParam::Text(text)]) {
+  let texts = texts_of(value, pre)
+  let unchanged = prev_profiles.is_some() && (match edited { Some(ed) => !ed.contains("profiles"); None => false })
+  let companion = if split && !unchanged {
+    match write_profile_slots(b, station, value, texts, prev_profiles) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(count) => count
     }
-    _ => 0
-  }
+  } else { 0 }
   let n = primary + companion
   if n == 0 { return sql::SqlResult::Ok(0) }
   // A companion-only change bypasses station_fit_set. The caller maintains this build's shape.
@@ -624,7 +623,6 @@ pub fn upsert_overview_with_parts(
   for col in part_fields(false) {
     if !before.contains(col) { edits = None; break }
   }
-  let texts = texts_of(value, pre)
   let (hot, alerts_same) = write_parts(b, station, value, false, edits, texts, prev=prev_fields)
   let parts_written = match hot {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)

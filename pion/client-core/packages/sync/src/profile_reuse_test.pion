@@ -33,6 +33,7 @@ test "profile reuse compares number bits, tokens, and ordered fields" {
 }
 
 fn reuse_snapshot(core : ClientCore) -> String {
+  sab_read_profiles(core)
   let rows : Array[String] = []
   for table in ["station", "station_part", "station_part_profiles", "station_fit", "profile_row"] {
     match core.db.all("SELECT * FROM " + table) {
@@ -107,13 +108,10 @@ fn reuse_write(kind : String, warm : Bool) -> String {
   let (core, ps) = reuse_station(rt, sh, "whole")
   ps[0] = sab_profile(0, 42, "ok")
   owf_event(core, "overview-patch", sab_profiles_patch(ps[0]))
-  let old = owi_prepared(core)
   core.outbox.clear()
   if !warm {
     core.events.rd.kept = None
     core.events.rd.kept_json = None
-    core.events.rd.prepared = None
-    owf_run(core, "UPDATE profile_row SET profiled = NULL")
   }
   let start = sh.ran.length()
   ps[3] = sab_profile(3, 81, "ok")
@@ -127,10 +125,6 @@ fn reuse_write(kind : String, warm : Bool) -> String {
     _ => owf_event(core, "overview-patch", "{\"set\":{\"profiles\":" + base_codec::json_stringify(base_codec::json_arr(ps)) + "}}")
   }
   if warm {
-    let next = owi_prepared(core)
-    for i in 0..<ps.length() {
-      owi_must(physical_equal(next.item_texts[i], old.item_texts[i]) == (i != 3), "only one new item")
-    }
     for i in start..<sh.ran.length() { owi_must(!sh.ran[i].starts_with("SELECT profiled, rows FROM profile_row"), "no warm row read") }
   }
   let result = reuse_snapshot(core)
