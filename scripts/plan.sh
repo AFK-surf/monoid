@@ -266,7 +266,7 @@ decide() {
     station_win_arm64_tests=false
     win_installer_test=false
     if [ "$station_tests" = true ]; then
-      if has '^(scripts/(check\.sh|station-slice\.sh|share-stripped-tests\.mjs|scale-gate\.ts)|station/test/(run-files|setup-env)\.mjs)$' || has_but '^\.github/' "$standalone_wf"; then
+      if has '^(scripts/(check\.sh|station-slice\.sh|scale-gate\.ts)|station/test/(run-files|setup-env)\.mjs)$' || has_but '^\.github/' "$standalone_wf"; then
         station_tests=true
         station_tests_pr=false
       else
