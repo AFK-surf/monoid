@@ -607,7 +607,7 @@ spawn	host_plugins/src/plugins.pion	PluginsHandle::start	h.authority.wait,settle
 spawn	host_plugins/src/plugins.pion	PluginsHandle::start	h.latch.wait,h.box.rosters	resident	1
 spawn	host_plugins/src/plugins.pion	PluginsHandle::start	run_sync	resident	1
 spawn	host_sessions/src/actor.pion	run	Some,ch.recv_timeout	short	1
-spawn	host_sessions/src/actor.pion	run	connect_inbound.recv,Some	resident	1
+spawn	host_sessions/src/actor.pion	run	forward_connect_inbound_loop	resident	1
 spawn	host_sessions/src/actor.pion	run	counter.serve	resident	1
 spawn	host_sessions/src/actor.pion	run	dev_ev.wait,Some	resident	1
 spawn	host_sessions/src/actor.pion	run	fence_probe.resolve,box.send	startup	1

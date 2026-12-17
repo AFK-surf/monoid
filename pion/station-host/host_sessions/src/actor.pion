@@ -306,14 +306,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       }
       spawn(s, fn() -> Unit { run_catalog_and_feed_watcher(w, data, overview_dirty, stop, plane_said=plane_said, box=Some(box), plane=plane, on_rig_yield=on_rig_yield, app=app) })
       spawn(s, fn() -> Unit {
-        while true {
-          match connect_inbound.recv() {
-            None => break
-            Some(ev) => {
-              if box.send(Request::ConnectInbound(move ev)) { wake() }
-            }
-          }
-        }
+        forward_connect_inbound_loop(connect_inbound, box, wake)
       })
       spawn(s, fn() -> Unit {
         while true {
