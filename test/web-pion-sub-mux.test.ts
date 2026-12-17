@@ -120,3 +120,135 @@ test("WorkerSubMux lets go of a tab's subscriptions, calls and keeping subscript
   assert.deepEqual(again[0], { id: other, unsubscribe: true });
   assert.equal(again.length, 2);
 });
+
+function chatOpen(mux: WorkerSubMux, client: number, id: number, attrs: unknown): Record<string, unknown> {
+  const out = mux.inbound(client, { id, call: "client.metric", params: { kind: "chat_open", duration_ms: 5, attrs } });
+  assert.equal(out.length, 1);
+  return out[0]!;
+}
+
+function openIdOf(msg: Record<string, unknown>): unknown {
+  return ((msg.params as Record<string, unknown>).attrs as Record<string, unknown>).open_id;
+}
+
+test("WorkerSubMux rewrites a chat_open metric's open_id to its subscription's core ID without touching the tab's message", () => {
+  const mux = new WorkerSubMux();
+  mux.connect(1);
+  mux.allocate();
+  const core = subscribe(mux, 1, 451);
+  assert.notEqual(core, 451);
+  const attrs = { cancelled: false, open_id: 451, core_kind: "pion" };
+  const params = { kind: "chat_open", duration_ms: 5, attrs };
+  const msg = { id: 452, call: "client.metric", params };
+  const [sent] = mux.inbound(1, msg);
+  assert.deepEqual(sent!.params, { kind: "chat_open", duration_ms: 5, attrs: { cancelled: false, open_id: core, core_kind: "pion" } });
+  assert.deepEqual(msg, { id: 452, call: "client.metric", params: { kind: "chat_open", duration_ms: 5, attrs: { cancelled: false, open_id: 451, core_kind: "pion" } } });
+  assert.equal(msg.params, params);
+  assert.equal(params.attrs, attrs);
+});
+
+test("WorkerSubMux rewrites a cancelled chat_open timed after its subscription was let go of", () => {
+  const mux = new WorkerSubMux();
+  mux.connect(1);
+  const plain = subscribe(mux, 1, 1);
+  const kept = subscribe(mux, 1, 2);
+  const replaced = subscribe(mux, 1, 3);
+  mux.inbound(1, { id: 1, unsubscribe: true });
+  mux.inbound(1, { id: 2, unsubscribe: true, keep: true });
+  // Asked again under local ID 3: the metric names the subscription now live, the latest under that ID.
+  const replacing = subscribe(mux, 1, 3);
+  assert.equal(openIdOf(chatOpen(mux, 1, 10, { cancelled: true, open_id: 1 })), plain);
+  assert.equal(openIdOf(chatOpen(mux, 1, 11, { cancelled: true, open_id: 2 })), kept);
+  assert.equal(openIdOf(chatOpen(mux, 1, 12, { cancelled: true, open_id: 3 })), replacing);
+  assert.notEqual(replacing, replaced);
+  // Once let go of, the latest subscription under that ID is the one remembered.
+  mux.inbound(1, { id: 3, unsubscribe: true });
+  assert.equal(openIdOf(chatOpen(mux, 1, 13, { cancelled: true, open_id: 3 })), replacing);
+});
+
+test("WorkerSubMux keeps two tabs' chat_open metrics of one local ID apart", () => {
+  const mux = new WorkerSubMux();
+  mux.connect(1);
+  mux.connect(2);
+  const t1 = subscribe(mux, 1, 1);
+  const t2 = subscribe(mux, 2, 1);
+  assert.equal(openIdOf(chatOpen(mux, 2, 5, { open_id: 1 })), t2);
+  assert.equal(openIdOf(chatOpen(mux, 1, 5, { open_id: 1 })), t1);
+  mux.inbound(1, { id: 1, unsubscribe: true });
+  assert.equal(openIdOf(chatOpen(mux, 1, 6, { cancelled: true, open_id: 1 })), t1);
+  assert.equal(openIdOf(chatOpen(mux, 2, 6, { open_id: 1 })), t2);
+});
+
+test("WorkerSubMux sets an unknown chat_open open_id to 0 and passes every other metric as it is", () => {
+  const mux = new WorkerSubMux();
+  mux.connect(1);
+  mux.connect(2);
+  const other = subscribe(mux, 2, 1);
+  // Tab 1 naming another tab's local or core ID, or none it asked under.
+  assert.equal(openIdOf(chatOpen(mux, 1, 1, { open_id: 1 })), 0);
+  assert.equal(openIdOf(chatOpen(mux, 1, 2, { open_id: other })), 0);
+  assert.equal(openIdOf(chatOpen(mux, 1, 3, { open_id: 0 })), 0);
+
+  const asIs = [
+    { kind: "chat_open", attrs: { open_id: -4 } },
+    { kind: "chat_open", attrs: { open_id: Number.NaN } },
+    { kind: "chat_open", attrs: { open_id: "1" } },
+    { kind: "chat_open", attrs: { cancelled: true } },
+    { kind: "chat_open" },
+    { kind: "chat_open", attrs: null },
+    { kind: "chat_open", attrs: [1] },
+    { kind: "first_page", attrs: { open_id: 1 } },
+    { kind: "interaction", attrs: { open_id: 1 } },
+    { kind: "hang_summary", attrs: { open_id: 1 } },
+  ];
+  let id = 10;
+  for (const params of asIs) {
+    const [sent] = mux.inbound(2, { id: ++id, call: "client.metric", params });
+    assert.equal(sent!.params, params);
+  }
+  for (const params of [null, [1], "chat_open"]) {
+    const [sent] = mux.inbound(2, { id: ++id, call: "client.metric", params });
+    assert.equal(sent!.params, params);
+  }
+  // Another call's open_id is never read.
+  const params = { kind: "chat_open", attrs: { open_id: 1 } };
+  assert.equal(mux.inbound(2, { id: ++id, call: "chat.send", params })[0]!.params, params);
+});
+
+test("WorkerSubMux forgets a tab's let-go subscriptions as it disconnects, clears, or passes 32", () => {
+  const mux = new WorkerSubMux();
+  mux.connect(1);
+  subscribe(mux, 1, 1);
+  mux.inbound(1, { id: 1, unsubscribe: true });
+  mux.disconnect(1);
+  mux.connect(1);
+  assert.equal(openIdOf(chatOpen(mux, 1, 2, { open_id: 1 })), 0);
+
+  subscribe(mux, 1, 1);
+  mux.inbound(1, { id: 1, unsubscribe: true });
+  mux.clear();
+  mux.connect(1);
+  assert.equal(openIdOf(chatOpen(mux, 1, 2, { open_id: 1 })), 0);
+
+  const cores: number[] = [];
+  for (let local = 1; local <= 33; local++) {
+    cores.push(subscribe(mux, 1, local));
+    mux.inbound(1, { id: local, unsubscribe: true });
+  }
+  assert.equal(openIdOf(chatOpen(mux, 1, 100, { cancelled: true, open_id: 1 })), 0);
+  for (let local = 2; local <= 33; local++) {
+    assert.equal(openIdOf(chatOpen(mux, 1, 100 + local, { cancelled: true, open_id: local })), cores[local - 1]);
+  }
+  // Letting go of an ID again moves it to the newest, so the oldest left goes first.
+  subscribe(mux, 1, 2);
+  mux.inbound(1, { id: 2, unsubscribe: true });
+  const extra = subscribe(mux, 1, 50);
+  mux.inbound(1, { id: 50, unsubscribe: true });
+  assert.equal(openIdOf(chatOpen(mux, 1, 200, { open_id: 3 })), 0);
+  assert.notEqual(openIdOf(chatOpen(mux, 1, 201, { open_id: 2 })), 0);
+  assert.equal(openIdOf(chatOpen(mux, 1, 202, { open_id: 50 })), extra);
+  // Replacing a live subscription under its local ID lets nothing remembered go.
+  subscribe(mux, 1, 60);
+  subscribe(mux, 1, 60);
+  assert.equal(openIdOf(chatOpen(mux, 1, 203, { open_id: 4 })), cores[3]);
+});
