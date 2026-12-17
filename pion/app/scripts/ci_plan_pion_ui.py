@@ -1881,13 +1881,18 @@ def main_push(workflow_path: str, log, now_epoch: float | None = None) -> dict[s
     return out
 
 
-def _cache_group_warmed(group: str, api_jobs: list[dict]) -> bool:
+def _cache_group_warmed(group: str, api_jobs: list[dict], *, schedule: bool = False) -> bool:
     """True iff every cache-writing job (and gated step) for `group` actually executed and passed (never skipped)."""
     by_name: dict[str, list[dict]] = {}
     for a in api_jobs:
         by_name.setdefault(str(a.get("name")), []).append(a)
     for run, gated in SCHEDULE_CACHE_RUNS.get(group, GROUP_RUNS[group]).items():
         if _job_problem(by_name.get(run, []), run, gated) is not None:
+            return False
+        # A push can pass without enough time to save new objects. Only the scheduled warmer
+        # needs to distinguish that case from a cache hit or a run that compiled nothing.
+        if schedule and any(st.get("name") == "CAS save skipped (budget)" and st["conclusion"] != "skipped"
+                            for st in by_name[run][0]["steps"]):
             return False
     return True
 
@@ -1978,7 +1983,7 @@ def schedule_plan(workflow_path: str, log, now_epoch: float | None = None) -> di
             except Exception as e:
                 reason = f"run {r['id']} jobs unavailable ({e})"
                 break
-            if not _cache_group_warmed(g, r_jobs):
+            if not _cache_group_warmed(g, r_jobs, schedule=True):
                 continue
             changed = get_changed(r["head_sha"])
             if changed is None:
