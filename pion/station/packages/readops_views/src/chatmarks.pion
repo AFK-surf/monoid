@@ -59,8 +59,9 @@ pub let HIDDEN_CHATS_OF_SQL : String = "SELECT h.thread FROM (SELECT 1 WHERE EXI
 /// The viewer's (?1) own showing of some chats their connect hid by default (?2, `readops_core::id_set`'s ids).
 pub let SHOWN_CHATS_OF_SQL : String = "SELECT s.thread FROM (SELECT 1 WHERE EXISTS (SELECT 1 FROM shown_chats WHERE viewer = ?1)) g CROSS JOIN json_each(?2) j CROSS JOIN shown_chats s ON s.viewer = ?1 AND s.thread = j.value"
 
-/// store.ts `pendingCards` kept of some chats (?1, `readops_core::id_set`'s ids), by its primary key.
-pub let PENDING_CARDS_OF_SQL : String = "SELECT p.thread, p.n FROM json_each(?1) j CROSS JOIN pending_cards p ON p.thread = j.value"
+/// store.ts `pendingCards` kept of some chats (?1, `readops_core::id_set`'s ids), by its primary key, behind `g`: one
+/// row where the store keeps any, none (and no chat looked up) where it keeps none.
+pub let PENDING_CARDS_OF_SQL : String = "SELECT p.thread, p.n FROM (SELECT 1 WHERE EXISTS (SELECT 1 FROM pending_cards)) g CROSS JOIN json_each(?1) j CROSS JOIN pending_cards p ON p.thread = j.value"
 
 /// The viewer's (?1) reads of some chats (?2, `readops_core::id_set`'s ids), by its primary key.
 pub let READS_OF_SQL : String = "SELECT r.thread, r.n FROM (SELECT 1 WHERE EXISTS (SELECT 1 FROM reads WHERE viewer = ?1)) g CROSS JOIN json_each(?2) j CROSS JOIN reads r ON r.viewer = ?1 AND r.thread = j.value"
@@ -213,15 +214,132 @@ pub fn marks_threads(
   Ok((meta_by_id, ts_by_thread))
 }
 
-/// store.ts `keptChats` and `dismissed` of some chats, the viewer's (?1), by each chat's id (?2) in its order.
-pub let DISMISSED_KEPT_SQL : String = "SELECT j.value AS thread, k.thread IS NOT NULL AS kept, d.n AS n FROM json_each(?2) j LEFT JOIN kept_chats k ON k.viewer = ?1 AND k.thread = j.value LEFT JOIN dismissed d ON d.viewer = ?1 AND d.thread = j.value WHERE k.thread IS NOT NULL OR d.n IS NOT NULL ORDER BY j.key, d.n"
+/// store.ts `keptChats` and `dismissed` of some chats, the viewer's (?1), by each chat's id (?2) in its order: json_each
+/// gives them in their order and the primary key a chat's dismissals by `n`, so nothing is sorted (`dismissed_kept`
+/// still sorts a chat's dismissals by `n`, never trusting the plan for it).
+pub let DISMISSED_KEPT_SQL : String = "SELECT j.value AS thread, k.thread IS NOT NULL AS kept, d.n AS n FROM json_each(?2) j LEFT JOIN kept_chats k ON k.viewer = ?1 AND k.thread = j.value LEFT JOIN dismissed d ON d.viewer = ?1 AND d.thread = j.value WHERE k.thread IS NOT NULL OR d.n IS NOT NULL"
+
+/// Whether the viewer (?1) keeps any chat and dismissed any card at all, each by its primary key's first column: most
+/// viewers have neither, and then no chat is looked up.
+pub let DISMISSED_KEPT_EXISTS_SQL : String = "SELECT EXISTS (SELECT 1 FROM kept_chats WHERE viewer = ?1) AS has_kept, EXISTS (SELECT 1 FROM dismissed WHERE viewer = ?1) AS has_dismissed"
+
+/// DISMISSED_KEPT_SQL's keeps alone, for a viewer who dismissed nothing.
+pub let KEPT_OF_SQL : String = "SELECT j.value AS thread FROM json_each(?2) j CROSS JOIN kept_chats k ON k.viewer = ?1 AND k.thread = j.value"
+
+/// DISMISSED_KEPT_SQL's dismissals alone, for a viewer who keeps no chat.
+pub let DISMISSED_OF_SQL : String = "SELECT j.value AS thread, d.n AS n FROM json_each(?2) j CROSS JOIN dismissed d ON d.viewer = ?1 AND d.thread = j.value"
+
+/// Two values in SQLite's order (numbers, then text), as `ORDER BY` puts them.
+fn sqlite_cmp(a : base_codec::Json, b : base_codec::Json) -> Int {
+  match (a, b) {
+    (base_codec::Json::Num(x, _), base_codec::Json::Num(y, _)) => if x < y { -1 } else if x > y { 1 } else { 0 }
+    (base_codec::Json::Num(_, _), base_codec::Json::Str(_)) => -1
+    (base_codec::Json::Str(_), base_codec::Json::Num(_, _)) => 1
+    (base_codec::Json::Str(x), base_codec::Json::Str(y)) => if x < y { -1 } else if x > y { 1 } else { 0 }
+    _ => 0
+  }
+}
+
+/// store.ts `keptChats` and `dismissed` of `ids`, the viewer's (`email`): the chats kept in the order of `ids`, and
+/// "thread:n" for each dismissed, by chat in the order of `ids` and by `n` (DISMISSED_KEPT_SQL, or of its tables only
+/// those the viewer has rows in).
+pub fn dismissed_kept(
+  db : sql_db::Db,
+  email : String,
+  ids : Array[base_codec::Json],
+) -> Result[(Array[base_codec::Json], Array[base_codec::Json], Map[String, Bool]), readops_core::ReadError] {
+  let dismissed : Map[String, Bool] = Map::new()
+  let dismissed_list : Array[base_codec::Json] = []
+  let kept_list : Array[base_codec::Json] = []
+  if ids.length() == 0 {
+    return Ok((kept_list, dismissed_list, dismissed))
+  }
+  let viewer = base_codec::json_str(email)
+  let has = match readops_core::one(db, DISMISSED_KEPT_EXISTS_SQL, [viewer]) {
+    Ok(Some(r)) => r
+    Ok(None) => return Ok((kept_list, dismissed_list, dismissed))
+    Err(e) => return Err(e)
+  }
+  let yes = fn(v : base_codec::Json) -> Bool {
+    match v {
+      base_codec::Json::Num(x, _) => x != 0.0
+      _ => false
+    }
+  }
+  let has_kept = yes(readops_core::field(has, "has_kept"))
+  let has_dismissed = yes(readops_core::field(has, "has_dismissed"))
+  if !has_kept && !has_dismissed {
+    return Ok((kept_list, dismissed_list, dismissed))
+  }
+  let sql = if has_kept && has_dismissed {
+    DISMISSED_KEPT_SQL
+  } else if has_kept {
+    KEPT_OF_SQL
+  } else {
+    DISMISSED_OF_SQL
+  }
+  let rows = match db.all(sql, [viewer, readops_core::ids_json(ids)]) {
+    Ok(rs) => rs
+    Err(e) => return Err(readops_core::ReadError::Sql(e))
+  }
+  // (a chat's rows come together, json_each giving the chats in turn: its dismissals sorted by `n` among themselves)
+  let ordered : Array[Map[String, base_codec::Json]] = []
+  let mut i = 0
+  while i < rows.length() {
+    let tk = readops_core::js_text(readops_core::field(rows[i], "thread"))
+    let mut end = i + 1
+    while end < rows.length() && readops_core::js_text(readops_core::field(rows[end], "thread")) == tk {
+      end = end + 1
+    }
+    if end - i > 1 {
+      let run : Array[Map[String, base_codec::Json]] = []
+      for x in i..<end {
+        run.push(rows[x])
+      }
+      let sorted = readops_core::stable_sort(run, fn(a : Map[String, base_codec::Json], b : Map[String, base_codec::Json]) -> Int {
+        sqlite_cmp(readops_core::field(a, "n"), readops_core::field(b, "n"))
+      })
+      for r in sorted {
+        ordered.push(r)
+      }
+    } else {
+      ordered.push(rows[i])
+    }
+    i = end
+  }
+  let kept_seen : Map[String, Bool] = Map::new()
+  for r in ordered {
+    let tval = readops_core::field(r, "thread")
+    let tk = readops_core::js_text(tval)
+    let kept = if sql == KEPT_OF_SQL { true } else { yes(readops_core::field(r, "kept")) }
+    if kept && !kept_seen.contains(tk) {
+      kept_seen.set(tk, true)
+      kept_list.push(tval)
+    }
+    match readops_core::field(r, "n") {
+      base_codec::Json::Null => ()
+      n => {
+        let k = tk + ":" + readops_core::js_text(n)
+        if !dismissed.contains(k) {
+          dismissed.set(k, true)
+          dismissed_list.push(base_codec::json_str(k))
+        }
+      }
+    }
+  }
+  Ok((kept_list, dismissed_list, dismissed))
+}
 
 /// What each of some chats holds of cards, at once: its waiting system card (`sys`, as SYSTEM_CARD_WAITING_SQL) and the
 /// rowids of its first card and its first options (`card`, `opts`: none where it has none; has_cards, pendingCards).
 pub let CARDS_AT_ONCE_SQL : String = "SELECT j.value AS thread, (SELECT CAST(s.n AS TEXT) FROM pending_system_cards s WHERE s.thread = j.value AND NOT EXISTS (SELECT 1 FROM closed_cards c WHERE c.thread = s.thread AND c.n = s.n) ORDER BY s.n DESC LIMIT 1) AS sys, (SELECT rowid FROM entries INDEXED BY entries_cards WHERE thread = j.value AND card IS NOT NULL ORDER BY n LIMIT 1) AS card, (SELECT rowid FROM entries INDEXED BY entries_options WHERE thread = j.value AND options IS NOT NULL ORDER BY n LIMIT 1) AS opts FROM json_each(?1) j"
 
-/// As CARDS_AT_ONCE_SQL where the store keeps no pending cards (no system cards asked of it).
+/// As CARDS_AT_ONCE_SQL where the store keeps no pending cards (no system cards asked of it), or keeps no system card
+/// waiting at all (SYSTEM_CARD_ANY_SQL: none, so no chat's is looked up).
 pub let CARDS_ONLY_AT_ONCE_SQL : String = "SELECT j.value AS thread, NULL AS sys, (SELECT rowid FROM entries INDEXED BY entries_cards WHERE thread = j.value AND card IS NOT NULL ORDER BY n LIMIT 1) AS card, (SELECT rowid FROM entries INDEXED BY entries_options WHERE thread = j.value AND options IS NOT NULL ORDER BY n LIMIT 1) AS opts FROM json_each(?1) j"
+
+/// Whether the store keeps any system card at all, by a seek at its first row: most stations keep none.
+pub let SYSTEM_CARD_ANY_SQL : String = "SELECT 1 AS x FROM pending_system_cards LIMIT 1"
 
 /// Where the store keeps pending cards, from which entry (pending_cards_from); none where it keeps none.
 fn pending_from(db : sql_db::Db) -> Option[Double] {
@@ -237,8 +355,8 @@ fn pending_from(db : sql_db::Db) -> Option[Double] {
   }
 }
 
-/// CARDS_AT_ONCE_SQL's rows by thread (`js_text`).
-fn cards_at_once(
+/// CARDS_AT_ONCE_SQL's rows by thread (`js_text`), `system` where the store keeps pending cards.
+pub fn cards_at_once(
   db : sql_db::Db,
   threads : Array[base_codec::Json],
   system : Bool,
@@ -247,7 +365,15 @@ fn cards_at_once(
   if threads.length() == 0 {
     return Ok(out)
   }
-  let sql = if system { CARDS_AT_ONCE_SQL } else { CARDS_ONLY_AT_ONCE_SQL }
+  let any_system = if system {
+    match readops_core::one(db, SYSTEM_CARD_ANY_SQL, []) {
+      Ok(r) => r is Some(_)
+      Err(e) => return Err(e)
+    }
+  } else {
+    false
+  }
+  let sql = if any_system { CARDS_AT_ONCE_SQL } else { CARDS_ONLY_AT_ONCE_SQL }
   let rows = match db.all(sql, [readops_core::ids_json(threads)]) {
     Ok(rs) => rs
     Err(e) => return Err(readops_core::ReadError::Sql(e))
@@ -595,39 +721,9 @@ pub fn chat_marks(
   }
   // store.ts `dismissed` and `keptChats` of these chats, the viewer's: read by each chat's id (never the viewer's
   // whole history), "thread:n" for each dismissed, in the order of the chats.
-  let dismissed : Map[String, Bool] = Map::new()
-  let dismissed_list : Array[base_codec::Json] = []
-  let kept_list : Array[base_codec::Json] = []
-  if ids.length() > 0 {
-    let dk_rows = match db.all(DISMISSED_KEPT_SQL, [base_codec::json_str(email), readops_core::ids_json(ids)]) {
-      Ok(rs) => rs
-      Err(e) => return Err(readops_core::ReadError::Sql(e))
-    }
-    let kept_seen : Map[String, Bool] = Map::new()
-    for i in 0..<dk_rows.length() {
-      let r = dk_rows[i]
-      let tval = readops_core::field(r, "thread")
-      let tk = readops_core::js_text(tval)
-      match readops_core::field(r, "kept") {
-        base_codec::Json::Num(k, _) if k != 0.0 => {
-          if !kept_seen.contains(tk) {
-            kept_seen.set(tk, true)
-            kept_list.push(tval)
-          }
-        }
-        _ => ()
-      }
-      match readops_core::field(r, "n") {
-        base_codec::Json::Null => ()
-        n => {
-          let k = tk + ":" + readops_core::js_text(n)
-          if !dismissed.contains(k) {
-            dismissed.set(k, true)
-            dismissed_list.push(base_codec::json_str(k))
-          }
-        }
-      }
-    }
+  let (kept_list, dismissed_list, dismissed) = match dismissed_kept(db, email, ids) {
+    Ok(dk) => dk
+    Err(e) => return Err(e)
   }
   let selves_rows = match db.all("SELECT slack_user FROM identities WHERE viewer = ? ORDER BY at", [base_codec::json_str(email)]) {
     Ok(rs) => rs
