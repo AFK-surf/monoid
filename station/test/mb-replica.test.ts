@@ -540,11 +540,10 @@ test("a chat whose entries a pass reads before its session is told of is copied 
 
 // A level of a first copy asks where every file a place lacks is (246k transcript chunks on a real station): each hash
 // looked at once, the files table read once, each candidate stat'ed in the program (it took 25 minutes of a core, the
-// answer's keys searched one by one and each candidate asked of the shell). How long it takes is held by how it grows,
-// not by a machine's milliseconds, which a CI runner running four test files at once more than quadruples: four times
-// the hashes take at most twice four times as long (on pvg-office-1 before, 12,500 took 0.73 s and 50,000 17 s, 23
-// times; now 0.16 s and 0.52 s).
-test("the reader's export says where 50,000 files are, as the TypeScript did, in time that grows with them", { skip }, async (t) => {
+// answer's keys searched one by one and each candidate asked of the shell). How it grows is held by the steps the
+// program says it took, never by a machine's milliseconds, which a CI runner running four test files at once more than
+// quadruples (twice, at 11 times for four times the hashes): four times the hashes take at most four times the steps.
+test("the reader's export says where 50,000 files are, as the TypeScript did, in steps that grow with them", { skip }, async (t) => {
   const data = dataDir("sources");
   const db = join(data, "stillfail.db");
   const store = Store.open(db, join(data, "archive"));
@@ -617,20 +616,22 @@ test("the reader's export says where 50,000 files are, as the TypeScript did, in
   const answer = await mb.ask({ type: "sources", hashes: asked });
   assert.deepEqual(Object.keys(answer), hashes.filter((h) => expected[h] !== undefined), "each found once, in the order asked");
   assert.deepEqual(answer, expected);
-  // (the least of two asks of each: a moment the machine was busy elsewhere is not the program's)
-  const took = async (n: number) => {
-    let least = Infinity;
-    for (let i = 0; i < 2; i++) {
-      const start = performance.now();
-      await mb.ask({ type: "sources", hashes: hashes.slice(0, n) });
-      least = Math.min(least, performance.now() - start);
-    }
-    return least;
+  // How it grows, counted rather than timed (a runner's milliseconds are another test's too): the steps a `sources`
+  // takes (each hash asked, each row of the files table read, each file looked at; export.pion `sources_steps`). The
+  // table is read once whatever is asked, and the rest is a step or a few for each hash: four times the hashes take at
+  // most four times the steps. Any work for each hash that grows with the hashes or the table (the answer's keys
+  // searched one by one, the table read again for each) goes past that at once.
+  const steps = async (n: number) => {
+    await mb.ask({ type: "sources", hashes: hashes.slice(0, n) });
+    const said = (mb.lastDiag as { steps?: unknown } | undefined)?.steps;
+    assert.equal(typeof said, "number", "a sources answer says the steps it took");
+    return said as number;
   };
-  const quarter = await took(12_500);
-  const whole = await took(50_000);
-  t.diagnostic(`sources of 12,500 hashes: ${Math.round(quarter)} ms, of 50,000: ${Math.round(whole)} ms`);
-  assert.ok(whole < 8 * quarter, `50,000 hashes took ${Math.round(whole)} ms, 12,500 ${Math.round(quarter)} ms: more than linear`);
+  const quarter = await steps(12_500);
+  const whole = await steps(50_000);
+  t.diagnostic(`sources of 12,500 hashes: ${quarter} steps, of 50,000: ${whole}`);
+  assert.ok(quarter >= 12_500, `12,500 hashes took ${quarter} steps: at least one each`);
+  assert.ok(whole <= 4 * quarter, `50,000 hashes took ${whole} steps, 12,500 ${quarter}: more than linear`);
   // a few, asked one by one of the table
   const few = [hash(0), hash(3), hash(6), hash(7), hash(8), hash(9), hash(6), "f".repeat(64)];
   assert.deepEqual(await mb.ask({ type: "sources", hashes: few }), Object.fromEntries(few.flatMap((h) => (expected[h] === undefined ? [] : [[h, expected[h]]]))));

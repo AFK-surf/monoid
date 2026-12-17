@@ -14,6 +14,7 @@ import { pionBinary } from "../src/read/mb-reader.ts";
 import { Readers } from "../src/read/pool.ts";
 import { Store } from "../src/store/store.ts";
 import { REFERENCE, readersOf } from "./reference.ts";
+import { readerSkip } from "./prereq.ts";
 
 const binary = pionBinary();
 const put = (path: string, text = "x") => { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, text); };
@@ -23,7 +24,7 @@ const repo = (dir: string, files: string[]) => {
   execFileSync("git", ["-C", dir, "add", "-A"]);
 };
 
-test("the reader finds a file a session names as the worker does", { skip: binary === null ? "the reader is not built here" : false }, async () => {
+test("the reader finds a file a session names as the worker does", { skip: readerSkip(binary, "the reader is not built here") }, async () => {
   const data = mkdtempSync(join(tmpdir(), "mb-reader-session-place-"));
   const store = Store.open(join(data, "stillfail.db"), join(data, "archive"));
   writeFileSync(join(data, "config.json"), JSON.stringify({ agentHome: "agents-home" }));
@@ -232,7 +233,7 @@ test("the reader finds a file a session names as the worker does", { skip: binar
   }
 });
 
-test("sessionPlace resolves uncommitted files in external git repos touched by the session while preserving outside isolation", { skip: binary === null ? "the reader is not built here" : false }, async () => {
+test("sessionPlace resolves uncommitted files in external git repos touched by the session while preserving outside isolation", { skip: readerSkip(binary, "the reader is not built here") }, async () => {
   const data = mkdtempSync(join(tmpdir(), "mb-reader-session-place-ext-"));
   const away = mkdtempSync(join(tmpdir(), "mb-reader-place-ext-away-"));
   const store = Store.open(join(data, "stillfail.db"), join(data, "archive"));

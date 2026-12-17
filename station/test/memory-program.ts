@@ -8,10 +8,11 @@ import { after } from "node:test";
 import { pionBinary } from "../src/read/mb-reader.ts";
 import type { Rec } from "../src/share/memory.ts";
 import { MemoryProgram } from "../src/share/memory-mb.ts";
+import { readerSkip } from "./prereq.ts";
 
 export const binary = pionBinary();
 /// What a test of the program says where it is not built.
-export const skip = binary === null ? "stillfail-pion is not built here (pion/station/scripts/build.sh)" : false;
+export const skip = readerSkip(binary, "stillfail-pion is not built here (pion/station/scripts/build.sh)");
 
 let program: MemoryProgram | null = null;
 const dirs: string[] = [];

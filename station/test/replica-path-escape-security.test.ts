@@ -24,6 +24,7 @@ import { sessionUploadTag } from "../src/sessions/uploads-dir.ts";
 import { Store } from "../src/store/store.ts";
 import { nothingTold } from "./reference/replica-export.ts";
 import { HOME, ORIGIN, attach, chat, station } from "./replica-fakes.ts";
+import { missing } from "./prereq.ts";
 
 const NOW = 1_700_000_000_000;
 const cleanupDirs: string[] = [];
@@ -34,7 +35,7 @@ async function* oneBytes(buf: Buffer): AsyncIterable<Buffer> { yield buf; }
 
 /// Runs `fn` with the station's reader (`stillfail-pion`); skipped where it is not built.
 async function forEachEngine(t: test.TestContext, fn: (engine: "pion") => Promise<void>) {
-  if (pionBinary() === null) return t.skip("no reader binary built");
+  if (pionBinary() === null) return missing(t, "no reader binary built");
   resetReaderSelectionStateForTest();
   try { await fn("pion"); } finally { resetReaderSelectionStateForTest(); }
 }

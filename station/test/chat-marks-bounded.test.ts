@@ -16,6 +16,7 @@ import type { Readers } from "../src/read/pool.ts";
 import { newMessage } from "../src/store/rows.ts";
 import { readersOf } from "./reference.ts";
 import { SCALE_WS, T0, makeScaleStore } from "./scale-fixture.ts";
+import { readerSkip } from "./prereq.ts";
 
 const binary = pionBinary();
 const viewer = { email: "pat@example.com", home: true, workspace: SCALE_WS, slack: [], workspaces: [SCALE_WS], roles: { [SCALE_WS]: "owner" } };
@@ -101,7 +102,7 @@ const ASKS: [string, Record<string, unknown>][] = [
   ["chats", { viewer, archived: true, page: "" }],
 ];
 
-test("chatMarks and a page of the archive run the same statements at three times the station, and answer as their reference", { skip: binary === null ? "the reader is not built here" : false }, async () => {
+test("chatMarks and a page of the archive run the same statements at three times the station, and answer as their reference", { skip: readerSkip(binary, "the reader is not built here") }, async () => {
   wall.now = () => T0;
   wall.after = () => () => {};
   wall.every = () => () => {};
@@ -259,7 +260,7 @@ function asksOf(data: string): [string, Record<string, unknown>][] {
   ];
 }
 
-test("chatMarks answers as its reference whatever its sessions' latest turns say, and reads only those that need a person", { skip: binary === null ? "the reader is not built here" : false }, async () => {
+test("chatMarks answers as its reference whatever its sessions' latest turns say, and reads only those that need a person", { skip: readerSkip(binary, "the reader is not built here") }, async () => {
   wall.now = () => T0;
   wall.after = () => () => {};
   wall.every = () => () => {};

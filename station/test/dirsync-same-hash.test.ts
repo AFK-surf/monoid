@@ -7,6 +7,7 @@ import { describe, test } from "node:test";
 import { type SessionsSpawnEvent, setSessionsSpawnObserverForTest } from "../src/agents/mb-program.ts";
 import { pionBinary } from "../src/read/mb-reader.ts";
 import { pair, tempdir } from "./dirsync-pair.ts";
+import { missing } from "./prereq.ts";
 
 function dataArgOf(argv: readonly string[]): string | null {
   const idx = argv.indexOf("--data");
@@ -18,7 +19,7 @@ describe("dirsync between two stations' programs", () => {
     const pionBin = pionBinary();
     if (pionBin === null) {
       if (process.env.CI) assert.fail("stillfail-pion is required in CI");
-      t.skip("stillfail-pion not given here (native.ts run pion-reader)");
+      missing(t, "stillfail-pion not given here (native.ts run pion-reader)");
       return;
     }
 

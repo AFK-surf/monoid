@@ -10,6 +10,7 @@ import type { Hub } from "../src/sessions/hub.ts";
 import { chatList } from "../src/sessions/others.ts";
 import { pionBinary } from "../src/read/mb-reader.ts";
 import { readersOf } from "./reference.ts";
+import { readerSkip } from "./prereq.ts";
 import { type ChatListFilter, type RecentChatList, searchChats, searchScan, ANY_EDIT, EDITS_OVER, EDITS_OVER_MOST, EDITS_OVER_OF, MANY_EDITS_AT, NATIVE_EDIT_LATEST, RECENT_CHAT_LIST,
   SEARCH_SCAN_LIST, SEARCH_SCAN_LIST_DIRECT, SEARCH_SCAN_LIST_KEYS, SEARCH_SCAN_LIST_WIDE } from "../src/store/chat-list.ts";
 import { MERGED } from "../src/store/schema.ts";
@@ -109,7 +110,7 @@ test("a search of every workspace reads its words from the messages alone, and l
 const MERGED_ELSEWISE = MERGED.replace(NATIVE_EDIT_LATEST, "SELECT MAX(x.n) FROM entries x WHERE x.target = m.n AND x.thread = m.thread");
 
 for (const reader of [false, true]) test(`chats' words read from their messages with the edits laid over answer as merged does (reader ${reader})`,
-  { skip: reader && !binary ? "the reader is not built here" : false }, async () => {
+  { skip: reader && readerSkip(binary, "the reader is not built here") }, async () => {
   const data = mkdtempSync(join(tmpdir(), "chat-words-"));
   const store = Store.open(join(data, "stillfail.db"), join(data, "archive"));
   const db = store.db;
@@ -245,7 +246,7 @@ test("empty-query and filtered searchChatList skip merged scans on excluded rows
 
 for (const reader of [false, true]) {
   test(`empty search counts every match but reads details only on the page (reader ${reader})`,
-    { skip: reader && !binary ? "the reader is not built here" : false }, async () => {
+    { skip: reader ? readerSkip(binary, "the reader is not built here") : false }, async () => {
     const data = mkdtempSync(join(tmpdir(), "chat-page-"));
     const store = Store.open(join(data, "stillfail.db"), join(data, "archive"));
     const db = store.db;
@@ -332,7 +333,7 @@ test("nonstandard page arguments keep the original search and its coercions", ()
 });
 
 for (const reader of [false, true]) test(`chat filters agree with the original predicates (reader ${reader})`,
-  { skip: reader && !binary ? "the reader is not built here" : false }, async () => {
+  { skip: reader ? readerSkip(binary, "the reader is not built here") : false }, async () => {
   const data = mkdtempSync(join(tmpdir(), "chat-filters-"));
   const store = Store.open(join(data, "stillfail.db"), join(data, "archive"));
   const db = store.db;

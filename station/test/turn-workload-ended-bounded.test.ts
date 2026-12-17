@@ -17,6 +17,7 @@ import { Store } from "../src/store/store.ts";
 import { readersOf } from "./reference.ts";
 import { turnWorkloadEndedReady, turnWorkloadEndedStep } from "./reference/backfill/turn-workload-ended.ts";
 import { usageWorkload } from "./reference/usage-workload.ts";
+import { readerSkip } from "./prereq.ts";
 
 const Q0 = 1_795_860_000_000;
 const Q_MS = 900_000;
@@ -261,7 +262,7 @@ const nativeReaderBinary = pionBinary();
 
 test(
   "stillfail-pion usageWorkload turn_workload_ended fast path matches fallback and reference byte-for-byte",
-  { skip: nativeReaderBinary === null ? "stillfail-pion binary not built" : false },
+  { skip: readerSkip(nativeReaderBinary, "stillfail-pion binary not built") },
   withDir(async (dir) => {
     const path = join(dir, "stillfail.db");
     const store = Store.open(path);
@@ -374,7 +375,7 @@ const prng = (seed: number) => () => {
 
 test(
   "stillfail-pion usageWorkload looks each session up once and matches the reference for orphans, workspaces and old stores",
-  { skip: nativeReaderBinary === null ? "stillfail-pion binary not built" : false },
+  { skip: readerSkip(nativeReaderBinary, "stillfail-pion binary not built") },
   withDir(async (dir) => {
     const path = join(dir, "stillfail.db");
     const store = Store.open(path);

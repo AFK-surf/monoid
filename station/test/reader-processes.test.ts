@@ -54,6 +54,7 @@ import { Store as DbStore } from "../src/store/store.ts";
 import { MinuteReader } from "../src/usage/minute-reader.ts";
 import { memoryMesh } from "./memory-mesh.ts";
 import { pinnedPion } from "./pion-pinned.ts";
+import { readerSkip } from "./prereq.ts";
 
 const nextTick = () => new Promise<void>((r) => setImmediate(r));
 const NOT_BUILT = /stillfail-pion\) is not built here/;
@@ -548,7 +549,7 @@ test("MeshLive + Served: serves with the station's reader, an explicit mbReader,
   }
 });
 
-test("a spawn or post that throws fails what was asked (RequestedBuilder, OutflowChatIndex, MinuteReader, MbBackfill, SessionsProgram), gives the backfill permit back, and throws nothing uncaught", { skip: pinnedPion() === undefined ? "no Pion reader given (native.ts run pion-reader)" : false }, async () => {
+test("a spawn or post that throws fails what was asked (RequestedBuilder, OutflowChatIndex, MinuteReader, MbBackfill, SessionsProgram), gives the backfill permit back, and throws nothing uncaught", { skip: readerSkip(pinnedPion(), "no Pion reader given (native.ts run pion-reader)") }, async () => {
   const dir = mkdtempSync(join(tmpdir(), "reader-spawn-throws-"));
   const dbPath = join(dir, "stillfail.db");
   const store = DbStore.open(dbPath);

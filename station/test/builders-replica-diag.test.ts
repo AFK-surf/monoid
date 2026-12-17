@@ -11,6 +11,7 @@ import { nothingTold } from "../src/replica/export.ts";
 import { ProgramRunner, type ReplicaPassDiag, type RunnerOptions, type WorkPassed, exportThread, passDiagOf } from "../src/replica/runner.ts";
 import { pinnedPion } from "./pion-pinned.ts";
 import { HOME, type Made, ORIGIN, station } from "./replica-fakes.ts";
+import { missing } from "./prereq.ts";
 
 const NOW = 1_700_000_000_000;
 const PLACES = { home: HOME, workspaces: [{ workspace: HOME, name: "laptop" }] };
@@ -25,7 +26,7 @@ function reader(t: { skip: (msg: string) => void }): string | null {
   if (pinned) assert.ok(found !== null, `STILLFAIL_PION_READER is required (${pinned})`);
   if (found === null) {
     if (process.env.CI) assert.fail("stillfail-pion is required in CI");
-    t.skip("STILLFAIL_PION_READER / built stillfail-pion binary not present in this environment");
+    missing(t, "STILLFAIL_PION_READER / built stillfail-pion binary not present in this environment");
   }
   return found;
 }

@@ -41,11 +41,12 @@ import { takeBack, takeBackSoon } from "./reference/replica-restore.ts";
 import { InlineRunner } from "./reference/replica-work.ts";
 import { HOME, attach, dataDir } from "./replica-fakes.ts";
 import { testClock } from "./hub-fakes.ts";
+import { readerSkip } from "./prereq.ts";
 
 const sid = (ch: string) => ch.repeat(64);
 
 const binary = pionBinary();
-const skipMb = binary === null ? "the reader is not built here" : false;
+const skipMb = readerSkip(binary, "the reader is not built here");
 const closing: (() => Promise<void> | void)[] = [];
 after(async () => {
   for (const fn of closing.splice(0)) await fn();

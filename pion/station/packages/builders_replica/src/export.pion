@@ -422,6 +422,9 @@ pub struct Exporter {
   mut looks : Int
   // What the last pass spent its time on and counted (`pass_diag.pion`): telemetry, read by nothing here.
   mut diag : PassDiag
+  // The steps the last `sources` took: each hash asked, each row of `files` read, each file looked at (said beside its
+  // answer, `"diag":{"steps":n}`): what it does grows with what it is asked, counted rather than timed.
+  mut sources_steps : Int
 }
 
 pub fn Exporter::new(
@@ -576,6 +579,7 @@ pub fn Exporter::new(
     read: 0,
     looks: 0,
     diag: PassDiag::new(),
+    sources_steps: 0,
   }
   // Check if source DB rolled back under its exporter.
   let at = match e.meta("entries") {
@@ -4777,7 +4781,13 @@ fn Exporter::bytes(self : Exporter, ws : String, dir : String, h : js_json::JVal
 
 let SOURCES_POINT_MOST : Int = 32
 
+/// The steps the last `sources` took (`sources_steps`).
+pub fn Exporter::last_sources_steps(self : Exporter) -> Int {
+  self.sources_steps
+}
+
 pub fn Exporter::sources(self : Exporter, hashes : Array[String]) -> Result[js_json::JValue, String] {
+  self.sources_steps = 0
   let by_hash : Option[Map[String, Array[String]]] = if hashes.length() > SOURCES_POINT_MOST {
     let m : Map[String, Array[String]] = Map::new()
     for hi in 0..<hashes.length() {
@@ -4787,6 +4797,7 @@ pub fn Exporter::sources(self : Exporter, hashes : Array[String]) -> Result[js_j
       Ok(rs) => rs
       Err(e) => return Err(e.message)
     }
+    self.sources_steps = self.sources_steps + rows.length()
     for ri in 0..<rows.length() {
       let h = field_text(rows[ri], "hash")
       match m.get(h) {
@@ -4804,6 +4815,7 @@ pub fn Exporter::sources(self : Exporter, hashes : Array[String]) -> Result[js_j
   let mut noted = false
   for hi in 0..<hashes.length() {
     let h = hashes[hi]
+    self.sources_steps = self.sources_steps + 1
     if map_has(seen, h) {
       continue
     }
@@ -4820,6 +4832,7 @@ pub fn Exporter::sources(self : Exporter, hashes : Array[String]) -> Result[js_j
           Ok(rs) => rs
           Err(e) => return Err(e.message)
         }
+        self.sources_steps = self.sources_steps + rows.length()
         let ps : Array[String] = []
         for ri in 0..<rows.length() {
           ps.push(field_text(rows[ri], "path"))
@@ -4830,6 +4843,7 @@ pub fn Exporter::sources(self : Exporter, hashes : Array[String]) -> Result[js_j
     let mut found = false
     for pi in 0..<paths.length() {
       let path = paths[pi]
+      self.sources_steps = self.sources_steps + 1
       if self.files.is_regular_file(path) {
         out.push((h, jval_str(path)))
         found = true
@@ -4838,6 +4852,7 @@ pub fn Exporter::sources(self : Exporter, hashes : Array[String]) -> Result[js_j
     }
     if !found {
       let chunk = self.files.join([self.replica, "chunks", h])
+      self.sources_steps = self.sources_steps + 1
       if self.files.is_regular_file(chunk) {
         self.chunk_used(h)
         out.push((h, jval_str(chunk)))

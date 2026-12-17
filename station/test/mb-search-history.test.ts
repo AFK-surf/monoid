@@ -14,6 +14,7 @@ import { Search } from "../src/search/search.ts";
 import { packFile } from "../src/sessions/archive.ts";
 import { Store } from "../src/store/store.ts";
 import { Worker } from "node:worker_threads";
+import { readerSkip } from "./prereq.ts";
 
 const binary = pionBinary();
 const line = (v: unknown) => `${JSON.stringify(v)}\n`;
@@ -91,7 +92,7 @@ const askers: Asker[] = [{ workspace: "W1", home: true, scopes: [] }, { workspac
 const queries = ["deploy", "DEPLOY \"now\"", "äbc", "deploy é", "stdout", "script", "nothing"];
 const pages = [{}, { limit: 3 }, { limit: 2, offset: 3 }, { limit: 200 }];
 
-test("the reader searches the execution histories as the worker does", { skip: binary === null ? "the reader is not built here" : false, timeout: 300_000 }, async () => {
+test("the reader searches the execution histories as the worker does", { skip: readerSkip(binary, "the reader is not built here"), timeout: 300_000 }, async () => {
   const f = await station();
   const worker = new Search({ data: f.data, reference: (data) => new Worker(new URL("./reference/search-worker.ts", import.meta.url), { workerData: { data }, resourceLimits: { maxOldGenerationSizeMb: 384 } }) }), program = new Search({ data: f.data });
   worker.start(); program.start();

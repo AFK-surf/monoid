@@ -590,7 +590,7 @@ export const StatusLive = Layer.effectDiscard(
           await rm(own, { force: true });
           await new Promise<void>((resolve, reject) => {
             s.server.once("error", reject);
-            s.server.listen(own, () => resolve()); // path: a Unix socket in the data directory, this machine's only
+            s.server.listen(own, () => resolve()); // local-listen: a Unix socket in the data directory, this machine's only
           });
           await chmod(own, 0o600);
           await rename(own, path);

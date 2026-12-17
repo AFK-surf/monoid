@@ -41,6 +41,7 @@ import { Exporter, nothingTold, readManifestSync } from "./reference/replica-exp
 import { HOME, ORIGIN, OTHER, attach, chat, emptyStoreDb, rowsOf, station } from "./replica-fakes.ts";
 import { golden } from "./pion-golden.ts";
 import { pinnedPion } from "./pion-pinned.ts";
+import { missing } from "./prereq.ts";
 
 const GOLDEN = golden("builders-replica");
 
@@ -83,7 +84,7 @@ function resolveDualBinaries(t: { skip: (msg: string) => void }): { mb: string; 
     assert.ok(realPion !== null, `STILLFAIL_PION_READER is required (${explicitPion}) but resolved to null`);
   } else if (realPion === null) {
     if (process.env.CI) assert.fail("stillfail-pion is required in CI");
-    t.skip("STILLFAIL_PION_READER / built stillfail-pion binary not present in this environment");
+    missing(t, "STILLFAIL_PION_READER / built stillfail-pion binary not present in this environment");
     return null;
   }
   // (MoonBit's reader, giving the goldens, has no `--version`)

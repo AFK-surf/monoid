@@ -14,9 +14,10 @@ import { platform } from "../src/platform/index.ts";
 import { FootprintProgram, MEASURE_ROOM, closeFootprintProgram, measureRoom, measured, measuredUpTo } from "../src/sessions/footprint.ts";
 import { measureRoomReference, measuredReference, measuredUpToReference } from "./footprint-reference.ts";
 import { measuredMounted, noMounts } from "./footprint-mounts.ts";
+import { readerSkip } from "./prereq.ts";
 
 const binary = pionBinary();
-const skip = binary === null ? "stillfail-pion is not built here (pion/station/scripts/build.sh)" : false;
+const skip = readerSkip(binary, "stillfail-pion is not built here (pion/station/scripts/build.sh)");
 
 const dirs: string[] = [];
 after(() => {

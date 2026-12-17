@@ -10,6 +10,7 @@ import { installLegacySaid, legacySaidStep } from "./reference/backfill/legacy-s
 import { installSaidState } from "./reference/backfill/said-state.ts";
 import { makeStore, saidOf, SaidUnavailable } from "./reference/store.ts";
 import { chatRows, sharedChatRows } from "./reference/views.ts";
+import { readerSkip } from "./prereq.ts";
 
 const viewer = { sub: "me", email: "me", name: "Me", role: "owner", workspace: "w", device: "d" } as const;
 
@@ -50,7 +51,7 @@ test("a shared chat row finds the last different author without visiting a long 
 
 const binary = pionBinary();
 for (const legacy of [false, true]) test(`a ${legacy ? "legacy" : "current"} sidebar does not scan thousands of routine notices`,
-  { skip: binary === null ? "the reader is not built here" : false }, async (t) => {
+  { skip: readerSkip(binary, "the reader is not built here") }, async (t) => {
     const data = mkdtempSync(join(tmpdir(), "sidebar-notices-"));
     const store = Store.open(join(data, "stillfail.db"));
     const db = store.db;

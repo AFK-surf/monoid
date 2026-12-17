@@ -18,9 +18,10 @@ import { deflateSync } from "node:zlib";
 import { type ChildProcessRow, childProcesses } from "./child-processes.ts";
 import { NO_STATION, mbStationBinary, readerEnv } from "./mb-harness.ts";
 import { Store } from "../src/store/store.ts";
+import { givenElsewhere } from "./prereq.ts";
 
 const binary = mbStationBinary();
-const skip = binary === null ? NO_STATION : process.platform === "win32" ? "the launcher's descriptors are Unix's" : false;
+const skip = process.platform === "win32" ? "the launcher's descriptors are Unix's" : givenElsewhere(binary, NO_STATION);
 
 const dirs: string[] = [];
 // (short: a Unix socket's path is at most 104 bytes on macOS)
