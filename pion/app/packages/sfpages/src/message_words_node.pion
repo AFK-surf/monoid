@@ -1120,6 +1120,21 @@ fn mine_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
     stack: if sf::comma_look_now() { Some(sent_stack_new()) } else { Option::None },
   }
   message_row_frame_node(v, key, side, top, fn(r) {
+    let has_comma_side_time = sf::comma_look_now()
+    // The row includes both margins. Links and cards with their own menus take precedence.
+    if has_comma_side_time || share is Some(_) {
+      r.points(.Is(true)).as_ground() |> ignore
+    }
+    match share {
+      Some(s) =>
+      r.on_menu(fn(e) {
+        if said() {
+          sfbase::share_offer(e.wx, e.wy, s.go, signals::untracked(s.link), signals::untracked(s.words), (s.key)())
+        }
+      })
+      |> ignore
+      Option::None => ()
+    }
     r.box(fn(col) {
       sf::style_node(col, fn() { mine_column() }, loc="src/sfpages/message_words_node.pion@stillfail")
       // (what it quotes ahead of its files and words, in the order the composer held them: mine_message's; its place
@@ -1137,18 +1152,6 @@ fn mine_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
       // (sent from here a moment ago: each of its files flying from where it stood in the composer, as its words do:
       // sfbase's sent_part_take, by its row's key)
       let flies_of = fn(part : String) { sfbase::sent_part_take(signals::untracked(key), part) }
-      // (a right click on any of it offered once it is the chat's, by the message it is then: its words' bubble, and
-      // where it has none, its pictures, files or film alone; what of it offers its own (a file's card) its own)
-      match share {
-        Some(s) =>
-        col.on_menu(fn(e) {
-          if said() {
-            sfbase::share_offer(e.wx, e.wy, s.go, signals::untracked(s.link), signals::untracked(s.words), (s.key)())
-          }
-        })
-        |> ignore
-        Option::None => ()
-      }
       let is_followed = fn() {
         match out() {
           Some(o) => o.followed
@@ -1225,11 +1228,6 @@ fn mine_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
           Option::None => mine_under(m())
         }
       }
-      let has_comma_side_time = sf::comma_look_now()
-      // (its bubble, what is said beside it and what is said under it, as they are made: what a pointer over them reads)
-      let bubble_box_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
-      let time_box_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
-      let under_box_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
       // (whether the column leaves room at the left of its widest bubble for what is said beside it (等待智能体接收 with
       // its spinner, 正在发送, its time): by the widest bubble the column takes, not this one's, so a bubble growing
       // never moves it from one place to the other; counted in from the pane's left alone, what is said there free to
@@ -1280,25 +1278,6 @@ fn mine_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
           Option::None => false
         }
       }
-      // (a mouse over any of it: its bubble, else what of it takes the pointer (its pictures, its film, its quotes'
-      // tiles, its files, those going up), never the column's room beside them; or over what is said of it while
-      // that is seen)
-      let pointed_on_message = fn() {
-        guard ui::pointing() is .Mouse else { return false }
-        let on_bubble = match bubble_box_ref.v {
-          Some(bb) if bb.alive() => bb.pointed_in()
-          _ => false
-        }
-        let on_time = match time_box_ref.v {
-          Some(tb) if tb.alive() => tb.pointed_in()
-          _ => false
-        }
-        let on_under = match under_box_ref.v {
-          Some(ub) if ub.alive() => ub.pointed_in()
-          _ => false
-        }
-        on_bubble || col.pointed_in() && !col.pointed() || on_time || on_under
-      }
       let side_alpha = fn() {
         if !comma_side_time() || flying_now() {
           return 0.0
@@ -1308,7 +1287,7 @@ fn mine_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
           // follows it close under it says its own, never one spinner over another down the column)
           MineWaiting => if is_followed() { 0.0 } else { 1.0 }
           MineSending => if non_held_sending() && late() && !is_followed() { 1.0 } else { 0.0 }
-          MineTime => if sf::more_held() || pointed_on_message() { 1.0 } else { 0.0 }
+          MineTime => if sf::more_held() || sf::hovered_item_node(r) { 1.0 } else { 0.0 }
           _ => 0.0
         }
       }
@@ -1334,13 +1313,12 @@ fn mine_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
           |> ignore
           anchor.show(at_once=true, fn() { comma_side() == slot && last() }, fn(s) {
             s.box(fn(t_wrap) {
-              time_box_ref.v = Some(t_wrap)
               t_wrap
               .over(.Is(true), edges=(Option::None, Option::None, Some(comma_side_time_gap), Some(0.0)), loc="src/sfpages/message_words_node.pion@stillfail")
               .padding(.Is((0.0, 0.0, 0.0, 4.0)), loc="src/sfpages/message_words_node.pion@stillfail")
               .alpha(.By(side_alpha), loc="src/sfpages/message_words_node.pion@stillfail")
-              // (unseen, it takes no pointer: the pointer passing over where it would be is the row's, its time not
-              // shown by it; seen, the pointer going from the message onto it keeps it shown for its tip)
+              // (unseen, it takes no pointer: the row handles the pointer and shows the time.
+              // Once seen, the pointer going from the message onto it keeps it shown for its tip)
               .points(.By(fn() { side_alpha() > 0.01 }))
               |> ignore
               comma_status_pick_node(t_wrap, here.tips, under, late, out, status_of)
@@ -1413,7 +1391,6 @@ fn mine_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
           b.row(.Is(true), loc="src/sfpages/message_words_node.pion@stillfail").lines_up(.Is(Some(.End)), loc="src/sfpages/message_words_node.pion@stillfail") |> ignore
           comma_side_node(b, .SideBubble, fn() { true }, false)
           b.box(fn(bb) {
-            bubble_box_ref.v = Some(bb)
             bb.shrink(.Is(1.0), loc="src/sfpages/message_words_node.pion@stillfail").points(.Is(true)).as_ground() |> ignore
             make_bubble(bb)
           }, loc="src/sfpages/message_words_node.pion@stillfail")
@@ -1587,12 +1564,11 @@ fn mine_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
             match under() {
               MineWaiting => 1.0
               MineSending => if non_held_sending() && late() { 1.0 } else { 0.0 }
-              MineTime => if sf::more_held() || pointed_on_message() { 1.0 } else { 0.0 }
+              MineTime => if sf::more_held() || sf::hovered_item_node(r) { 1.0 } else { 0.0 }
               _ => 0.0
             }
           }
           under_anchor.box(fn(u_wrap) {
-            under_box_ref.v = Some(u_wrap)
             u_wrap
             .over(.Is(true), edges=(Option::None, Some(0.0), Some(0.0), Option::None), loc="src/sfpages/message_words_node.pion@stillfail")
             // (clear of the tail hanging under the bubble where it has one, by the column's gap as the default look's
