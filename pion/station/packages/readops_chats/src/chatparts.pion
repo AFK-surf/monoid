@@ -433,14 +433,7 @@ pub fn session_activity(
   if keys.length() == 0 {
     return Ok(out)
   }
-  let jkeys : Array[base_codec::Json] = []
-  for i in 0..<keys.length() {
-    jkeys.push(base_codec::json_str(keys[i]))
-  }
-  let rows = match db.all(
-    readops_core::SESSION_ACTIVITY_SQL + " WHERE s.key IN (SELECT value FROM json_each(?))",
-    [readops_core::ids_json(jkeys)],
-  ) {
+  let rows = match db.all(readops_core::SESSION_ACTIVITY_OF_SQL, [readops_core::key_set_json(keys)]) {
     Ok(rs) => rs
     Err(e) => return Err(readops_core::map_sql_err(e))
   }

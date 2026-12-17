@@ -192,10 +192,7 @@ fn session_stats(
   if keys.length() == 0 {
     return Ok(out)
   }
-  let rows = match db.all(
-    SESSION_STATS_SQL + " WHERE s.key IN (SELECT value FROM json_each(?))",
-    [readops_core::ids_json(str_array_to_json(keys))],
-  ) {
+  let rows = match db.all(SESSION_STATS_OF_SQL, [readops_core::key_set_json(keys)]) {
     Ok(rs) => rs
     Err(e) => return Err(readops_core::ReadError::Sql(e))
   }
@@ -264,10 +261,7 @@ fn participants_of(
   }
   let firsts : Map[String, Map[String, Double]] = Map::new()
   let order : Array[String] = []
-  let rows = match db.all(
-    "SELECT ts.session, ts.connect, t.id, t.surface FROM thread_sessions ts JOIN threads t ON t.id = ts.thread WHERE ts.session IN (SELECT value FROM json_each(?))",
-    [readops_core::ids_json(str_array_to_json(keys))],
-  ) {
+  let rows = match db.all(SESSION_THREADS_OF_SQL, [readops_core::key_set_json(keys)]) {
     Ok(rs) => rs
     Err(e) => return Err(readops_core::ReadError::Sql(e))
   }
@@ -381,8 +375,8 @@ fn lengths_and_usages(
   if keys.length() == 0 {
     return (lengths, usages)
   }
-  let list = [readops_core::ids_json(str_array_to_json(keys))]
-  match db.all("SELECT session, n FROM transcript_lengths WHERE session IN (SELECT value FROM json_each(?))", list) {
+  let list = [readops_core::key_set_json(keys)]
+  match db.all(TRANSCRIPT_LENGTHS_OF_SQL, list) {
     Ok(rows) => {
       for i in 0..<rows.length() {
         let r = rows[i]
@@ -397,12 +391,8 @@ fn lengths_and_usages(
       Ok(b) => b
       Err(_) => return None
     }
-    let source = if incremental {
-      "session_usage u JOIN usage_totals_source_sessions c ON c.session = u.session AND c.done = 1"
-    } else {
-      "session_usage u"
-    }
-    let rows = match db.all("SELECT u.session, u.usage FROM " + source + " WHERE u.session IN (SELECT value FROM json_each(?))", list) {
+    let usage_sql = if incremental { SESSION_USAGE_COUNTED_OF_SQL } else { SESSION_USAGE_OF_SQL }
+    let rows = match db.all(usage_sql, list) {
       Ok(rs) => rs
       Err(_) => return None
     }
@@ -707,18 +697,17 @@ pub fn session_list(
     }
   }
   let keys : Array[String] = []
-  let compacted_keys : Array[base_codec::Json] = []
+  let compacted_keys : Array[String] = []
   for i in 0..<rows.length() {
     let k = readops_core::js_text(readops_core::field(rows[i], "key"))
     keys.push(k)
     match readops_core::field(rows[i], "compactions") {
-      base_codec::Json::Num(n, _) if n > 0.0 => compacted_keys.push(base_codec::json_str(k))
+      base_codec::Json::Num(n, _) if n > 0.0 => compacted_keys.push(k)
       _ => ()
     }
   }
   if compacted_keys.length() > 0 {
-    let list_json = base_codec::json_stringify(base_codec::json_arr(compacted_keys))
-    match db.all("SELECT session, times FROM session_compactions WHERE session IN (SELECT value FROM json_each(?1))", [base_codec::json_str(list_json)]) {
+    match db.all(SESSION_COMPACTIONS_OF_SQL, [readops_core::key_set_json(compacted_keys)]) {
       Ok(crows) => {
         let cmap : Map[String, base_codec::Json] = Map::new()
         for cr in crows {
