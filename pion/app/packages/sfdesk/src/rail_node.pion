@@ -393,7 +393,7 @@ fn rail_global_attention_node(parent : view::View, src : sfbase::Source, tips : 
     })
     |> ignore
     let key = rail_key_node(item, tips, at, on, fn() { rail_label(src, "attention") }, press, fn(k) {
-      sf::icon_node(k.sq, rail_icon(src, "attention"), rail_icon_size, .By(k.ink), loc="src/sfdesk/rail_node.pion@stillfail") |> ignore
+      sf::icon_node(k.sq, "", rail_icon_size, .By(k.ink), name_now=fn() { rail_glyph(src, "attention", on()) }, loc="src/sfdesk/rail_node.pion@stillfail") |> ignore
       k.sq.show(fn() { tone_m.get() == "done" }, fn(m) {
         m.over(.Is(true), loc="src/sfdesk/rail_node.pion@stillfail") |> ignore
         rail_hung_node(m, at, fn() { 1.0 }, rail_blue_dot_node, under?=under, glass?=glass)
@@ -816,7 +816,7 @@ fn rail_place_node(item : view::View, src : sfbase::Source, tips : sf::TipLayer,
       }, rail_icon_size, k.ink, fn() { t().p.red }, loc="src/sfdesk/rail_node.pion@stillfail")
       |> ignore
     } else {
-      sf::icon_node(k.sq, "", rail_icon_size, .By(k.ink), name_now=fn() { rail_icon(src, place) }, loc="src/sfdesk/rail_node.pion@stillfail") |> ignore
+      sf::icon_node(k.sq, "", rail_icon_size, .By(k.ink), name_now=fn() { rail_glyph(src, place, on()) }, loc="src/sfdesk/rail_node.pion@stillfail") |> ignore
     }
     // hung on its ground's corner
     k.sq.show(fn() { tone() != "" && at().mark > 0.0 }, fn(m) {
