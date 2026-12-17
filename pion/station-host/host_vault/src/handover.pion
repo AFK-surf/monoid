@@ -1139,7 +1139,7 @@ fn VaultActor::reconcile_carried_saves_in_db(
       }, storage)
       match sealed_res {
         Ok(Some(updated)) => {
-          self.publish_reboxed_request(ws, req_id, updated)
+          self.publish_vault_request(ws, req_id, updated)
           match on_told { Some(f) => f(req_id); None => () }
           reconciled += 1
         }

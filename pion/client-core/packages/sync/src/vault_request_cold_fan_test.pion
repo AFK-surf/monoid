@@ -1,0 +1,115 @@
+import "base_codec"
+import "effect"
+import "form"
+
+// `vault.approve` of a request not held here reads every station of the workspace for it (`vault_request_k`): only
+// the station that asked has it, and every other says so at once. A fast station without it never ends the lookup
+// `LOCK_OTHERS_MS` later: the slower one holding it is still heard (within `LOCK_TAKEN_MS`), so the first press
+// decides it, never "no such request" with the request coming in after.
+
+/// What came for call `id` once the runtime ran what was ready (null: nothing yet).
+fn cf_answer(core : ClientCore, id : Int) -> base_codec::Json {
+  let _ = core.rt.run_ready()
+  for ev in core.drain_pending_wire_events() {
+    match base_codec::json_parse(ev.0) {
+      base_codec::JsonParseResult::Ok(j) =>
+      match base_codec::json_get(j, "id") {
+        Some(base_codec::Json::Num(n, _)) => if n.to_int() == id { return j }
+        _ => ()
+      }
+      base_codec::JsonParseResult::Err(_) => ()
+    }
+  }
+  base_codec::json_null()
+}
+
+fn cf_none(j : base_codec::Json) -> Bool {
+  match j { base_codec::Json::Null => true; _ => false }
+}
+
+fn cf_ask(core : ClientCore, id : Int, request : String) -> base_codec::Json {
+  match core.handle_wire("{\"id\":" + id.to_string() + ",\"call\":\"vault.approve\",\"params\":{" + vt_ws() + ",\"request\":\"" + request + "\",\"scope\":\"once\"}}") {
+    Some((txt, _)) => match base_codec::json_parse(txt) {
+      base_codec::JsonParseResult::Ok(j) => j
+      base_codec::JsonParseResult::Err(_) => panic("answer: " + txt)
+    }
+    None => cf_answer(core, id)
+  }
+}
+
+/// Alice's core over two stations: the first (`LW_ST`) answering at once, the second (`LW_ST2`) holding every answer
+/// till let go, each keeping the vault and its item; `request` kept by the second alone.
+fn cf_two(rt : effect::Runtime, name : String, request : String) -> (ClientCore, VtStation, VtStation) {
+  let fast = VtStation::new()
+  let core = vt_core(rt, name, fast, VtHost::new())
+  let _ = vt_topic(core, 1, "vaults", "")
+  let _ = rt.run_ready()
+  let vid = vt_made(core, fast)
+  let item = vs_item(core, vid, "fixture-token")
+  let keys = lw_keys()
+  let root = lw_genesis(keys, LW_WS)
+  let add = lw_entry(keys.a1_sign, LW_WS, 1, Some(lw_hash(root)), 1.0, "station", form::Json::Obj([
+    ("key", lw_s(LW_ST2)), ("name", lw_s("Second Station")),
+  ]))
+  r2_apply(core, [root, add])
+  let _ = core.commit_cloud_workspace(mt_make_ws(LW_WS, "W", "owner", [LW_ST, LW_ST2]),
+    req_seq=core.membership.next_cloud_seq(), captured_cred_epoch=core.membership.cred_epoch_of(LW_WS))
+  let slow = VtStation::new()
+  slow.vaults.set(vid, vk_station_vault(fast, vid))
+  let kept = vk_station_item(fast, vid)
+  slow.items.set(vid + "/" + vj_text(kept, "id"), kept)
+  for box in fast.boxes { slow.boxes.push(box) }
+  core.attach_station_transport(LW_WS + "/" + LW_ST2, slow.transport(), workspace=LW_WS)
+  core.vault_read_station(LW_WS + "/" + LW_ST2, true)
+  let _ = rt.run_ready()
+  if request != "" { slow.requests.push(b6b3c_request(request, vid, item, [])) }
+  slow.hold = true
+  (core, fast, slow)
+}
+
+fn cf_let_go(rt : effect::Runtime, st : VtStation) -> Unit {
+  st.hold = false
+  while st.held.length() > 0 {
+    let held = st.held.copy()
+    st.held.clear()
+    for f in held { f() }
+    let _ = rt.run_ready()
+  }
+}
+
+test "vault.approve of a request only a slower station holds decides it on the first press" {
+  let rt = effect::Runtime::new()
+  let (core, fast, slow) = cf_two(rt, "cold-fan-slow", "r_slow_station")
+  let first = cf_ask(core, 40, "r_slow_station")
+  if !cf_none(first) { panic("nothing answered while the station holding it is still read: " + base_codec::json_stringify(first)) }
+  if fast.count("GET /vault/requests") == 0 { panic("the fast station was read") }
+  // (past `LOCK_OTHERS_MS` after the fast station's no, within `LOCK_TAKEN_MS`)
+  rt.advance(LOCK_OTHERS_MS + 500)
+  let waited = cf_answer(core, 40)
+  if !cf_none(waited) { panic("a refusal ends no lookup only one station can answer: " + base_codec::json_stringify(waited)) }
+  cf_let_go(rt, slow)
+  let answered = cf_answer(core, 40)
+  if vt_code(answered) == "vault_no_request" || base_codec::json_get(answered, "ok").is_none() {
+    panic("decided on the first press: " + base_codec::json_stringify(answered))
+  }
+  if slow.count("POST /vault/grants") != 1 || fast.count("POST /vault/grants") != 0 { panic("the grant went to the station that asked") }
+}
+
+test "vault.approve of a request no station holds still says so as soon as every station answered" {
+  let rt = effect::Runtime::new()
+  let (core, _fast, slow) = cf_two(rt, "cold-fan-none", "")
+  slow.hold = false
+  let answered = cf_ask(core, 41, "r_nowhere")
+  if vt_code(answered) != "vault_no_request" { panic("no such request, at once: " + base_codec::json_stringify(answered)) }
+}
+
+test "vault.approve of a request whose holder never answers says so at LOCK_TAKEN_MS" {
+  let rt = effect::Runtime::new()
+  let (core, _fast, _slow) = cf_two(rt, "cold-fan-silent", "r_silent")
+  let _ = cf_ask(core, 42, "r_silent")
+  rt.advance(LOCK_TAKEN_MS - 1)
+  if !cf_none(cf_answer(core, 42)) { panic("still waiting before LOCK_TAKEN_MS") }
+  rt.advance(2)
+  let answered = cf_answer(core, 42)
+  if vt_code(answered) != "vault_no_request" { panic("given up at LOCK_TAKEN_MS: " + base_codec::json_stringify(answered)) }
+}

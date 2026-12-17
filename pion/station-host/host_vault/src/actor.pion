@@ -56,6 +56,12 @@ pub struct VaultActor {
   held : Mutex[Map[String, Held]]
   unsaved : Mutex[Map[String, String]]
   browser_changes : Mutex[Map[String,(String,String,String,String)]]
+  // Requests changed since last told (`ws\x00id` to `(ws, id, body)`): read as the store keeps them as they are told
+  // (`take_browser_changes`), so a later state is never told over by an earlier one (request_told.pion).
+  request_changes : Mutex[Map[String,(String,String,String,Int)]]
+  // A card's outcome queued here where no decision was told (a request expired as read, a chat ended): the outcome
+  // worker is woken for it as the changes are told.
+  card_outbox_dirty : AtomicInt
   handover : VaultHandover
 }
 
@@ -491,7 +497,7 @@ pub fn with_vault(w : World, path : String, run : (VaultActor) -> Unit, previous
             stop: stop,
             held: Mutex::new(Map::new()),
             unsaved: Mutex::new(Map::new()),
-            browser_changes: Mutex::new(Map::new()),
+            browser_changes: Mutex::new(Map::new()), request_changes: Mutex::new(Map::new()), card_outbox_dirty: AtomicInt::new(0),
             handover,
           }
           spawn(rs, fn() -> Unit { recover_grants(w, actor, stop) })

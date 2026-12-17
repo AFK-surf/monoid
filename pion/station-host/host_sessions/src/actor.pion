@@ -435,6 +435,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       let expire_cursor = ExpireArchivedCursor::new()
       let system_cards = SystemCardsClock::new()
       let mut seen_recheck_seq = SYSTEM_CARDS_RECHECK_SEQ.load()
+      let mut seen_card_outbox_wake = CARD_OUTBOX_WAKE_SEQ.load()
       let settle_ended = fn(key : String, turn : String, error : Option[String], fail_kind : TurnFailKind) -> Unit {
         let _ = actor_handle_ended_with(Some(w),Some(s),engine,db,owner,key,turn,error,data,owner.wall_ms(w),owner.mono_ms(),fail_kind=fail_kind,slack_live=slack_live,on_stopping=fn(run : Running) -> Unit {
           let usage_gen = counter.changed_seq(key)
@@ -509,6 +510,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           system_cards.recheck()
           card_worker.wake(owner.wall_ms(w))
         }
+        // (a decision queued a card's outcome: the outcome worker goes now, never at its idle wait's end)
+        seen_card_outbox_wake = card_outbox_woken(card_worker, seen_card_outbox_wake, owner.wall_ms(w))
         if serving && system_cards.delay(owner.wall_ms(w)) == 0L {
           let settled = system_cards.tick(remoting.system_cards(passwords, vault, quiet=system_cards.first()), owner.wall_ms(w))
           if settled.expired > 0 || settled.closed > 0 { card_worker.wake(owner.wall_ms(w)) }
@@ -613,7 +616,9 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         }
         tell_terminal_changes(remoting.events,term_ev.drain())
         tell_password_changes(w,s,engine,db,owner,remoting.events,passwords,card_worker,now_tick)
-        tell_vault_browser_changes(remoting.events,vault)
+        tell_vault_browser_changes(remoting.events,vault,db)
+        // (a request the vault let go with no decision told, its card's outcome queued: vault request_told.pion)
+        match vault { Some(door) => if door.actor.take_card_outbox_dirty() { card_worker.wake(owner.wall_ms(w)) }; None => () }
         tell_stt_changes(remoting.events,plugins)
         let had_dev_ev = tell_device_changes(remoting.events,dev_ev.drain())
         if dev_ev.take_card_outbox_wake() || had_dev_ev { card_worker.wake(now_tick) }
