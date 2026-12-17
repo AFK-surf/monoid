@@ -1,10 +1,9 @@
-import { parseCaps } from "./orgs";
 import type { DirectoryCompute } from "./l4es";
 import { nowSeconds } from "../auth";
 import type { Env } from "../env";
 import type { MeshRelay } from "../mesh-relay-registry";
 import { ownRelay, type Relays } from "../relays";
-import type { AccountEvent, OrgStationCap, AdminList, InviteCodeView, LockHead, RigView, Role, StationEvent, StationMembershipItem, StationMembershipsEntry, StationView, WorkspaceOwnerView, WorkspaceView } from "../types";
+import type { AccountEvent, AdminList, InviteCodeView, LockHead, RigView, Role, StationEvent, StationMembershipItem, StationMembershipsEntry, StationView, WorkspaceOwnerView, WorkspaceView } from "../types";
 import { ROLES, fail, type AccountCaps, type AddedMail, type ChangedView, type Delivery, type OutboxKind, type Row } from "./types";
 
 // Only the admin list spans workspaces. Keep the equality visible to SQLite so it can seek by (workspace, station).
@@ -212,17 +211,15 @@ export class DirectoryDb {
   }
 
   /** A workspace's rigs as its stations are told them (`rigs`); nothing said with none, as before there were any. */
-  rigsTold(workspace: string): { rigs?: (Pick<RigView, "id" | "name" | "owner" | "owner_email" | "owner_name" | "version"> & { managed?: "org"; caps?: OrgStationCap[] })[] } {
+  rigsTold(workspace: string): { rigs?: (Pick<RigView, "id" | "name" | "owner" | "owner_email" | "owner_name" | "version"> & { managed?: "org" })[] } {
     const rigs = this.rigViews(workspace).map(({ id, name, owner, owner_email, owner_name, version }) => ({ id, name, owner, owner_email, owner_name, version }));
-    for (const r of this.rows(`SELECT m.station, m.name, m.caps, s.version, o.id, o.name AS org_name FROM station_members m
+    for (const r of this.rows(`SELECT m.station, m.name, s.version, o.id, o.name AS org_name FROM station_members m
       JOIN stations s ON s.id = m.station JOIN org_stations os ON os.station = m.station
       JOIN orgs o ON o.id = os.org AND o.status = 'active' JOIN station_caps c ON c.station = m.station AND c.caps = 'org-oneway'
       JOIN workspaces w ON w.id = m.workspace AND w.org = o.id
       WHERE m.workspace = ? AND m.access = 'oneway' ORDER BY m.enrolled_at, m.rowid`, workspace)) {
-      const caps = parseCaps(r.caps);
-      if (!caps.length) continue;
       const rig = { id: r.station as string, name: r.name as string, owner: "org:" + r.id, owner_email: "", owner_name: r.org_name as string,
-        version: r.version as string | null, managed: "org" as const, caps };
+        version: r.version as string | null, managed: "org" as const };
       rigs.push(rig);
     }
     return rigs.length ? { rigs } : {};
@@ -230,15 +227,13 @@ export class DirectoryDb {
 
   orgOnewayRigViews(workspace: string): RigView[] {
     const rigs: RigView[] = [];
-    for (const r of this.rows(`SELECT m.station, m.name, m.caps, m.enrolled_at, s.last_seen, s.version, o.id, o.name AS org_name FROM station_members m
+    for (const r of this.rows(`SELECT m.station, m.name, m.enrolled_at, s.last_seen, s.version, o.id, o.name AS org_name FROM station_members m
       JOIN stations s ON s.id = m.station JOIN org_stations os ON os.station = m.station
       JOIN orgs o ON o.id = os.org AND o.status = 'active' JOIN station_caps c ON c.station = m.station AND c.caps = 'org-oneway'
       JOIN workspaces w ON w.id = m.workspace AND w.org = o.id
       WHERE m.workspace = ? AND m.access = 'oneway' ORDER BY m.enrolled_at, m.rowid`, workspace)) {
-      const caps = parseCaps(r.caps);
-      if (!caps.length) continue;
       const rig = { id: r.station as string, name: r.name as string, owner: "org:" + r.id, owner_email: "", owner_name: r.org_name as string,
-        enrolled_at: r.enrolled_at as number, last_seen: r.last_seen as number | null, version: r.version as string | null, managed: "org" as const, caps };
+        enrolled_at: r.enrolled_at as number, last_seen: r.last_seen as number | null, version: r.version as string | null, managed: "org" as const };
       rigs.push(rig);
     }
     return rigs;

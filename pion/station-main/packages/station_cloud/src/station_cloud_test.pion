@@ -182,7 +182,7 @@ fn make_disable_entry(ws : String, seq : Double, prev : String, at : Double) -> 
 }
 
 fn sample_cloud_state(ws : String) -> CloudState {
-  CloudState::{ org: None, access: "full", caps: [],
+  CloudState::{ org: None, access: "full",
     hub: None,
     provider: None,
     origin: "https://app.still.fail",
@@ -875,7 +875,7 @@ test "R2 #3: presence rig two-signal gate + replay and tool lock/provider gate" 
   // Once local RigSelf is recorded in cloud.json, replay_skipped_rig_frame admits it as a rig
   match store.state {
     Some(s) => {
-      s.joined.push(Joined::{ access: "full", caps: [],
+      s.joined.push(Joined::{ access: "full",
         workspace: "ws_rig_x",
         workspace_name: "RigX",
         workspace_emoji: None,
@@ -2067,7 +2067,7 @@ test "apply_frame with wrong_home preserves home metadata, skips rig_due, and sk
   st.name = "host-a"
   st.ways = Some(WaysSaid::{ relays: ["https://own.example"], off: [] })
   st.revocations = [Revocation::{ kind: "sub", id: "old-rev", at: 1700000000L }]
-  st.rigs = [Rig::{ managed: None, caps: [], id: test_station3_pub, name: "rig-a", owner: "alice", owner_email: "alice@example.com", owner_name: "Alice", version: None }]
+  st.rigs = [Rig::{ managed: None, id: test_station3_pub, name: "rig-a", owner: "alice", owner_email: "alice@example.com", owner_name: "Alice", version: None }]
   st.rig_pending.set(
     "ws_locked_a",
     RigPendingEntry::{
@@ -2510,14 +2510,14 @@ test "R2 #1 & #5: force_word caches moved state (including off) with zero repeat
 test "organization policy and directional access survive restart" {
   let st = sample_cloud_state("home")
   let legacy = match parse_cloud_state(serialize_cloud_state(st)) { Ok(s) => s; Err(e) => panic(e) }
-  assert_true(legacy.org.is_none() && legacy.access == "full" && legacy.caps.length() == 0)
+  assert_true(legacy.org.is_none() && legacy.access == "full")
   st.org = Some(OrgPolicy::{ id: "org", name: "Team", managed: true, allow_external_xshare: false, workspaces: ["home", "client"] })
-  st.rigs = [Rig::{ managed: Some("org"), caps: ["forward"], id: test_station3_pub, name: "remote", owner: "org:org", owner_email: "", owner_name: "Team", version: None }]
+  st.rigs = [Rig::{ managed: Some("org"), id: test_station3_pub, name: "remote", owner: "org:org", owner_email: "", owner_name: "Team", version: None }]
   st.joined.push(Joined::{ workspace: "client", workspace_name: "Client", workspace_emoji: None, workspace_icon: None,
-    name: "target", peers: [], revocations: [], locked: false, rigs: None, ways: None, rig: None, access: "oneway", caps: ["tasks"] })
+    name: "target", peers: [], revocations: [], locked: false, rigs: None, ways: None, rig: None, access: "oneway" })
   let saved = match parse_cloud_state(serialize_cloud_state(st)) { Ok(s) => s; Err(e) => panic(e) }
-  assert_true(saved.rigs[0].managed == Some("org") && saved.rigs[0].caps.contains("forward"))
-  assert_true(saved.joined[0].access == "oneway" && saved.joined[0].caps.contains("tasks"))
+  assert_true(saved.rigs[0].managed == Some("org"))
+  assert_true(saved.joined[0].access == "oneway")
   assert_true(match saved.org { Some(o) => o.managed && o.workspaces.contains("client") && !o.allow_external_xshare; None => false })
 }
 
@@ -2530,9 +2530,9 @@ test "state membership changes clear organization policy and restricted home acc
     let body = match base_codec::json_parse(raw) { Ok(v) => v; _ => panic("invalid frame") }
     let _ = apply_frame(store, body, 100L)
   }
-  frame("{\"type\":\"state\",\"workspace\":\"w\",\"peers\":[],\"org\":{\"id\":\"o\",\"managed\":true,\"workspaces\":[\"w\"]},\"access\":\"oneway\",\"caps\":[\"forward\"],\"workspaces\":[]}")
+  frame("{\"type\":\"state\",\"workspace\":\"w\",\"peers\":[],\"org\":{\"id\":\"o\",\"managed\":true,\"workspaces\":[\"w\"]},\"access\":\"oneway\",\"workspaces\":[]}")
   assert_true(store.managed_by_org() && store.full_memberships(100.0).length() == 0)
-  assert_true(match store.membership("w", 100.0) { Some(m) => m.is_oneway() && m.has_cap("forward"); None => false })
+  assert_true(match store.membership("w", 100.0) { Some(m) => m.is_oneway(); None => false })
   frame("{\"type\":\"state\",\"workspace\":\"w\",\"peers\":[],\"workspaces\":[]}")
   assert_true(!store.managed_by_org() && store.full_memberships(100.0).length() == 1)
 }

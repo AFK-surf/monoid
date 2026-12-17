@@ -1,6 +1,6 @@
 import { ulid } from "ulid";
 import { b64url, digest, nowSeconds, pastedSecret } from "../auth";
-import type { MultiWorkspaceWarning, OrgAuditEvent, OrgBindingView, OrgList, OrgMemberView, OrgProvisionKeyView, OrgRole, OrgStationCap, OrgStationView, OrgStatus, OrgSummary, OrgView, OrgWorkspaceView, Role } from "../types";
+import type { MultiWorkspaceWarning, OrgAuditEvent, OrgBindingView, OrgList, OrgMemberView, OrgProvisionKeyView, OrgRole, OrgStationView, OrgStatus, OrgSummary, OrgView, OrgWorkspaceView, Role } from "../types";
 import type { DirectoryDb, DirectoryHost } from "./db";
 import { ENROLLMENT_TTL_SEC, LIST, ROLES, cleanName, emailsOf, fail, type AddedMail, type OrgCaps, type Row } from "./types";
 
@@ -16,17 +16,6 @@ import { ENROLLMENT_TTL_SEC, LIST, ROLES, cleanName, emailsOf, fail, type AddedM
 export const ORG_ROLES: readonly OrgRole[] = ["owner", "admin", "auditor", "member"];
 const ORG_MANAGERS: readonly OrgRole[] = ["owner", "admin"];
 const ORG_READERS: readonly OrgRole[] = ["owner", "admin", "auditor"];
-/** What a one-way binding may grant (station_members `caps`). */
-export const ORG_STATION_CAPS: readonly OrgStationCap[] = ["tasks", "devices", "forward"];
-export function parseCaps(raw: unknown): OrgStationCap[] {
-  if (typeof raw !== "string") return [];
-  try {
-    const value: unknown = JSON.parse(raw);
-    return Array.isArray(value) ? ORG_STATION_CAPS.filter((cap) => value.includes(cap)) : [];
-  } catch {
-    return [];
-  }
-}
 /** An org provisioning key's beginning, which `/v1/provision/*` takes beside a workspace's (`sfpk_`). */
 export const ORG_PROVISION_KEY_PREFIX = "sfopk_";
 /** The largest pool an operator gives an org. */
@@ -869,7 +858,7 @@ export class DirectoryOrgs {
     const pick = only === null ? "" : " AND o.station = ?";
     const args = only === null ? [org] : [org, only];
     const served = new Map<string, Row[]>();
-    for (const r of this.#db.rows(`SELECT m.station, m.workspace, w.name, w.org, m.name AS station_name, m.rig, m.access, m.caps
+    for (const r of this.#db.rows(`SELECT m.station, m.workspace, w.name, w.org, m.name AS station_name, m.rig, m.access
       FROM org_stations o JOIN station_members m ON m.station = o.station JOIN workspaces w ON w.id = m.workspace
       WHERE o.org = ?${pick} ORDER BY m.station, (m.rig IS NOT NULL), m.enrolled_at, m.rowid`, ...args)) {
       const list = served.get(r.station as string) ?? [];
@@ -894,8 +883,7 @@ export class DirectoryOrgs {
       org_enrolled_at: (s.org_enrolled_at as number | null) ?? null, org_enrolled_by: (s.org_enrolled_by as string | null) ?? null,
       last_seen: (s.last_seen as number | null) ?? null, version: (s.version as string | null) ?? null, isolated: s.isolated === 1,
       bindings: bindings.map((b) => ({
-        workspace: b.workspace as string, workspace_name: b.name as string,
-        ...(b.access === "oneway" ? { access: "oneway" as const, caps: parseCaps(b.caps) } : { access: "full" as const }),
+        workspace: b.workspace as string, workspace_name: b.name as string, access: b.access === "oneway" ? "oneway" as const : "full" as const,
       })),
       ...(warning ? { multi_workspace_warning: warning } : {}),
     };
@@ -959,8 +947,8 @@ export class DirectoryOrgs {
   }
 
   /**
-   * Which workspaces of the org a station of it serves, and how: whole (`full`), or one way (`oneway`, only what `caps`
-   * grant: listed to that workspace's stations as a rig of the org's, which asks nothing of them). Its bindings in the
+   * Which workspaces of the org a station of it serves, and how: whole (`full`), or one way (`oneway`: its tasks, devices
+   * and port forwards only, listed to that workspace's stations as a rig of the org's, which asks nothing of them). Its bindings in the
    * org's workspaces become those given; those outside the org are none of the org's (a claimed station has none).
    * The answer warns where the machine now serves two workspaces or more under one OS user.
    */
@@ -974,10 +962,9 @@ export class DirectoryOrgs {
       const ws = typeof b.workspace === "string" ? b.workspace : fail(400, "invalid_request");
       const w = this.#workspace(id, ws);
       if (b.access !== "full" && b.access !== "oneway") fail(400, "invalid_access");
-      if (b.access === "full" && b.caps !== undefined) fail(400, "invalid_caps");
-      const caps = b.access === "oneway" ? this.#caps(b.caps) : undefined;
+      if (b.caps !== undefined) fail(400, "invalid_request");
       if (wanted.has(ws)) fail(400, "invalid_request");
-      wanted.set(ws, { workspace: ws, workspace_name: w.name as string, access: b.access as "full" | "oneway", ...(caps ? { caps } : {}) });
+      wanted.set(ws, { workspace: ws, workspace_name: w.name as string, access: b.access as "full" | "oneway" });
     }
     return this.#bind(sub, id, station, wanted, "org.station.bindings_set");
   }
@@ -989,11 +976,6 @@ export class DirectoryOrgs {
     const wanted = new Map(this.#stationView(id, station).bindings.map((b) => [b.workspace, b]));
     if (!wanted.delete(ws)) fail(404, "binding_not_found");
     return this.#bind(sub, id, station, wanted, "org.station.binding_remove");
-  }
-
-  #caps(value: unknown): OrgStationCap[] {
-    if (!Array.isArray(value) || value.length === 0 || value.some((c) => !ORG_STATION_CAPS.includes(c as OrgStationCap))) fail(400, "invalid_caps");
-    return ORG_STATION_CAPS.filter((c) => (value as unknown[]).includes(c));
   }
 
   async #bind(sub: string, id: string, station: string, wanted: Map<string, OrgBindingView>, action: string): Promise<OrgStationView> {
@@ -1011,19 +993,18 @@ export class DirectoryOrgs {
       }
       for (const [ws, b] of wanted) {
         const was = before.get(ws);
-        if (was && was.access === b.access && JSON.stringify(was.caps ?? null) === JSON.stringify(b.caps ?? null)) continue;
+        if (was && was.access === b.access) continue;
         const kindChanged = !was || was.access !== b.access;
         if (kindChanged) {
           if (b.access === "full" && ((this.#db.one("SELECT COUNT(*) AS n FROM station_members WHERE workspace = ? AND rig IS NULL", ws)!.n as number) >= this.#host.stationCap(ws) || orgPoolFull(this.#db, ws, "stations", station))) fail(429, "too_many_stations");
         }
         const rig = b.access === "oneway" ? 1 : null;
-        const caps = b.caps ? JSON.stringify(b.caps) : null;
-        this.#db.run(`INSERT INTO station_members (workspace, station, name, enrolled_at, enrolled_by, rig, access, caps) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-          ON CONFLICT (workspace, station) DO UPDATE SET rig = excluded.rig, access = excluded.access, caps = excluded.caps, enrolled_by = excluded.enrolled_by`,
-          ws, station, name, nowSeconds(), by, rig, b.access, caps);
+        this.#db.run(`INSERT INTO station_members (workspace, station, name, enrolled_at, enrolled_by, rig, access, caps) VALUES (?, ?, ?, ?, ?, ?, ?, NULL)
+          ON CONFLICT (workspace, station) DO UPDATE SET rig = excluded.rig, access = excluded.access, caps = NULL, enrolled_by = excluded.enrolled_by`,
+          ws, station, name, nowSeconds(), by, rig, b.access);
         affected.add(ws);
       }
-      this.#audit(id, sub, action, { kind: "station", id: station, label: name }, { bindings: [...wanted.values()].map(({ workspace, access, caps }) => ({ workspace, access, ...(caps ? { caps } : {}) })) });
+      this.#audit(id, sub, action, { kind: "station", id: station, label: name }, { bindings: [...wanted.values()].map(({ workspace, access }) => ({ workspace, access })) });
     });
     if (affected.size > 0) {
       if (this.#db.memberships(station).length === 0 && !this.#db.stationHasOrgOneway(station)) this.#host.disconnect(station);

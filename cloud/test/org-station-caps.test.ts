@@ -59,7 +59,7 @@ for (const where of ["objects", "primary"]) test(`one-way memberships follow the
     assert.equal(await stored(), "");
     await (await connect(h, target, "org-oneway"))();
     assert.equal(await stored(), "org-oneway");
-    const binding = { workspace: consumer, access: "oneway", caps: ["tasks", "devices"] };
+    const binding = { workspace: consumer, access: "oneway" };
     const bound = await json(olga("PUT", `/v1/orgs/${org}/stations/${target.id}/bindings`, { bindings: [{ workspace: home, access: "full" }, binding] }));
     assert.equal(bound.org_capable, true);
     const old = await connect(h, target);
@@ -82,12 +82,12 @@ for (const where of ["objects", "primary"]) test(`one-way memberships follow the
     assert.deepEqual(now.org.workspaces, [consumer, home].sort());
     assert.equal(now.org.allow_external_xshare, false);
     assert.equal(now.workspace, home);
-    assert.deepEqual(now.workspaces.map(({ workspace, access, caps }: any) => ({ workspace, access, caps })), [binding]);
-    assert.deepEqual((await readPeer()).rigs, [{ id: target.id, name: "target", owner: "org:" + org, owner_email: "", owner_name: "Acme Corp", version: "0.9.0", managed: "org", caps: binding.caps }]);
+    assert.deepEqual(now.workspaces.map(({ workspace, access, caps }: any) => ({ workspace, access, ...(caps === undefined ? {} : { caps }) })), [binding]);
+    assert.deepEqual((await readPeer()).rigs, [{ id: target.id, name: "target", owner: "org:" + org, owner_email: "", owner_name: "Acme Corp", version: "0.9.0", managed: "org" }]);
     const view = await workspace();
     assert.deepEqual(view.org, { id: org, name: "Acme Corp" });
     assert.equal(view.rigs.length, 1);
-    assert.deepEqual([view.rigs[0].id, view.rigs[0].managed, view.rigs[0].caps, view.rigs[0].owner], [target.id, "org", binding.caps, "org:" + org]);
+    assert.deepEqual([view.rigs[0].id, view.rigs[0].managed, "caps" in view.rigs[0], view.rigs[0].owner], [target.id, "org", false, "org:" + org]);
     const legacy = await connect(h, target);
     assert.deepEqual((await legacy()).workspaces, []);
     assert.equal(await stored(), "");
@@ -150,7 +150,7 @@ test("consumer devices receive one-way rig changes and organization renames", as
     const target = await stationKey();
     const { token } = await json(olga("POST", `/v1/orgs/${org}/stations/enrollments`, { name: "target", workspace: home }));
     assert.equal((await enroll(h, target, token, { caps: ["org-oneway"] })).status, 200);
-    const bindings = [{ workspace: home, access: "full" }, { workspace: consumer, access: "oneway", caps: ["tasks"] }];
+    const bindings = [{ workspace: home, access: "full" }, { workspace: consumer, access: "oneway" }];
     assert.equal((await olga("PUT", `/v1/orgs/${org}/stations/${target.id}/bindings`, { bindings })).status, 200);
     assert.deepEqual(await refused(olga("PATCH", `/v1/workspaces/${consumer}/stations/${target.id}`, { name: "changed" })), [403, "org_managed_stations_only"]);
     await json(olga("GET", `/v1/workspaces/${consumer}`));

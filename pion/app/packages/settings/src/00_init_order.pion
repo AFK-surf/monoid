@@ -3445,9 +3445,6 @@ let words_keys : String =
 "web-pages.rigs.ask.time.fixed\u{1e}" +
 "web-pages.rigs.ask.time.idle\u{1e}" +
 "web-pages.rigs.ask.title\u{1e}" +
-"web-pages.rigs.capDevices\u{1e}" +
-"web-pages.rigs.capForward\u{1e}" +
-"web-pages.rigs.capTasks\u{1e}" +
 "web-pages.rigs.deny\u{1e}" +
 "web-pages.rigs.grant.line\u{1e}" +
 "web-pages.rigs.grant.untitled\u{1e}" +
@@ -3459,6 +3456,7 @@ let words_keys : String =
 "web-pages.rigs.mine\u{1e}" +
 "web-pages.rigs.mode\u{1e}" +
 "web-pages.rigs.mode.org\u{1e}" +
+"web-pages.rigs.mode.orgNote\u{1e}" +
 "web-pages.rigs.mode.tasks\u{1e}" +
 "web-pages.rigs.mode.tasksNote\u{1e}" +
 "web-pages.rigs.open\u{1e}" +
@@ -5985,9 +5983,6 @@ let en_packed : String =
 "Fixed {time}\u{1e}" +
 "Idle {time}\u{1e}" +
 "Let this chat's agent use the station “{name}”?\u{1e}" +
-"Tunnel to local org devices\u{1e}" +
-"TCP port forwarding\u{1e}" +
-"Remote tasks and files\u{1e}" +
 "Deny\u{1e}" +
 "Started by {by} · {station} · {time}\u{1e}" +
 "Untitled chat\u{1e}" +
@@ -5999,6 +5994,7 @@ let en_packed : String =
 "Mine\u{1e}" +
 "Mode\u{1e}" +
 "One-way org access\u{1e}" +
+"This workspace can run tasks and use devices or ports on this station, while the station cannot read workspace chats, memory, skills, or vault secrets.\u{1e}" +
 "Tasks only\u{1e}" +
 "It runs no agents and keeps no chats; it only runs tasks that agents in chats send it.\u{1e}" +
 "No approval needed\u{1e}" +
@@ -8513,9 +8509,6 @@ let ja_packed : String =
 "固定 {time}\u{1e}" +
 "アイドル {time}\u{1e}" +
 "このチャットの agent に station「{name}」の使用を許可しますか？\u{1e}" +
-"ローカルの組織デバイスへのトンネル\u{1e}" +
-"TCP ポート転送\u{1e}" +
-"リモートタスクとファイル\u{1e}" +
 "拒否\u{1e}" +
 "{by} が開始 ・ {station} ・ {time}\u{1e}" +
 "無題のチャット\u{1e}" +
@@ -8526,7 +8519,8 @@ let ja_packed : String =
 "まだコマンドは実行されていません\u{1e}" +
 "自分\u{1e}" +
 "モード\u{1e}" +
-"組織の一方向認可\u{1e}" +
+"組織からの一方向利用\u{1e}" +
+"このワークスペースはステーション上でタスク実行・デバイス・ポート利用ができますが、ステーション側からチャット・記憶・スキル・シークレットは読み取れません。\u{1e}" +
 "タスク専用\u{1e}" +
 "agent の実行やチャットの保存は行わず、チャット内の agent から送られたタスクのみを実行します。\u{1e}" +
 "承認不要\u{1e}" +
@@ -11041,9 +11035,6 @@ let ko_packed : String =
 "고정 {time}\u{1e}" +
 "유휴 {time}\u{1e}" +
 "이 대화의 agent가 station “{name}”을(를) 사용하도록 허용할까요?\u{1e}" +
-"로컬 조직 기기 터널\u{1e}" +
-"TCP 포트 전달\u{1e}" +
-"원격 작업 및 파일\u{1e}" +
 "거부\u{1e}" +
 "{by} 시작 · {station} · {time}\u{1e}" +
 "제목 없는 대화\u{1e}" +
@@ -11054,7 +11045,8 @@ let ko_packed : String =
 "아직 실행된 명령어가 없습니다\u{1e}" +
 "내 소유\u{1e}" +
 "모드\u{1e}" +
-"조직 단방향 권한\u{1e}" +
+"조직 단방향 사용\u{1e}" +
+"이 워크스페이스에서 스테이션의 작업·기기·포트를 사용할 수 있지만, 스테이션이 워크스페이스의 대화·메모리·스킬·보관함을 읽을 수는 없습니다.\u{1e}" +
 "작업 전용\u{1e}" +
 "agent를 실행하거나 대화를 저장하지 않고, 대화 속 agent가 보낸 작업만 실행합니다.\u{1e}" +
 "승인 없이 허용\u{1e}" +
@@ -13569,9 +13561,6 @@ let zh_packed : String =
 "固定 {time}\u{1e}" +
 "闲置 {time}\u{1e}" +
 "允许这个对话的 agent 使用 station「{name}」？\u{1e}" +
-"本机组织设备隧道\u{1e}" +
-"TCP 端口转发\u{1e}" +
-"远程任务与文件\u{1e}" +
 "拒绝\u{1e}" +
 "{by} 发起 · {station} · {time}\u{1e}" +
 "未命名对话\u{1e}" +
@@ -13582,7 +13571,8 @@ let zh_packed : String =
 "还没有执行过命令\u{1e}" +
 "我的\u{1e}" +
 "模式\u{1e}" +
-"组织单向授权\u{1e}" +
+"组织单向使用\u{1e}" +
+"工作区可使用此工作站运行任务、访问设备与端口，但工作站无法反向读取工作区的聊天、记忆、技能和密钥库。\u{1e}" +
 "只执行任务\u{1e}" +
 "不运行 agent，也不保存对话，只执行对话里的 agent 发来的任务。\u{1e}" +
 "免批准\u{1e}" +
@@ -16097,9 +16087,6 @@ let zh_tw_packed : String =
 "固定 {time}\u{1e}" +
 "閒置 {time}\u{1e}" +
 "允許這個對話的 agent 使用 station「{name}」？\u{1e}" +
-"本機組織裝置通道\u{1e}" +
-"TCP 連接埠轉送\u{1e}" +
-"遠端任務與檔案\u{1e}" +
 "拒絕\u{1e}" +
 "{by} 發起 · {station} · {time}\u{1e}" +
 "未命名對話\u{1e}" +
@@ -16110,7 +16097,8 @@ let zh_tw_packed : String =
 "還沒有執行過命令\u{1e}" +
 "我的\u{1e}" +
 "模式\u{1e}" +
-"組織單向授權\u{1e}" +
+"組織單向使用\u{1e}" +
+"工作區可使用此工作站執行任務、存取裝置與連接埠，但工作站無法反向讀取工作區的聊天、記憶、技能與金鑰庫。\u{1e}" +
 "只執行任務\u{1e}" +
 "不執行 agent，也不儲存對話，只執行對話裡的 agent 發來的任務。\u{1e}" +
 "免核准\u{1e}" +

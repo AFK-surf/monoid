@@ -20,13 +20,9 @@ function reference(h: Harness) {
       isolated: false,
     };
   };
-  const caps = (raw: unknown) => {
-    const value = typeof raw === "string" ? JSON.parse(raw) : [];
-    return ["tasks", "devices", "forward"].filter((cap) => value.includes(cap));
-  };
   const station = async (id: string) => {
     const s = (await one("SELECT s.id, o.org, o.name AS org_name, o.enrolled_at AS org_enrolled_at, o.enrolled_by AS org_enrolled_by, s.last_seen, s.version, o.isolated FROM org_stations o JOIN stations s ON s.id = o.station WHERE o.station = ?", id))!;
-    const bindings = await rows(h, `SELECT m.workspace, w.name, m.name AS station_name, m.rig, m.access, m.caps FROM station_members m JOIN workspaces w ON w.id = m.workspace
+    const bindings = await rows(h, `SELECT m.workspace, w.name, m.name AS station_name, m.rig, m.access FROM station_members m JOIN workspaces w ON w.id = m.workspace
       WHERE m.station = ? AND w.org IS (SELECT org FROM org_stations WHERE station = ?) ORDER BY (m.rig IS NOT NULL), m.enrolled_at, m.rowid`, id, id);
     const warned = await warning(id, s.org as string);
     return {
@@ -36,8 +32,7 @@ function reference(h: Harness) {
       org_enrolled_at: s.org_enrolled_at ?? null, org_enrolled_by: s.org_enrolled_by ?? null,
       last_seen: s.last_seen ?? null, version: s.version ?? null, isolated: s.isolated === 1,
       bindings: bindings.map((b) => ({
-        workspace: b.workspace, workspace_name: b.name,
-        ...(b.access === "oneway" ? { access: "oneway", caps: caps(b.caps) } : { access: "full" }),
+        workspace: b.workspace, workspace_name: b.name, access: b.access === "oneway" ? "oneway" : "full",
       })),
       ...(warned ? { multi_workspace_warning: warned } : {}),
     };
@@ -127,7 +122,7 @@ test("an org's workspaces and stations are read in a fixed number of reads, each
     // rack-1: whole in A, one way in B, warned; it can serve one way. rack-2: in A and C, isolated: not warned.
     // rack-3: in B alone. rack-4: in none yet.
     const rack1 = await orgStation(h, olga, org, "rack-1", a, "org-oneway");
-    assert.equal((await olga("PUT", `/v1/orgs/${org}/stations/${rack1}/bindings`, { bindings: [{ workspace: a, access: "full" }, { workspace: b, access: "oneway", caps: ["forward", "tasks"] }] })).status, 200);
+    assert.equal((await olga("PUT", `/v1/orgs/${org}/stations/${rack1}/bindings`, { bindings: [{ workspace: a, access: "full" }, { workspace: b, access: "oneway" }] })).status, 200);
     const rack2 = await orgStation(h, olga, org, "rack-2", c);
     assert.equal((await olga("PUT", `/v1/orgs/${org}/stations/${rack2}/bindings`, { bindings: [{ workspace: c, access: "full" }, { workspace: a, access: "full" }] })).status, 200);
     assert.equal((await olga("PATCH", `/v1/orgs/${org}/stations/${rack2}`, { isolated: true })).status, 200);

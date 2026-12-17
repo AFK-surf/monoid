@@ -281,10 +281,11 @@ pub fn DevicesService::check_peer_serial(self : DevicesService, workspace : Stri
   }
 }
 
-// None is an ordinary membership. A malformed one-way binding must never fall back to a whole station.
-pub fn org_device_binding(cloud : base_codec::Json, row : base_codec::Json) -> Result[Option[Array[String]], String] {
+// False is an ordinary membership, true the organization's one-way binding (its tasks, devices and forwards).
+// A malformed one-way binding must never fall back to a whole station.
+pub fn org_device_binding(cloud : base_codec::Json, row : base_codec::Json) -> Result[Bool, String] {
   match base_codec::json_get(row, "access") {
-    None | Some(Str("full")) => return Ok(None)
+    None | Some(Str("full")) => return Ok(false)
     Some(Str("oneway")) => ()
     _ => return Err("invalid workspace access")
   }
@@ -294,22 +295,14 @@ pub fn org_device_binding(cloud : base_codec::Json, row : base_codec::Json) -> R
   if !station_common::is_lower_hex_len(id, 64) || has_rig_marker(row) || ws == "" ||
   station_common::json_bool_field(org, "managed") != Some(true) ||
   !station_common::json_str_list(org, "workspaces").contains(ws) { return Err("invalid organization binding") }
-  let caps : Array[String] = []
-  for item in match base_codec::json_get(row, "caps") { Some(Arr(xs)) => xs; _ => return Err("missing permissions") } {
-    match item {
-      Str(c) if c == "tasks" || c == "devices" || c == "forward" => caps.push(c)
-      _ => return Err("invalid organization permission")
-    }
-  }
-  if caps.length() == 0 { return Err("missing permissions") }
-  Ok(Some(caps))
+  Ok(true)
 }
 
 fn device_role(cloud : base_codec::Json, row : base_codec::Json) -> Result[DeviceScope, RigTunnelError] {
   match org_device_binding(cloud, row) {
-    Ok(None) => if has_rig_marker(row) { Ok(PersonalRig) } else { Ok(Attached([station_common::json_str_field(row, "workspace").unwrap_or("")])) }
-    Ok(Some(caps)) if caps.contains("devices") => Ok(Attached(org_sources(cloud)))
-    _ => Err(device_tunnel_error(403, "the organization has not granted device access"))
+    Ok(false) => if has_rig_marker(row) { Ok(PersonalRig) } else { Ok(Attached([station_common::json_str_field(row, "workspace").unwrap_or("")])) }
+    Ok(true) => Ok(Attached(org_sources(cloud)))
+    Err(_) => Err(device_tunnel_error(403, "the organization has not granted device access"))
   }
 }
 
@@ -341,14 +334,11 @@ fn DevicesStore::org_description_in(self : DevicesStore, raw : String, ws : Stri
   match base_codec::json_get(cloud, "joined") { Some(Arr(xs)) => { for x in xs { rows.push(x) } }; _ => () }
   for row in rows {
     if station_common::json_str_field(row, "workspace") != Some(ws) { continue }
-    let caps = match org_device_binding(cloud, row) { Ok(Some(cs)) => cs; _ => return None }
-    if !caps.contains("tasks") && !caps.contains("devices") { return None }
+    if !(org_device_binding(cloud, row) is Ok(true)) { return None }
     let devices : Array[base_codec::Json] = []
-    if caps.contains("devices") {
-      for source in org_sources(cloud) { for dev in self.org_devices(source) { devices.push(dev) } }
-    }
-    let rig = base_codec::json_obj([("managed", base_codec::json_str("org")), ("caps", station_common::json_str_arr(caps)),
-      ("open", base_codec::json_bool(caps.contains("tasks"))), ("devices", base_codec::json_arr(devices)), ("grants", base_codec::json_arr([]))])
+    for source in org_sources(cloud) { for dev in self.org_devices(source) { devices.push(dev) } }
+    let rig = base_codec::json_obj([("managed", base_codec::json_str("org")), ("open", base_codec::json_bool(true)),
+      ("devices", base_codec::json_arr(devices)), ("grants", base_codec::json_arr([]))])
     return Some(base_codec::json_stringify(base_codec::json_obj([("rig", rig)])))
   }
   None

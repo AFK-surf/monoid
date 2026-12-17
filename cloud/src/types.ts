@@ -20,7 +20,7 @@ export interface WayView { id: string; kind: "relay" | "lan" | "tailnet" | "dire
  */
 export interface StationView { id: string; name: string; emoji: string | null; icon?: string | null; enrolled_at: number; enrolled_by: string; last_seen: number | null; version: string | null; joined?: true }
 /** A rig (a station that only runs tasks): a machine that only runs what the workspace's stations send it, its person's (`owner`, who added it). */
-export interface RigView { managed?: "org"; caps?: OrgStationCap[]; id: string; name: string; enrolled_at: number; owner: string; owner_email: string; owner_name: string; last_seen: number | null; version: string | null }
+export interface RigView { managed?: "org"; id: string; name: string; enrolled_at: number; owner: string; owner_email: string; owner_name: string; last_seen: number | null; version: string | null }
 export interface MemberView extends UserView { role: Role; added_at: number }
 export interface InvitationView { id: string; role: Role; email: string | null; created_by: string; expires_at: number }
 /** An invitation waiting for the signed-in account's email. */
@@ -353,7 +353,6 @@ export interface InviteCodeView {
 export type OrgRole = "owner" | "admin" | "auditor" | "member";
 export type OrgStatus = "active" | "suspended";
 /** What a one-way binding lets a workspace ask of a station (station_members `caps`). */
-export type OrgStationCap = "tasks" | "devices" | "forward";
 
 /** A machine bound to two or more workspaces without process or filesystem isolation between them (org_stations.isolated != 1). */
 export interface MultiWorkspaceWarning {
@@ -413,7 +412,7 @@ export interface OrgMemberView {
   workspaces: { id: string; name: string; role: Role }[];
 }
 
-export interface OrgBindingView { workspace: string; workspace_name: string; access: "full" | "oneway"; caps?: OrgStationCap[] }
+export interface OrgBindingView { workspace: string; workspace_name: string; access: "full" | "oneway" }
 
 export interface OrgStationView {
   org_capable: boolean;

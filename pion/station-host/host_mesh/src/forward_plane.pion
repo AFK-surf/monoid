@@ -742,7 +742,7 @@ fn Plane::served_step(self : Plane, s : Served, d : host_shim::ShellDone, handle
 fn eligible_peer_http(store : station_cloud::CloudStore, ws : String, id : String, secs : Int64) -> Option[base_codec::Json] {
   if !store.reached || !store.peers_current || store.removed() { return None }
   for m in store.memberships(secs.to_double()) {
-    if m.is_oneway() && (!store.managed_by_org() || m.rig.is_some() || !m.has_cap("devices")) { continue }
+    if m.is_oneway() && (!store.managed_by_org() || m.rig.is_some()) { continue }
     if m.workspace != ws || waiting_for_lock(store, ws, secs) || (m.locked && store.chain(ws=Some(ws)).is_none()) { continue }
     for peer in m.peers {
       if station_common::json_str_field(peer, "id") == Some(id) { return Some(peer) }

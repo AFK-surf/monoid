@@ -32,23 +32,21 @@ test("an org's station: enrolled into its inventory, bound whole or one way, war
     // What a binding says is checked.
     const bind = (bindings: unknown) => olga("PUT", `/v1/orgs/${org}/stations/${rack.id}/bindings`, { bindings });
     assert.deepEqual(await refused(bind([{ workspace: a, access: "root" }])), [400, "invalid_access"]);
-    assert.deepEqual(await refused(bind([{ workspace: a, access: "oneway", caps: [] }])), [400, "invalid_caps"]);
-    assert.deepEqual(await refused(bind([{ workspace: a, access: "oneway", caps: ["tasks", "shell"] }])), [400, "invalid_caps"]);
-    assert.deepEqual(await refused(bind([{ workspace: a, access: "full", caps: ["tasks"] }])), [400, "invalid_caps"]);
+    assert.deepEqual(await refused(bind([{ workspace: a, access: "oneway", caps: ["tasks"] }])), [400, "invalid_request"]);
     const personal = (await json(olga("POST", "/v1/workspaces", { name: "Olga's" }))).id as string;
     assert.deepEqual(await refused(bind([{ workspace: personal, access: "full" }])), [404, "workspace_not_found"]);
 
     // One binding: no warning. Whole into A, one way into B: warned, A first.
     assert.equal((await json(bind([{ workspace: a, access: "full" }]))).multi_workspace_warning, undefined);
-    const two = await json(bind([{ workspace: a, access: "full" }, { workspace: b, access: "oneway", caps: ["forward", "tasks"] }]));
+    const two = await json(bind([{ workspace: a, access: "full" }, { workspace: b, access: "oneway" }]));
     assert.deepEqual(two.bindings, [
       { workspace: a, workspace_name: "A", access: "full" },
-      { workspace: b, workspace_name: "B", access: "oneway", caps: ["tasks", "forward"] },
+      { workspace: b, workspace_name: "B", access: "oneway" },
     ]);
     assert.deepEqual(two.multi_workspace_warning, { shared_count: 2, workspaces: [{ id: a, name: "A", access: "full" }, { id: b, name: "B", access: "oneway" }], isolated: false });
     assert.deepEqual(await rows(h, "SELECT workspace, rig, access, caps, enrolled_by FROM station_members WHERE station = ? ORDER BY rig IS NOT NULL", rack.id), [
       { workspace: a, rig: null, access: "full", caps: null, enrolled_by: `org:${org}` },
-      { workspace: b, rig: 1, access: "oneway", caps: '["tasks","forward"]', enrolled_by: `org:${org}` },
+      { workspace: b, rig: 1, access: "oneway", caps: null, enrolled_by: `org:${org}` },
     ]);
     // The same warning in the org's list, its overview's count, and a workspace's own view to its managers.
     assert.deepEqual((await json(olga("GET", `/v1/orgs/${org}/stations`))).stations[0].multi_workspace_warning, two.multi_workspace_warning);
@@ -195,7 +193,7 @@ test("an org's pool caps its stations and rigs across its workspaces", async () 
     // The same machine bound into a second workspace is no new station of the pool; one way, it still leaves the personal rig slot free.
     const both = await json(olga("PUT", `/v1/orgs/${org}/stations/${first.id}/bindings`, { bindings: [{ workspace: a, access: "full" }, { workspace: b, access: "full" }] }));
     assert.equal(both.bindings.length, 2);
-    assert.equal((await olga("PUT", `/v1/orgs/${org}/stations/${first.id}/bindings`, { bindings: [{ workspace: a, access: "full" }, { workspace: b, access: "oneway", caps: ["tasks"] }] })).status, 200);
+    assert.equal((await olga("PUT", `/v1/orgs/${org}/stations/${first.id}/bindings`, { bindings: [{ workspace: a, access: "full" }, { workspace: b, access: "oneway" }] })).status, 200);
     assert.equal((await json(olga("GET", `/v1/orgs/${org}`))).used.rigs, 0);
     await olga("PATCH", `/v1/orgs/${org}`, { allow_byod_station: true });
     const rig = await stationKey();

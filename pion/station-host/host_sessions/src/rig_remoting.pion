@@ -19,7 +19,7 @@ let RIG_SERVED : ImmArray[String] = ["rig.", "task.", "sync.", "file.put", "file
 pub enum WorkspaceRole {
   Full(String)
   Rig(String)
-  OrgOneway(String, Array[String])
+  OrgOneway(String)
   Unknown(String)
 }
 
@@ -64,8 +64,8 @@ fn classify_rig_field(raw : Option[base_codec::Json], station_id : String) -> Wo
 
 fn classify_binding(cloud : base_codec::Json, row : base_codec::Json, station : String) -> WorkspaceRole {
   match host_devices::org_device_binding(cloud, row) {
-    Ok(Some(caps)) => WorkspaceRole::OrgOneway(station, caps)
-    Ok(None) => classify_rig_field(base_codec::json_get(row, "rig"), station)
+    Ok(true) => WorkspaceRole::OrgOneway(station)
+    Ok(false) => classify_rig_field(base_codec::json_get(row, "rig"), station)
     Err(e) => WorkspaceRole::Unknown(e)
   }
 }
@@ -157,8 +157,8 @@ pub fn check_rig_peer_gate(
       method == "vault.used" || method == "vault.done" { return Ok(false) }
       sid
     }
-    WorkspaceRole::OrgOneway(_, caps) => {
-      if !host_mesh::org_oneway_method(caps, method) { return Err("organization permission denied: " + method) }
+    WorkspaceRole::OrgOneway(_) => {
+      if !host_mesh::org_oneway_method(method) { return Err("organization permission denied: " + method) }
       return Ok(true)
     }
     WorkspaceRole::Rig(sid) => sid
@@ -226,7 +226,7 @@ fn Remoting::reconcile_rig_revocations(self : Remoting, w : World) -> Unit {
       None => { let r = rig_workspace_role(self.data, ws); roles.set(ws, r); r }
     }
     match role {
-      WorkspaceRole::OrgOneway(_, caps) => caps.contains("tasks")
+      WorkspaceRole::OrgOneway(_) => true
       WorkspaceRole::Full(_) => true
       WorkspaceRole::Unknown(_) => false
       WorkspaceRole::Rig(station_id) =>
@@ -277,7 +277,7 @@ fn spawn_rig_spool_checker_worker(
         None => break
         Some((ws, peer, session, ans)) => {
           let res = match rig_workspace_role(data, ws) {
-            WorkspaceRole::OrgOneway(_, caps) => if caps.contains("tasks") { Ok(()) } else { Err("organization permission denied") }
+            WorkspaceRole::OrgOneway(_) => Ok(())
             WorkspaceRole::Unknown(why) => Err("cannot verify workspace role: " + why)
             WorkspaceRole::Full(sid) => check_rig_session_grant_auth(devs, sid, ws, peer, session, false)
             WorkspaceRole::Rig(sid) => check_rig_session_grant_auth(devs, sid, ws, peer, session, false)

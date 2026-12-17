@@ -132,11 +132,9 @@ pub fn CloudStore::managed_by_org(self : CloudStore) -> Bool {
 
 pub fn Membership::is_oneway(self : Membership) -> Bool { self.access == "oneway" }
 pub fn Membership::is_restricted(self : Membership) -> Bool { self.rig.is_some() || self.is_oneway() }
-pub fn Membership::has_cap(self : Membership, cap : String) -> Bool { self.caps.contains(cap) }
 
 pub struct Rig {
   pub managed : Option[String]
-  pub caps : Array[String]
   pub id : String
   pub name : String
   pub owner : String
@@ -169,7 +167,6 @@ pub struct Joined {
   pub rigs : Option[Array[Rig]]
   pub ways : Option[WaysSaid]
   pub access : String
-  pub caps : Array[String]
   pub rig : Option[RigSelf]
 }
 
@@ -185,7 +182,6 @@ pub struct Membership {
   pub rigs : Option[Array[Rig]]
   pub ways : Option[WaysSaid]
   pub access : String
-  pub caps : Array[String]
   pub rig : Option[RigSelf]
   pub home : Bool
 }
@@ -193,7 +189,6 @@ pub struct Membership {
 pub struct CloudState {
   pub mut org : Option[OrgPolicy]
   pub mut access : String
-  pub mut caps : Array[String]
   pub mut provider : Option[Provider]
   pub mut origin : String
   pub mut station : String
@@ -582,7 +577,6 @@ pub fn parse_rigs(j : Option[base_codec::Json]) -> Array[Rig] {
             owner_name: json_str_or(base_codec::json_get(r, "owner_name"), ""),
             version: ver,
             managed: station_common::json_str_field(r, "managed"),
-            caps: json_str_array(base_codec::json_get(r, "caps")),
           })
         }
         i = i + 1
@@ -639,7 +633,6 @@ pub fn parse_joined(j : Option[base_codec::Json]) -> Array[Joined] {
             locked: locked,
             rigs: rigs_opt,
             access: json_str_or(base_codec::json_get(item, "access"), "full"),
-            caps: json_str_array(base_codec::json_get(item, "caps")),
             ways: parse_ways_said(base_codec::json_get(item, "ways")),
             rig: parse_rig_self(base_codec::json_get(item, "rig")),
           })
@@ -908,7 +901,6 @@ pub fn parse_cloud_state(text : String) -> Result[CloudState, String] {
   Ok(CloudState::{
     org: parse_org(base_codec::json_obj_get(fields, "org")),
     access: json_str_or(base_codec::json_obj_get(fields, "access"), "full"),
-    caps: json_str_array(base_codec::json_obj_get(fields, "caps")),
     provider: provider,
     origin: json_str_or(base_codec::json_obj_get(fields, "origin"), ""),
     station: json_str_or(base_codec::json_obj_get(fields, "station"), ""),
@@ -978,7 +970,6 @@ fn rig_to_json(r : Rig) -> base_codec::Json {
     ("owner_name", base_codec::json_str(r.owner_name)),
   ]
   match r.managed { Some(m) => fields.push(("managed", base_codec::json_str(m))); None => () }
-  if r.caps.length() > 0 { fields.push(("caps", str_arr_to_json(r.caps))) }
   match r.version {
     Some(v) => fields.push(("version", base_codec::json_str(v)))
     None => ()
@@ -1018,7 +1009,6 @@ fn joined_to_json(j : Joined) -> base_codec::Json {
     ("workspace_name", base_codec::json_str(j.workspace_name)),
   ]
   if j.access != "full" { fields.push(("access", base_codec::json_str(j.access))) }
-  if j.caps.length() > 0 { fields.push(("caps", str_arr_to_json(j.caps))) }
   match j.workspace_emoji {
     Some(e) => if e != "" { fields.push(("workspace_emoji", base_codec::json_str(e))) }
     None => ()
@@ -1122,7 +1112,6 @@ pub fn serialize_cloud_state(s : CloudState) -> String {
     fields.push(("joined", base_codec::json_arr(j_arr)))
   }
   if s.access != "full" { fields.push(("access", base_codec::json_str(s.access))) }
-  if s.caps.length() > 0 { fields.push(("caps", str_arr_to_json(s.caps))) }
   match s.org {
     Some(o) => fields.push(("org", base_codec::json_obj([
       ("id", base_codec::json_str(o.id)), ("name", base_codec::json_str(o.name)),
@@ -3458,7 +3447,7 @@ fn home_membership(s : CloudState, peers : Array[base_codec::Json]) -> Membershi
     locked: false,
     rigs: if s.rigs.length() > 0 { Some(s.rigs) } else { None },
     ways: s.ways,
-    access: s.access, caps: s.caps, rig: s.rig,
+    access: s.access, rig: s.rig,
     home: true,
   }
 }
@@ -3507,7 +3496,7 @@ fn CloudStore::joined_membership(
     locked: j.locked,
     rigs: j.rigs,
     ways: j.ways,
-    access: j.access, caps: j.caps, rig: j.rig,
+    access: j.access, rig: j.rig,
     home: false,
   })
 }
@@ -4885,7 +4874,7 @@ pub fn apply_join_workspace_response(
           Some(_) => None
         },
         ways: now.ways,
-        access: now.access, caps: now.caps, rig: now.rig,
+        access: now.access, rig: now.rig,
       }
       let next_joined : Array[Joined] = [demoted]
       let mut ji = 0
@@ -4907,7 +4896,6 @@ pub fn apply_join_workspace_response(
       now.rigs = []
       now.ways = None
       now.access = "full"
-      now.caps = []
       now.rig = rig_self
       match write_state(data, now, fs, sep=sep) {
         Ok(_) => ()
@@ -4985,7 +4973,7 @@ pub fn apply_join_workspace_response(
         locked: false,
         rigs: None,
         ways: None,
-        access: "full", caps: [], rig: rig_self,
+        access: "full", rig: rig_self,
       })
       let _ = write_state(data, now, fs, sep=sep)?
     } else {
@@ -5003,7 +4991,7 @@ pub fn apply_join_workspace_response(
             locked: ex.locked,
             rigs: ex.rigs,
             ways: ex.ways,
-            access: "full", caps: [], rig: Some(rs),
+            access: "full", rig: Some(rs),
           }
           let _ = write_state(data, now, fs, sep=sep)?
         }

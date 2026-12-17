@@ -61,7 +61,7 @@ fn rig_exchange_allowed(store : station_cloud::CloudStore, q : Exchange, secs : 
 
 fn may_notify(store : station_cloud::CloudStore, ws : String, method : String, secs : Int64) -> Bool {
   match store.membership(ws, secs.to_double()) {
-    Some(m) if m.is_oneway() => method == "task.changed" && m.rig.is_none() && store.managed_by_org() && m.has_cap("tasks")
+    Some(m) if m.is_oneway() => method == "task.changed" && m.rig.is_none() && store.managed_by_org()
     Some(m) => m.rig.is_some() && is_rig_outbound_notify(method)
     None => false
   }
@@ -192,18 +192,14 @@ fn PeerTransport::outsiders(self : PeerTransport) -> Int {
   n
 }
 
-pub fn org_oneway_method(caps : Array[String], method : String) -> Bool {
-  let tasks = caps.contains("tasks")
-  let devices = caps.contains("devices")
-  if method == "describe" || method == "session.close" || method == "session.size" { return tasks || devices || caps.contains("forward") }
-  if method == "rig.describe" { return tasks || devices }
-  if method.starts_with("rig.") { return devices }
-  tasks && (method.starts_with("task.") || method.starts_with("sync.") || method == "file.put" || method == "file.get")
+pub fn org_oneway_method(method : String) -> Bool {
+  method == "describe" || method == "session.close" || method == "session.size" || method.starts_with("rig.") ||
+  method.starts_with("task.") || method.starts_with("sync.") || method == "file.put" || method == "file.get"
 }
 
 fn restricted_method(store : station_cloud::CloudStore, ws : String, secs : Int64, method : String) -> Bool {
   match store.membership(ws, secs.to_double()) {
-    Some(m) if m.is_oneway() => store.managed_by_org() && m.rig.is_none() && org_oneway_method(m.caps, method)
+    Some(m) if m.is_oneway() => store.managed_by_org() && m.rig.is_none() && org_oneway_method(method)
     Some(m) if m.rig.is_some() => is_rig_allowed_rpc_method(method)
     _ => false
   }
@@ -212,7 +208,7 @@ fn restricted_method(store : station_cloud::CloudStore, ws : String, secs : Int6
 fn org_oneway_forward_peer(store : station_cloud::CloudStore, ws : String, id : String, secs : Int64) -> Bool {
   if !store.managed_by_org() || !store.reached { return false }
   match store.membership(ws, secs.to_double()) {
-    Some(m) if m.is_oneway() && m.has_cap("forward") && m.rig.is_none() => eligible_rig_peer(store, ws, id, secs).is_some()
+    Some(m) if m.is_oneway() && m.rig.is_none() => eligible_rig_peer(store, ws, id, secs).is_some()
     _ => false
   }
 }
@@ -220,13 +216,13 @@ fn org_oneway_forward_peer(store : station_cloud::CloudStore, ws : String, id : 
 fn org_forward_rig_peer(store : station_cloud::CloudStore, ws : String, id : String, secs : Int64) -> Bool {
   if !store.peers_current || store.removed() { return false }
   let (rigs, _) = rigs_info_of(store, ws, secs)
-  for r in rigs { if r.id == id && r.managed == Some("org") && r.caps.contains("forward") { return true } }
+  for r in rigs { if r.id == id && r.managed == Some("org") { return true } }
   false
 }
 
 fn accepts_rig_notification(store : station_cloud::CloudStore, ws : String, peer : String, method : String, secs : Int64) -> Bool {
   if !is_rig_outbound_notify(method) || !store.peers_current || store.removed() { return false }
   let (rigs, _) = rigs_info_of(store, ws, secs)
-  for r in rigs { if r.id == peer { return r.managed.is_none() || (r.managed == Some("org") && method == "task.changed" && r.caps.contains("tasks")) } }
+  for r in rigs { if r.id == peer { return r.managed.is_none() || (r.managed == Some("org") && method == "task.changed") } }
   false
 }
